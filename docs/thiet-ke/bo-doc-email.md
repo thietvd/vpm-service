@@ -1,6 +1,6 @@
 # THIẾT KẾ BỘ ĐỌC EMAIL TẠO TICKET TỰ ĐỘNG
 
-Phiên bản: 0.1 (đề xuất, đi kèm đặc tả 0.1) · Cập nhật: 26/12/2026
+Phiên bản: 0.1 (đề xuất, đi kèm đặc tả 0.1) · Cập nhật: 28/12/2026
 Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong Gmail và tự tạo ticket cho hệ thống VPM (đi kèm mục 5.5.2 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md)).
 
 **Lịch sử sửa đổi**
@@ -15,6 +15,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 25/12/2026 | Thêm các điểm chủ dự án chốt: D58–D62 của đặc tả và nhánh dự kiến "gắn chờ" ở `CHAY_THU` (§6, §7, §8, §10, §17) |
 | 0.1 | 26/12/2026 | Theo D63, D65, D67 của đặc tả: `HO_TRO` chỉ dùng ngắn lúc mới chạy (§10), giờ đếm cảnh báo lâu không có thư (§13), thư trả lời khi trùng mã sự cố (§15) (#206) |
 | 0.1 | 26/12/2026 | Khép đợt 2.1: luật nhận kết quả DMARC chặt hơn, chủ dự án đồng ý khi làm Task 07 (§5); phần lõi đã làm xong (§6.3) (#206) |
+| 0.1 | 28/12/2026 | Khép đợt 2.2, rà với mã (#230): thư không đọc được tiêu đề và cách bỏ qua (§11, §12.3); định danh và ngày không lưu được (§12.1); thứ tự khóa, khóa cây trạm, chạy lại theo khoảng ngày (§12.3); màn hàng đợi đúng như đã làm (§11); số đo ở `EM-05` (§13); ghi rõ phần chưa có mã (§4, §10) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -94,6 +95,8 @@ Bảng dưới đây tổng hợp các đặc điểm định dạng đầu vào
 ---
 
 ## 4. Kết nối Gmail
+
+> Chưa có mã, làm ở đợt 2.3. Hiện chỉ có nguồn đọc tệp dùng cho kiểm thử.
 
 | Hạng mục | Thiết kế |
 |---|---|
@@ -360,10 +363,10 @@ Khóa duy nhất trong CSDL: `(customer_id, reference_no)` trên bảng ticket; 
 |---|---|---|
 | `OFF` | Chỉ thu nhận và lưu thư | Bảo trì |
 | `CHAY_THU` | Thu nhận, phân tích, khớp thiết bị, ghi **kết quả dự kiến**; **không tạo ticket** | Giai đoạn chạy thử, đối chiếu trước khi vận hành thật |
-| `HO_TRO` | Ghi **đề xuất ticket** để điều phối viên xác nhận một chạm; chỉ khi xác nhận mới tạo ticket thật | Một thời gian ngắn sau chạy thử, để kiểm hệ thống đọc đúng thư, không phải để duyệt nội dung lỗi (đặc tả D63) |
-| `TU_DONG` | Tạo ticket thật; thư lỗi vào hàng đợi tay | Vận hành chính thức |
+| `HO_TRO` | Ghi **đề xuất ticket** để điều phối viên xác nhận một chạm; chỉ khi xác nhận mới tạo ticket thật | Một thời gian ngắn sau chạy thử, để kiểm hệ thống đọc đúng thư, không phải để duyệt nội dung lỗi (đặc tả D63). Từ GĐ3 |
+| `TU_DONG` | Tạo ticket thật; thư lỗi vào hàng đợi tay | Vận hành chính thức. Từ GĐ3 |
 
-Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho toàn hệ thống.
+Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho toàn hệ thống. Ở GĐ2, API chỉ nhận `OFF` và `CHAY_THU`; hai chế độ còn lại trả 422 `EMAIL_MODE_NOT_AVAILABLE`.
 
 **Trạng thái cuối của thư theo chế độ** (cột `state` của `email_message`):
 
@@ -406,7 +409,7 @@ Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho 
 Thư ở `CHO_XAC_NHAN` hiện trong hàng đợi (§11) ở nhóm riêng "chờ xác nhận".
 
 - **Gắn chờ:** thư giao đầu đang ở `CHO_XAC_NHAN` hoặc `HANG_DOI_TAY` (ví dụ `LOAI_LOI_CAN_DUYET`, `KHONG_TIM_THAY_THIET_BI`) thì mọi thư cùng `(customer_id, reference_no)` đến sau thuộc 5 bước chuẩn (`Assigned`/`In Progress` gửi lại, `Arrived`, `Pending Arrival`, `Close`) được gắn liên kết chờ theo thư đó và hiện cùng nhóm. Không tạo bản ghi chờ thứ hai, tránh đụng khóa duy nhất khi duyệt.
-- **Bấm Tạo ticket** (`POST /emails/{id}/create-ticket`, dùng cho cả hai trạng thái): tự gom mọi thư liên quan, gồm thư `TMS_KHONG_KHOP` đến trước và thư gắn chờ đến sau, rồi áp đúng quy tắc vòng đời INC:
+- **Bấm Tạo ticket** (GĐ3, `POST /emails/{id}/create-ticket`, dùng cho cả hai trạng thái): tự gom mọi thư liên quan, gồm thư `TMS_KHONG_KHOP` đến trước và thư gắn chờ đến sau, rồi áp đúng quy tắc vòng đời INC:
   - gửi lại không đổi → `TRUNG`;
   - gửi lại có đổi → `DA_CAP_NHAT_TICKET`, cập nhật `Problem`/`Tower`;
   - bước TMS → `DA_CAP_NHAT_TICKET`, ghi `tms_arrived_at`/`tms_pending_arrival_at`/`tms_closed_at`;
@@ -419,17 +422,26 @@ Thư ở `CHO_XAC_NHAN` hiện trong hàng đợi (§11) ở nhóm riêng "chờ
 
 **Danh mục mã `reason` theo trạng thái** (mã cố định, tách riêng hai nhóm):
 - **Lý do bỏ qua (`state = BO_QUA`):** `RE_FW` (thư trả lời/chuyển tiếp), `NGUOI_GUI_LA` (người gửi ngoài danh sách cho phép, gồm thư iService; tương ứng `NON_TMS_SENDER` trong `expected.json`), `VONG_LAP` (địa chỉ gửi của hệ thống VPM, header `Auto-Submitted`/`X-Autoreply` hoặc tiêu đề `In Progress T\d{12}`/`Đang xử lý T\d{12}`), `TU_CHOI_THU_CONG` (điều phối viên bỏ qua từ hàng đợi / `CHO_XAC_NHAN`).
-- **Lý do đưa vào hàng đợi tay (`state = HANG_DOI_TAY`):** `KHONG_KHOP_MAU` (kể cả thư cảnh báo thiết bị có `KPSC` nhưng không có bảng 9 cột), `THIEU_TRUONG_BAT_BUOC` (tối thiểu: thiếu mã sự cố ở mọi bước, hoặc thiếu mã máy ở thư giao `Assigned`/`In Progress`; danh sách đầy đủ chốt ở GĐ2), `BUOC_TMS_LA` (ô `Step` ngoài `Assigned`/`In Progress`/`Arrived`/`Pending Arrival`/`Close`), `LOAI_LOI_CAN_DUYET` (dòng đầu `Problem` khớp `customer_config.d10_review_rules`, khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"` — quyết định D10), `KHONG_TIM_THAY_THIET_BI`, `NHIEU_THIET_BI`, `XAC_THUC_THAT_BAI` (khi bật chặn, `dmarc` khác `pass`), `LOI_HE_THONG`.
+- **Lý do đưa vào hàng đợi tay (`state = HANG_DOI_TAY`):** `KHONG_KHOP_MAU` (kể cả thư cảnh báo thiết bị có `KPSC` nhưng không có bảng 9 cột), `THIEU_TRUONG_BAT_BUOC` (tối thiểu: thiếu mã sự cố ở mọi bước, hoặc thiếu mã máy ở thư giao `Assigned`/`In Progress`; danh sách đầy đủ chốt ở GĐ2), `BUOC_TMS_LA` (ô `Step` ngoài `Assigned`/`In Progress`/`Arrived`/`Pending Arrival`/`Close`), `LOAI_LOI_CAN_DUYET` (dòng đầu `Problem` khớp `customer_config.d10_review_rules`, khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"` — quyết định D10), `KHONG_TIM_THAY_THIET_BI`, `NHIEU_THIET_BI`, `KHAC_KHACH_HANG` (đặc tả D60), `XAC_THUC_THAT_BAI` (khi bật chặn, `dmarc` khác `pass`), `LOI_HE_THONG` (hết số lần thử, hoặc không đọc được tiêu đề thư).
 
 Nghi trùng **không** đưa thư vào hàng đợi: ticket vẫn được tạo và chỉ gắn cờ nghi trùng để điều phối viên quyết định (mục 9; quyết định D6 của đặc tả).
 
 **Màn hình**
-- Danh sách: giờ nhận, người gửi, tiêu đề, lý do, các trường đã trích được, thời gian chờ.
-- Chi tiết: xem thư gốc (văn bản và HTML), các trường gợi ý có thể sửa, chọn thiết bị từ danh sách gợi ý (theo Terminal No. gần đúng, chi nhánh).
-- Thao tác: **Tạo ticket**, **Gắn vào ticket có sẵn**, **Bỏ qua** (bắt buộc ghi lý do), **Chạy lại phân tích** (sau khi sửa mẫu hoặc danh mục thiết bị).
+- Danh sách: giờ nhận, người gửi, tiêu đề, lý do, các trường đã trích được, thời gian chờ. Hai nhóm: chờ xử lý và đã sửa tay; thư đã sửa vẫn ở `HANG_DOI_TAY` nhưng không tính vào số chờ.
+- Chi tiết: thư gốc dạng khối chữ và bảng do máy chủ tách, không đưa HTML của thư vào trang; bảng không nhận ra (gồm bảng hộc tiền) chỉ báo "đã ẩn". Các trường gợi ý có thể sửa, chọn thiết bị bằng cách tìm trong máy cùng khách hàng và thuộc phạm vi trạm của người sửa.
+- Thao tác GĐ2, theo `allowed_actions` máy chủ trả về:
+
+| Thao tác | Khi nào được | API |
+|---|---|---|
+| **Sửa gợi ý** | Thư ở `HANG_DOI_TAY`, có khách hàng | `PUT /emails/{id}/manual` |
+| **Bỏ qua** (bắt buộc ghi chú, không hoàn tác) | Thư ở `HANG_DOI_TAY`, kể cả chưa rõ khách hàng (chủ dự án đồng ý 28/12/2026) | `POST /emails/{id}/ignore` |
+| **Chạy lại phân tích** (sau khi sửa mẫu hoặc danh mục thiết bị) | Thư ở `MOI`, `DA_PHAN_TICH`, `HANG_DOI_TAY`, có tệp gốc và khách hàng, mẫu không `OFF` | `POST /emails/{id}/reprocess` |
+
+- Từ GĐ3 thêm **Tạo ticket** và **Gắn vào ticket có sẵn**.
+- Ba API trên trả `{ email }`; `email` là `null` khi đã ghi xong nhưng thư vừa rời phạm vi người gọi.
 - Mọi thao tác ghi nhật ký người làm và thời điểm.
 
-**Cảnh báo:** thư chờ trong hàng đợi quá 15 phút trong giờ làm việc, hoặc hàng đợi vượt 10 thư → báo điều phối viên *(tạm theo mặc định cấu hình được, xem đặc tả 16.1 dòng 29)*.
+**Cảnh báo:** thư chờ trong hàng đợi quá 15 phút trong giờ làm việc, hoặc hàng đợi vượt 10 thư → báo điều phối viên *(tạm theo mặc định cấu hình được, xem đặc tả 16.1 dòng 29)*. Đợt 2.2 mới hiện cảnh báo vượt 10 thư, ngưỡng là hằng số; cảnh báo 15 phút và phần cấu hình ở đợt 2.3.
 
 ---
 
@@ -438,10 +450,10 @@ Nghi trùng **không** đưa thư vào hàng đợi: ticket vẫn được tạo
 Tên bảng và cột theo mục 6 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md); khi khác nhau, đặc tả là chuẩn.
 
 **`email_message`** — mỗi thư một bản ghi
-`id, gmail_message_id (duy nhất), rfc_message_id, gmail_thread_id, sender, recipients, subject, received_at (internalDate), header_date, auth_result (SPF/DKIM/DMARC), eml_path, has_attachment, state (MOI | BO_QUA | DA_PHAN_TICH | CHO_XAC_NHAN | HANG_DOI_TAY | TRUNG | DA_CAP_NHAT_TICKET | TMS_KHONG_KHOP | DA_TAO_TICKET | LOI), reason, template_id, template_version, parsed (JSON), ticket_id, retry_count, last_error, created_at, processed_at`
+`id, gmail_message_id (duy nhất), rfc_message_id, gmail_thread_id, sender, recipients, subject, received_at (internalDate), header_date, auth_result (SPF/DKIM/DMARC), eml_path, has_attachment, state (MOI | BO_QUA | DA_PHAN_TICH | CHO_XAC_NHAN | HANG_DOI_TAY | TRUNG | DA_CAP_NHAT_TICKET | TMS_KHONG_KHOP | DA_TAO_TICKET | LOI), reason, template_id, template_version, parsed (JSON), ticket_id (GĐ3), retry_count, last_error, created_at, processed_at`; cột kỹ thuật của GĐ2 ở §12.1
 
 **`email_template`** — mẫu phân tích
-`id, customer_id, version, mode (CHAY_THU | HO_TRO | TU_DONG | OFF), condition (JSON), fields (JSON), defaults (JSON), updated_by, updated_at`
+`id, customer_id, version, mode (CHAY_THU | HO_TRO | TU_DONG | OFF), condition (JSON), fields (JSON), defaults (JSON), updated_by, updated_at`; thêm `code`, `name`, `options` ở §12.1
 
 **Bổ sung cho bảng `ticket`**
 `source` (`EMAIL` với ticket từ thư), `email_message_id`, `reference_no` (mã sự cố, duy nhất theo khách hàng), `fault_start_time` (ô `Start Date` trong thư gốc), `call_in_time`, `tower` (`LEFT` | `RIGHT`), `tower_note` (phần ghi chú dư từ ô `Tower`), `tower_inferred` (bool, `true` khi suy luận từ `tower_v1`), `tms_step_raw` (nguyên văn ô `Step` mới nhất từ TMS), `tms_arrived_at` (`email_message.received_at` — `internalDate` Gmail của thư `Arrived` đầu tiên từ TMS), `tms_pending_arrival_at` (`email_message.received_at` của thư `Pending Arrival` đầu tiên từ TMS), `tms_closed_at` (`email_message.received_at` của thư `Close` đầu tiên từ TMS, giống quy ước `call_in_time`), `tms_resend_count` (số lần TMS gửi lại cùng mã INC có thay đổi), `tms_resend_pending_email_id` (thư chờ quyết, §9.1), `tms_close_ignored` (bool, §9.1, §9.2), `fault_description_original` (bản lúc tạo, chỉ đọc), `template_id`, `template_version`, bản sao cam kết SLA `sla_level_id`, `commit_response_hours`, `commit_handling_hours`, `commit_tat_hours` (D49; trống khi máy chưa có mức SLA, D56), `dup_flags` (tập hợp, có thể chứa `MAY_DANG_CO_TICKET_MO`, `CANH_BAO_LAP`; rỗng nếu không nghi trùng), `related_ticket_id`.
@@ -454,7 +466,7 @@ Cột thêm ngoài đặc tả 6.6, cần cho lọc, khóa và phân quyền:
 
 | Bảng | Cột | Dùng để |
 |---|---|---|
-| `email_message` | `customer_id` | Khách hàng của mẫu; trống khi thư `BO_QUA` vì không có mẫu |
+| `email_message` | `customer_id` | Khách hàng của mẫu; trống khi thư `BO_QUA` vì không có mẫu, hoặc khi không đọc được tiêu đề thư |
 | | `reference_no`, `step`, `lifecycle` | Bản sao từ `parsed` để tìm chuỗi INC và lọc theo nhánh dự kiến, gồm danh sách "Thư TMS không khớp ticket" khi `CHAY_THU` (`lifecycle = TMS_KHONG_KHOP`) |
 | | `head_email_id` | Thư giao đầu của chuỗi INC; trống khi chưa có thư giao |
 | | `equipment_id`, `fault_start_time` | Máy đã khớp và thời điểm lỗi, dùng cho cảnh báo lặp và phạm vi trạm |
@@ -470,7 +482,8 @@ Cột thêm ngoài đặc tả 6.6, cần cho lọc, khóa và phân quyền:
 | | `created_at/by`, `updated_at/by` | |
 
 - `ticket_id` thêm ở GĐ3 cùng bảng `ticket`, vì cần khóa ngoại.
-- `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `imap:<uidvalidity>:<uid>`, `file:<tên tệp>`.
+- `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `file:<tên tệp>`; `imap:<uidvalidity>:<uid>` nếu dùng IMAP (đợt 2.3).
+- **Định danh không lưu được** (quá 2.600 byte với mã của nguồn, quá 998 byte với `Message-ID`, có ký tự NUL, không phải Unicode hợp lệ, hoặc bắt đầu bằng `sha256:`) thì lưu `sha256:<mã băm>`: khác nhau vẫn khác nhau. Ngày nhận không lưu được thì lấy giờ hệ thống nhận thư; khóa tệp vẫn giống nhau ở mọi lần quét.
 - Ràng buộc: `version` từ 1. `manual_edit` và `manual_edited_at` cùng có hoặc cùng trống; có `manual_equipment_id` thì phải có `manual_edit`. `ignored_at` và `ignored_note` cùng có hoặc cùng trống; `ignored_at` có giá trị khi và chỉ khi `reason = TU_CHOI_THU_CONG`.
 - Chỉ mục thêm: `(received_at DESC, id DESC)`, `(manual_equipment_id)`, `(head_email_id)`.
 - **Trạm của thư không lưu trên thư.** Lấy trạm hiện tại của `equipment_id`, để máy chuyển trạm thì thư theo trạm mới.
@@ -530,9 +543,10 @@ interface ParsedEmailV1 {
 | Đã có `gmail_message_id`, trạng thái khác `LOI` hoặc đã có `eml_path` | Không ghi gì | `DA_CO` |
 | Lọc nguồn ra `BO_QUA` | Ghi dòng thư từ header, không tải thân thư | `BO_QUA` |
 | Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Thư này đang có dòng `LOI` chưa lưu được tệp thì xóa dòng đó | `TRUNG_RFC` |
-| Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process` | `DA_LUU` |
+| Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process`. Không tạo được việc thì hủy cả giao dịch, lần quét sau làm lại | `DA_LUU` |
 | Như trên, mẫu đang `OFF` | Lưu `.eml`, ghi dòng `MOI`, không tạo việc | `DA_LUU` |
 | Tải hoặc lưu `.eml` lỗi | Ghi dòng `LOI`, `last_error`, tăng `retry_count` | `LOI`; lần quét sau làm lại từ đầu |
+| Không đọc được tiêu đề thư (kiểm ngay sau dòng đầu) | Vẫn tải và lưu `.eml`, ghi `HANG_DOI_TAY`, `LOI_HE_THONG`, `last_error = EML_READ_FAILED`; không khách hàng, không mẫu, không tạo việc, không suy đoán người gửi. Tải hoặc lưu lỗi thì như dòng trên | `DA_LUU` |
 
 **Xử lý** (`email.process`), chạy lại bao nhiêu lần cũng ra cùng kết quả:
 
@@ -544,6 +558,10 @@ interface ParsedEmailV1 {
 
 Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lượt; đủ cho lượng thư hiện tại và tránh khóa chết.
 
+**Thứ tự khóa ở API ghi:** kiểm người gọi (khóa dòng người dùng, phiên; giữ khóa chung cây trạm ở chế độ chia sẻ, xem [kiến trúc](kien-truc.md) mục 4) → khóa người gửi của các mẫu, chỉ khi sửa mẫu → khóa khách hàng → máy chọn tay → đọc lại phạm vi và thư rồi mới kiểm, ghi. Thư chưa rõ khách hàng thì khóa chính dòng thư thay cho khóa khách hàng. Tiến trình nền chỉ lấy khóa khách hàng.
+
+**Chạy lại theo khoảng ngày** (`POST /emails/templates/{id}/reprocess`): đưa vào hàng đợi mọi thư của mẫu nhận trong khoảng ngày, đã lưu `.eml`, ở `MOI`, `DA_PHAN_TICH`, `HANG_DOI_TAY` hoặc `BO_QUA`, trừ thư do người bỏ qua. Gửi theo lô 500 thư, mỗi lô một giao dịch giữ khóa khách hàng; mẫu chuyển `OFF` thì dừng. Thư đang có việc chờ thì không tạo thêm việc, nhưng vẫn tính vào số trả về.
+
 **Trạng thái cuối ở `CHAY_THU`**, xét từ trên xuống, dừng ở dòng khớp đầu tiên:
 
 | # | Điều kiện | `state` | `reason` |
@@ -554,7 +572,7 @@ Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lư
 | 4 | Thư giao khớp máy không thành | `HANG_DOI_TAY` | theo §7 |
 | 5 | Còn lại, gồm D10 | `DA_PHAN_TICH` | – |
 
-**Khi lỗi:** mỗi lần chạy hỏng tăng `retry_count` và ghi mã lỗi vào `last_error`. Hết số lần thử thì thư sang `HANG_DOI_TAY`, `LOI_HE_THONG`; mẫu đang `OFF` thì giữ `MOI`. `last_error` chỉ chứa mã lỗi, không chứa nội dung thư.
+**Khi lỗi:** mỗi lần chạy hỏng tăng `retry_count` và ghi mã lỗi vào `last_error`. Việc hỏng được thử lại tối đa 5 lần, giãn cách tăng dần từ 30 giây. Hết số lần thử thì thư đang `MOI` sang `HANG_DOI_TAY`, `LOI_HE_THONG`, thư đã có kết quả giữ nguyên; mẫu đang `OFF` thì giữ `MOI`. `last_error` chỉ chứa mã lỗi, không chứa nội dung thư.
 
 **Nhật ký thao tác trên hàng đợi và thay đổi mẫu** — dùng `audit_log`.
 
@@ -570,7 +588,9 @@ Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lư
 | Gia hạn watch / làm mới token thất bại | Bất kỳ lần nào |
 | Thư ở trạng thái `LOI` | Bất kỳ thư nào |
 
-Có công cụ **xử lý lại** theo khoảng thời gian (an toàn nhờ khóa idempotent) và bảng điều khiển theo dõi các chỉ số trên để phát hiện sớm sự cố nghẽn hoặc trễ nhận thư (căn cứ: CC-01).
+**Đã có ở đợt 2.2** (màn `EM-05`, `GET /emails/health`, tự tải lại mỗi phút): giờ nhận thư gần nhất; số thư chờ, thư chờ lâu nhất, thư đã sửa tay; thư mới, thư lỗi, thư lỗi hệ thống; độ trễ từ lúc nhận đến kết quả đầu tiên trong 24 giờ (p50, p99, lớn nhất); tỷ lệ vào hàng đợi theo mẫu, đánh dấu khi vượt 5%. Cảnh báo lâu không có thư và trạng thái kết nối hộp thư ở đợt 2.3.
+
+Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điều khiển theo dõi các chỉ số trên để phát hiện sớm sự cố nghẽn hoặc trễ nhận thư (căn cứ: CC-01).
 
 ---
 
@@ -579,7 +599,7 @@ Có công cụ **xử lý lại** theo khoảng thời gian (an toàn nhờ khó
 - Quyền Gmail tối thiểu (`gmail.modify`); khóa bí mật lưu trong kho bí mật, không trong mã.
 - Thư thô chứa **dữ liệu cá nhân của nhân viên ngân hàng** (họ tên, số điện thoại, email trong ô `Contact` và `Cc`) và **thông tin số tiền mặt trong các hộc tiền của máy** (bảng hộc tiền) — cả hai đều là dữ liệu nhạy cảm: lưu **mã hóa**, giới hạn người xem, thời hạn lưu **24 tháng** (tham số cấu hình, đặc tả D29; căn cứ: CC-21), sau đó chỉ giữ metadata và trường đã trích.
 - **Bảo vệ các tệp thư gốc (`.eml`, `.mbox`):** các bản xuất hộp thư thực tế chứa dữ liệu nhạy cảm **chưa ẩn danh** gồm họ tên, SĐT, email cá nhân trong cả thư cảnh báo lẫn thư trả lời, bảng tiền mặt và các tệp đính kèm từ luồng thư trả lời/chuyển tiếp (căn cứ: CC-03, CC-19). Tuyệt đối không đưa tệp hộp thư gốc chưa ẩn danh lên kho mã hoặc môi trường dùng chung; chỉ lưu cục bộ có kiểm soát truy cập và bắt buộc ẩn danh đầy đủ trước khi trích lập bộ mẫu kiểm thử.
-- **Hạn chế hiển thị dữ liệu tiền mặt:** không đưa bảng hộc tiền vào ticket; khi xem thư gốc trên hàng đợi tay, ẩn mặc định hoặc chỉ cấp quyền xem cho vai trò cần thiết.
+- **Hạn chế hiển thị dữ liệu tiền mặt:** không đưa bảng hộc tiền vào ticket; khi xem thư gốc, máy chủ không gửi bảng này ra, chỉ báo có bảng đã ẩn (đợt 2.2).
 - Log hệ thống không ghi nội dung thư; che số điện thoại và email.
 - Không mở hay chạy tệp đính kèm.
 - Thư thông báo gửi ra chỉ tới danh sách người nhận (`To`, `Cc`) được cấu hình theo khách hàng sau khi VPM và TPBank xác nhận (đặc tả mục 5.7, quyết định D9 và mục 16.1 dòng 10); **không đính kèm** địa chỉ email cá nhân ngoài cấu hình (căn cứ: CC-13).

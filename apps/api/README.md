@@ -36,7 +36,7 @@ Nếu chỉ muốn chạy thử một tiến trình trên PGlite từ đĩa (`PG
 
 Khi chạy với PostgreSQL (`DATABASE_URL`), tiến trình nền dùng tối đa 5 kết nối cho kho Drizzle và tối đa 3 kết nối cho `pg-boss` (`application_name = 'vpm-worker-jobs'`, bỏ qua `application_name` nếu có trong `DATABASE_URL`). Khi nhận `SIGINT`/`SIGTERM`, tiến trình nền chờ việc đang chạy tối đa 30 giây (`boss.stop()`) rồi mới đóng kho CSDL. Nếu sau 40 giây kể từ lúc bắt đầu tắt mà tiến trình vẫn chưa thoát (ví dụ truy vấn CSDL bị treo), chốt chặn ghi log `WORKER_SHUTDOWN_HARD_LIMIT` và thoát mã 1.
 
-Tiến trình nền nhận hai hàng đợi: `email.process` (xử lý thư) và `email.process.dead` (thư đã thử hết số lần). Hiện chưa có vòng quét hộp thư nên chưa có gì tự đưa thư vào; phần này làm ở GĐ2 đợt 2.3.
+Tiến trình nền nhận hai hàng đợi: `email.process` (xử lý thư) và `email.process.dead` (thư đã thử hết số lần). Hiện chưa có vòng quét hộp thư nên chưa có gì tự đưa thư vào; phần này làm ở GĐ2 đợt 2.3. Máy chủ API chỉ gửi việc vào `email.process` khi quản trị viên chạy lại thư theo khoảng ngày, không chạy việc; chưa gửi được thì API trả 503 `JOB_QUEUE_UNAVAILABLE`.
 
 ### Lưu thư gốc `.eml`
 

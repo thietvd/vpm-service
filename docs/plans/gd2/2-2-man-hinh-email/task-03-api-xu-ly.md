@@ -55,7 +55,7 @@ class EmailActionService {
 **Khung chung của hai API ghi** (`updateManual`, `ignore`), trong `runAdminTx`:
 
 1. `verifyWriterInTx(tx, caller, 'email.handle')`.
-2. `requireVisible(id, callerScope, tx)` để biết `customer_id`. `customer_id` null → `assertBaseVersion`, rồi 422 `EMAIL_STATE_NOT_ALLOWED` (đúng thứ tự 404 → 409 → 422 của đặc tả 6.2).
+2. `requireVisible(id, callerScope, tx)` để biết `customer_id`. `customer_id` null → `assertBaseVersion`, rồi 422 `EMAIL_STATE_NOT_ALLOWED` (đúng thứ tự 404 → 409 → 422 của đặc tả 6.2). **Đổi 28/12/2026 (#263):** `ignore` nhận thư này: khóa chính dòng thư thay cho bước 3, không chạy lại chuỗi. `updateManual` vẫn 422.
 3. Khóa `[5001, customer_id]`. Tính lại phạm vi: `scope = await scopeService.forUser(caller.userId, tx)`, rồi **gọi lại `requireVisible(id, scope, tx)`**. Dòng thư, trạm của máy và phạm vi người gọi ở bước 1–2 đều có thể đã cũ sau khi chờ khóa. `callerScope` của `verifyWriterInTx` là bản chụp, dùng lại nó thì không thấy thay đổi.
 4. `assertBaseVersion('Email', …)` → `state` khác `HANG_DOI_TAY` thì 422 `EMAIL_STATE_NOT_ALLOWED`.
 5. Quy tắc riêng, ghi `version + 1`, `updated_at`, nhật ký.
