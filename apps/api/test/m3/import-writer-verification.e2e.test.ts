@@ -4,6 +4,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
 import type { Db } from '../../src/db/client.js';
+import { ApiError } from '../../src/common/errors.js';
 import {
   acquireAdvisoryXactLock,
   ADVISORY_LOCKS,
@@ -18,6 +19,7 @@ import {
 import { BranchesService } from '../../src/modules/m2-customers/branches.service.js';
 import { ContactsService } from '../../src/modules/m2-customers/contacts.service.js';
 import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
+import { EquipmentService } from '../../src/modules/m3-equipment/equipment.service.js';
 import {
   equipment,
   equipmentContacts,
@@ -727,6 +729,142 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
       });
     });
 
+    it.each([
+      [
+        'CONFLICT without field',
+        new ApiError(409, 'CONFLICT', 'Unexpected conflict without field'),
+      ],
+      [
+        'CONFLICT with other field',
+        new ApiError(409, 'CONFLICT', 'Unexpected conflict on other field', { field: 'other' }),
+      ],
+      [
+        'CONFLICT with non-409 status',
+        new ApiError(400, 'CONFLICT', 'Unexpected conflict status', { field: 'serial_no' }),
+      ],
+      ['VALIDATION_FAILED', new ApiError(400, 'VALIDATION_FAILED', 'Unexpected validation error')],
+    ] as const)(
+      'T284-03: importEquipment still turns non-serial_no ApiError (%s) into 500 and rolls back',
+      async (_label, thrownError) => {
+        const bank = await insertTestCustomer(testApp.db, {
+          name: `Import Err500 Bank ${_label}`,
+        });
+        const file = await machineFile([
+          { serialNo: `SN-IMP-284-ERR-${_label}`, customer: bank.name },
+        ]);
+        const beforeCounts = await countsOf(bank.id);
+        const auditBefore = await getMaxAuditId(testApp.db);
+
+        const eqService = testApp.app.get(EquipmentService);
+        const spy = vi.spyOn(eqService, 'createRowInTx').mockRejectedValueOnce(thrownError);
+        try {
+          const res = await postImport('import', impWriter, file, CREATE_BRANCHES);
+          expect(res.status).toBe(500);
+          expect((res.body as { code?: unknown }).code).toBe('INTERNAL_ERROR');
+        } finally {
+          spy.mockRestore();
+        }
+
+        expect(await countsOf(bank.id)).toEqual(beforeCounts);
+        expect(await getAuditRowsAfter(testApp.db, auditBefore)).toEqual([]);
+      },
+    );
+
+    it('T284-04: re-importing branch, contact and customer names with repeated leading quotes does not create duplicates', async () => {
+      const bank = await insertTestCustomer(testApp.db, { name: 'Import Quote 284 Bank' });
+      const quotedBank = await insertTestCustomer(testApp.db, { name: "' ' 'KH Quote 284" });
+      const quotedSerial = 'SN-IMP-284-QUOTE-1';
+      const quotedBankSerial = 'SN-IMP-284-QUOTE-2';
+
+      const makeBranchFile = (branchName: string, serialNo: string, customerName: string) =>
+        buildXlsx(
+          ['Số seri (S/N)', 'Loại thiết bị', 'Khách hàng', 'Chi nhánh', 'Trạm dịch vụ'],
+          [
+            [
+              textCell(serialNo),
+              strCell('I60XL'),
+              strCell(customerName),
+              strCell(branchName),
+              strCell('HN Imp WV'),
+            ],
+          ],
+        );
+
+      const makeContactFile = (serialNo: string, contactName: string) =>
+        buildXlsx(
+          ['Số seri thiết bị', 'Họ tên', 'Giới tính', 'SĐT di động'],
+          [[textCell(serialNo), strCell(contactName), strCell('MALE'), strCell('0900000284')]],
+        );
+
+      // 1. Equipment import with missing branch "' ' 'CN Quote 284": import twice + re-import stored name
+      const eqFile1 = await makeBranchFile("' ' 'CN Quote 284", quotedSerial, bank.name);
+      const eqRes1 = await postImport('import', impWriter, eqFile1, CREATE_BRANCHES);
+      expect(outcomeOf(eqRes1)).toEqual(ONE_ROW_IMPORTED);
+      expect((eqRes1.body as Partial<ImportResult>).branches_created).toHaveLength(1);
+
+      const eqRes2 = await postImport('import', impWriter, eqFile1, CREATE_BRANCHES);
+      expect(outcomeOf(eqRes2)).toEqual(ONE_ROW_IMPORTED);
+      expect((eqRes2.body as Partial<ImportResult>).branches_created).toEqual([]);
+      expect((eqRes2.body as Partial<ImportResult>).updated).toBe(1);
+
+      const [storedBranch] = await testApp.db
+        .select({ id: branches.id, name: branches.name })
+        .from(branches)
+        .where(eq(branches.customer_id, bank.id));
+      expect(storedBranch).toBeDefined();
+      const eqFileStored = await makeBranchFile(storedBranch!.name, quotedSerial, bank.name);
+      const eqRes3 = await postImport('import', impWriter, eqFileStored, CREATE_BRANCHES);
+      expect(outcomeOf(eqRes3)).toEqual(ONE_ROW_IMPORTED);
+      expect((eqRes3.body as Partial<ImportResult>).branches_created).toEqual([]);
+
+      // 2. Contact import with "' ' 'LH Quote 284": import twice + re-import stored name
+      const ctFile1 = await makeContactFile(quotedSerial, "' ' 'LH Quote 284");
+      const ctRes1 = await postImport('import-contacts', impWriter, ctFile1);
+      expect(outcomeOf(ctRes1)).toEqual(ONE_ROW_IMPORTED);
+      expect((ctRes1.body as Partial<ImportResult>).created).toBe(1);
+
+      const ctRes2 = await postImport('import-contacts', impWriter, ctFile1);
+      expect(outcomeOf(ctRes2)).toEqual(ONE_ROW_IMPORTED);
+      expect((ctRes2.body as Partial<ImportResult>).created).toBe(0);
+
+      const [storedContact] = await testApp.db
+        .select({ id: contacts.id, name: contacts.name })
+        .from(contacts)
+        .where(eq(contacts.customer_id, bank.id));
+      expect(storedContact).toBeDefined();
+      const ctFileStored = await makeContactFile(quotedSerial, storedContact!.name);
+      const ctRes3 = await postImport('import-contacts', impWriter, ctFileStored);
+      expect(outcomeOf(ctRes3)).toEqual(ONE_ROW_IMPORTED);
+      expect((ctRes3.body as Partial<ImportResult>).created).toBe(0);
+
+      expect(await countsOf(bank.id)).toEqual({
+        machines: 1,
+        branches: 1,
+        contacts: 1,
+        links: 1,
+      });
+
+      // 3. Customer lookup with "' ' 'KH Quote 284" (stored vs parsed Excel cell) + branch import twice
+      const quotedCustFile = await makeBranchFile(
+        "' ' 'CN QuotedCust 284",
+        quotedBankSerial,
+        quotedBank.name,
+      );
+      const qcRes1 = await postImport('import', impWriter, quotedCustFile, CREATE_BRANCHES);
+      expect(outcomeOf(qcRes1)).toEqual(ONE_ROW_IMPORTED);
+      expect((qcRes1.body as Partial<ImportResult>).branches_created).toHaveLength(1);
+
+      const qcRes2 = await postImport('import', impWriter, quotedCustFile, CREATE_BRANCHES);
+      expect(outcomeOf(qcRes2)).toEqual(ONE_ROW_IMPORTED);
+      expect((qcRes2.body as Partial<ImportResult>).branches_created).toEqual([]);
+      expect(await countsOf(quotedBank.id)).toEqual({
+        machines: 1,
+        branches: 1,
+        contacts: 0,
+        links: 0,
+      });
+    });
+
     // Room for all limits of one case together: OBSERVE_MS twice, RESPONSE_MS and SETTLE_MS.
     describe.runIf(HAS_POSTGRES)('PostgreSQL', { timeout: 60_000 }, () => {
       /**
@@ -803,6 +941,260 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
           }
         }
       }
+
+      it('T284-01: two equipment imports creating the same new S/N return 200 and 409 serial_no, roll back the loser, and allow re-importing as update', async () => {
+        const bank1 = await insertTestCustomer(testApp.db, { name: 'Import Dup SN Bank 1' });
+        const bank2 = await insertTestCustomer(testApp.db, { name: 'Import Dup SN Bank 2' });
+        const serialNo = 'SN-IMP-284-DUP';
+        const file1 = await buildXlsx(
+          ['Số seri (S/N)', 'Loại thiết bị', 'Khách hàng', 'Chi nhánh', 'Trạm dịch vụ', 'Model'],
+          [
+            [
+              textCell(serialNo),
+              strCell('I60XL'),
+              strCell(bank1.name),
+              strCell('CN Dup 284 One'),
+              strCell('HN Imp WV'),
+              strCell('MODEL-284-1'),
+            ],
+          ],
+        );
+        const file2 = await buildXlsx(
+          ['Số seri (S/N)', 'Loại thiết bị', 'Khách hàng', 'Chi nhánh', 'Trạm dịch vụ', 'Model'],
+          [
+            [
+              textCell(serialNo),
+              strCell('I60XL'),
+              strCell(bank2.name),
+              strCell('CN Dup 284 Two'),
+              strCell('HN Imp WV'),
+              strCell('MODEL-284-2'),
+            ],
+          ],
+        );
+        const sessions = await twoSessions();
+        const auditBefore = await getMaxAuditId(testApp.db);
+
+        const eqService = testApp.app.get(EquipmentService);
+        const origCreateRow = eqService.createRowInTx.bind(eqService);
+        const firstInserted = Promise.withResolvers<number>();
+        const releaseFirst = Promise.withResolvers<void>();
+        let pausedFirst = false;
+        const spy = vi
+          .spyOn(eqService, 'createRowInTx')
+          .mockImplementation(async (tx, input, caller, opts) => {
+            const result = await origCreateRow(tx, input, caller, opts);
+            if (!pausedFirst) {
+              pausedFirst = true;
+              firstInserted.resolve(await getBackendPid(tx));
+              await releaseFirst.promise;
+            }
+            return result;
+          });
+
+        const { send, settle } = trackRequests();
+        let waiter: Awaited<ReturnType<typeof waitForBlockedByPid>> = null;
+        let firstRes!: request.Response;
+        let secondRes!: request.Response;
+        try {
+          const first = send(postImport('import', sessions[0], file1, CREATE_BRANCHES));
+          const firstPid = await awaitWithTimeout(
+            Promise.race([
+              firstInserted.promise,
+              first.then((res) => {
+                throw new Error(`Import 1 ended before inserting equipment (HTTP ${res.status})`);
+              }),
+            ]),
+            OBSERVE_MS,
+            'Import 1 inserting equipment',
+          );
+
+          let isSecondDone = false;
+          const second = send(
+            postImport('import', sessions[1], file2, CREATE_BRANCHES).finally(() => {
+              isSecondDone = true;
+            }),
+          );
+          waiter = await waitForBlockedByPid(testApp.db, firstPid, () => isSecondDone, OBSERVE_MS);
+          releaseFirst.resolve();
+          [firstRes, secondRes] = await awaitWithTimeout(
+            Promise.all([first, second]),
+            RESPONSE_MS,
+            'Both duplicate S/N imports',
+          );
+        } finally {
+          releaseFirst.resolve();
+          try {
+            spy.mockRestore();
+          } finally {
+            await settle();
+          }
+        }
+
+        expect(waiter).not.toBeNull();
+        expect(outcomeOf(firstRes)).toEqual(ONE_ROW_IMPORTED);
+        expect((firstRes.body as Partial<ImportResult>).created).toBe(1);
+        expect(secondRes.status).toBe(409);
+        expect(secondRes.body).toEqual({
+          code: 'CONFLICT',
+          message: 'Equipment serial number already exists',
+          details: { field: 'serial_no' },
+        });
+
+        const bank1Branches = await testApp.db
+          .select({ id: branches.id })
+          .from(branches)
+          .where(eq(branches.customer_id, bank1.id));
+        expect(bank1Branches).toHaveLength(1);
+        const savedMachines = await testApp.db
+          .select({
+            id: equipment.id,
+            serial_no: equipment.serial_no,
+            customer_id: equipment.customer_id,
+            branch_id: equipment.branch_id,
+            model: equipment.model,
+          })
+          .from(equipment)
+          .where(eq(equipment.serial_no, serialNo));
+        expect(savedMachines).toEqual([
+          {
+            id: expect.any(Number) as number,
+            serial_no: serialNo,
+            customer_id: bank1.id,
+            branch_id: bank1Branches[0]!.id,
+            model: 'MODEL-284-1',
+          },
+        ]);
+
+        // Loser transaction rolled back completely: 0 branches, 0 equipment, 0 audit rows.
+        expect(await countsOf(bank2.id)).toEqual({
+          machines: 0,
+          branches: 0,
+          contacts: 0,
+          links: 0,
+        });
+        const audits = await getAuditRowsAfter(testApp.db, auditBefore);
+        expect(audits.length).toBeGreaterThan(0);
+        expect(
+          audits.every(
+            (row) =>
+              (row.entity === 'branch' && row.entity_id === String(bank1Branches[0]!.id)) ||
+              (row.entity === 'equipment' && row.entity_id === String(savedMachines[0]!.id)),
+          ),
+        ).toBe(true);
+
+        // Re-importing file 2 now succeeds as an update.
+        const retryRes = await postImport('import', sessions[1], file2, CREATE_BRANCHES);
+        expect(outcomeOf(retryRes)).toEqual(ONE_ROW_IMPORTED);
+        expect((retryRes.body as Partial<ImportResult>).created).toBe(0);
+        expect((retryRes.body as Partial<ImportResult>).updated).toBe(1);
+        const [updatedMachine] = await testApp.db
+          .select({ customer_id: equipment.customer_id, model: equipment.model })
+          .from(equipment)
+          .where(eq(equipment.serial_no, serialNo));
+        expect(updatedMachine).toEqual({ customer_id: bank2.id, model: 'MODEL-284-2' });
+      });
+
+      it('T284-02: two equipment imports creating S/N A and B in reverse order do not deadlock', async () => {
+        const bank1 = await insertTestCustomer(testApp.db, { name: 'Import Rev SN Bank 1' });
+        const bank2 = await insertTestCustomer(testApp.db, { name: 'Import Rev SN Bank 2' });
+        const serialA = 'SN-IMP-284-REV-A';
+        const serialB = 'SN-IMP-284-REV-B';
+        const file1 = await machineFile([
+          { serialNo: serialA, customer: bank1.name },
+          { serialNo: serialB, customer: bank1.name },
+        ]);
+        const file2 = await machineFile([
+          { serialNo: serialB, customer: bank2.name },
+          { serialNo: serialA, customer: bank2.name },
+        ]);
+        const sessions = await twoSessions();
+
+        const eqService = testApp.app.get(EquipmentService);
+        const origCreateRow = eqService.createRowInTx.bind(eqService);
+        const firstInserted = Promise.withResolvers<number>();
+        const releaseFirst = Promise.withResolvers<void>();
+        let pausedFirst = false;
+        const spy = vi
+          .spyOn(eqService, 'createRowInTx')
+          .mockImplementation(async (tx, input, caller, opts) => {
+            const result = await origCreateRow(tx, input, caller, opts);
+            if (!pausedFirst) {
+              pausedFirst = true;
+              firstInserted.resolve(await getBackendPid(tx));
+              await releaseFirst.promise;
+            }
+            return result;
+          });
+
+        const { send, settle } = trackRequests();
+        let waiter: Awaited<ReturnType<typeof waitForBlockedByPid>> = null;
+        let firstRes!: request.Response;
+        let secondRes!: request.Response;
+        try {
+          const first = send(postImport('import', sessions[0], file1, CREATE_BRANCHES));
+          const firstPid = await awaitWithTimeout(
+            Promise.race([
+              firstInserted.promise,
+              first.then((res) => {
+                throw new Error(`Import 1 ended before inserting first S/N (HTTP ${res.status})`);
+              }),
+            ]),
+            OBSERVE_MS,
+            'Import 1 inserting first S/N',
+          );
+
+          let isSecondDone = false;
+          const second = send(
+            postImport('import', sessions[1], file2, CREATE_BRANCHES).finally(() => {
+              isSecondDone = true;
+            }),
+          );
+          waiter = await waitForBlockedByPid(testApp.db, firstPid, () => isSecondDone, OBSERVE_MS);
+          releaseFirst.resolve();
+          [firstRes, secondRes] = await awaitWithTimeout(
+            Promise.all([first, second]),
+            RESPONSE_MS,
+            'Both reverse-order S/N imports',
+          );
+        } finally {
+          releaseFirst.resolve();
+          try {
+            spy.mockRestore();
+          } finally {
+            await settle();
+          }
+        }
+
+        expect(waiter).not.toBeNull();
+        expect([firstRes.status, secondRes.status].sort((a, b) => a - b)).toEqual([200, 409]);
+        const winner = firstRes.status === 200 ? firstRes : secondRes;
+        const loser = firstRes.status === 409 ? firstRes : secondRes;
+        expect(outcomeOf(winner)).toEqual({
+          status: 200,
+          total_rows: 2,
+          imported_rows: 2,
+          errorCodes: [],
+        });
+        expect((winner.body as Partial<ImportResult>).created).toBe(2);
+        expect(loser.body).toEqual({
+          code: 'CONFLICT',
+          message: 'Equipment serial number already exists',
+          details: { field: 'serial_no' },
+        });
+        expect(await countsOf(bank1.id)).toEqual({
+          machines: 2,
+          branches: 1,
+          contacts: 0,
+          links: 0,
+        });
+        expect(await countsOf(bank2.id)).toEqual({
+          machines: 0,
+          branches: 0,
+          contacts: 0,
+          links: 0,
+        });
+      });
 
       it('T04-01: two contact imports for two machines of one customer create a new contact once', async () => {
         const bank = await insertTestCustomer(testApp.db, { name: 'Import Race Contact Bank' });
