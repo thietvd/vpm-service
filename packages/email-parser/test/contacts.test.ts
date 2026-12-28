@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { isDeepStrictEqual } from 'node:util';
+import { describe, it } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { normalizePhone, parseContactLine, primaryContact } from '../src/contacts.js';
 
 const NAME = 'Nguyễn Văn A01';
@@ -29,7 +31,10 @@ describe('parseContactLine', () => {
     // A dash without spaces on both sides belongs to the text.
     [`Phòng-GD 01 - 0900000001 - ${EMAIL}`, { name: 'Phòng-GD 01', phone: '0900000001' }],
   ])('T05-07 %j', (raw, want) => {
-    expect(parseContactLine(raw)).toEqual({ raw, name: NAME, email: EMAIL, ...want });
+    expectSafe(
+      isDeepStrictEqual(parseContactLine(raw), { raw, name: NAME, email: EMAIL, ...want }),
+      'T05-07: parsed contact line mismatch',
+    );
   });
 });
 
@@ -44,7 +49,7 @@ describe('normalizePhone', () => {
     ['0900000001 (Zalo)', null],
     ['', null],
   ])('%j becomes %j', (cell, want) => {
-    expect(normalizePhone(cell)).toBe(want);
+    expectSafe(normalizePhone(cell) === want, 'normalized phone mismatch');
   });
 });
 
@@ -56,11 +61,14 @@ describe('primaryContact', () => {
       'Nguyễn Văn A03 - 0900000003 - a03@example.com',
     ].map(parseContactLine);
 
-    expect(primaryContact(lines)).toBe(lines[1]);
+    expectSafe(primaryContact(lines) === lines[1], 'T05-08: primaryContact must pick first valid');
   });
 
   it('returns null when no line has a valid phone', () => {
-    expect(primaryContact([])).toBeNull();
-    expect(primaryContact([parseContactLine('Nguyễn Văn A01 - N/A - a01@example.com')])).toBeNull();
+    expectSafe(primaryContact([]) === null, 'empty contacts must return null');
+    expectSafe(
+      primaryContact([parseContactLine('Nguyễn Văn A01 - N/A - a01@example.com')]) === null,
+      'contacts without valid phone must return null',
+    );
   });
 });

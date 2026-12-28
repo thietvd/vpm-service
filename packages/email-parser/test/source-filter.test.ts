@@ -5,6 +5,9 @@ import { readEml } from '../src/read-eml.js';
 import { filterSource, parseAuthResults } from '../src/source-filter.js';
 import type { MailHeaders, ParserConfig } from '../src/types.js';
 
+const TMS_SENDER = 'support.vhml@tpb.com.vn';
+const ISERVICE_SENDER = 'vn.iservice@grgbanking.com';
+
 function makeHeaders(overrides: Partial<MailHeaders> = {}): MailHeaders {
   return {
     from: 'TMS Sender <support.vhml@tpb.com.vn>',
@@ -248,7 +251,7 @@ describe('filterSource', () => {
     );
     expect(res.action).toBe('BO_QUA');
     expect(res.reason).toBe('NGUOI_GUI_LA');
-    expect(res.sender).toBe('vn.iservice@grgbanking.com');
+    expectSafe(res.sender === ISERVICE_SENDER, 'sender must be normalized to lowercase');
     expect(res.senderOk).toBe(false);
   });
 
@@ -296,7 +299,7 @@ describe('filterSource', () => {
       }),
       TPBANK_TMS_CONFIG,
     );
-    expect(res.sender).toBe('support.vhml@tpb.com.vn');
+    expectSafe(res.sender === TMS_SENDER, 'sender must be normalized to lowercase');
     expect(res.senderOk).toBe(true);
     expect(res.action).toBe('DAT_LOC');
     expect(res.reason).toBeNull();

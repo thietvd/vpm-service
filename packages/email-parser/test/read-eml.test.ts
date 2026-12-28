@@ -13,6 +13,8 @@ const SAMPLE_023_URL = new URL(
 const SAMPLE_SENDER = 'support.vhml@tpb.com.vn';
 const SUBJECT_ONLY = Buffer.from('Subject: s\r\n\r\n');
 const BLANK_MESSAGE_ID = Buffer.from('Message-ID:   \r\nSubject: s\r\n\r\n');
+const PARENT_MESSAGE_ID = '<parent-001@example.invalid>';
+const ROOT_MESSAGE_ID = '<root-001@example.invalid>';
 
 const recipientsFixture = {
   block: [
@@ -60,7 +62,7 @@ describe('readEml', () => {
     );
 
     const mail = await readEml(raw);
-    expect(mail.html).toBe('');
+    expectSafe(mail.html === '', 'plain-text email must have empty html');
   });
 
   it.each([
@@ -96,8 +98,14 @@ describe('readEml', () => {
     );
 
     const mail = await readEml(raw);
-    expect(mail.headers.authenticationResults).toContain('mx-edge.example.com');
-    expect(mail.headers.authenticationResults).toContain('dmarc=pass');
+    expectSafe(
+      mail.headers.authenticationResults?.includes('mx-edge.example.com') === true,
+      'must take topmost Authentication-Results',
+    );
+    expectSafe(
+      mail.headers.authenticationResults?.includes('dmarc=pass') === true,
+      'topmost Authentication-Results must contain dmarc=pass',
+    );
   });
 
   it('normalizes NFD subject and html to NFC', async () => {
@@ -120,9 +128,9 @@ describe('readEml', () => {
     );
 
     const mail = await readEml(raw);
-    expect(mail.headers.subject).toBe(nfcText);
-    expect(mail.html).toContain(nfcText);
-    expect(mail.html).toBe(mail.html.normalize('NFC'));
+    expectSafe(mail.headers.subject === nfcText, 'subject must be normalized to NFC');
+    expectSafe(mail.html.includes(nfcText), 'html must contain NFC text');
+    expectSafe(mail.html === mail.html.normalize('NFC'), 'html must be normalized to NFC');
   });
 
   it('parses In-Reply-To and References headers', async () => {
@@ -142,11 +150,13 @@ describe('readEml', () => {
     );
 
     const mail = await readEml(raw);
-    expect(mail.headers.inReplyTo).toBe('<parent-001@example.invalid>');
-    expect(mail.headers.references).toEqual([
-      '<root-001@example.invalid>',
-      '<parent-001@example.invalid>',
-    ]);
+    expectSafe(mail.headers.inReplyTo === PARENT_MESSAGE_ID, 'inReplyTo must match');
+    expectSafe(
+      mail.headers.references.length === 2 &&
+        mail.headers.references[0] === ROOT_MESSAGE_ID &&
+        mail.headers.references[1] === PARENT_MESSAGE_ID,
+      'references must match',
+    );
   });
 
   it('T07-11 recipients: To then Cc, groups included, lowercase, no duplicates', async () => {
