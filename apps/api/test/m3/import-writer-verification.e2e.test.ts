@@ -4,6 +4,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
 import type { Db } from '../../src/db/client.js';
+import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
 import {
   rolePermissions,
   roles,
@@ -18,6 +19,7 @@ import {
   equipmentContacts,
   equipmentModules,
 } from '../../src/modules/m3-equipment/schema.js';
+import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
 import {
   assignRolesToUser,
   assignStationsToUser,
@@ -532,51 +534,153 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         .attach('file', modBuf, 'wf-mod2.xlsx');
       expect(followUp.status).toBe(403);
     });
+  });
 
-    describe('two imports at the same time (#277)', () => {
-      const OBSERVE_MS = 4_000;
+  describe('imports for the same customer (#277)', () => {
+    const OBSERVE_MS = 4_000;
+    const CUSTOMER_LOCK_NS = ADVISORY_LOCKS.M2_IMPORT_CUSTOMER_NS;
+    const CREATE_BRANCHES = { create_missing_branches: 'true' };
+    type ImportPath = 'import' | 'import-contacts';
 
-      interface CustomerDataReader<TRow> {
-        findAllByCustomerIds(customerIds: readonly number[], tx?: Db): Promise<TRow[]>;
+    interface CustomerDataReader<TRow> {
+      findAllByCustomerIds(customerIds: readonly number[], tx?: Db): Promise<TRow[]>;
+    }
+
+    /** Two sessions: imports of one session already wait for each other on its `user_session` row. */
+    const twoSessions = async () => {
+      const server = testApp.app.getHttpServer();
+      return [
+        await loginFresh(testApp.db, server, impWriter.username, impWriter.password),
+        await loginFresh(testApp.db, server, impWriter.username, impWriter.password),
+      ] as const;
+    };
+
+    const postImport = (
+      path: ImportPath,
+      session: Pick<FreshLoginSession, 'cookie' | 'csrfToken'>,
+      file: Buffer,
+      fields: Record<string, string> = {},
+    ) =>
+      awaitSensitiveRequest(
+        `POST /equipment/${path}`,
+        request(testApp.app.getHttpServer())
+          .post(`/api/v1/equipment/${path}`)
+          .set('Cookie', session.cookie)
+          .set('X-CSRF-Token', session.csrfToken)
+          .field({ mode: 'ALL_OR_NOTHING', dry_run: 'false', ...fields })
+          .attach('file', file, 'import.xlsx'),
+      );
+
+    /** Only numbers and codes, so that a failure prints no name or phone number. */
+    const outcomeOf = (res: request.Response) => {
+      const body = res.body as Partial<ImportResult>;
+      return {
+        status: res.status,
+        total_rows: body.total_rows,
+        imported_rows: body.imported_rows,
+        errorCodes: body.errors?.map((e) => e.code),
+      };
+    };
+    const ONE_ROW_IMPORTED = { status: 200, total_rows: 1, imported_rows: 1, errorCodes: [] };
+
+    /** One row per machine, all with the same new contact. */
+    const contactFile = (serials: readonly string[]) =>
+      buildXlsx(
+        ['Số seri thiết bị', 'Họ tên', 'Giới tính', 'SĐT di động'],
+        serials.map((serialNo) => [
+          textCell(serialNo),
+          strCell('Imp Race Contact'),
+          strCell('MALE'),
+          strCell('0900000277'),
+        ]),
+      );
+
+    /** One row per machine, all at a branch of the same name. */
+    const machineFile = (rows: readonly { serialNo: string; customer: string }[]) =>
+      buildXlsx(
+        ['Số seri (S/N)', 'Loại thiết bị', 'Khách hàng', 'Chi nhánh', 'Trạm dịch vụ'],
+        rows.map(({ serialNo, customer }) => [
+          textCell(serialNo),
+          strCell('I60XL'),
+          strCell(customer),
+          strCell('CN Imp Race'),
+          strCell('HN Imp WV'),
+        ]),
+      );
+
+    const insertMachine = async (serialNo: string, ownerId: number): Promise<number> => {
+      const [created] = await testApp.db
+        .insert(equipment)
+        .values({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: ownerId,
+          station_id: hnStationId,
+        })
+        .returning({ id: equipment.id });
+      return created!.id;
+    };
+
+    const countsOf = async (ownerId: number) => {
+      const { db } = testApp;
+      const machineIds = db
+        .select({ id: equipment.id })
+        .from(equipment)
+        .where(eq(equipment.customer_id, ownerId));
+      return {
+        machines: await db.$count(equipment, eq(equipment.customer_id, ownerId)),
+        branches: await db.$count(branches, eq(branches.customer_id, ownerId)),
+        contacts: await db.$count(contacts, eq(contacts.customer_id, ownerId)),
+        links: await db.$count(
+          equipmentContacts,
+          inArray(equipmentContacts.equipment_id, machineIds),
+        ),
+      };
+    };
+
+    // PGlite has one connection, so it cannot show a wait. It does show which locks are asked for.
+    it('T04-03, T04-05: a real import locks its customers by ascending id, a dry run locks none', async () => {
+      const first = await insertTestCustomer(testApp.db, { name: 'Import Order Bank 0' });
+      let last = first;
+      // As text, the id of the last customer has to sort before the first one ("10" < "2").
+      for (let i = 1; String(last.id) >= String(first.id); i += 1) {
+        last = await insertTestCustomer(testApp.db, { name: `Import Order Bank ${i}` });
       }
+      const ascending = [first.id, last.id].map((id) => [CUSTOMER_LOCK_NS, id]);
+      await insertMachine('SN-IMP-ORDER-CT-LAST', last.id);
+      await insertMachine('SN-IMP-ORDER-CT-FIRST', first.id);
+      const contactRows = await contactFile(['SN-IMP-ORDER-CT-LAST', 'SN-IMP-ORDER-CT-FIRST']);
+      const machineRows = await machineFile([
+        { serialNo: 'SN-IMP-ORDER-NEW-LAST', customer: last.name },
+        { serialNo: 'SN-IMP-ORDER-NEW-FIRST', customer: first.name },
+      ]);
 
-      /** Two sessions: imports of one session already wait for each other on its `user_session` row. */
-      const twoSessions = async () => {
-        const server = testApp.app.getHttpServer();
-        return [
-          await loginFresh(testApp.db, server, impWriter.username, impWriter.password),
-          await loginFresh(testApp.db, server, impWriter.username, impWriter.password),
-        ] as const;
+      const locksOf = async (path: ImportPath, file: Buffer, fields: Record<string, string>) => {
+        let importedRows: number | undefined;
+        const { advisoryKeys } = await captureTxSql(testApp.db, async () => {
+          const res = await postImport(path, impWriter, file, fields);
+          importedRows = outcomeOf(res).imported_rows;
+        });
+        return { importedRows, locks: advisoryKeys.filter(([ns]) => ns === CUSTOMER_LOCK_NS) };
       };
+      const dryRun = { dry_run: 'true' };
+      const none = { importedRows: 0, locks: [] };
 
-      const postImport = (
-        path: 'import' | 'import-contacts',
-        session: FreshLoginSession,
-        file: Buffer,
-        fields: Record<string, string> = {},
-      ) =>
-        awaitSensitiveRequest(
-          `POST /equipment/${path}`,
-          request(testApp.app.getHttpServer())
-            .post(`/api/v1/equipment/${path}`)
-            .set('Cookie', session.cookie)
-            .set('X-CSRF-Token', session.csrfToken)
-            .field({ mode: 'ALL_OR_NOTHING', dry_run: 'false', ...fields })
-            .attach('file', file, 'import.xlsx'),
-        );
+      expect(await locksOf('import-contacts', contactRows, dryRun)).toEqual(none);
+      expect(await locksOf('import-contacts', contactRows, {})).toEqual({
+        importedRows: 2,
+        locks: ascending,
+      });
+      expect(await locksOf('import', machineRows, { ...CREATE_BRANCHES, ...dryRun })).toEqual(none);
+      // Without the option no branch is created, so there is nothing to take turns for.
+      expect(await locksOf('import', machineRows, {})).toEqual(none);
+      expect(await locksOf('import', machineRows, CREATE_BRANCHES)).toEqual({
+        importedRows: 2,
+        locks: ascending,
+      });
+    });
 
-      /** Only numbers and codes, so that a failure prints no name or phone number. */
-      const outcomeOf = (res: request.Response) => {
-        const body = res.body as Partial<ImportResult>;
-        return {
-          status: res.status,
-          total_rows: body.total_rows,
-          imported_rows: body.imported_rows,
-          errorCodes: body.errors?.map((e) => e.code),
-        };
-      };
-      const ONE_ROW_IMPORTED = { status: 200, total_rows: 1, imported_rows: 1, errorCodes: [] };
-
+    describe.runIf(HAS_POSTGRES)('PostgreSQL', () => {
       /**
        * Stops import 1 in its transaction right after `reader` has read what the customer has. Import 2
        * then runs until it has read the same, or until PostgreSQL shows that it waits for import 1.
@@ -648,31 +752,11 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
       it('T04-01: two contact imports for two machines of one customer create a new contact once', async () => {
         const bank = await insertTestCustomer(testApp.db, { name: 'Import Race Contact Bank' });
         const serials = ['SN-IMP-RACE-CT-1', 'SN-IMP-RACE-CT-2'] as const;
-        const machines = await testApp.db
-          .insert(equipment)
-          .values(
-            serials.map((serial_no) => ({
-              serial_no,
-              equipment_type: 'I60XL',
-              customer_id: bank.id,
-              station_id: hnStationId,
-            })),
-          )
-          .returning({ id: equipment.id });
-        const machineIds = machines.map((m) => m.id).sort((a, b) => a - b);
-        const contactFile = (serialNo: string) =>
-          buildXlsx(
-            ['Số seri thiết bị', 'Họ tên', 'Giới tính', 'SĐT di động'],
-            [
-              [
-                textCell(serialNo),
-                strCell('Imp Race Contact'),
-                strCell('MALE'),
-                strCell('0900000277'),
-              ],
-            ],
-          );
-        const files = [await contactFile(serials[0]), await contactFile(serials[1])] as const;
+        const machineIds = [
+          await insertMachine(serials[0], bank.id),
+          await insertMachine(serials[1], bank.id),
+        ];
+        const files = [await contactFile([serials[0]]), await contactFile([serials[1]])] as const;
         const sessions = await twoSessions();
 
         const results = await interleaveImports(
@@ -707,27 +791,16 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
       it('T04-02: two equipment imports with new machines of one customer create a missing branch once', async () => {
         const bank = await insertTestCustomer(testApp.db, { name: 'Import Race Branch Bank' });
         const serials = ['SN-IMP-RACE-NEW-1', 'SN-IMP-RACE-NEW-2'] as const;
-        const machineFile = (serialNo: string) =>
-          buildXlsx(
-            ['Số seri (S/N)', 'Loại thiết bị', 'Khách hàng', 'Chi nhánh', 'Trạm dịch vụ'],
-            [
-              [
-                textCell(serialNo),
-                strCell('I60XL'),
-                strCell(bank.name),
-                strCell('CN Imp Race'),
-                strCell('HN Imp WV'),
-              ],
-            ],
-          );
-        const files = [await machineFile(serials[0]), await machineFile(serials[1])] as const;
+        const files = [
+          await machineFile([{ serialNo: serials[0], customer: bank.name }]),
+          await machineFile([{ serialNo: serials[1], customer: bank.name }]),
+        ] as const;
         const sessions = await twoSessions();
-        const fields = { create_missing_branches: 'true' };
 
         const results = await interleaveImports(
           testApp.app.get(BranchesService),
-          () => postImport('import', sessions[0], files[0], fields),
-          () => postImport('import', sessions[1], files[1], fields),
+          () => postImport('import', sessions[0], files[0], CREATE_BRANCHES),
+          () => postImport('import', sessions[1], files[1], CREATE_BRANCHES),
         );
         expect(
           results.map((res) => ({
@@ -752,6 +825,192 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         expect(machines).toEqual(
           serials.map((serial_no) => ({ serial_no, branch_id: created[0]!.id })),
         );
+      });
+
+      it('T04-03: two imports that name two customers in opposite order do not deadlock', async () => {
+        const bankA = await insertTestCustomer(testApp.db, { name: 'Import Race Bank A' });
+        const bankB = await insertTestCustomer(testApp.db, { name: 'Import Race Bank B' });
+        const files = [
+          await machineFile([
+            { serialNo: 'SN-IMP-RACE-AB-1', customer: bankA.name },
+            { serialNo: 'SN-IMP-RACE-AB-2', customer: bankB.name },
+          ]),
+          await machineFile([
+            { serialNo: 'SN-IMP-RACE-BA-1', customer: bankB.name },
+            { serialNo: 'SN-IMP-RACE-BA-2', customer: bankA.name },
+          ]),
+        ] as const;
+        const sessions = await twoSessions();
+
+        // Import 1 stops with the lock of A until import 2 waits for A. If import 2 took its locks in
+        // the order of its file, it would hold B by then, which import 1 asks for next.
+        const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
+          { db: testApp.db, lockKey: [CUSTOMER_LOCK_NS, bankA.id] },
+          () => postImport('import', sessions[0], files[0], CREATE_BRANCHES),
+          () => postImport('import', sessions[1], files[1], CREATE_BRANCHES),
+        );
+
+        const bothRows = { status: 200, total_rows: 2, imported_rows: 2, errorCodes: [] };
+        expect([blockerResult, waiterResult].map(outcomeOf)).toEqual([bothRows, bothRows]);
+        const each = { machines: 2, branches: 1, contacts: 0, links: 0 };
+        expect([await countsOf(bankA.id), await countsOf(bankB.id)]).toEqual([each, each]);
+      });
+
+      /** Runs `run` while another transaction holds the import lock of the customer. */
+      const whileCustomerLocked = async <T>(
+        ownerId: number,
+        run: (holderPid: number) => Promise<T>,
+      ): Promise<T> => {
+        const held = Promise.withResolvers<number>();
+        const released = Promise.withResolvers<void>();
+        const holder = testApp.db.transaction(async (tx) => {
+          await acquireAdvisoryXactLock(tx, [CUSTOMER_LOCK_NS, ownerId]);
+          held.resolve(await getBackendPid(tx));
+          await released.promise;
+        });
+        try {
+          // A holder that fails never resolves `held`.
+          const holderPid = await Promise.race([
+            held.promise,
+            holder.then((): never => {
+              throw new Error('The holder ended before it was released');
+            }),
+          ]);
+          return await run(holderPid);
+        } finally {
+          released.resolve();
+          await holder;
+        }
+      };
+
+      /** A customer and a file with one valid row that would create a contact or a machine and a branch. */
+      const oneRowImport = async (path: ImportPath, tag: string) => {
+        const bank = await insertTestCustomer(testApp.db, { name: `Import ${tag} Bank ${path}` });
+        const serialNo = `SN-IMP-${tag}-${path}`;
+        if (path === 'import-contacts') {
+          await insertMachine(serialNo, bank.id);
+          return { ownerId: bank.id, file: await contactFile([serialNo]), fields: {} };
+        }
+        const file = await machineFile([{ serialNo, customer: bank.name }]);
+        return { ownerId: bank.id, file, fields: CREATE_BRANCHES };
+      };
+      const writtenFor = async (ownerId: number) => ({
+        ...(await countsOf(ownerId)),
+        lastAuditId: await getMaxAuditId(testApp.db),
+      });
+
+      it.each(['import-contacts', 'import'] as const)(
+        'T04-04: %s that waits too long for the customer is 429 LOCK_TIMEOUT and writes nothing',
+        async (path) => {
+          const { ownerId, file, fields } = await oneRowImport(path, 'TIMEOUT');
+          const before = await writtenFor(ownerId);
+          const sent: Promise<request.Response>[] = [];
+          const { hasWaited, res } = await whileCustomerLocked(ownerId, async (holderPid) => {
+            let isDone = false;
+            const pending = postImport(path, impWriter, file, fields).finally(() => {
+              isDone = true;
+            });
+            sent.push(pending);
+            const waiter = await waitForBlockedByPid(testApp.db, holderPid, () => isDone);
+            return {
+              hasWaited: waiter !== null,
+              // Longer than the `lock_timeout` of an import, which is 5 seconds.
+              res: await awaitWithTimeout(pending, 10_000, `Refused ${path}`),
+            };
+          }).finally(() => Promise.allSettled(sent));
+
+          const { code, details } = res.body as { code?: string; details?: { reason?: string } };
+          expect([hasWaited, res.status, code, details?.reason]).toEqual([
+            true,
+            429,
+            'RATE_LIMITED',
+            'LOCK_TIMEOUT',
+          ]);
+          expect(await writtenFor(ownerId)).toEqual(before);
+        },
+      );
+
+      it.each(['import-contacts', 'import'] as const)(
+        'T04-05: a dry run of %s answers while the customer is locked',
+        async (path) => {
+          const { ownerId, file, fields } = await oneRowImport(path, 'DRY');
+          const before = await writtenFor(ownerId);
+          const sent: Promise<request.Response>[] = [];
+          const res = await whileCustomerLocked(ownerId, () => {
+            const pending = postImport(path, impWriter, file, { ...fields, dry_run: 'true' });
+            sent.push(pending);
+            // Shorter than the `lock_timeout` of 5 seconds, so a wait cannot pass as an answer.
+            return awaitWithTimeout(pending, 3_000, `Dry run of ${path}`);
+          }).finally(() => Promise.allSettled(sent));
+
+          expect({
+            ...outcomeOf(res),
+            valid_rows: (res.body as Partial<ImportResult>).valid_rows,
+          }).toEqual({
+            status: 200,
+            total_rows: 1,
+            valid_rows: 1,
+            imported_rows: 0,
+            errorCodes: [],
+          });
+          expect(await writtenFor(ownerId)).toEqual(before);
+        },
+      );
+
+      describe('T04-06 [Hồi quy]: a machine moves to another customer while it gets a contact', () => {
+        const NOTHING = { machines: 0, branches: 0, contacts: 0, links: 0 };
+
+        const moveCase = async (tag: string) => {
+          const from = await insertTestCustomer(testApp.db, { name: `Import Move ${tag} From` });
+          const to = await insertTestCustomer(testApp.db, { name: `Import Move ${tag} To` });
+          const serialNo = `SN-IMP-MOVE-${tag}`;
+          await insertMachine(serialNo, from.id);
+          const moveRows = await machineFile([{ serialNo, customer: to.name }]);
+          const contactRows = await contactFile([serialNo]);
+          const [moveSession, contactSession] = await twoSessions();
+          return {
+            from,
+            to,
+            move: () => postImport('import', moveSession, moveRows, CREATE_BRANCHES),
+            addContact: () => postImport('import-contacts', contactSession, contactRows),
+          };
+        };
+
+        it('T04-06: the move comes first, so the contact is created for the new customer', async () => {
+          const { from, to, move, addContact } = await moveCase('FIRST');
+          const results = await interleaveImports(
+            testApp.app.get(BranchesService),
+            move,
+            addContact,
+          );
+          expect(results.map(outcomeOf)).toEqual([ONE_ROW_IMPORTED, ONE_ROW_IMPORTED]);
+          expect({ from: await countsOf(from.id), to: await countsOf(to.id) }).toEqual({
+            from: NOTHING,
+            to: { machines: 1, branches: 1, contacts: 1, links: 1 },
+          });
+        });
+
+        it('T04-06: the contact comes first, so the move is refused with EQUIPMENT_HAS_CONTACTS', async () => {
+          const { from, to, move, addContact } = await moveCase('LAST');
+          const results = await interleaveImports(
+            testApp.app.get(ContactsService),
+            addContact,
+            move,
+          );
+          expect(results.map(outcomeOf)).toEqual([
+            ONE_ROW_IMPORTED,
+            {
+              status: 200,
+              total_rows: 1,
+              imported_rows: 0,
+              errorCodes: ['EQUIPMENT_HAS_CONTACTS'],
+            },
+          ]);
+          expect({ from: await countsOf(from.id), to: await countsOf(to.id) }).toEqual({
+            from: { machines: 1, branches: 0, contacts: 1, links: 1 },
+            to: NOTHING,
+          });
+        });
       });
     });
   });
