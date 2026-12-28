@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
@@ -21,16 +22,24 @@ import { unexpectedLogLines } from '../helpers/email-log.js';
 // the database is in `mail-source-state.service.test.ts`.
 
 const START = Date.UTC(2026, 11, 28, 1);
-const LEAK = 'SECRET_MARKER box@example.com';
+const NAME = 'test-box';
+/** What an error of a mailbox may hold. Only for the cases of T02-12, which never print it. */
+const LEAKS = ['box@example.com', 'imap.example.com', 'PASSWORD_MARKER', 'SUBJECT_MARKER'];
 /** The real one: Node reports an unhandled rejection only after a real turn of the event loop. */
 const { setImmediate: realSetImmediate } = globalThis;
 
 type Next = () => Promise<IteratorResult<SourceMail>>;
 type Outcome = Exclude<MailOutcome, 'THAT_BAI'>;
 
-const seconds = () => (Date.now() - START) / 1_000;
+const seconds = (time = Date.now()) => (time - START) / 1_000;
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const never = () => new Promise<never>(() => undefined);
+/** Holds nothing to protect, so a test that fails may print it. */
+const failure = () => new Error('test failure');
+const rejects = () => Promise.reject(failure());
+const throws = () => {
+  throw failure();
+};
 
 const mailNamed = (sourceId: string): SourceMail => ({
   sourceId,
@@ -52,20 +61,24 @@ const mails = (...ids: string[]) => ids.map(mail);
 interface Options {
   /** One entry for each scan: what `next()` does, call by call. After the last one it is done. */
   scans?: Next[][];
-  ingest?: (sourceId: string) => Promise<Outcome>;
+  /** `DA_LUU` when it gives nothing. */
+  ingest?: (sourceId: string) => Promise<Outcome | undefined>;
   settle?: (sourceId: string) => Promise<void>;
   onReturn?: () => Promise<IteratorResult<SourceMail>>;
-  /** Runs before each write of the state. */
+  /** Runs during each write of the state. */
   onWrite?: (write: string) => Promise<void>;
+  /** Replaces the whole source. */
+  source?: MailSource;
+  name?: string;
 }
 
-function setUp({ scans = [], ingest, settle, onReturn, onWrite }: Options = {}) {
+function setUp({ scans = [], ingest, settle, onReturn, onWrite, ...mailbox }: Options = {}) {
   const seen = {
     lists: 0,
     returns: 0,
     ingested: [] as string[],
     settled: [] as string[],
-    /** `started 0`: the write and its second. */
+    /** `started 0`: the write and the second that it was given. */
     writes: [] as string[],
   };
   const source: MailSource = {
@@ -87,14 +100,14 @@ function setUp({ scans = [], ingest, settle, onReturn, onWrite }: Options = {}) 
       await settle?.(sourceId);
     },
   };
-  const write = async (what: string) => {
-    seen.writes.push(`${what} ${seconds()}`);
+  const write = async (what: string, to: string, now: Date) => {
+    seen.writes.push(to === NAME ? `${what} ${seconds(now.getTime())}` : 'wrong source');
     await onWrite?.(what);
   };
   const state: Pick<MailSourceStateService, 'markStarted' | 'markSuccess' | 'markFailure'> = {
-    markStarted: () => write('started'),
-    markSuccess: () => write('success'),
-    markFailure: (_source: string, code: MailSourceErrorCode) => write(code),
+    markStarted: (to, now) => write('started', to, now),
+    markSuccess: (to, now) => write('success', to, now),
+    markFailure: (to: string, code: MailSourceErrorCode, now) => write(code, to, now),
   };
   const ingestService = {
     ingest: async ({ sourceId }: SourceMail) => {
@@ -103,7 +116,7 @@ function setUp({ scans = [], ingest, settle, onReturn, onWrite }: Options = {}) 
     },
   };
   const sweep = new MailSweepService(
-    { name: 'test-box', source },
+    { name: NAME, source, ...mailbox },
     ingestService as unknown as EmailIngestService,
     state as MailSourceStateService,
   );
@@ -121,6 +134,9 @@ function watch(promise: Promise<unknown>) {
   );
   return watched;
 }
+
+const EMPTY = { seen: 0, saved: 0, failed: 0, error: null };
+const TIMEOUT_LINE = 'Mail sweep still busy at shutdown (source=test-box, code=SWEEP_STOP_TIMEOUT)';
 
 describe('MailSweepService', () => {
   let logged: string;
@@ -148,7 +164,7 @@ describe('MailSweepService', () => {
     vi.useRealTimers();
     expectSafe(unhandled.splice(0).length === 0, 'there must be no unhandled rejection');
     expectSafe(unexpectedLogLines(logged) === 0, 'the log may hold only counts and codes');
-    expectSafe(!logged.includes('SECRET_MARKER'), 'the log must not hold the original error');
+    expectSafe(!LEAKS.some((leak) => logged.includes(leak)), 'the log must not hold the error');
   });
 
   it('counts the mails, reports each outcome and logs one line; a scan without mail logs nothing', async () => {
@@ -165,26 +181,26 @@ describe('MailSweepService', () => {
       'the scan must log one line',
     );
     logged = '';
-    expect(await sweep.sweepOnce()).toEqual({ seen: 0, saved: 0, failed: 0, error: null });
+    expect(await sweep.sweepOnce()).toEqual(EMPTY);
     expectSafe(logged === '', 'a scan without mail must not log');
     // The source has ended by itself, so it must not be closed again.
     expect(seen.returns).toBe(0);
   });
 
   it('a source without `settle` works', async () => {
-    const { sweep } = setUp();
-    const source: MailSource = {
-      async *list() {
-        yield await Promise.resolve(mailNamed('a'));
+    const { sweep } = setUp({
+      source: {
+        async *list() {
+          yield await Promise.resolve(mailNamed('a'));
+        },
       },
-    };
-    Object.assign(sweep, { mailbox: { name: 'test-box', source } });
+    });
     expect(await sweep.sweepOnce()).toEqual({ seen: 1, saved: 1, failed: 0, error: null });
   });
 
   it.each([
     ['its own code', new MailSourceError('MAILBOX_AUTH_FAILED'), 'MAILBOX_AUTH_FAILED'],
-    ['any other error', new Error(LEAK), 'MAILBOX_LIST_FAILED'],
+    ['any other error', failure(), 'MAILBOX_LIST_FAILED'],
   ])('the source fails with %s, in each way that it can', async (_name, error, code) => {
     const { seen, sweep } = setUp({ scans: [[mail('a'), fails(error)]] });
     expect(await sweep.sweepOnce()).toEqual({ seen: 1, saved: 1, failed: 0, error: code });
@@ -193,9 +209,18 @@ describe('MailSweepService', () => {
     const throwNow = () => {
       throw error;
     };
-    for (const list of [throwNow, () => ({ [Symbol.asyncIterator]: () => ({ next: throwNow }) })]) {
-      const broken = setUp();
-      Object.assign(broken.sweep, { mailbox: { name: 'test-box', source: { list } } });
+    const unreadable = {
+      done: false as const,
+      get value(): SourceMail {
+        throw error;
+      },
+    };
+    for (const list of [
+      throwNow,
+      () => ({ [Symbol.asyncIterator]: () => ({ next: throwNow }) }),
+      () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve(unreadable) }) }),
+    ]) {
+      const broken = setUp({ source: { list } });
       expect((await broken.sweep.sweepOnce()).error).toBe(code);
       expect(broken.seen.writes).toEqual(['started 0', `${code} 0`]);
       expect(vi.getTimerCount()).toBe(0);
@@ -206,8 +231,7 @@ describe('MailSweepService', () => {
     const scanOf = (bad: string) =>
       setUp({
         scans: [mails('1', '2', '3', '4', '5')],
-        ingest: (id) =>
-          bad.includes(id) ? Promise.reject(new Error(LEAK)) : Promise.resolve('DA_LUU'),
+        ingest: (id) => (bad.includes(id) ? rejects() : Promise.resolve('DA_LUU')),
       });
 
     it('stops after three in a row', async () => {
@@ -230,7 +254,7 @@ describe('MailSweepService', () => {
   it('T02-05: a failed `settle` does not stop the scan, and the first error is the one recorded', async () => {
     const { seen, sweep } = setUp({
       scans: [[...mails('a', 'b', 'c'), fails(new MailSourceError('MAILBOX_UNREACHABLE'))]],
-      settle: (id) => (id === 'a' ? Promise.reject(new Error(LEAK)) : Promise.resolve()),
+      settle: (id) => (id === 'a' ? rejects() : Promise.resolve()),
     });
     const error = 'MAILBOX_SETTLE_FAILED';
     expect(await sweep.sweepOnce()).toEqual({ seen: 3, saved: 3, failed: 0, error });
@@ -246,12 +270,12 @@ describe('MailSweepService', () => {
     });
 
     it('starts 60 seconds after the end of a scan of 90 seconds, never during it', async () => {
-      const slow = createDeferred<Outcome>();
+      const slow = createDeferred<undefined>();
       const { seen, sweep } = setUp({ scans: [mails('a')], ingest: () => slow.promise });
       sweep.start();
       await vi.advanceTimersByTimeAsync(90_000);
       expect(seen.lists).toBe(1);
-      slow.resolve('DA_LUU');
+      slow.resolve(undefined);
       await vi.advanceTimersByTimeAsync(59_999);
       expect(seen.lists).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
@@ -277,34 +301,97 @@ describe('MailSweepService', () => {
     });
   });
 
+  describe('T02-06: one scan at a time', () => {
+    it('two calls during a scan share it, and a later call opens a new one', async () => {
+      const slow = createDeferred<undefined>();
+      const { seen, sweep } = setUp({ scans: [mails('a')], ingest: () => slow.promise });
+      const first = sweep.sweepOnce();
+      expect(sweep.sweepOnce() === first).toBe(true);
+      await flush();
+      expect(sweep.sweepOnce() === first).toBe(true);
+      slow.resolve(undefined);
+      await first;
+      expect([seen.lists, seen.ingested]).toEqual([1, ['a']]);
+      expect(await sweep.sweepOnce()).toEqual(EMPTY);
+      expect(seen.lists).toBe(2);
+    });
+
+    it.each(['the loop', 'a direct call'])(
+      '%s opens the scan, and the other joins',
+      async (who) => {
+        const slow = createDeferred<undefined>();
+        const { seen, sweep } = setUp({ scans: [mails('a')], ingest: () => slow.promise });
+        const direct: Promise<unknown>[] = [];
+        const steps = [() => sweep.start(), () => direct.push(sweep.sweepOnce())];
+        for (const step of who === 'the loop' ? steps : steps.reverse()) {
+          step();
+          await flush();
+        }
+        expect([seen.lists, seen.ingested]).toEqual([1, ['a']]);
+        slow.resolve(undefined);
+        expect(await direct[0]).toEqual({ seen: 1, saved: 1, failed: 0, error: null });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(seen.lists).toBe(2);
+        await sweep.stop();
+      },
+    );
+
+    it('a scan whose state cannot be written does not block the next one', async () => {
+      let isDown = true;
+      const { seen, sweep } = setUp({
+        onWrite: () => (isDown ? rejects() : Promise.resolve()),
+      });
+      await expect(sweep.sweepOnce()).rejects.toThrow('test failure');
+      isDown = false;
+      expect(await sweep.sweepOnce()).toEqual(EMPTY);
+      expect(seen.writes).toEqual(['started 0', 'started 0', 'success 0']);
+    });
+  });
+
   describe('T02-07: a scan of five minutes', () => {
     const scanFor5Minutes = async (onWrite?: Options['onWrite']) => {
-      const slow = createDeferred<Outcome>();
+      const slow = createDeferred<undefined>();
       const { seen, sweep } = setUp({ scans: [mails('a')], ingest: () => slow.promise, onWrite });
       const scan = sweep.sweepOnce();
       await vi.advanceTimersByTimeAsync(300_000);
-      slow.resolve('DA_LUU');
+      slow.resolve(undefined);
       expect((await scan).error).toBe(null);
       expect(vi.getTimerCount()).toBe(0);
       return seen.writes;
     };
     const beats = [0, 60, 120, 180, 240, 300].map((second) => `started ${second}`);
 
-    it('renews last_started_at every 60 seconds, and no longer', async () => {
+    it('renews last_started_at every 60 seconds with the time of the renewal, and no longer', async () => {
       expect(await scanFor5Minutes()).toEqual([...beats, 'success 300']);
     });
 
     it('goes on when a renewal fails', async () => {
-      const fail = () => (seconds() === 0 ? Promise.resolve() : Promise.reject(new Error(LEAK)));
       const writes = await scanFor5Minutes((write) =>
-        write === 'started' ? fail() : Promise.resolve(),
+        write === 'started' && seconds() > 0 ? rejects() : Promise.resolve(),
       );
       expect(writes).toEqual([...beats, 'success 300']);
     });
 
-    it('does not start a second renewal while one hangs: each would hold a connection', async () => {
-      const writes = await scanFor5Minutes(() => (seconds() === 60 ? never() : Promise.resolve()));
-      expect(writes).toEqual(['started 0', 'started 60', 'success 300']);
+    it('does not start a second renewal while one hangs, also not in the next scan', async () => {
+      const hung = createDeferred<void>();
+      const { seen, sweep } = setUp({
+        scans: [mails('a'), mails('b')],
+        ingest: () => new Promise((resolve) => setTimeout(resolve, mailMs, undefined)),
+        onWrite: () => (seconds() === 60 ? hung.promise : Promise.resolve()),
+      });
+      const mailMs = 150_000;
+      const first = sweep.sweepOnce();
+      await vi.advanceTimersByTimeAsync(mailMs);
+      await first;
+      const second = sweep.sweepOnce();
+      await vi.advanceTimersByTimeAsync(90_000);
+      // Without the renewals of the seconds 120 and 210.
+      const writes = ['started 0', 'started 60', 'success 150', 'started 150'];
+      expect(seen.writes).toEqual(writes);
+      hung.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await second;
+      expect(seen.writes).toEqual([...writes, 'started 270', 'success 300']);
     });
   });
 
@@ -343,67 +430,138 @@ describe('MailSweepService', () => {
       });
     });
 
-    it('when the next mail arrives in the same moment: the mail is not taken', async () => {
-      const item = {
-        done: false as const,
-        // Read when the mail has won. The stop then comes before the scan goes on with the mail.
-        get value() {
-          void Promise.resolve().then(() => sweep.stop());
-          return mailNamed('late');
-        },
-      };
-      const { seen, sweep } = setUp({ scans: [[() => Promise.resolve(item)]] });
-      sweep.start();
-      await flush();
-      expect(vi.getTimerCount()).toBe(0);
-      expect([seen.returns, seen.ingested, seen.settled]).toEqual([1, [], []]);
+    it('at any moment of a scan: no mail is taken after it', async () => {
+      const taken = new Set<number>();
+      for (let turns = 0; turns < 100; turns += 1) {
+        const { seen, sweep } = setUp({ scans: [mails('a', 'b')] });
+        sweep.start();
+        for (let turn = 0; turn < turns; turn += 1) {
+          await Promise.resolve();
+        }
+        const { length } = seen.ingested;
+        const stop = sweep.stop();
+        await flush();
+        await stop;
+        expect(seen.ingested.length).toBe(length);
+        expect(seen.settled.length).toBe(length);
+        taken.add(length);
+      }
+      // The stop came before, between and after the two mails.
+      expect([...taken]).toEqual([0, 1, 2]);
     });
 
-    it.each(['ingest', 'settle'] as const)(
-      'during `%s`: after this mail, and the next one is not taken',
-      async (phase) => {
-        const work = createDeferred<void>();
-        const { seen, sweep } = setUp({
-          scans: [mails('a', 'b')],
-          [phase]: () => work.promise,
-        });
-        sweep.start();
-        await vi.advanceTimersByTimeAsync(1_000);
-        const stop = watch(sweep.stop());
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(stop.done).toBe(false);
-        work.resolve();
+    /** Each phase that `stop` waits for, held open by `work`. */
+    const PHASES: [string, (work: () => Promise<undefined>) => Options, Partial<Seen>][] = [
+      [
+        'ingest',
+        (work) => ({ scans: [mails('a', 'b')], ingest: work }),
+        { ingested: ['a'], settled: ['a DA_LUU'], returns: 1 },
+      ],
+      [
+        'settle',
+        (work) => ({ scans: [mails('a', 'b')], settle: work }),
+        { ingested: ['a'], settled: ['a DA_LUU'], returns: 1 },
+      ],
+      ['markStarted', (work) => ({ scans: [mails('a')], onWrite: work }), { lists: 0 }],
+      [
+        'markSuccess',
+        (work) => ({ onWrite: (write) => (write === 'success' ? work() : Promise.resolve()) }),
+        { writes: ['started 0', 'success 0'] },
+      ],
+      [
+        'markFailure',
+        (work) => ({
+          scans: [[fails(failure())]],
+          onWrite: (write) => (write === 'started' ? Promise.resolve() : work()),
+        }),
+        { returns: 1, writes: ['started 0', 'MAILBOX_LIST_FAILED 0'] },
+      ],
+    ];
+    type Seen = ReturnType<typeof setUp>['seen'];
+    const NOTHING: Seen = {
+      lists: 1,
+      returns: 0,
+      ingested: [],
+      settled: [],
+      writes: ['started 0'],
+    };
+
+    describe.each(PHASES)('during `%s`', (phase, optionsOf, expected) => {
+      it.each(['start', 'sweepOnce'] as const)(
+        'opened by `%s`: waits for it, and nothing new begins',
+        async (opened) => {
+          const work = createDeferred<undefined>();
+          const { seen, sweep } = setUp(optionsOf(() => work.promise));
+          void sweep[opened]();
+          await flush();
+          const stop = watch(sweep.stop());
+          await vi.advanceTimersByTimeAsync(7_999);
+          expect(stop.done).toBe(false);
+          work.resolve(undefined);
+          await flush();
+          expect(stop.done).toBe(true);
+          expect(vi.getTimerCount()).toBe(0);
+          await vi.advanceTimersByTimeAsync(3_600_000);
+          expect(seen).toEqual({ ...NOTHING, ...expected });
+          expectSafe(!logged.includes('SWEEP_STOP_TIMEOUT'), 'there was no timeout');
+        },
+      );
+
+      it.each([
+        ['start', 'succeeds'],
+        ['start', 'fails'],
+        ['sweepOnce', 'succeeds'],
+        ['sweepOnce', 'fails'],
+      ] as const)(
+        'opened by `%s`: gives up after 8 seconds, and what then %s is ignored',
+        async (opened, end) => {
+          const work = createDeferred<undefined>();
+          const { seen, sweep } = setUp(optionsOf(() => work.promise));
+          void sweep[opened]();
+          await flush();
+          let timersAtEnd = -1;
+          void sweep.stop().then(() => {
+            timersAtEnd = vi.getTimerCount();
+          });
+          await vi.advanceTimersByTimeAsync(7_999);
+          expect(timersAtEnd).toBe(-1);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(timersAtEnd).toBe(0);
+          expectSafe(logged.split(TIMEOUT_LINE).length === 2, 'the timeout must be logged once');
+
+          const before = structuredClone(seen);
+          const { length } = logged;
+          // The hung call of `ingest` has not reached `settle`.
+          const settled = phase === 'ingest' ? { settled: [] } : {};
+          expect(before).toEqual({ ...NOTHING, ...expected, ...settled });
+          if (end === 'succeeds') {
+            work.resolve(undefined);
+          } else {
+            work.reject(failure());
+          }
+          await vi.advanceTimersByTimeAsync(3_600_000);
+          expect(seen).toEqual(before);
+          expect(vi.getTimerCount()).toBe(0);
+          expectSafe(logged.length === length, 'nothing may be logged after the timeout');
+        },
+      );
+    });
+
+    it.each([
+      ['ingest', { seen: 1, saved: 0, failed: 0, error: null }],
+      ['settle', { seen: 1, saved: 1, failed: 0, error: null }],
+    ])(
+      'a mail that was given up during `%s` does not count as a failure',
+      async (phase, result) => {
+        const { sweep } = setUp({ scans: [mails('a')], [phase]: never });
+        const scan = sweep.sweepOnce();
         await flush();
-        expect(stop.done).toBe(true);
-        expect(vi.getTimerCount()).toBe(0);
-        await vi.advanceTimersByTimeAsync(600_000);
-        expect(seen).toEqual({
-          lists: 1,
-          returns: 1,
-          ingested: ['a'],
-          settled: ['a DA_LUU'],
-          writes: ['started 0'],
-        });
+        void sweep.stop();
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(await scan).toEqual(result);
+        expectSafe(!logged.includes('Mail sweep done'), 'the scan was not done');
       },
     );
-
-    it('a mail that takes too long: after 8 seconds, with a line in the log', async () => {
-      const work = createDeferred<Outcome>();
-      const { seen, sweep } = setUp({ scans: [mails('a', 'b')], ingest: () => work.promise });
-      sweep.start();
-      await flush();
-      const stop = watch(sweep.stop());
-      await vi.advanceTimersByTimeAsync(7_999);
-      expect(stop.done).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(stop.done).toBe(true);
-      const line = 'Mail sweep still busy at shutdown (source=test-box, code=SWEEP_STOP_TIMEOUT)';
-      expectSafe(logged.split(line).length === 2, 'the timeout must be logged once');
-      work.resolve('DA_LUU');
-      await vi.advanceTimersByTimeAsync(600_000);
-      expect([seen.lists, seen.ingested]).toEqual([1, ['a']]);
-      expect(vi.getTimerCount()).toBe(0);
-    });
 
     it('before the source is opened: the source stays closed', async () => {
       const started = createDeferred<void>();
@@ -415,18 +573,40 @@ describe('MailSweepService', () => {
       expect([seen.lists, seen.writes]).toEqual([0, ['started 0']]);
     });
 
-    it('twice: both calls end at the same time, with one line in the log', async () => {
+    it('twice: the same promise, with one line in the log', async () => {
       const { sweep } = setUp({ scans: [mails('a')], ingest: never });
       sweep.start();
       await flush();
-      const first = watch(sweep.stop());
+      const first = sweep.stop();
       await vi.advanceTimersByTimeAsync(4_000);
-      const second = watch(sweep.stop());
+      expect(sweep.stop() === first).toBe(true);
+      const watched = watch(first);
       await vi.advanceTimersByTimeAsync(4_000);
-      expect([first.done, second.done]).toEqual([true, true]);
-      await sweep.stop();
-      expectSafe(logged.split('SWEEP_STOP_TIMEOUT').length === 2, 'the timeout is logged once');
+      expect(watched.done).toBe(true);
+      expect(sweep.stop() === first).toBe(true);
+      expectSafe(logged.split(TIMEOUT_LINE).length === 2, 'the timeout is logged once');
     });
+
+    it.each(['during the scan', 'after it'])(
+      '`sweepOnce` once `stop` was called, %s: an empty result, and nothing is written',
+      async (when) => {
+        const work = createDeferred<undefined>();
+        const { seen, sweep } = setUp({ scans: [mails('a')], ingest: () => work.promise });
+        const running = sweep.sweepOnce();
+        await flush();
+        const stop = sweep.stop();
+        if (when === 'after it') {
+          work.resolve(undefined);
+          await stop;
+        }
+        const before = structuredClone(seen);
+        expect(await sweep.sweepOnce()).toEqual(EMPTY);
+        expect(seen).toEqual(before);
+        work.resolve(undefined);
+        expect((await running).saved).toBe(1);
+        await stop;
+      },
+    );
   });
 
   it('T02-10: the state cannot be written three times: the loop goes on by itself', async () => {
@@ -435,7 +615,7 @@ describe('MailSweepService', () => {
       scans: [mails('a')],
       onWrite: () => {
         failures -= 1;
-        return failures >= 0 ? Promise.reject(new Error(LEAK)) : Promise.resolve();
+        return failures >= 0 ? rejects() : Promise.resolve();
       },
     });
     sweep.start();
@@ -454,13 +634,80 @@ describe('MailSweepService', () => {
     await sweep.stop();
   });
 
+  describe('T02-12: nothing of the mailbox or of the original error gets out', () => {
+    const leaking = () =>
+      Object.assign(new Error(LEAKS.join(' '), { cause: new Error(LEAKS.join(' ')) }), {
+        code: LEAKS[1],
+      });
+    const isClean = (value: unknown) => !LEAKS.some((leak) => inspect(value).includes(leak));
+
+    it('each kind of line in the log, the result and the state hold only codes', async () => {
+      // The three lines, in the order of the scans: a list, a write of the state, a stop.
+      const { seen, sweep } = setUp({
+        scans: [[fails(leaking())], mails('a'), mails('b')],
+        ingest: (id) => (id === 'a' ? Promise.reject(leaking()) : never()),
+        settle: () => Promise.reject(leaking()),
+        onWrite: (write) =>
+          write === 'MAIL_INGEST_FAILED' ? Promise.reject(leaking()) : Promise.resolve(),
+      });
+      sweep.start();
+      await vi.advanceTimersByTimeAsync(180_000);
+      const stop = watch(sweep.stop());
+      await vi.advanceTimersByTimeAsync(8_000);
+      expectSafe(stop.done && isClean(seen), 'the state must hold only codes');
+      expectSafe(
+        ['error=MAILBOX_LIST_FAILED)', 'code=SWEEP_STATE_FAILED', TIMEOUT_LINE].every((text) =>
+          logged.includes(text),
+        ),
+        'each kind of line must be there',
+      );
+      expectSafe(!/\[email\]|MARKER|example/.test(logged), 'the log must hold only codes');
+    });
+
+    it('a code that is not in the list becomes MAILBOX_LIST_FAILED', async () => {
+      const error = Object.assign(new MailSourceError('MAILBOX_AUTH_FAILED'), { code: LEAKS[1] });
+      const { seen, sweep } = setUp({ scans: [[fails(error)]] });
+      const result = await sweep.sweepOnce();
+      expectSafe(
+        result.error === 'MAILBOX_LIST_FAILED' &&
+          seen.writes.join() === 'started 0,MAILBOX_LIST_FAILED 0',
+        'only a code of the list may be used',
+      );
+      expectSafe(logged.includes('error=MAILBOX_LIST_FAILED)'), 'only a code may be logged');
+    });
+
+    it('a name that is not a key is refused at once, with a fixed code', () => {
+      for (const name of [...LEAKS, '', '-box', 'Box', 'box\n', 'a'.repeat(32)]) {
+        let error: unknown;
+        try {
+          setUp({ name });
+        } catch (err) {
+          error = err;
+        }
+        expectSafe(
+          error instanceof Error && error.message === 'MAIL_SOURCE_NAME_INVALID',
+          'the name must be refused',
+        );
+        expectSafe(
+          isClean(error) && (error as Error).cause === undefined,
+          'the error must not hold the name',
+        );
+      }
+      for (const name of ['0', 'gmail-main', `a${'-'.repeat(30)}`]) {
+        expectSafe(setUp({ name }).sweep instanceof MailSweepService, 'the name must be accepted');
+      }
+      expectSafe(logged === '', 'nothing may be logged');
+    });
+  });
+
   describe('T02-13: start', () => {
     it('twice: one loop', async () => {
       const { seen, sweep } = setUp();
       sweep.start();
       sweep.start();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(seen.lists).toBe(2);
+      // Two loops would share each scan, and each would have its own timer.
+      expect([seen.lists, vi.getTimerCount()]).toEqual([2, 1]);
       await sweep.stop();
     });
 
@@ -472,10 +719,11 @@ describe('MailSweepService', () => {
       }
       await sweep.stop();
       const { length } = seen.writes;
+      const pause = vi.spyOn(globalThis, 'setTimeout');
       sweep.start();
       await vi.advanceTimersByTimeAsync(600_000);
       expect([length, seen.writes.length]).toEqual(wasStarted ? [2, 2] : [0, 0]);
-      expect(vi.getTimerCount()).toBe(0);
+      expect([vi.getTimerCount(), pause.mock.calls.length]).toEqual([0, 0]);
     });
   });
 
@@ -493,16 +741,47 @@ describe('MailSweepService', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('T02-15: `list` fails after `stop` has returned: the error is swallowed', async () => {
-    const next = createDeferred<IteratorResult<SourceMail>>();
-    const { seen, sweep } = setUp({ scans: [[() => next.promise]] });
-    sweep.start();
-    await flush();
-    await sweep.stop();
-    next.reject(new Error(LEAK));
-    await flush();
+  describe('T02-15: `list` fails after the wait for it is over: the error is swallowed', () => {
     // `afterEach` checks that there is no unhandled rejection.
-    expect(seen.writes).toEqual(['started 0']);
+    it.each([
+      ['rejects', (next: PromiseWithResolvers<unknown>) => next.reject(failure())],
+      [
+        'gives a mail that cannot be read',
+        (next: PromiseWithResolvers<unknown>) =>
+          next.resolve({
+            done: false,
+            get value() {
+              return throws();
+            },
+          }),
+      ],
+      [
+        'gives a result that cannot be read',
+        (next: PromiseWithResolvers<unknown>) =>
+          next.resolve({
+            get done() {
+              return throws();
+            },
+          }),
+      ],
+    ])('it %s', async (_name, end) => {
+      const late = createDeferred<unknown>();
+      const scans = [[() => late.promise as ReturnType<Next>]];
+      const stopped = setUp({ scans });
+      stopped.sweep.start();
+      await flush();
+      await stopped.sweep.stop();
+      const timedOut = setUp({ scans });
+      const scan = timedOut.sweep.sweepOnce();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect((await scan).error).toBe('MAILBOX_LIST_FAILED');
+
+      end(late);
+      await flush();
+      expect(stopped.seen.writes).toEqual(['started 0']);
+      const writes = ['started 0', 'started 60', 'MAILBOX_LIST_FAILED 120'];
+      expect(timedOut.seen.writes).toEqual(writes);
+    });
   });
 
   it('T02-16: a mail that could not be downloaded is not an error of the connection', async () => {
@@ -516,10 +795,10 @@ describe('MailSweepService', () => {
   });
 
   it.each([
-    ['fails', (late: PromiseWithResolvers<Outcome>) => late.reject(new Error(LEAK))],
-    ['succeeds', (late: PromiseWithResolvers<Outcome>) => late.resolve('DA_LUU')],
+    ['fails', (late: PromiseWithResolvers<undefined>) => late.reject(failure())],
+    ['succeeds', (late: PromiseWithResolvers<undefined>) => late.resolve(undefined)],
   ])('T02-17: `ingest` hangs for 10 minutes, then %s: only the timeout counts', async (_n, end) => {
-    const late = createDeferred<Outcome>();
+    const late = createDeferred<undefined>();
     const { seen, sweep } = setUp({
       scans: [mails('a', 'b')],
       ingest: (id) => (id === 'a' ? late.promise : Promise.resolve('DA_LUU')),
@@ -558,11 +837,6 @@ describe('MailSweepService', () => {
   });
 
   describe('T02-19: the source is closed once', () => {
-    const rejects = () => Promise.reject(new Error(LEAK));
-    const throws = () => {
-      throw new Error(LEAK);
-    };
-
     it.each([
       ['works', undefined],
       ['rejects', rejects],
