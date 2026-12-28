@@ -93,6 +93,14 @@ export function loggableSqlState(err: unknown): string {
   return err instanceof EmailTemplateStoreError ? (err.code ?? 'UNKNOWN') : postgresSqlState(err);
 }
 
+/**
+ * PostgreSQL has answered that the statement failed, so it wrote nothing. Not so when the connection
+ * was lost (class 08), the server went down (57P0x) or the result is unknown (40003).
+ */
+function isCertainFailure(err: unknown): boolean {
+  return !/^(?:UNKNOWN|08...|57P0.|40003)$/.test(loggableSqlState(err));
+}
+
 /** RFC 5322 line limit. */
 const MAX_MESSAGE_ID_BYTES = 998;
 /** The index on `gmail_message_id` rejects a value of about 2,700 bytes or more. */
@@ -335,7 +343,15 @@ export class EmailIngestService {
       );
     } catch (err) {
       if (!failed) {
-        await this.discardFileUnlessSaved(mail, null);
+        // No customer, so no lock that tells when the write has ended: a row that is not there yet
+        // may still come. Only an answer of PostgreSQL is certain.
+        if (isCertainFailure(err)) {
+          await this.discardFile(mail);
+        } else {
+          this.logger.warn(
+            `Email file kept (code=EML_RESULT_UNKNOWN, sqlstate=${loggableSqlState(err)})`,
+          );
+        }
       }
       throw err;
     }
@@ -469,19 +485,13 @@ export class EmailIngestService {
    * commit, so the file goes only when no row has it. `customerId` is the customer whose lock that
    * transaction took: once this one holds it, that transaction has ended.
    */
-  private async discardFileUnlessSaved(
-    mail: StorableMail,
-    customerId: number | null,
-  ): Promise<void> {
+  private async discardFileUnlessSaved(mail: StorableMail, customerId: number): Promise<void> {
     let storedId: number | null;
     try {
-      storedId =
-        customerId === null
-          ? await this.findByFile(mail, this.db)
-          : await this.db.transaction(async (tx) => {
-              await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
-              return this.findByFile(mail, tx);
-            });
+      storedId = await this.db.transaction(async (tx) => {
+        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+        return this.findByFile(mail, tx);
+      });
     } catch (err) {
       this.logger.warn(
         `Email file kept (code=EML_CHECK_FAILED, sqlstate=${loggableSqlState(err)})`,

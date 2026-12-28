@@ -877,6 +877,62 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(store.deletes).toBe(0);
     });
 
+    /** The write of an unreadable mail has no customer, so no lock tells when it has ended. */
+    const failSave = (fail: (save: () => Promise<unknown>) => Promise<never>) => {
+      const writer = service as unknown as { save(...args: unknown[]): Promise<number | null> };
+      const save = writer.save.bind(service);
+      vi.spyOn(writer, 'save').mockImplementationOnce((...args) => fail(() => save(...args)));
+    };
+
+    it('an unreadable mail is committed only after its error: the row still has its file', async () => {
+      let commit: () => Promise<unknown> = () => Promise.resolve();
+      failSave((save) => {
+        commit = save;
+        return Promise.reject(new Error(`connection lost for ${TMS_SENDER}`));
+      });
+      expect(await ingestErrorOf(() => service.ingest(unreadable()))).toBe('clean');
+      await commit();
+      await expectFiles('m1');
+      expect(store.deletes).toBe(0);
+      expectSafe(
+        logged.includes('Email file kept (code=EML_RESULT_UNKNOWN, sqlstate=UNKNOWN)'),
+        'the log must tell why the file stays',
+      );
+    });
+
+    it.each([
+      ['08006', 1],
+      ['57P01', 1],
+      ['40003', 1],
+      ['23514', 0],
+      ['57014', 0],
+    ])('the write of an unreadable mail fails with %s: %i file left', async (code, left) => {
+      failSave(() =>
+        Promise.reject(Object.assign(new Error(`for ${TMS_SENDER}`), { severity: 'ERROR', code })),
+      );
+      expect(await ingestErrorOf(() => service.ingest(unreadable()))).toBe('clean');
+      expect([store.stored.size, store.deletes]).toEqual([left, 1 - left]);
+      expectSafe(
+        logged.includes(`Email file kept (code=EML_RESULT_UNKNOWN, sqlstate=${code})`) ===
+          (left === 1),
+        'the log must tell why the file stays',
+      );
+    });
+
+    it('another run stores the same mail between the error and the check: only its file stays', async () => {
+      let keptKey: string | undefined;
+      vi.spyOn(testDb.db, 'transaction').mockImplementationOnce(async () => {
+        const [ownKey] = store.stored.keys();
+        expect((await service.ingest(mailOf('m1'))).outcome).toBe('DA_LUU');
+        keptKey = [...store.stored.keys()].find((key) => key !== ownKey);
+        throw new Error(`connection lost for ${TMS_SENDER}`);
+      });
+      expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
+      await expectFiles('m1');
+      expectSafe(store.stored.has(keptKey!), 'T01-12: the file of the other run must stay');
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+    });
+
     it('an error whose result cannot be checked: the file stays', async () => {
       loseAnswer().mockRejectedValueOnce(new Error(`no connection for ${TMS_SENDER}`));
       expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
@@ -1296,6 +1352,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       ['a skipped message', { subject: 'Re: KPSC' }],
       ['a failed download', { fetchError: new Error('network') }],
       ['a stored message', {}],
+      ['an unreadable message', { headers: [`X-Filler: ${'a'.repeat(1_100_000)}`] }],
     ])('the insert of %s fails', async (_name, opts) => {
       expect(await failInsert(() => ingestErrorOf(() => service.ingest(mailOf('m1', opts))))).toBe(
         'clean',

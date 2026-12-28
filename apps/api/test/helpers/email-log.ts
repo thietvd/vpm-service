@@ -13,7 +13,7 @@ const SQLSTATE = String.raw`(?:[0-9A-Z]{5}|UNKNOWN)`;
 const ALLOWED_MESSAGES = [
   String.raw`Duplicate email skipped \(stored ${ID}\)`,
   String.raw`Unused email file not deleted \((?:stored ${ID}, )?code=EML_DELETE_FAILED\)`,
-  String.raw`Email file kept \((?:stored ${ID}, code=EML_IN_USE|code=EML_CHECK_FAILED, sqlstate=${SQLSTATE})\)`,
+  String.raw`Email file kept \((?:stored ${ID}, code=EML_IN_USE|code=(?:EML_CHECK_FAILED|EML_RESULT_UNKNOWN), sqlstate=${SQLSTATE})\)`,
   String.raw`Email file not deleted \(${ID}, code=EML_DELETE_FAILED, sqlstate=${SQLSTATE}\)`,
   String.raw`Email file not deleted \(${ID}, code=EML_KEY_MISMATCH\)`,
   String.raw`Email retention (?:finished|stopped early) \(deleted=\d+, failed=\d+\)`,

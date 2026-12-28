@@ -550,7 +550,7 @@ interface ParsedEmailV1 {
 | Tải hoặc lưu `.eml` lỗi | Ghi dòng `LOI`, `last_error`, tăng `retry_count` | `LOI`; lần quét sau làm lại từ đầu |
 | Không đọc được header của thư (kiểm ngay sau dòng đầu) | Vẫn tải và lưu `.eml`, ghi `HANG_DOI_TAY`, `LOI_HE_THONG`, `last_error = EML_READ_FAILED`; không khách hàng, không mẫu, không tạo việc, không suy đoán người gửi. Tải hoặc lưu lỗi thì như dòng trên | `DA_LUU` |
 
-**Tệp của mỗi lượt thu nhận:** chỉ giữ tệp vừa lưu khi chính lượt đó ghi được dòng thư trỏ tới nó. Kết quả khác (`TRUNG_RFC`, `DA_CO`), hoặc lưu tệp báo lỗi, thì xóa tệp của mình; không bao giờ xóa tệp của lượt khác. Ghi dòng thư báo lỗi thì có thể đã ghi xong mà chỉ mất câu trả lời: lấy lại khóa khách hàng, tìm dòng thư dùng tệp đó, không có mới xóa; không kiểm được thì giữ tệp. Xóa không được chỉ ghi log mã, không đổi kết quả.
+**Tệp của mỗi lượt thu nhận:** chỉ giữ tệp vừa lưu khi chính lượt đó ghi được dòng thư trỏ tới nó. Kết quả khác (`TRUNG_RFC`, `DA_CO`), hoặc lưu tệp báo lỗi, thì xóa tệp của mình; không bao giờ xóa tệp của lượt khác. Ghi dòng thư báo lỗi thì có thể đã ghi xong mà chỉ mất câu trả lời: lấy lại khóa khách hàng, tìm dòng thư dùng tệp đó, không có mới xóa; không kiểm được thì giữ tệp. Thư không đọc được header không có khách hàng để khóa: chỉ xóa khi CSDL trả lời rằng câu ghi đã hỏng, còn mất kết nối thì giữ tệp. Tệp giữ thừa sẽ bị bước quét ở §14 xóa khi hết hạn lưu. Xóa không được chỉ ghi log mã, không đổi kết quả.
 
 **Xử lý** (`email.process`), chạy lại bao nhiêu lần cũng ra cùng kết quả:
 
