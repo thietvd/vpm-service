@@ -65,7 +65,7 @@ Vì vậy khớp ca bằng **tệp + tiêu đề viết trong mã** là đủ, k
 /** @returns {string[]} mã yêu cầu theo thứ tự, giữ cả mã lặp */
 export function readRequirements(specText)
 /**
- * condition: biểu thức trong skipIf, runIf; có hai lớp thì nối bằng " && ". Chỉ có khi state là 'conditional'.
+ * condition: biểu thức trong skipIf, runIf; có hai lớp thì nối bằng "&&". Chỉ có khi state là 'conditional'.
  * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
  */
 export function readCases(sourceText)
@@ -98,7 +98,7 @@ export function summarize(groups)
 | `test-off` | Ca ở trạng thái `off` |
 | `test-condition` | Ca `conditional` theo điều kiện ngoài `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform === 'win32'` (kể cả dạng phủ định) |
 
-- `condition` là các token nối liền, không khoảng trắng. Luật cuối tách theo `&&`, `||`, bỏ `!` đứng đầu và ngoặc bao ngoài từng vế; mỗi vế phải là một trong: `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform==='win32'`, `process.platform!=='win32'`.
+- `condition` là các token nối liền, không khoảng trắng. Luật cuối tách theo `&&`, `||`, ở từng vế bóc `!` đứng đầu và ngoặc bao ngoài cho tới khi hết; mỗi vế phải là một trong: `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform==='win32'`, `process.platform!=='win32'`.
 - Khóa của `groups` là tên tệp không đuôi. Thứ tự in và thứ tự `summarize`: `m1`, `m2` … `m11`, `app`.
 - `id` trong lỗi: mã điều kiện khi lỗi nằm ở một điều kiện hay ca của nó, còn lại là mã yêu cầu.
 - In mỗi lỗi một dòng `<mã> <luật> <câu chỉ cách sửa>`, thoát 1. `test-missing` nêu tiêu đề gần giống nhất trong tệp để người đổi tên ca sửa nhanh.
