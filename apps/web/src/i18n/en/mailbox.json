@@ -121,6 +121,7 @@
       "hide": "Hide original email",
       "hint": "The content is loaded only when you ask for it.",
       "unavailable": "The system no longer keeps the original file of this email.",
+      "expired": "The retention time of the original email has ended.",
       "empty": "This email has no text.",
       "tableLabel": "Table {{index}} in the original email",
       "hiddenTable_one": "One table is hidden ({{count}} row)",

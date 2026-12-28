@@ -24,6 +24,7 @@ import {
 } from '../../../test/helpers/mailbox';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
+import i18n from '../../i18n';
 import { mailboxKeys } from '../../queries/mailbox';
 
 const PATH = '/hop-thu/301';
@@ -220,6 +221,22 @@ describe('EM-01 chi tiết thư', () => {
     );
     expectSafe(gets('/emails/301/source').length === 0, 'Không được gọi thư gốc');
   });
+
+  it.each([
+    ['vi', 'Thư gốcThư gốc đã hết hạn lưu.'],
+    ['en', 'Original emailThe retention time of the original email has ended.'],
+  ] as const)(
+    '#275: tệp gốc đã xóa vì hết hạn lưu thì nói đúng lý do, không có nút xem (%s)',
+    async (locale, panel) => {
+      const { gets } = await openDetail({
+        has_source: false,
+        source_deleted_at: '2029-01-10T02:00:00+07:00',
+      });
+      await act(() => i18n.changeLanguage(locale));
+      expectSafe(panelText('email-source') === panel, 'Khối thư gốc phải nói là đã hết hạn lưu');
+      expectSafe(gets('/emails/301/source').length === 0, 'Không được gọi thư gốc');
+    },
+  );
 
   it('T05-05: chỉ tải thư gốc khi bấm, rời trang thì xóa khỏi cache', async () => {
     const { gets, router, queryClient } = await openDetail();

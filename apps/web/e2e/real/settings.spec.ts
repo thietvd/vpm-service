@@ -201,6 +201,9 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
       'Timezone description must display default matching SYSTEM_SETTINGS.timezone.default',
     );
     await expect(page.getByTestId('timezone-readonly-note')).toBeVisible();
+    await expect(
+      page.locator('[data-setting-key="eml_retention_months"]').getByTestId('eml-retention-note'),
+    ).toBeVisible();
 
     expectSafe(putCountOnOpen === 0, 'Opening AD-04 must send zero PUT /settings requests');
     await page.close();

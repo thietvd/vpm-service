@@ -211,6 +211,11 @@ export function SettingsPage() {
             input: { fontSize: '16px', minHeight: '48px' },
           }}
         />
+        {key === 'eml_retention_months' && (
+          <Text size="xs" c="dimmed" mt={4} data-testid="eml-retention-note">
+            {t('settings:emlRetentionNote')}
+          </Text>
+        )}
       </div>
     );
   }
