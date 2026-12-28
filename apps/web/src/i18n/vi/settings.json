@@ -7,7 +7,7 @@
   "defaultValue": "Mặc định: {{value}} {{unit}}",
   "timezoneDefault": "Mặc định: {{value}}",
   "timezoneReadOnly": "Múi giờ cố định, chỉ đọc.",
-  "emlRetentionNote": "Giảm thời hạn này thì thư gốc quá hạn sẽ bị xóa ngay trong đêm kế tiếp và không lấy lại được.",
+  "emlRetentionNote": "Nếu giảm thời hạn lưu, thư gốc quá hạn sẽ bị xóa ở lượt dọn tiếp theo và không thể khôi phục.",
   "groups": {
     "system": "Hệ thống",
     "auth": "Xác thực và phiên"

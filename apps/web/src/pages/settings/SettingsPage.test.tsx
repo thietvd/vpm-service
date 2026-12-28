@@ -772,7 +772,7 @@ describe('SettingsPage (AD-04)', () => {
     const expected = {
       vi: {
         warning:
-          'Giảm thời hạn này thì thư gốc quá hạn sẽ bị xóa ngay trong đêm kế tiếp và không lấy lại được.',
+          'Nếu giảm thời hạn lưu, thư gốc quá hạn sẽ bị xóa ở lượt dọn tiếp theo và không thể khôi phục.',
         defaults: [
           'Mặc định: 60 giây',
           'Mặc định: 24 giờ',
@@ -785,7 +785,7 @@ describe('SettingsPage (AD-04)', () => {
       },
       en: {
         warning:
-          'If you shorten this period, original emails past it are deleted the next night and cannot be recovered.',
+          'If you shorten this period, expired original emails will be permanently deleted during the next cleanup.',
         defaults: [
           'Default: 60 seconds',
           'Default: 24 hours',
@@ -807,6 +807,11 @@ describe('SettingsPage (AD-04)', () => {
           getSettingRow('eml_retention_months').contains(notes[0]!) &&
           notes[0]!.textContent === expected[locale].warning,
         'the warning must show once, in the row of the retention time',
+      );
+      const position = getSettingInput('eml_retention_months').compareDocumentPosition(notes[0]!);
+      expectSafe(
+        (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        'the warning must come after the input',
       );
       expectExactIdSet(
         NUMERIC_KEYS.map((key) => getSettingDescriptionText(getSettingInput(key)) ?? ''),

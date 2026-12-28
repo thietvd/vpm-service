@@ -1127,7 +1127,10 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           expect(answerOf(await reprocess(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
           expect(await resultOf(id)).toEqual(['HANG_DOI_TAY', NOT_FOUND_DEVICE, 'TAO_MOI', id]);
           const after = await rowOf(id);
-          expect([after.eml_path, after.processed_at]).toEqual([null, before.processed_at]);
+          expect([after.eml_path === null, after.processed_at]).toEqual([
+            true,
+            before.processed_at,
+          ]);
         });
 
         it('after the run: the mail was processed, so 200', async () => {
@@ -1141,7 +1144,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           });
           await expectCurrentDetail(await reprocess(id), id);
           expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
-          expect((await rowOf(id)).eml_path).toBe(null);
+          expect((await rowOf(id)).eml_path === null).toBe(true);
         });
 
         it('someone who no longer sees the mail only learns that', async () => {

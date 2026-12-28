@@ -678,6 +678,20 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 1 });
     });
 
+    it('T01-13: the copy is stored and expires during the download: TRUNG_RFC, without a file', async () => {
+      let copyId = 0;
+      const late = mailOf('m1', {
+        messageId,
+        duringFetch: async () => {
+          copyId = await storeAndExpire('m2');
+        },
+      });
+      const result = await service.ingest(late);
+      expect(result).toEqual({ outcome: 'TRUNG_RFC', emailId: copyId });
+      expect([fetchCount(late), store.puts, store.deletes]).toEqual([1, 2, 1]);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 1 });
+    });
+
     it('T01-13: a failure that never had a file does not count as a copy', async () => {
       store.failing = true;
       expect((await service.ingest(mailOf('m1', { messageId }))).outcome).toBe('LOI');
