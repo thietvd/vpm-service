@@ -5,8 +5,8 @@
 | Đợt | Nội dung | Kế hoạch |
 |---|---|---|
 | 2.1 | Đường ống xử lý thư: bảng, tiến trình nền, lưu `.eml`, lõi phân tích, khớp máy, vòng đời INC dự kiến | [2-1-duong-ong-xu-ly-thu](2-1-duong-ong-xu-ly-thu/README.md) |
-| 2.2 | API và màn hình `EM-01` đến `EM-05`, quyền email | [2-2-man-hinh-email](2-2-man-hinh-email/README.md), trừ `EM-03` (chờ tệp xuất iService mẫu) |
-| 2.3 | Nối hộp thư, giám sát, đối chiếu, triển khai | [2-3-van-hanh-thu](2-3-van-hanh-thu/README.md); chưa có phần nối hộp thư, nhập tệp iService, máy chủ (chờ thông tin) |
+| 2.2 | API và màn hình `EM-01`, `02`, `04`, `05`, quyền email | [2-2-man-hinh-email](2-2-man-hinh-email/README.md), xong 28/12/2026 |
+| 2.3 | Nối hộp thư, giám sát, đối chiếu (`EM-03`), triển khai | [2-3-van-hanh-thu](2-3-van-hanh-thu/README.md); chưa có phần nối hộp thư, nhập tệp iService, máy chủ (chờ thông tin) |
 | 2.4 | Chạy thử tối thiểu 2 tuần | Chưa viết |
 
 **Chủ dự án chốt 25/12/2026, đợt tương ứng đưa vào đặc tả và thiết kế:**
@@ -70,5 +70,5 @@ Lọc nguồn, phân tích, khớp thiết bị và vòng đời INC đã làm x
 ## 4. Việc phải xử lý khi viết kế hoạch
 
 - Các điểm cần cho GĐ2 đã chốt 25/12/2026 (đặc tả D58–D62, [thiết kế §17](../../thiet-ke/bo-doc-email.md#17-việc-cần-quyết-định-và-thông-tin-còn-thiếu)). R6, R7, R9–R11 chốt trước GĐ3.
-- Đợt 2.2: `EM-03` chưa có trong kế hoạch, cần một tệp xuất iService thật đã ẩn danh.
+- `EM-03` dời cả sang đợt 2.3 (chủ dự án chốt 27/12/2026). Phần nhập tệp cần một tệp xuất iService thật đã ẩn danh.
 - Đợt 2.3: xóa `.eml` quá hạn lưu, cảnh báo hàng đợi quá 15 phút làm việc bằng `workingMillisBetween`, gói triển khai có tiến trình nền và kho S3.

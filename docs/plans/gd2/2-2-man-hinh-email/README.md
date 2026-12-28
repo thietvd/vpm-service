@@ -1,5 +1,7 @@
 # GĐ2 đợt 2.2 – API và màn hình email: phần chung
 
+> **Đã xong 8/8 task, 28/12/2026** (nhật ký ở #230). Tệp này giữ làm hồ sơ; hành vi hiện tại xem [đặc tả](../../../dac-ta-he-thong-vpm.md) và [thiết kế](../../../thiet-ke/bo-doc-email.md). Đổi sau khi duyệt kế hoạch: thư chưa rõ khách hàng bỏ qua được (#263); cây trạm không đổi trong lúc lệnh ghi đang chạy (#250); chạy lại theo khoảng ngày không tạo việc trùng (#242); ba lệnh ghi ở màn thư dùng chung một khóa cho cả hộp thư (#252).
+>
 > Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Task 01, 02 đã đối chiếu với mã đợt 2.1 ở `dev` `bfb70e0` (27/12/2026). Task 03, 04 mới vá các chỗ lệch với mã đó; Task 05–08 chưa dò tên hàm. Trưởng nhóm kiểm lại từng cụm với mã mới nhất trước khi giao (quy ước "Ba tầng kế hoạch" ở [mục lục](../../README.md)).
 
 **Mục tiêu:** điều phối viên xem được thư, xử lý được hàng đợi tay; quản trị viên sửa được mẫu, đổi chế độ và theo dõi. Chưa có ticket.
@@ -132,13 +134,13 @@ Mọi mốc thời gian trả về là ISO 8601 `+07:00` qua `toVnIso`. Kiểu `
 | `GET /emails/templates`, `GET /emails/templates/{id}`, `PUT /emails/templates/{id}`, `PUT /emails/templates/{id}/mode`, `POST /emails/templates/{id}/reprocess` | `email_template.manage` | 04 |
 | `GET /emails/health` | `email_template.manage` | 08 |
 
-- Đặc tả 9.2 chưa có `/source`, `/manual`, `/templates/{id}`, `/templates/{id}/reprocess`: Task 02, 03, 04 bổ sung đúng dòng của mình vào đặc tả, chủ dự án duyệt trong PR.
+- Task 02, 03, 04 đã bổ sung `/source`, `/manual`, `/templates/{id}`, `/templates/{id}/reprocess` vào đặc tả 9.2.
 - `GET /emails/queue` ở GĐ2 chỉ trả `HANG_DOI_TAY`. Tham số `state` của đặc tả thêm ở GĐ3 cùng nhóm `CHO_XAC_NHAN`.
 - Đường tĩnh trong cùng controller (`queue`) khai trước `:id`. `EmailsController` luôn là phần tử **cuối** của `controllers` trong `EmailApiModule`: Nest đăng ký route theo thứ tự mảng, controller khác đứng sau sẽ bị `GET /emails/:id` bắt mất (mẫu: `m4.module.ts`).
 
 ### Cột mới (migration `0017`, Task 01)
 
-Đợt 2.1 chỉ có `0016`. Nếu lúc làm `dev` đã có số cao hơn thì lấy số kế tiếp.
+Kèm `0018`: cấp `email.handle` cho vai trò `COORD` đã có trong CSDL.
 
 | Bảng | Cột | Kiểu |
 |---|---|---|
@@ -180,12 +182,12 @@ Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng
 |---|---|---|---|---|
 | [01](task-01-quyen-va-cot.md) | Quyền, schema dùng chung, migration `0017`, nhật ký | 2.1 Task 08 | Vừa (migration, phân quyền) | #228 |
 | [02](task-02-api-doc-thu.md) | API đọc: danh sách, hàng đợi, chi tiết, thư gốc; `EmailApiModule` | 01 | Khó (phạm vi, dữ liệu nhạy cảm) | #229 |
-| [03](task-03-api-xu-ly.md) | API xử lý: sửa gợi ý, bỏ qua, chạy lại | 02, 04 (`JOB_QUEUE` cho API) | Khó (chuỗi INC, đồng thời) | – |
-| [04](task-04-api-mau.md) | API mẫu, chế độ, chạy lại theo khoảng ngày | 02 (`EmailApiModule`) | Khó (khóa, hàng đợi) | – |
-| [05](task-05-man-hop-thu.md) | Màn `EM-01` và chi tiết thư | 02 | Vừa | – |
-| [06](task-06-man-hang-doi.md) | Màn `EM-02` và ba thao tác | 03, 05 | Khó (hai người cùng sửa) | – |
-| [07](task-07-man-mau.md) | Màn `EM-04` | 04, 05 | Vừa | – |
-| [08](task-08-giam-sat.md) | API và màn `EM-05` | 04, 05 | Vừa | – |
+| [03](task-03-api-xu-ly.md) | API xử lý: sửa gợi ý, bỏ qua, chạy lại | 02, 04 (`JOB_QUEUE` cho API) | Khó (chuỗi INC, đồng thời) | #246 |
+| [04](task-04-api-mau.md) | API mẫu, chế độ, chạy lại theo khoảng ngày | 02 (`EmailApiModule`) | Khó (khóa, hàng đợi) | #235 |
+| [05](task-05-man-hop-thu.md) | Màn `EM-01` và chi tiết thư | 02 | Vừa | #236 |
+| [06](task-06-man-hang-doi.md) | Màn `EM-02` và ba thao tác | 03, 05 | Khó (hai người cùng sửa) | #252 |
+| [07](task-07-man-mau.md) | Màn `EM-04` | 04, 05 | Vừa | #247 |
+| [08](task-08-giam-sat.md) | API và màn `EM-05` | 04, 05 | Vừa | #253 |
 
 **Chạy song song được:** 04 và 05 sau 02; 03 sau 04; 07, 08 sau 04 và 05; 06 sau 03 và 05.
 
@@ -223,7 +225,9 @@ Tệp cùng bị sửa bởi các task chạy song song (`mailbox.json`, `querie
 
 Chủ dự án duyệt PR 01 (migration, phân quyền) và 02, 03, 04 (sửa đặc tả hoặc thiết kế).
 
-## Câu hỏi chờ chủ dự án
+## Câu hỏi đã chốt
+
+Q1, Q3, Q4, Q5: chủ dự án chốt 27/12/2026 theo đúng cột "Đang viết theo" (#230).
 
 | # | Câu hỏi | Đang viết theo | Ảnh hưởng nếu khác |
 |---|---|---|---|
