@@ -542,7 +542,8 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
         await first.stop();
       }
       await isolated.handle.db.execute(
-        sql`UPDATE pgboss.queue SET retry_limit = 9, retry_delay = 1, expire_seconds = 60
+        sql`UPDATE pgboss.queue SET retry_limit = 9, retry_delay = 1, expire_seconds = 60,
+              retry_backoff = true, dead_letter = ${QUEUES.EMAIL_PROCESS_DEAD}
             WHERE name = ${QUEUES.EMAIL_RETENTION}`,
       );
 
@@ -563,6 +564,7 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
         queue.retry_limit === 2 &&
           queue.retry_delay === 300 &&
           queue.expire_seconds === 3_600 &&
+          queue.retry_backoff === false &&
           queue.dead_letter === null,
         'each start must apply the options of the queue',
       );
@@ -629,6 +631,7 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
     it.each([
       ['a code', 'EMAIL_RETENTION_INCOMPLETE', 'EMAIL_RETENTION_INCOMPLETE'],
       ['any other text', 'cannot delete SENTINEL_FILE', 'JOB_FAILED'],
+      ['a text that only looks like a code', 'SENTINEL_NAME_42', 'JOB_FAILED'],
     ])('a handler that fails with %s: pg-boss stores only a code', async (_name, message, code) => {
       isolated = await createMigratedHandle();
       bossService = new BossService(isolated.handle);

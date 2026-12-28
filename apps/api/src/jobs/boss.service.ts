@@ -26,6 +26,8 @@ const SCHEDULE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const STOP_TIMEOUT_MS = 30_000;
 const STARTUP_STOP_TIMEOUT_MS = 5_000;
 const SAFE_JOB_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** The only codes that a tick may store. */
+const TICK_ERROR_CODES: ReadonlySet<string> = new Set(['EMAIL_RETENTION_INCOMPLETE']);
 
 type BossState = 'idle' | 'starting' | 'running' | 'stopping' | 'stopped';
 
@@ -40,18 +42,15 @@ function extractEmailId(data: unknown): number | null {
   return emailId;
 }
 
-function toSafeJobError(err: unknown): Error {
-  if (err instanceof Error && SAFE_JOB_ERROR_CODE_RE.test(err.message)) {
-    return new Error(err.message);
-  }
-  return new Error('JOB_FAILED');
-}
-
-async function runJob(handler: () => Promise<void>): Promise<void> {
+/** pg-boss stores the error of a job, so only a text that `isCode` accepts is kept. */
+async function runJob(
+  handler: () => Promise<void>,
+  isCode: (message: string) => boolean,
+): Promise<void> {
   try {
     await handler();
   } catch (err) {
-    throw toSafeJobError(err);
+    throw new Error(err instanceof Error && isCode(err.message) ? err.message : 'JOB_FAILED');
   }
 }
 
@@ -115,7 +114,12 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
         if (this.shutdownRequested) {
           throw new Error('BOSS_STOPPING');
         }
-        await boss.updateQueue(QUEUES.EMAIL_RETENTION, EMAIL_RETENTION_QUEUE_OPTIONS);
+        // An option that is left out keeps the value that the queue already has.
+        await boss.updateQueue(QUEUES.EMAIL_RETENTION, {
+          ...EMAIL_RETENTION_QUEUE_OPTIONS,
+          retryBackoff: false,
+          deadLetter: null,
+        });
         if (this.shutdownRequested) {
           throw new Error('BOSS_STOPPING');
         }
@@ -218,7 +222,10 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
         if (emailId === null) {
           throw new Error('JOB_DATA_INVALID');
         }
-        await runJob(() => handler({ email_id: emailId }));
+        await runJob(
+          () => handler({ email_id: emailId }),
+          (message) => SAFE_JOB_ERROR_CODE_RE.test(message),
+        );
       }
     });
   }
@@ -235,7 +242,10 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
     await this.requireRunningBoss().work(queue, { batchSize: 1 }, async (jobs) => {
       for (const job of jobs) {
         const signal = AbortSignal.any([job.signal, this.stopSignal]);
-        await runJob(() => handler(signal));
+        await runJob(
+          () => handler(signal),
+          (message) => TICK_ERROR_CODES.has(message),
+        );
       }
     });
   }
