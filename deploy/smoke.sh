@@ -194,9 +194,10 @@ for service in api worker; do
     "$("${COMPOSE[@]}" exec -T "$service" sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/1/status)"
 done
 
+# Mỗi cổng một dòng rồi mới xếp: thứ tự Docker trả về không cố định.
 ports_of() {
-  docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{$p}}={{range $b}}{{.HostPort}}{{end}} {{end}}{{.HostConfig.NetworkMode}}' \
-    "$("${COMPOSE[@]}" ps -q "$1")"
+  docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{$p}}={{range $b}}{{.HostPort}}{{end}}{{println}}{{end}}{{.HostConfig.NetworkMode}}' \
+    "$("${COMPOSE[@]}" ps -q "$1")" | LC_ALL=C sort | xargs
 }
 for service in postgres api worker; do
   same T06-11 "$service không mở cổng ra ngoài" vpm-smoke_default "$(ports_of "$service")"

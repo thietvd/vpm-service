@@ -140,7 +140,10 @@ jobs:
           docker compose exec -T postgres psql -U vpm -d vpm -c "select application_name, state, count(*) from pg_stat_activity where datname = 'vpm' group by 1, 2 order by 1, 2"
       - name: Nhật ký dịch vụ khi hỏng
         if: failure()
-        run: docker compose logs --no-color --tail 200
+        run: |
+          docker compose logs --no-color --tail 200
+          # Cổng 443 từng bị chương trình khác trên máy CI giữ.
+          sudo ss -ltnp 'sport = :80 or sport = :443'
       - name: Dọn
         if: always()
         run: docker compose down -v
