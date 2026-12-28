@@ -4,7 +4,7 @@
 
 **Chốt 28/12/2026:** người có `sla.manage` mà không có tất cả trạm chỉ sửa được lịch của trạm mình. Hiện mã cho sửa mọi lịch; mặc định chỉ `ADMIN` có quyền này nên chưa ai bị ảnh hưởng.
 
-**Duyệt PR kế hoạch này là chốt luôn bảng dưới.** Hai điểm trưởng nhóm đề xuất thêm: lịch không gắn trạm và lịch của trạm cha thì chỉ được xem.
+Chủ dự án chốt thêm cùng ngày: lịch không gắn trạm (lịch khách hàng, lịch mặc định) và lịch của trạm cha thì người theo trạm được xem, không được sửa.
 
 ## Hợp đồng riêng
 Người có tất cả trạm: như cũ. Người theo trạm, với "trạm mình" là trạm được gán và mọi trạm con (D37):
