@@ -99,8 +99,15 @@ const MAX_MESSAGE_ID_BYTES = 998;
 const MAX_SOURCE_ID_BYTES = 2_600;
 const HASH_PREFIX = 'sha256:';
 
-/** `email_message` still waits for its first successful download. */
-const IS_UNSTORED_FAILURE = and(eq(emailMessages.state, 'LOI'), isNull(emailMessages.eml_path));
+/**
+ * `email_message` still waits for its first successful download. A failure whose file was deleted at
+ * the end of the retention time had one.
+ */
+const IS_UNSTORED_FAILURE = sql<boolean>`(${and(
+  eq(emailMessages.state, 'LOI'),
+  isNull(emailMessages.eml_path),
+  isNull(emailMessages.eml_deleted_at),
+)})`;
 
 /**
  * An id that cannot be stored as it is becomes its hash: equal ids stay equal and different ids stay
@@ -349,15 +356,11 @@ export class EmailIngestService {
     tx: Db,
   ): Promise<{ id: number; settled: boolean } | null> {
     const [row] = await tx
-      .select({
-        id: emailMessages.id,
-        state: emailMessages.state,
-        eml_path: emailMessages.eml_path,
-      })
+      .select({ id: emailMessages.id, settled: sql<boolean>`NOT ${IS_UNSTORED_FAILURE}` })
       .from(emailMessages)
       .where(eq(emailMessages.gmail_message_id, sourceId))
       .limit(1);
-    return row ? { id: row.id, settled: row.state !== 'LOI' || row.eml_path !== null } : null;
+    return row ?? null;
   }
 
   /** Without a template the filter still tells `RE_FW`, `VONG_LAP` and `NGUOI_GUI_LA` apart. */

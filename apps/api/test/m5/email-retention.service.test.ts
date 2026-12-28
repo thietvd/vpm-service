@@ -22,6 +22,7 @@ import type { AuditActor } from '../../src/common/request-context.js';
 import { loadEnv } from '../../src/config/env.js';
 import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
 import { auditLog, systemSettings } from '../../src/modules/m1-platform/schema.js';
+import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import {
   EMAIL_RETENTION_CRON,
   EmailRetentionService,
@@ -32,7 +33,12 @@ import { emlKeyOf, EncryptedEmlStore, type EmlStore } from '../../src/storage/em
 import { FileBlobStore } from '../../src/storage/file-blob.js';
 import { S3BlobStore } from '../../src/storage/s3-blob.js';
 import { unexpectedLogLines } from '../helpers/email-log.js';
-import { createEmailModule, MemoryEmlStore, MemoryQueue } from '../helpers/email-pipeline.js';
+import {
+  createEmailModule,
+  mailOf,
+  MemoryEmlStore,
+  MemoryQueue,
+} from '../helpers/email-pipeline.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 
@@ -46,6 +52,10 @@ const sourceIdOf = (name: string) => `file:${name}.eml`;
 /** The key as it was before each run had its own: mails stored that way must still expire. */
 const keyOf = (name: string) =>
   `eml/2026/12/${createHash('sha256').update(sourceIdOf(name)).digest('hex')}.bin`;
+
+/** The reason that the state needs. */
+const reasonOf = (state: EmailState) =>
+  state === 'BO_QUA' ? SKIP_REASONS[0] : state === 'HANG_DOI_TAY' ? MANUAL_QUEUE_REASONS[0] : null;
 
 describe('EmailRetentionService', { timeout: 60_000 }, () => {
   let testDb: TestDb;
@@ -393,12 +403,6 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
   });
 
   it('T01-15: deletes the file of a mail in any state, and a second run finds nothing', async () => {
-    const reasonOf = (state: EmailState) =>
-      state === 'BO_QUA'
-        ? SKIP_REASONS[0]
-        : state === 'HANG_DOI_TAY'
-          ? MANUAL_QUEUE_REASONS[0]
-          : null;
     for (const state of EMAIL_STATES) {
       await addMail(state, { state, reason: reasonOf(state) });
     }
@@ -410,6 +414,29 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
     expect(memory.deletes).toBe(EMAIL_STATES.length);
     expect(await newAudits()).toEqual([auditOf(EMAIL_STATES.length, 0)]);
+  });
+
+  it('T01-15: the same mails scanned again: nothing is downloaded and no row changes', async () => {
+    for (const state of EMAIL_STATES) {
+      await addMail(state, { state, reason: reasonOf(state) });
+    }
+    await service.purge(NOW);
+    const before = await rows();
+    const { puts } = memory;
+
+    const results: unknown[] = [];
+    let downloads = 0;
+    for (const state of EMAIL_STATES) {
+      const mail = mailOf(sourceIdOf(state), { receivedAt: EXPIRED });
+      results.push(await moduleRef.get(EmailIngestService).ingest(mail));
+      downloads += mail.fetchRaw.mock.calls.length;
+    }
+    expect(results).toEqual(before.map(({ id }) => ({ outcome: 'DA_CO', emailId: id })));
+    expect([downloads, memory.puts - puts]).toEqual([0, 0]);
+    expectSafe(
+      JSON.stringify(await rows()) === JSON.stringify(before),
+      'T01-15: a scan must not change a mail whose file has expired',
+    );
   });
 
   it('deletes the file of a mail stored with a key of its run, and one with the older key', async () => {

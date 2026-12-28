@@ -542,7 +542,7 @@ interface ParsedEmailV1 {
 
 | Tình huống | Việc làm | Kết quả |
 |---|---|---|
-| Đã có `gmail_message_id`, trạng thái khác `LOI` hoặc đã có `eml_path` | Không ghi gì | `DA_CO` |
+| Đã có `gmail_message_id`, trạng thái khác `LOI`, hoặc đã có `eml_path`, hoặc đã xóa tệp vì hết hạn lưu (`eml_deleted_at`) | Không ghi gì | `DA_CO` |
 | Lọc nguồn ra `BO_QUA` | Ghi dòng thư từ header, không tải thân thư | `BO_QUA` |
 | Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` (kể cả tệp đã xóa vì hết hạn lưu) và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Thư này đang có dòng `LOI` chưa lưu được tệp thì xóa dòng đó | `TRUNG_RFC` |
 | Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process`. Không tạo được việc thì hủy cả giao dịch, lần quét sau làm lại | `DA_LUU` |
