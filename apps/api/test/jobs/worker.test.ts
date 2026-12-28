@@ -965,7 +965,7 @@ describe(
         vi.spyOn(boss, 'scheduleDaily').mockImplementation((queue, cron) =>
           open(`scheduleDaily:${queue}:${cron}`),
         );
-        const purge = vi.fn((_now?: Date, _signal?: AbortSignal) =>
+        const purge = vi.fn<EmailRetentionService['purge']>(() =>
           open('purge').then(() => ({ deleted: 1, failed: 0 })),
         );
         const retention = { purge };

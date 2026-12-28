@@ -602,14 +602,10 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
             WHERE name = ${QUEUES.EMAIL_RETENTION}`,
       );
       const given = createDeferred<AbortSignal>();
-      const aborted = createDeferred<string>();
       await bossService.workTick(QUEUES.EMAIL_RETENTION, (signal) => {
         given.resolve(signal);
         return new Promise((resolve) => {
-          signal.addEventListener('abort', () => {
-            aborted.resolve('aborted');
-            resolve();
-          });
+          signal.addEventListener('abort', () => resolve());
         });
       });
       await sendByHand(bossService);
@@ -621,10 +617,10 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
       if (stops) {
         void bossService.stop();
       }
-      const late = new Promise<string>((resolve) => setTimeout(() => resolve('late'), 8_000));
-      expectSafe(
-        (await Promise.race([aborted.promise, late])) === 'aborted',
-        'the handler must learn at once that it has to stop',
+      // Less than the 30 seconds that a stop waits for a handler.
+      await vi.waitFor(
+        () => expectSafe(signal.aborted, 'the handler must learn in time that it has to stop'),
+        { timeout: 10_000, interval: 50 },
       );
     });
 

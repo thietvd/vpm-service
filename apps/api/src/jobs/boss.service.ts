@@ -42,7 +42,11 @@ function extractEmailId(data: unknown): number | null {
   return emailId;
 }
 
-/** pg-boss stores the error of a job, so only a text that `isCode` accepts is kept. */
+/** pg-boss stores the error of a job, so only a text that `isCode` accepts is kept, and no cause. */
+function toSafeJobError(err: unknown, isCode: (message: string) => boolean): Error {
+  return new Error(err instanceof Error && isCode(err.message) ? err.message : 'JOB_FAILED');
+}
+
 async function runJob(
   handler: () => Promise<void>,
   isCode: (message: string) => boolean,
@@ -50,7 +54,7 @@ async function runJob(
   try {
     await handler();
   } catch (err) {
-    throw new Error(err instanceof Error && isCode(err.message) ? err.message : 'JOB_FAILED');
+    throw toSafeJobError(err, isCode);
   }
 }
 
