@@ -1056,7 +1056,6 @@ export class UsersService {
       const { callerIsAdmin, callerPermissions, callerScope, lockedUsers } =
         await this.callerVerification.verifyInTx(tx, caller, ['user.manage'], {
           targetUserId: id,
-          isTargetVisible: (t) => this.isTargetVisibleToCaller(id, caller.userId, t),
           revokeTargetSessions: input.locked,
         });
 
@@ -1317,7 +1316,6 @@ export class UsersService {
         ['user.manage'],
         {
           targetUserId: id,
-          isTargetVisible: (t) => this.isTargetVisibleToCaller(id, caller.userId, t),
           revokeTargetSessions: true,
         },
       );
