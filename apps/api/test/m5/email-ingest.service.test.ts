@@ -286,6 +286,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           return Promise.resolve();
         },
         get: (key) => Promise.resolve(blobs.get(key)!),
+        delete: () => Promise.reject(new Error('nothing may be deleted here')),
       },
       { keys: new Map([[1, randomBytes(32)]]), currentKeyId: 1 },
     );

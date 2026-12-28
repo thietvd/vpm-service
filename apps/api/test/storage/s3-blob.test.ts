@@ -135,8 +135,21 @@ function watchClientSockets(): Socket[] {
   return sockets;
 }
 
-function run(blobs: S3BlobStore, op: 'put' | 'get'): Promise<unknown> {
-  return op === 'put' ? blobs.put(KEY, Buffer.from('x')) : blobs.get(KEY);
+const OPS = ['put', 'get', 'delete'] as const;
+
+function run(blobs: S3BlobStore, op: (typeof OPS)[number]): Promise<unknown> {
+  return op === 'put' ? blobs.put(KEY, Buffer.from('x')) : blobs[op](KEY);
+}
+
+/** Máy chủ luôn trả lỗi S3 với mã `code`. */
+function startErrorServer(status: number, code: string) {
+  return startServer((_req, res) => {
+    res
+      .writeHead(status, { 'content-type': 'application/xml' })
+      .end(
+        `<?xml version="1.0"?><Error><Code>${code}</Code><Message>${BUCKET} ${KEY}</Message></Error>`,
+      );
+  });
 }
 
 describe('S3BlobStore', () => {
@@ -189,13 +202,7 @@ describe('S3BlobStore', () => {
   it.each([404, 500])(
     'T03-07 máy chủ trả %i thì put, get ném EmlStoreError sạch',
     async (status) => {
-      const { endpoint, seen } = await startServer((_req, res) => {
-        res
-          .writeHead(status, { 'content-type': 'application/xml' })
-          .end(
-            `<?xml version="1.0"?><Error><Code>NoSuchKey</Code><Message>${BUCKET} ${KEY}</Message></Error>`,
-          );
-      });
+      const { endpoint, seen } = await startErrorServer(status, 'NoSuchKey');
       const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
 
       await expectCleanStoreError(run(blobs, 'put'), 'put', forbiddenFor(endpoint));
@@ -204,7 +211,41 @@ describe('S3BlobStore', () => {
     },
   );
 
-  it('T03-11 máy chủ không trả lời thì put, get ném EmlStoreError trong 5 giây', async () => {
+  it('T01-08 delete gửi đúng một DELETE tới đúng khóa', async () => {
+    const { endpoint, seen } = await startServer((_req, res) => {
+      res.writeHead(204).end();
+    });
+
+    await new S3BlobStore(configFor(endpoint)).delete(KEY);
+
+    expectSafe(seen.length === 1 && seen[0]!.method === 'DELETE', 'phải đúng một yêu cầu DELETE');
+    expectSafe(
+      new URL(seen[0]!.url, endpoint).pathname === `/${BUCKET}/${KEY}`,
+      'DELETE sai đường dẫn kiểu path style',
+    );
+  });
+
+  it('T01-08 kho báo không có khóa thì delete coi là xong', async () => {
+    const { endpoint, seen } = await startErrorServer(404, 'NoSuchKey');
+
+    await new S3BlobStore(configFor(endpoint), { maxAttempts: 1 }).delete(KEY);
+
+    expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+  });
+
+  it.each([
+    [404, 'NoSuchBucket'],
+    [403, 'AccessDenied'],
+    [500, 'NoSuchKey'],
+  ] as const)('T01-08 máy chủ trả %i %s thì delete ném EmlStoreError sạch', async (status, code) => {
+    const { endpoint, seen } = await startErrorServer(status, code);
+    const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', forbiddenFor(endpoint));
+    expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+  });
+
+  it('T03-11 máy chủ không trả lời thì put, get, delete ném EmlStoreError trong 5 giây', async () => {
     const { endpoint, seen } = await startServer(() => {});
     const blobs = new S3BlobStore(configFor(endpoint), {
       requestTimeoutMs: 200,
@@ -212,7 +253,7 @@ describe('S3BlobStore', () => {
       maxAttempts: 1,
     });
 
-    for (const [index, op] of (['put', 'get'] as const).entries()) {
+    for (const [index, op] of OPS.entries()) {
       const outcome = await outcomeWithinLimit(run(blobs, op));
       expectSafe(outcome === 'store-error', 'T03-11: phải ném EmlStoreError trong 5 giây');
       expectSafe(
@@ -275,7 +316,7 @@ describe('S3BlobStore', () => {
     maxAttempts: 1,
   };
 
-  it.each(['put', 'get'] as const)(
+  it.each(OPS)(
     'T03-13 thân phản hồi nhỏ giọt không dừng thì %s hết hạn tổng và đóng kết nối',
     async (op) => {
       const { endpoint, seen, sent } = await startTrickleServer();
@@ -295,7 +336,7 @@ describe('S3BlobStore', () => {
     15_000,
   );
 
-  it.each(['put', 'get'] as const)(
+  it.each(OPS)(
     'T03-13 hạn tổng của %s gồm cả các lần thử lại',
     async (op) => {
       const { endpoint, seen } = await startServer(() => {});
@@ -342,7 +383,7 @@ describe('S3BlobStore', () => {
     );
   });
 
-  it('hạn tổng mặc định của mỗi lần put, get là 120 giây', async () => {
+  it('hạn tổng mặc định của mỗi lần put, get, delete là 120 giây', async () => {
     const { endpoint, seen } = await startServer((_req, res) => {
       res.writeHead(200, { etag: '"0"' }).end();
     });
@@ -351,10 +392,14 @@ describe('S3BlobStore', () => {
 
     await blobs.put(KEY, Buffer.from('x'));
     await blobs.get(KEY);
+    await blobs.delete(KEY);
 
-    expectSafe(seen.map((req) => req.method).join() === 'PUT,GET', 'sai yêu cầu tới máy chủ');
     expectSafe(
-      timeout.mock.calls.map(([ms]) => ms).join() === '120000,120000',
+      seen.map((req) => req.method).join() === 'PUT,GET,DELETE',
+      'sai yêu cầu tới máy chủ',
+    );
+    expectSafe(
+      timeout.mock.calls.map(([ms]) => ms).join() === '120000,120000,120000',
       'hạn tổng mặc định phải là 120 giây',
     );
   });

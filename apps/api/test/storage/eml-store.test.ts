@@ -26,6 +26,10 @@ function memoryBlobs(): { blobs: BlobStore; stored: Map<string, Buffer> } {
         return Promise.resolve();
       },
       get: (key) => Promise.resolve(stored.get(key)!),
+      delete: (key) => {
+        stored.delete(key);
+        return Promise.resolve();
+      },
     },
   };
 }
@@ -53,6 +57,7 @@ describe('EncryptedEmlStore', () => {
           limits.push(opts?.maxBytes);
           return blobs.get(key);
         },
+        delete: (key) => blobs.delete(key),
       },
       ring,
     );
@@ -72,15 +77,29 @@ describe('EncryptedEmlStore', () => {
     await expectCleanStoreError(store.get(KEY), 'get', [LEAK, KEY]);
   });
 
-  it('T03-07 nơi lưu ném lỗi gốc thì put, get chỉ ném EmlStoreError sạch', async () => {
+  it('T01-08 delete xóa đúng khóa, giữ khóa khác', async () => {
+    const { blobs, stored } = memoryBlobs();
+    const store = new EncryptedEmlStore(blobs, ring);
+    const other = `${KEY}.khac`;
+    await store.put(KEY, Buffer.from('x'));
+    await store.put(other, Buffer.from('y'));
+
+    await store.delete(KEY);
+
+    expectSafe([...stored.keys()].join() === other, 'T01-08: phải xóa đúng một khóa');
+  });
+
+  it('T03-07 nơi lưu ném lỗi gốc thì put, get, delete chỉ ném EmlStoreError sạch', async () => {
     const failing: BlobStore = {
       put: () => Promise.reject(new Error(`EACCES: ${LEAK}/${KEY}`)),
       get: () => Promise.reject(new Error(`ENOENT: ${LEAK}/${KEY}`)),
+      delete: () => Promise.reject(new Error(`EPERM: ${LEAK}/${KEY}`)),
     };
     const store = new EncryptedEmlStore(failing, ring);
 
     await expectCleanStoreError(store.put(KEY, Buffer.from('x')), 'put', [LEAK, KEY]);
     await expectCleanStoreError(store.get(KEY), 'get', [LEAK, KEY]);
+    await expectCleanStoreError(store.delete(KEY), 'delete', [LEAK, KEY]);
   });
 });
 

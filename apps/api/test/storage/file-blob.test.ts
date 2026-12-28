@@ -81,6 +81,27 @@ describe('FileBlobStore', () => {
     );
   });
 
+  it('T01-08 delete xóa đúng tệp, giữ tệp bên cạnh; không có tệp thì coi là xong', async () => {
+    const blobs = new FileBlobStore(root);
+    const sibling = 'eml/2026/12/fedcba9876543210.bin';
+    await blobs.put(KEY, Buffer.from('x'));
+    await blobs.put(sibling, Buffer.from('y'));
+
+    await blobs.delete(KEY);
+    expectSafe(!existsSync(path.join(root, KEY)), 'T01-08: tệp phải mất');
+    await blobs.delete(KEY);
+
+    expectSafe((await blobs.get(sibling)).equals(Buffer.from('y')), 'T01-08: tệp khác phải còn');
+  });
+
+  it('T01-08 lỗi khác "không có tệp" thì delete ném EmlStoreError sạch', async () => {
+    const target = path.join(root, KEY);
+    await fs.mkdir(target, { recursive: true });
+
+    await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(target), 'T01-08: không được xóa thư mục');
+  });
+
   it('đổi tên thất bại thì xóa tệp tạm', async () => {
     const target = path.join(root, KEY);
     await fs.mkdir(target, { recursive: true });
@@ -110,11 +131,14 @@ describe('FileBlobStore', () => {
       vi.spyOn(fs, 'realpath'),
       vi.spyOn(fs, 'readFile'),
       vi.spyOn(fs, 'writeFile'),
+      vi.spyOn(fs, 'unlink'),
+      vi.spyOn(fs, 'rm'),
     ];
     for (const [key] of cases) {
       const disk = spyDisk();
       await expectCleanStoreError(blobs.put(key, Buffer.from('x')), 'put', storeDetails());
       await expectCleanStoreError(blobs.get(key), 'get', storeDetails());
+      await expectCleanStoreError(blobs.delete(key), 'delete', storeDetails());
       expectSafe(
         disk.every((spy) => spy.mock.calls.length === 0),
         'T03-08: khóa ra ngoài phải bị từ chối trước khi chạm đĩa',
@@ -128,6 +152,8 @@ describe('FileBlobStore', () => {
       await fs.mkdir(path.dirname(outside), { recursive: true });
       await fs.writeFile(outside, 'ngoai-pham-vi');
       await expectCleanStoreError(blobs.get(key), 'get', storeDetails());
+      await expectCleanStoreError(blobs.delete(key), 'delete', storeDetails());
+      expectSafe(existsSync(outside), 'T01-08: đã xóa tệp ngoài thư mục gốc');
       await fs.rm(outside);
     }
   });
@@ -145,7 +171,7 @@ describe('FileBlobStore', () => {
     expectSafe((await fs.readdir(outside)).length === 0, 'đã ghi ra ngoài thư mục gốc');
   });
 
-  it('thư mục con là liên kết ra ngoài thì get bị từ chối, không đọc tệp bên ngoài', async () => {
+  it('thư mục con là liên kết ra ngoài thì get, delete bị từ chối, không chạm tệp bên ngoài', async () => {
     const outside = path.join(parent, 'outside');
     const outsideFile = path.join(outside, path.relative('eml', KEY));
     await fs.mkdir(path.dirname(outsideFile), { recursive: true });
@@ -153,6 +179,8 @@ describe('FileBlobStore', () => {
     await linkDir(outside, path.join(root, 'eml'));
 
     await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+    await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(outsideFile), 'T01-08: đã xóa tệp ngoài thư mục gốc');
   });
 
   it('chỉ nhận đường dẫn trong gốc, thư mục chỉ khác hoa thường là thư mục khác', () => {
@@ -172,7 +200,7 @@ describe('FileBlobStore', () => {
 
   // Liên kết tới tệp trên Windows cần quyền quản trị.
   it.skipIf(process.platform === 'win32')(
-    'tệp đích là liên kết ra ngoài thì get bị từ chối',
+    'tệp đích là liên kết ra ngoài thì get, delete bị từ chối',
     async () => {
       const outsideFile = path.join(parent, 'outside.bin');
       await fs.writeFile(outsideFile, 'ngoai-pham-vi');
@@ -180,6 +208,8 @@ describe('FileBlobStore', () => {
       await fs.symlink(outsideFile, path.join(root, KEY));
 
       await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+      await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+      expectSafe(existsSync(outsideFile), 'T01-08: đã xóa tệp ngoài thư mục gốc');
     },
   );
 

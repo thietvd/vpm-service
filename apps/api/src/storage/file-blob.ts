@@ -56,6 +56,16 @@ export class FileBlobStore implements BlobStore {
     }
   }
 
+  async delete(key: string): Promise<void> {
+    try {
+      await fs.unlink(await this.realPathInside(this.pathOf(key)));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new EmlStoreError('delete');
+      }
+    }
+  }
+
   private pathOf(key: string): string {
     const target = path.resolve(this.root, key);
     if (target === this.root || !isInside(this.root, target)) {

@@ -67,6 +67,7 @@ export async function createEmailModule(
       factory: (): EmlStore => ({
         put: (key, eml) => fakes.store().put(key, eml),
         get: (key, opts) => fakes.store().get(key, opts),
+        delete: (key) => fakes.store().delete(key),
       }),
     })
     .overrideProvider(JOB_QUEUE)

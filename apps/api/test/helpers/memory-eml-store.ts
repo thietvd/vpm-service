@@ -6,7 +6,10 @@ export class MemoryEmlStore implements EmlStore {
   readonly stored = new Map<string, Buffer>();
   puts = 0;
   gets = 0;
+  deletes = 0;
   failing = false;
+  /** The keys that only `delete` refuses. */
+  readonly undeletable = new Set<string>();
   /** Runs before each `get` returns, which is between the analysis and the customer lock. */
   duringGet: (() => Promise<unknown>) | null = null;
 
@@ -27,5 +30,14 @@ export class MemoryEmlStore implements EmlStore {
     }
     await this.duringGet?.();
     return eml!;
+  }
+
+  delete(key: string): Promise<void> {
+    this.deletes += 1;
+    if (this.failing || this.undeletable.has(key)) {
+      return Promise.reject(new Error(`cannot delete ${key} of tms.alerts@example.com`));
+    }
+    this.stored.delete(key);
+    return Promise.resolve();
   }
 }

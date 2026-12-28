@@ -12,17 +12,27 @@ export interface GetOptions {
 export interface EmlStore {
   put(key: string, eml: Buffer): Promise<void>;
   get(key: string, opts?: GetOptions): Promise<Buffer>;
+  /** Không có tệp thì coi là xong. */
+  delete(key: string): Promise<void>;
 }
 
 export interface BlobStore {
   put(key: string, body: Buffer): Promise<void>;
   get(key: string, opts?: GetOptions): Promise<Buffer>;
+  /** Không có tệp thì coi là xong. */
+  delete(key: string): Promise<void>;
 }
+
+const STORE_ERROR_MESSAGES = {
+  put: 'EML_STORE_PUT_FAILED',
+  get: 'EML_STORE_GET_FAILED',
+  delete: 'EML_STORE_DELETE_FAILED',
+} as const;
 
 /** Thông báo cố định: không kèm lỗi gốc, đường dẫn, URL, bucket hay khóa. */
 export class EmlStoreError extends Error {
-  constructor(readonly op: 'put' | 'get') {
-    super(op === 'put' ? 'EML_STORE_PUT_FAILED' : 'EML_STORE_GET_FAILED');
+  constructor(readonly op: keyof typeof STORE_ERROR_MESSAGES) {
+    super(STORE_ERROR_MESSAGES[op]);
     this.name = 'EmlStoreError';
   }
 }
@@ -46,6 +56,14 @@ export class EncryptedEmlStore implements EmlStore {
       return decryptBytes(await this.blobs.get(key, opts), this.ring);
     } catch {
       throw new EmlStoreError('get');
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    try {
+      await this.blobs.delete(key);
+    } catch {
+      throw new EmlStoreError('delete');
     }
   }
 }
