@@ -265,6 +265,29 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect(await newAudits()).toEqual([]);
   });
 
+  it('a stop while the last batch is read, which is empty: the run is not complete', async () => {
+    await addMail('m1');
+    const stop = new AbortController();
+    const select = testDb.db.select.bind(testDb.db);
+    let reads = 0;
+    const spy = vi
+      .spyOn(testDb.db, 'select')
+      .mockImplementation((...args: Parameters<typeof select>) => {
+        reads += 1;
+        // The setting, the first batch, then this one, which finds nothing.
+        if (reads === 3) {
+          stop.abort();
+        }
+        return select(...args);
+      });
+    await expectIncomplete(service.purge(NOW, stop.signal));
+    spy.mockRestore();
+    expect(reads).toBe(3);
+    expect(await files()).toEqual([gone('m1')]);
+    expect(await newAudits()).toEqual([auditOf(1, 0)]);
+    expectSafe(logged.includes('Email retention stopped early'), 'the log must tell of the stop');
+  });
+
   it('the next batch cannot be read: what was deleted is on record, then the error leaves', async () => {
     await addMail('m1');
     await addMail('m2');
@@ -307,13 +330,65 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     });
   });
 
-  it('the audit row cannot be written: the run fails, and the mail and the log still tell', async () => {
-    await addMail('m1');
-    vi.spyOn(moduleRef.get(AuditService), 'write').mockRejectedValueOnce(new Error('AUDIT_FAILED'));
-    expectSafe(await failsWith(service.purge(NOW), 'AUDIT_FAILED'), 'the run must fail');
-    expect(await files()).toEqual([gone('m1')]);
-    expect(await newAudits()).toEqual([]);
-    expectSafe(logged.includes('(deleted=1, failed=0)'), 'the log must hold the counts');
+  describe('the audit row cannot be written', () => {
+    const PAUSE = 500;
+    /** `write` fails this many times. Returns the pauses between the attempts, which take no time. */
+    const failWrite = (times: number) => {
+      const spy = vi.spyOn(moduleRef.get(AuditService), 'write');
+      for (let i = 0; i < times; i += 1) {
+        spy.mockRejectedValueOnce(new Error('AUDIT_FAILED'));
+      }
+      const pauses: (number | undefined)[] = [];
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+        pauses.push(ms);
+        queueMicrotask(run);
+      }) as unknown as typeof setTimeout);
+      return { spy, pauses };
+    };
+    const notRecorded = (counts: string) =>
+      logged.includes(
+        `Email retention not recorded (cutoff=${CUTOFF}, ${counts}, code=AUDIT_WRITE_FAILED, sqlstate=UNKNOWN)`,
+      );
+
+    it('once: the next attempt writes one row with the right counts', async () => {
+      await addMail('m1');
+      const { spy, pauses } = failWrite(1);
+      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+      expect([spy.mock.calls.length, pauses]).toEqual([2, [PAUSE]]);
+      expect(await newAudits()).toEqual([auditOf(1, 0)]);
+      expectSafe(!logged.includes('not recorded'), 'nothing was lost');
+    });
+
+    it('three times: the run fails, and the log holds what the row would', async () => {
+      await addMail('m1');
+      const { spy, pauses } = failWrite(3);
+      expectSafe(await failsWith(service.purge(NOW), 'AUDIT_FAILED'), 'the run must fail');
+      expect([spy.mock.calls.length, pauses]).toEqual([3, [PAUSE, PAUSE]]);
+      expect(await files()).toEqual([gone('m1')]);
+      expect(await newAudits()).toEqual([]);
+      expectSafe(notRecorded('deleted=1, failed=0'), 'the log must hold the counts');
+    });
+
+    it('after the next batch could not be read: the error of the read leaves', async () => {
+      await addMail('m1');
+      failWrite(3);
+      const next = service as unknown as { nextBatch(...args: unknown[]): Promise<unknown[]> };
+      const nextBatch = next.nextBatch.bind(service);
+      vi.spyOn(next, 'nextBatch')
+        .mockImplementationOnce((...args) => nextBatch(...args))
+        .mockRejectedValueOnce(new Error('SECOND_BATCH_FAILED'));
+      const isOriginal = await failsWith(service.purge(NOW), 'SECOND_BATCH_FAILED');
+      expectSafe(isOriginal, 'the first error must leave purge');
+      expectSafe(notRecorded('deleted=1, failed=0'), 'the log must hold the counts');
+    });
+
+    it('after a file could not be deleted: the code of the run leaves', async () => {
+      await addMail('m1');
+      memory.undeletable.add(keyOf('m1'));
+      failWrite(3);
+      await expectIncomplete(service.purge(NOW));
+      expectSafe(notRecorded('deleted=0, failed=1'), 'the log must hold the counts');
+    });
   });
 
   it('two runs at the same time: each mail is deleted and counted once', async () => {

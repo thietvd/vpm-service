@@ -13,6 +13,9 @@ import { emailMessages } from './schema.js';
 /** Every night at 02:00, Vietnam time. */
 export const EMAIL_RETENTION_CRON = '0 2 * * *';
 export const RETENTION_BATCH = 200;
+/** How often the audit row is tried, and the pause between two attempts. */
+const RECORD_ATTEMPTS = 3;
+const RECORD_PAUSE_MS = 500;
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -64,14 +67,24 @@ export class EmailRetentionService {
     const cutoff = monthsBefore(now, await this.settings.get('eml_retention_months'));
     const counts: RetentionCounts = { deleted: 0, failed: 0 };
     let isDone = false;
+    const errors: unknown[] = [];
     try {
       isDone = await this.deleteExpired(cutoff, now, counts, signal);
-    } finally {
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length === 0 && (!isDone || counts.failed > 0)) {
+      errors.push(new Error('EMAIL_RETENTION_INCOMPLETE'));
+    }
+    try {
       // After an error as well: the files that are gone must be on record.
       await this.record(cutoff, now, counts, isDone);
+    } catch (err) {
+      errors.push(err);
     }
-    if (!isDone || counts.failed > 0) {
-      throw new Error('EMAIL_RETENTION_INCOMPLETE');
+    if (errors.length > 0) {
+      // The first one tells why the run is not complete.
+      throw errors[0];
     }
     return counts;
   }
@@ -91,7 +104,8 @@ export class EmailRetentionService {
       }
       const batch = await this.nextBatch(cutoff, lastId);
       if (batch.length === 0) {
-        return true;
+        // The stop may have come during the read.
+        return !signal?.aborted;
       }
       for (const mail of batch) {
         if (signal?.aborted) {
@@ -128,16 +142,30 @@ export class EmailRetentionService {
   ): Promise<void> {
     const how = isDone ? 'finished' : 'stopped early';
     this.logger.log(`Email retention ${how} (deleted=${deleted}, failed=${failed})`);
-    if (deleted + failed > 0) {
-      await this.audit.write(this.db, { userId: null, source: 'SYSTEM' }, [
-        {
-          entity: 'email_retention',
-          entity_id: toVnIso(now).slice(0, 10),
-          field: null,
-          old_value: null,
-          new_value: JSON.stringify({ cutoff: toVnIso(cutoff), deleted, failed }),
-        },
-      ]);
+    if (deleted + failed === 0) {
+      return;
+    }
+    const row = {
+      entity: 'email_retention',
+      entity_id: toVnIso(now).slice(0, 10),
+      field: null,
+      old_value: null,
+      new_value: JSON.stringify({ cutoff: toVnIso(cutoff), deleted, failed }),
+    };
+    // The next run no longer finds these mails, so it cannot write this row for them.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await this.audit.write(this.db, { userId: null, source: 'SYSTEM' }, [row]);
+        return;
+      } catch (err) {
+        if (attempt === RECORD_ATTEMPTS) {
+          this.logger.error(
+            `Email retention not recorded (cutoff=${toVnIso(cutoff)}, deleted=${deleted}, failed=${failed}, code=AUDIT_WRITE_FAILED, sqlstate=${postgresSqlState(err)})`,
+          );
+          throw err;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, RECORD_PAUSE_MS));
     }
   }
 
