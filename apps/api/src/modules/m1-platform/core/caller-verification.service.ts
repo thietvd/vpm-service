@@ -156,7 +156,7 @@ export class CallerVerificationService {
       caller.sessionId,
       caller.userId,
       tx,
-      opts?.revokeTargetSessions ? opts.targetUserId : undefined,
+      opts?.revokeTargetSessions ? targetUserId : undefined,
     );
 
     // 4. All user/session locks are now held — evaluate caller lock state, session validity,
