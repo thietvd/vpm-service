@@ -15,7 +15,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 25/12/2026 | Thêm các điểm chủ dự án chốt: D58–D62 của đặc tả và nhánh dự kiến "gắn chờ" ở `CHAY_THU` (§6, §7, §8, §10, §17) |
 | 0.1 | 26/12/2026 | Theo D63, D65, D67 của đặc tả: `HO_TRO` chỉ dùng ngắn lúc mới chạy (§10), giờ đếm cảnh báo lâu không có thư (§13), thư trả lời khi trùng mã sự cố (§15) (#206) |
 | 0.1 | 26/12/2026 | Khép đợt 2.1: luật nhận kết quả DMARC chặt hơn, chủ dự án đồng ý khi làm Task 07 (§5); phần lõi đã làm xong (§6.3) (#206) |
-| 0.1 | 28/12/2026 | Khép đợt 2.2, rà với mã (#230): thư không đọc được tiêu đề và cách bỏ qua (§11, §12.3); định danh và ngày không lưu được (§12.1); thứ tự khóa, khóa cây trạm, chạy lại theo khoảng ngày (§12.3); màn hàng đợi đúng như đã làm (§11); số đo ở `EM-05` (§13); ghi rõ phần chưa có mã (§4, §10) |
+| 0.1 | 28/12/2026 | Khép đợt 2.2, rà với mã (#230): thư không đọc được header và cách bỏ qua (§11, §12.3); định danh và ngày không lưu được (§12.1); thứ tự khóa, khóa cây trạm, chạy lại theo khoảng ngày (§12.3); màn hàng đợi đúng như đã làm (§11); số đo ở `EM-05` (§13); ghi rõ phần chưa có mã (§4, §10) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -156,7 +156,7 @@ Trong hộp thư vận hành thực tế, các thư trả lời/chuyển tiếp 
 }
 ```
 
-Phần cấu hình được là người gửi, mẫu tiêu đề, tên 9 cột, mẫu tìm mã máy và mã sự cố, danh sách bước TMS, chặn DMARC và cửa sổ lặp. Bốn trường `fault_name`, `intro_fault_name`, `fault_category`, `events` cùng luật `tower_v1` nằm trong mã, chưa cấu hình được ở GĐ2. `atm_name` (cột `ATM NAME`) cũng là một trường của mẫu.
+Phần cấu hình được là người gửi, mẫu tiêu đề, tên 9 cột, mẫu tìm mã máy và mã sự cố, danh sách bước TMS, chặn DMARC và cửa sổ lặp. Ở GĐ2, API và màn `EM-04` chỉ cho sửa tên mẫu, người gửi, tên 9 cột, chặn DMARC và cửa sổ lặp; biểu thức chính quy và danh sách bước TMS chỉ đọc (Q3 của đợt 2.2, chủ dự án chốt 27/12/2026). Bốn trường `fault_name`, `intro_fault_name`, `fault_category`, `events` cùng luật `tower_v1` nằm trong mã, chưa cấu hình được ở GĐ2. `atm_name` (cột `ATM NAME`) cũng là một trường của mẫu.
 
 Khóa JSON dùng cùng tên với cột của bảng `email_template` và bảng `ticket` ở đặc tả (`condition`, `fields`, `defaults`, `fault_start_time`, `reference_no`…). Danh sách loại lỗi cần điều phối viên duyệt (D10) **không** lưu trong `email_template` mà lưu duy nhất tại `customer_config.d10_review_rules` của khách hàng (mục 6.4 đặc tả) dạng mảng đối tượng `{ "match": "prefix" | "contains", "pattern": "..." }` không phân biệt hoa thường.
 - **Trích theo ô bảng HTML (`html_table`):** toàn bộ trường chính trích từ bảng 9 cột trong thân thư; các thư cảnh báo thiết bị có `KPSC` trên tiêu đề nhưng không có bảng 9 cột đi vào hàng đợi tay `KHONG_KHOP_MAU` (căn cứ: CC-03). Tiêu đề thư chỉ dùng để đối chiếu (`subject_ok`), không dùng để chọn mẫu, **không dùng đuôi tiêu đề làm trạng thái** và không dùng để bóc trường chính (căn cứ: CC-06, CC-14).
@@ -422,12 +422,12 @@ Thư ở `CHO_XAC_NHAN` hiện trong hàng đợi (§11) ở nhóm riêng "chờ
 
 **Danh mục mã `reason` theo trạng thái** (mã cố định, tách riêng hai nhóm):
 - **Lý do bỏ qua (`state = BO_QUA`):** `RE_FW` (thư trả lời/chuyển tiếp), `NGUOI_GUI_LA` (người gửi ngoài danh sách cho phép, gồm thư iService; tương ứng `NON_TMS_SENDER` trong `expected.json`), `VONG_LAP` (địa chỉ gửi của hệ thống VPM, header `Auto-Submitted`/`X-Autoreply` hoặc tiêu đề `In Progress T\d{12}`/`Đang xử lý T\d{12}`), `TU_CHOI_THU_CONG` (điều phối viên bỏ qua từ hàng đợi / `CHO_XAC_NHAN`).
-- **Lý do đưa vào hàng đợi tay (`state = HANG_DOI_TAY`):** `KHONG_KHOP_MAU` (kể cả thư cảnh báo thiết bị có `KPSC` nhưng không có bảng 9 cột), `THIEU_TRUONG_BAT_BUOC` (tối thiểu: thiếu mã sự cố ở mọi bước, hoặc thiếu mã máy ở thư giao `Assigned`/`In Progress`; danh sách đầy đủ chốt ở GĐ2), `BUOC_TMS_LA` (ô `Step` ngoài `Assigned`/`In Progress`/`Arrived`/`Pending Arrival`/`Close`), `LOAI_LOI_CAN_DUYET` (dòng đầu `Problem` khớp `customer_config.d10_review_rules`, khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"` — quyết định D10), `KHONG_TIM_THAY_THIET_BI`, `NHIEU_THIET_BI`, `KHAC_KHACH_HANG` (đặc tả D60), `XAC_THUC_THAT_BAI` (khi bật chặn, `dmarc` khác `pass`), `LOI_HE_THONG` (hết số lần thử, hoặc không đọc được tiêu đề thư).
+- **Lý do đưa vào hàng đợi tay (`state = HANG_DOI_TAY`):** `KHONG_KHOP_MAU` (kể cả thư cảnh báo thiết bị có `KPSC` nhưng không có bảng 9 cột), `THIEU_TRUONG_BAT_BUOC` (tối thiểu: thiếu mã sự cố ở mọi bước, hoặc thiếu mã máy ở thư giao `Assigned`/`In Progress`; danh sách đầy đủ chốt ở GĐ2), `BUOC_TMS_LA` (ô `Step` ngoài `Assigned`/`In Progress`/`Arrived`/`Pending Arrival`/`Close`), `LOAI_LOI_CAN_DUYET` (dòng đầu `Problem` khớp `customer_config.d10_review_rules`, khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"` — quyết định D10), `KHONG_TIM_THAY_THIET_BI`, `NHIEU_THIET_BI`, `KHAC_KHACH_HANG` (đặc tả D60), `XAC_THUC_THAT_BAI` (khi bật chặn, `dmarc` khác `pass`), `LOI_HE_THONG` (hết số lần thử, hoặc không đọc được header của thư).
 
 Nghi trùng **không** đưa thư vào hàng đợi: ticket vẫn được tạo và chỉ gắn cờ nghi trùng để điều phối viên quyết định (mục 9; quyết định D6 của đặc tả).
 
 **Màn hình**
-- Danh sách: giờ nhận, người gửi, tiêu đề, lý do, các trường đã trích được, thời gian chờ. Hai nhóm: chờ xử lý và đã sửa tay; thư đã sửa vẫn ở `HANG_DOI_TAY` nhưng không tính vào số chờ.
+- Danh sách: thời gian chờ, lý do, tiêu đề, mã sự cố, mã máy, bước, máy hiệu lực. Hai nhóm: chờ xử lý và đã sửa tay; thư đã sửa vẫn ở `HANG_DOI_TAY` nhưng không tính vào số chờ.
 - Chi tiết: thư gốc dạng khối chữ và bảng do máy chủ tách, không đưa HTML của thư vào trang; bảng không nhận ra (gồm bảng hộc tiền) chỉ báo "đã ẩn". Các trường gợi ý có thể sửa, chọn thiết bị bằng cách tìm trong máy cùng khách hàng và thuộc phạm vi trạm của người sửa.
 - Thao tác GĐ2, theo `allowed_actions` máy chủ trả về:
 
@@ -462,11 +462,11 @@ Một ticket có thể gắn nhiều thư: thư đã tạo ticket (`ticket.email
 
 ### 12.1 Cột kỹ thuật và ràng buộc (GĐ2)
 
-Cột thêm ngoài đặc tả 6.6, cần cho lọc, khóa và phân quyền:
+Cột kỹ thuật và chi tiết bổ sung cho đặc tả 6.6, cần cho lọc, khóa và phân quyền:
 
 | Bảng | Cột | Dùng để |
 |---|---|---|
-| `email_message` | `customer_id` | Khách hàng của mẫu; trống khi thư `BO_QUA` vì không có mẫu, hoặc khi không đọc được tiêu đề thư |
+| `email_message` | `customer_id` | Khách hàng của mẫu; trống khi thư `BO_QUA` vì không có mẫu, hoặc khi không đọc được header của thư |
 | | `reference_no`, `step`, `lifecycle` | Bản sao từ `parsed` để tìm chuỗi INC và lọc theo nhánh dự kiến, gồm danh sách "Thư TMS không khớp ticket" khi `CHAY_THU` (`lifecycle = TMS_KHONG_KHOP`) |
 | | `head_email_id` | Thư giao đầu của chuỗi INC; trống khi chưa có thư giao |
 | | `equipment_id`, `fault_start_time` | Máy đã khớp và thời điểm lỗi, dùng cho cảnh báo lặp và phạm vi trạm |
@@ -546,7 +546,7 @@ interface ParsedEmailV1 {
 | Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process`. Không tạo được việc thì hủy cả giao dịch, lần quét sau làm lại | `DA_LUU` |
 | Như trên, mẫu đang `OFF` | Lưu `.eml`, ghi dòng `MOI`, không tạo việc | `DA_LUU` |
 | Tải hoặc lưu `.eml` lỗi | Ghi dòng `LOI`, `last_error`, tăng `retry_count` | `LOI`; lần quét sau làm lại từ đầu |
-| Không đọc được tiêu đề thư (kiểm ngay sau dòng đầu) | Vẫn tải và lưu `.eml`, ghi `HANG_DOI_TAY`, `LOI_HE_THONG`, `last_error = EML_READ_FAILED`; không khách hàng, không mẫu, không tạo việc, không suy đoán người gửi. Tải hoặc lưu lỗi thì như dòng trên | `DA_LUU` |
+| Không đọc được header của thư (kiểm ngay sau dòng đầu) | Vẫn tải và lưu `.eml`, ghi `HANG_DOI_TAY`, `LOI_HE_THONG`, `last_error = EML_READ_FAILED`; không khách hàng, không mẫu, không tạo việc, không suy đoán người gửi. Tải hoặc lưu lỗi thì như dòng trên | `DA_LUU` |
 
 **Xử lý** (`email.process`), chạy lại bao nhiêu lần cũng ra cùng kết quả:
 

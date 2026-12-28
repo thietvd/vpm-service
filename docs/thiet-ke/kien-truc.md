@@ -126,8 +126,8 @@ apps/api/src/
     m11-documents/     M11
   migrations/          thay đổi cấu trúc CSDL có phiên bản (cần chủ dự án duyệt)
 apps/web/src/
-  i18n/vi.json, en.json   chữ hiển thị song ngữ
-  features/<mã màn hình>  theo mã màn hình đặc tả mục 8, 10 (ví dụ em-02, tk-01, app-02)
+  i18n/{vi,en}/*.json     chữ hiển thị song ngữ, mỗi nhóm một tệp
+  pages/<nhóm>/           màn hình theo nhóm chức năng (ví dụ mailbox: EM-01, EM-02; email-templates: EM-04)
 packages/
   shared/              mã trạng thái, cờ, lý do (giữ nguyên tên đặc tả), kiểu dữ liệu dùng chung web–API
   email-parser/        lõi phân tích thư thuần: lọc header, phân tích HTML mẫu tpbank-tms, vòng đời INC, cờ lặp
@@ -154,7 +154,7 @@ Lộ trình theo quyết định D35 và đặc tả mục 10; chưa tạo thư 
 
 1. **Không gọi chéo CSDL:** module chỉ đọc/ghi bảng của mình; cần dữ liệu module khác thì gọi service mà module đó xuất ra (ví dụ M5 khớp thiết bị qua service của M3). Phụ thuộc giữa module đi **một chiều**: M5 không gọi ngược M6/M7 – M5 phát sự kiện (việc pg-boss hoặc sự kiện nội bộ) để M6 tính SLA, M7 gửi thông báo. Ngoại lệ đọc: M8/M9 chỉ đọc, được dùng truy vấn tổng hợp hoặc view SQL trên bảng của module khác để đạt yêu cầu tốc độ (đặc tả 11.3); không ghi.
 2. **Lõi thuần:** `packages/email-parser` và `packages/sla-engine` không nhập NestJS, CSDL, mạng hay hệ thống tệp; mọi cấu hình (danh sách người gửi, quy tắc D10, lịch làm việc…) truyền qua tham số. Nhờ vậy kiểm thử được bằng dữ liệu mẫu và tính lại được bất kỳ lúc nào.
-3. **Phân quyền ở máy chủ cho mọi API:** guard chung kiểm bộ quyền động (D36), phạm vi trạm kế thừa trạm con (D37) và nhóm KTV (D38) theo ma trận đặc tả mục 3.3; riêng `CUSTOMER_SIGNER` lọc cứng theo `customer_id` + `user_branch` và chỉ ticket ở `APPROVAL` (đặc tả 3.2–3.3, D7, D31), không theo trạm; `CUSTOMER_MGR` cũng lọc cứng theo `customer_id` + `user_branch` nhưng ở mọi trạng thái, và chỉ gọi được nhóm API riêng `/bank/*` trả theo danh sách trường được phép (D66); giao diện ẩn nút chỉ là phụ. Mọi lệnh ghi theo phạm vi trạm giữ khóa chung cây trạm (`M1_STATION_TREE`) ở chế độ chia sẻ từ lúc tính phạm vi đến hết giao dịch; đổi trạm cha hoặc tạo trạm thì giữ khóa một mình (#250). API ghi mới phải đi qua `verifyWriterInTx` hoặc `verifyInTx` để có khóa này.
+3. **Phân quyền ở máy chủ cho mọi API:** guard chung kiểm bộ quyền động (D36), phạm vi trạm kế thừa trạm con (D37) và nhóm KTV (D38) theo ma trận đặc tả mục 3.3; riêng `CUSTOMER_SIGNER` lọc cứng theo `customer_id` + `user_branch` và chỉ ticket ở `APPROVAL` (đặc tả 3.2–3.3, D7, D31), không theo trạm; `CUSTOMER_MGR` cũng lọc cứng theo `customer_id` + `user_branch` nhưng ở mọi trạng thái, và chỉ gọi được nhóm API riêng `/bank/*` trả theo danh sách trường được phép (D66); giao diện ẩn nút chỉ là phụ. Cây trạm không đổi trong lúc một lệnh ghi đang chạy (#250): lệnh ghi thường (`verifyWriterInTx`) giữ khóa cây trạm (`M1_STATION_TREE`) ở chế độ chia sẻ từ lúc tính phạm vi đến hết giao dịch; lệnh ghi về người dùng, quyền, nhóm (`verifyInTx`) giữ một mình khóa `RBAC_ADMIN`; tạo trạm hoặc đổi trạm cha giữ một mình cả hai khóa. API ghi mới phải đi qua một trong hai hàm này.
 4. **Thời gian:** lưu `timestamptz` (UTC); tính và hiển thị theo `+07:00` khi đặc tả yêu cầu (mã ticket, lịch làm việc, giờ trong thư TMS).
 5. **Việc nền chạy lại an toàn:** mỗi việc có khóa chống trùng (`gmail_message_id`, `rfc_message_id` có điều kiện theo thiết kế bộ đọc email §12.3, `(customer_id, reference_no)` cho ticket từ GĐ3); chạy lại không tạo bản ghi thứ hai.
 6. **Mã nghiệp vụ một chỗ:** mã trạng thái, cờ, lý do của đặc tả (mục 6–7) định nghĩa ở `packages/shared`, giữ nguyên tên (`CHO_XAC_NHAN`, `CANH_BAO_LAP`, `RE_FW`…); mã nội bộ của một gói lõi (ví dụ nhánh vòng đời INC `TAO_MOI`, `BO_TRUNG` của bộ đọc thư) đặt trong gói đó.

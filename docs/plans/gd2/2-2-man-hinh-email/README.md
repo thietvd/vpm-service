@@ -1,6 +1,6 @@
 # GĐ2 đợt 2.2 – API và màn hình email: phần chung
 
-> **Đã xong 8/8 task, 28/12/2026** (nhật ký ở #230). Tệp này giữ làm hồ sơ; hành vi hiện tại xem [đặc tả](../../../dac-ta-he-thong-vpm.md) và [thiết kế](../../../thiet-ke/bo-doc-email.md). Đổi sau khi duyệt kế hoạch: thư chưa rõ khách hàng bỏ qua được (#263); mọi lệnh ghi giữ khóa chung cây trạm (#250); chạy lại theo khoảng ngày không tạo việc trùng (#242); ba lệnh ghi ở màn thư dùng chung một khóa cho cả hộp thư (#252).
+> **Đã xong 8/8 task, 28/12/2026** (nhật ký ở #230). Tệp này giữ làm hồ sơ; hành vi hiện tại xem [đặc tả](../../../dac-ta-he-thong-vpm.md) và [thiết kế](../../../thiet-ke/bo-doc-email.md). Đổi sau khi duyệt kế hoạch: thư chưa rõ khách hàng bỏ qua được (#263); cây trạm không đổi trong lúc lệnh ghi đang chạy (#250); chạy lại theo khoảng ngày không tạo việc trùng (#242); ba lệnh ghi ở màn thư dùng chung một khóa cho cả hộp thư (#252).
 >
 > Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Task 01, 02 đã đối chiếu với mã đợt 2.1 ở `dev` `bfb70e0` (27/12/2026). Task 03, 04 mới vá các chỗ lệch với mã đó; Task 05–08 chưa dò tên hàm. Trưởng nhóm kiểm lại từng cụm với mã mới nhất trước khi giao (quy ước "Ba tầng kế hoạch" ở [mục lục](../../README.md)).
 
