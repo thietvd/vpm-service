@@ -17,6 +17,7 @@ import {
   nextDelayMs,
 } from '../../src/modules/m5-tickets/email/mail-sweep.service.js';
 import { unexpectedLogLines } from '../helpers/email-log.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 
 // The clock is fake here and the state is in memory: a fake clock would block PGlite. What reaches
 // the database is in `mail-source-state.service.test.ts`.
@@ -69,10 +70,12 @@ interface Options {
   onWrite?: (write: string) => Promise<void>;
   /** Replaces the whole source. */
   source?: MailSource;
-  name?: string;
+  /** Gives the name each time that the service reads it. */
+  name?: () => unknown;
 }
 
 function setUp({ scans = [], ingest, settle, onReturn, onWrite, ...mailbox }: Options = {}) {
+  const { name = () => NAME } = mailbox;
   const seen = {
     lists: 0,
     returns: 0,
@@ -116,7 +119,12 @@ function setUp({ scans = [], ingest, settle, onReturn, onWrite, ...mailbox }: Op
     },
   };
   const sweep = new MailSweepService(
-    { name: NAME, source, ...mailbox },
+    {
+      source: mailbox.source ?? source,
+      get name() {
+        return name() as string;
+      },
+    },
     ingestService as unknown as EmailIngestService,
     state as MailSourceStateService,
   );
@@ -563,6 +571,83 @@ describe('MailSweepService', () => {
       },
     );
 
+    describe('another timer ends in the same moment as the 8 seconds, and runs first', () => {
+      const ingestMs = 100_000;
+      const slowIngest = () =>
+        new Promise<undefined>((resolve) => setTimeout(resolve, ingestMs, undefined));
+
+      it.each<[string, number, Options, saved: number]>([
+        ['the renewal', 52, { ingest: never }, 0],
+        ['the result of `ingest`', 92, { ingest: slowIngest }, 0],
+        ['the limit of `settle`', 112, { settle: never }, 1],
+        ['the limit of `ingest`', 592, { ingest: never }, 0],
+      ])('%s: nothing new begins', async (_name, second, options, saved) => {
+        const { seen, sweep } = setUp({ scans: [mails('a', 'b')], ...options });
+        const scan = sweep.sweepOnce();
+        await vi.advanceTimersByTimeAsync(second * 1_000);
+        const before = structuredClone(seen);
+        let timersAtEnd = -1;
+        void sweep.stop().then(() => {
+          timersAtEnd = vi.getTimerCount();
+        });
+        await vi.advanceTimersByTimeAsync(7_999);
+        expect(timersAtEnd).toBe(-1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect([timersAtEnd, vi.getTimerCount()]).toEqual([0, 0]);
+        expect(await scan).toEqual({ seen: 1, saved, failed: 0, error: null });
+        await vi.advanceTimersByTimeAsync(3_600_000);
+        expect(seen).toEqual({ ...before, returns: 1 });
+        expectSafe(
+          logged.includes(TIMEOUT_LINE) && logged.split('\n').length === 2,
+          'the timeout must be the only line in the log',
+        );
+      });
+
+      it('`ingest` ends 1 ms before it: the source is still told', async () => {
+        const work = createDeferred<undefined>();
+        const { seen, sweep } = setUp({ scans: [mails('a', 'b')], ingest: () => work.promise });
+        const scan = sweep.sweepOnce();
+        await vi.advanceTimersByTimeAsync(592_000);
+        const stop = watch(sweep.stop());
+        await vi.advanceTimersByTimeAsync(7_999);
+        work.resolve(undefined);
+        await flush();
+        expect(stop.done).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(await scan).toEqual({ seen: 1, saved: 1, failed: 0, error: null });
+        expect([seen.ingested, seen.settled]).toEqual([['a'], ['a DA_LUU']]);
+        expectSafe(!logged.includes('SWEEP_STOP_TIMEOUT'), 'there was no timeout');
+      });
+    });
+
+    it.each(['succeeds', 'fails'])(
+      'a hung renewal does not hold it, and when that %s later there is no warning',
+      async (end) => {
+        const [work, renewal] = [createDeferred<undefined>(), createDeferred<void>()];
+        const { sweep } = setUp({
+          scans: [mails('a')],
+          ingest: () => work.promise,
+          onWrite: () => (seconds() === 60 ? renewal.promise : Promise.resolve()),
+        });
+        const scan = sweep.sweepOnce();
+        await vi.advanceTimersByTimeAsync(70_000);
+        const stop = watch(sweep.stop());
+        work.resolve(undefined);
+        await flush();
+        expect(stop.done).toBe(true);
+        expect((await scan).saved).toBe(1);
+        const { length } = logged;
+        await vi.advanceTimersByTimeAsync(8_000);
+        if (end === 'succeeds') {
+          renewal.resolve();
+        } else {
+          renewal.reject(failure());
+        }
+        await flush();
+        expectSafe(logged.length === length, 'nothing may be logged after a clean stop');
+      },
+    );
+
     it('before the source is opened: the source stays closed', async () => {
       const started = createDeferred<void>();
       const { seen, sweep } = setUp({ scans: [mails('a')], onWrite: () => started.promise });
@@ -667,7 +752,7 @@ describe('MailSweepService', () => {
     it('a code that is not in the list becomes MAILBOX_LIST_FAILED', async () => {
       const error = Object.assign(new MailSourceError('MAILBOX_AUTH_FAILED'), { code: LEAKS[1] });
       const { seen, sweep } = setUp({ scans: [[fails(error)]] });
-      const result = await sweep.sweepOnce();
+      const result = await awaitSensitiveDb('sweepOnce', sweep.sweepOnce());
       expectSafe(
         result.error === 'MAILBOX_LIST_FAILED' &&
           seen.writes.join() === 'started 0,MAILBOX_LIST_FAILED 0',
@@ -677,10 +762,12 @@ describe('MailSweepService', () => {
     });
 
     it('a name that is not a key is refused at once, with a fixed code', () => {
-      for (const name of [...LEAKS, '', '-box', 'Box', 'box\n', 'a'.repeat(32)]) {
+      // A regular expression turns the last four into the text of a valid key.
+      const notText = [undefined, null, 7, ['box']];
+      for (const name of [...LEAKS, '', '-box', 'Box', 'box\n', 'a'.repeat(32), ...notText]) {
         let error: unknown;
         try {
-          setUp({ name });
+          setUp({ name: () => name });
         } catch (err) {
           error = err;
         }
@@ -694,10 +781,45 @@ describe('MailSweepService', () => {
         );
       }
       for (const name of ['0', 'gmail-main', `a${'-'.repeat(30)}`]) {
-        expectSafe(setUp({ name }).sweep instanceof MailSweepService, 'the name must be accepted');
+        const { sweep } = setUp({ name: () => name });
+        expectSafe(sweep instanceof MailSweepService, 'the name must be accepted');
       }
       expectSafe(logged === '', 'nothing may be logged');
     });
+
+    it.each(['the constructor', 'the first read'])(
+      'the name of the mailbox changes after %s: the log and the state keep the checked one',
+      async (after) => {
+        let name = NAME;
+        const { seen, sweep } = setUp({
+          name: () => {
+            const current = name;
+            name = after === 'the first read' ? LEAKS[1]! : name;
+            return current;
+          },
+          scans: [mails('a'), mails('b')],
+          ingest: (id) => (id === 'a' ? Promise.resolve('DA_LUU') : never()),
+          onWrite: (write) => (write === 'success' ? rejects() : Promise.resolve()),
+        });
+        name = LEAKS[1]!;
+        sweep.start();
+        await vi.advanceTimersByTimeAsync(60_000);
+        const stop = watch(sweep.stop());
+        await vi.advanceTimersByTimeAsync(8_000);
+        expectSafe(stop.done, 'the service must have stopped');
+        expectSafe(
+          seen.writes.join() === 'started 0,success 0,started 60',
+          'the state must get the checked name',
+        );
+        expectSafe(
+          logged.includes('(source=test-box, code=SWEEP_STATE_FAILED') &&
+            logged.includes('(source=test-box, seen=1') &&
+            logged.includes(TIMEOUT_LINE) &&
+            logged.split('\n').length === 4,
+          'the log must hold the checked name',
+        );
+      },
+    );
   });
 
   describe('T02-13: start', () => {

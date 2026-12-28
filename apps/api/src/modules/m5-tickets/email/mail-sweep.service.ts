@@ -58,6 +58,15 @@ function listErrorCode(err: unknown): MailSourceErrorCode {
   return MAIL_SOURCE_ERRORS.find((known) => known === code) ?? 'MAILBOX_LIST_FAILED';
 }
 
+/** The name is logged and stored, so it must not be an address or a server. */
+function checkedName(name: unknown): string {
+  // Without the check of the type, `undefined` would match as the text of that name.
+  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,30}$/.test(name)) {
+    throw new Error('MAIL_SOURCE_NAME_INVALID');
+  }
+  return name;
+}
+
 /**
  * Waits for `work` until `signal` aborts or `ms` has passed, and leaves no timer behind. The work
  * itself goes on then, and its late result or error is ignored. After the abort it is not begun.
@@ -99,28 +108,32 @@ export class MailSweepService implements OnModuleDestroy {
   private readonly stopController = new AbortController();
   /** Ends every wait, `SWEEP_STOP_TIMEOUT_MS` later: the database closes after that. */
   private readonly abandonController = new AbortController();
+  /** When that is, on the clock of `performance.now()`, which nobody can set back. */
+  private stopDeadline = Infinity;
   private loop: Promise<void> | null = null;
   private sweep: Promise<SweepResult> | null = null;
   private stopPromise: Promise<void> | null = null;
   private isRenewing = false;
+  /** Null without a mailbox. */
+  private readonly source: MailSource | null;
+  /** The name that was checked. The mailbox itself may change its own later. */
+  private readonly sourceName: string;
 
   constructor(
-    @Inject(MAIL_SOURCE) private readonly mailbox: NamedMailSource | null,
+    @Inject(MAIL_SOURCE) mailbox: NamedMailSource | null,
     private readonly emails: EmailIngestService,
     private readonly state: MailSourceStateService,
   ) {
-    // The name is logged and stored, so it must not be an address or a server.
-    if (mailbox !== null && !/^[a-z0-9][a-z0-9-]{0,30}$/.test(mailbox.name)) {
-      throw new Error('MAIL_SOURCE_NAME_INVALID');
-    }
+    this.source = mailbox?.source ?? null;
+    this.sourceName = mailbox === null ? '' : checkedName(mailbox.name);
   }
 
   /** Does nothing without a mailbox, when the loop is already running, or after `stop`. */
   start(): void {
-    if (this.mailbox === null || this.loop !== null || this.stopSignal.aborted) {
+    if (this.source === null || this.loop !== null || this.stopSignal.aborted) {
       return;
     }
-    this.loop = this.run(this.mailbox.name);
+    this.loop = this.run();
   }
 
   /** Lets the current mail finish, for at most `SWEEP_STOP_TIMEOUT_MS`, and takes no other one. */
@@ -140,10 +153,10 @@ export class MailSweepService implements OnModuleDestroy {
 
   /** One scan at a time: a call during a scan gets the promise of that scan. Empty after `stop`. */
   sweepOnce(): Promise<SweepResult> {
-    if (this.mailbox === null || this.stopSignal.aborted) {
+    if (this.source === null || this.stopSignal.aborted) {
       return Promise.resolve(emptyResult());
     }
-    this.sweep ??= this.runSweep(this.mailbox).finally(() => {
+    this.sweep ??= this.runSweep(this.source).finally(() => {
       this.sweep = null;
     });
     return this.sweep;
@@ -157,8 +170,40 @@ export class MailSweepService implements OnModuleDestroy {
     return this.abandonController.signal;
   }
 
+  /** Ends every wait of the scan. Only the first call does something. */
+  private giveUp(): void {
+    if (this.abandonSignal.aborted) {
+      return;
+    }
+    this.logger.warn(
+      `Mail sweep still busy at shutdown (source=${this.sourceName}, code=SWEEP_STOP_TIMEOUT)`,
+    );
+    this.abandonController.abort(SWEEP_ENDED);
+  }
+
+  /**
+   * Every call of `ingest`, `settle` and the state goes through here. Rejects with `SWEEP_ENDED` once
+   * the service has given up: the work is not begun then, or its result is ignored.
+   */
+  private async attempt<T>(work: () => Promise<T>, ms?: number): Promise<T> {
+    // By the clock: a timer that ends in the same moment may run before the one of `finish`.
+    const checkDeadline = () => {
+      if (performance.now() >= this.stopDeadline) {
+        this.giveUp();
+      }
+    };
+    checkDeadline();
+    const [outcome] = await Promise.allSettled([within(work, this.abandonSignal, ms)]);
+    checkDeadline();
+    this.abandonSignal.throwIfAborted();
+    if (outcome.status === 'rejected') {
+      throw outcome.reason;
+    }
+    return outcome.value;
+  }
+
   /** Never rejects: an error here would end the loop for good. */
-  private async run(name: string): Promise<void> {
+  private async run(): Promise<void> {
     let failures = 0;
     while (!this.stopSignal.aborted) {
       let isFailed = true;
@@ -167,7 +212,7 @@ export class MailSweepService implements OnModuleDestroy {
       } catch (err) {
         // Only a write of the state can end up here.
         this.logger.warn(
-          `Mail sweep state not saved (source=${name}, code=SWEEP_STATE_FAILED, sqlstate=${postgresSqlState(err)})`,
+          `Mail sweep state not saved (source=${this.sourceName}, code=SWEEP_STATE_FAILED, sqlstate=${postgresSqlState(err)})`,
         );
       }
       failures = isFailed ? failures + 1 : 0;
@@ -176,16 +221,15 @@ export class MailSweepService implements OnModuleDestroy {
   }
 
   /** Rejects when the state cannot be written. A scan that was given up only returns early. */
-  private async runSweep(mailbox: NamedMailSource): Promise<SweepResult> {
-    const { name } = mailbox;
+  private async runSweep(source: MailSource): Promise<SweepResult> {
+    const name = this.sourceName;
     const result = emptyResult();
-    const write = (work: () => Promise<void>) => within(work, this.abandonSignal);
     try {
-      await write(() => this.state.markStarted(name, new Date()));
-      const stopHeartbeat = this.startHeartbeat(name);
+      await this.attempt(() => this.state.markStarted(name, new Date()));
+      const stopHeartbeat = this.startHeartbeat();
       let isComplete: boolean;
       try {
-        isComplete = await this.scan(mailbox, result);
+        isComplete = await this.scan(source, result);
       } finally {
         stopHeartbeat();
       }
@@ -196,9 +240,9 @@ export class MailSweepService implements OnModuleDestroy {
         );
       }
       if (error !== null) {
-        await write(() => this.state.markFailure(name, error, new Date()));
+        await this.attempt(() => this.state.markFailure(name, error, new Date()));
       } else if (isComplete) {
-        await write(() => this.state.markSuccess(name, new Date()));
+        await this.attempt(() => this.state.markSuccess(name, new Date()));
       }
     } catch (err) {
       if (err !== SWEEP_ENDED) {
@@ -213,14 +257,13 @@ export class MailSweepService implements OnModuleDestroy {
    * renewal that fails is left out. One that hangs is not repeated, not even by the next scan: each
    * would hold a connection.
    */
-  private startHeartbeat(name: string): () => void {
+  private startHeartbeat(): () => void {
     const timer = setInterval(() => {
       if (this.isRenewing) {
         return;
       }
       this.isRenewing = true;
-      this.state
-        .markStarted(name, new Date())
+      this.attempt(() => this.state.markStarted(this.sourceName, new Date()))
         .catch(() => undefined)
         .finally(() => {
           this.isRenewing = false;
@@ -230,7 +273,7 @@ export class MailSweepService implements OnModuleDestroy {
   }
 
   /** Adds to `result` as it goes. Returns true when the source has given all its mails. */
-  private async scan({ source }: NamedMailSource, result: SweepResult): Promise<boolean> {
+  private async scan(source: MailSource, result: SweepResult): Promise<boolean> {
     if (this.stopSignal.aborted) {
       return false;
     }
@@ -278,8 +321,7 @@ export class MailSweepService implements OnModuleDestroy {
     result.seen += 1;
     let outcome: MailOutcome;
     try {
-      const ingest = () => this.emails.ingest(mail);
-      ({ outcome } = await within(ingest, this.abandonSignal, INGEST_TIMEOUT_MS));
+      ({ outcome } = await this.attempt(() => this.emails.ingest(mail), INGEST_TIMEOUT_MS));
     } catch {
       // Given up: nobody knows how the mail ends, so it is not counted as a failure.
       this.abandonSignal.throwIfAborted();
@@ -292,8 +334,7 @@ export class MailSweepService implements OnModuleDestroy {
       result.failed += 1;
     }
     try {
-      const settle = async () => source.settle?.(mail, outcome);
-      await within(settle, this.abandonSignal, SETTLE_TIMEOUT_MS);
+      await this.attempt(async () => source.settle?.(mail, outcome), SETTLE_TIMEOUT_MS);
     } catch {
       this.abandonSignal.throwIfAborted();
       result.error ??= 'MAILBOX_SETTLE_FAILED';
@@ -323,18 +364,12 @@ export class MailSweepService implements OnModuleDestroy {
 
   /** Also waits for a scan that `sweepOnce` opened without the loop. */
   private async finish(): Promise<void> {
-    if (this.mailbox === null) {
-      return;
-    }
-    const { name } = this.mailbox;
-    const timer = setTimeout(() => {
-      this.logger.warn(
-        `Mail sweep still busy at shutdown (source=${name}, code=SWEEP_STOP_TIMEOUT)`,
-      );
-      this.abandonController.abort(SWEEP_ENDED);
-    }, SWEEP_STOP_TIMEOUT_MS);
+    this.stopDeadline = performance.now() + SWEEP_STOP_TIMEOUT_MS;
+    const timer = setTimeout(() => this.giveUp(), SWEEP_STOP_TIMEOUT_MS);
     // Ends right after the abort at the latest, because every wait of the scan ends with it.
     await Promise.allSettled([this.loop, this.sweep]);
     clearTimeout(timer);
+    // A renewal that hangs may still come back. The service is not busy with it.
+    this.stopDeadline = Infinity;
   }
 }

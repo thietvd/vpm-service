@@ -26,7 +26,7 @@ export interface MailSource {
 
 /** `name` is the key of `mail_source_state`: `^[a-z0-9][a-z0-9-]{0,30}$`, never an address. */
 export interface NamedMailSource {
-  name: string;
+  readonly name: string;
   source: MailSource;
 }
 
