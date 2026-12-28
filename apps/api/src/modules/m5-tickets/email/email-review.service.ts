@@ -20,7 +20,7 @@ import {
   type ReviewStatus,
   type SaveEmailReviewInput,
 } from '@vpm/shared';
-import { and, desc, eq, gte, inArray, lt, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { ApiError } from '../../../common/errors.js';
 import { assertBaseVersion } from '../../../common/record-version.js';
@@ -92,8 +92,12 @@ const hasUnknownLine = and(
   sql`${equipmentLine} IS NULL`,
 );
 
-/** A CHECK of the table allows these reasons in `HANG_DOI_TAY` only. */
-const isUnmatched = and(isAssignment, inArray(m.reason, DEVICE_NOT_FOUND));
+/** A CHECK allows these reasons in this state only. The state is here for the index on it. */
+const isUnmatched = and(
+  eq(m.state, 'HANG_DOI_TAY'),
+  isAssignment,
+  inArray(m.reason, DEVICE_NOT_FOUND),
+);
 
 type Reading = EmailReviewItemDto['reading'];
 
@@ -216,14 +220,8 @@ export class EmailReviewService {
         reviewed: answers.length,
         stale: countOf('STALE'),
         unreviewed: countOf('TODO'),
-        unmatched: await this.count(
-          and(isUnmatched, received, this.visibility.visibleCondition(scope, m, h)),
-          tx,
-        ),
-        unknown_line: await this.count(
-          and(hasUnknownLine, received, this.visibleReading(scope)),
-          tx,
-        ),
+        unmatched: await this.countNeverReviewed(and(isUnmatched, received), scope, tx),
+        unknown_line: await this.countNeverReviewed(and(hasUnknownLine, received), scope, tx),
         fields,
         meets_target:
           answers.length === 0
@@ -275,10 +273,9 @@ export class EmailReviewService {
         const [item] = await this.toItems([{ ...row, review }], tx);
         // M3 does not take the lock of the customer, so the device may just have left the scope.
         // The error undoes the change, as if the device had left before it.
-        for (const device of [item?.email.equipment, item?.reading.equipment]) {
-          if (device && !inScope(scope, device.station.id)) {
-            throw notFound();
-          }
+        const device = item!.email.equipment;
+        if (device && !inScope(scope, device.station.id)) {
+          throw notFound();
         }
         return item!;
       });
@@ -331,22 +328,25 @@ export class EmailReviewService {
   }
 
   /**
-   * Who may see the reading of a mail. A reading holds the contact that was looked up for the
-   * station where the device was then, so that station counts as well as the one of now, like in
-   * `EmailQueryService`. The contact cannot be left out instead: it is a part of the hash.
+   * Who may see the reading of a mail. `enrich` holds the contact that was looked up for the station
+   * where the device was then. So it needs that station and the one where the matched device is now,
+   * like `visibleParsed` in `EmailQueryService`: a device chosen by hand can make the mail itself
+   * visible to more people. An `enrich` without a station is only for someone who sees all of them.
+   * The contact cannot be left out instead: it is a part of the hash.
    */
   private visibleReading(scope: UserScope): SQL | undefined {
     if (scope.allStations) {
       return undefined;
     }
-    const stationThen = sql`${m.parsed} #>> '{enrich,station_id}'`;
+    const hasNoEnrich = sql`COALESCE(jsonb_typeof(${m.parsed} -> 'enrich'), 'null') = 'null'`;
+    const isAtStationNow = this.equipmentScope.inStations(sql`${m.equipment_id}`, scope.stationIds);
+    const wasAtStationThen =
+      scope.stationIds.length === 0
+        ? sql`false`
+        : inArray(sql`${m.parsed} #>> '{enrich,station_id}'`, scope.stationIds.map(String));
     return and(
       this.visibility.visibleCondition(scope, m, h),
-      sql`(${stationThen} IS NULL OR ${
-        scope.stationIds.length === 0
-          ? sql`false`
-          : inArray(stationThen, scope.stationIds.map(String))
-      })`,
+      or(hasNoEnrich, and(isAtStationNow, wasAtStationThen)),
     );
   }
 
@@ -394,12 +394,18 @@ export class EmailReviewService {
     return rows;
   }
 
-  private async count(where: SQL | undefined, tx: Db): Promise<number> {
+  /** A mail that has a review and is not reviewable any more counts nowhere. */
+  private async countNeverReviewed(
+    where: SQL | undefined,
+    scope: UserScope,
+    tx: Db,
+  ): Promise<number> {
     const [row] = await tx
       .select({ total: sql<number>`COUNT(*)::int` })
       .from(m)
       .leftJoin(h, eq(h.id, m.head_email_id))
-      .where(where);
+      .leftJoin(emailReviews, eq(emailReviews.email_id, m.id))
+      .where(and(where, isNull(emailReviews.email_id), this.visibleReading(scope)));
     return row?.total ?? 0;
   }
 
@@ -409,16 +415,11 @@ export class EmailReviewService {
       rows.map((row) => row.id),
       tx,
     );
-    const devices = await this.equipmentScope.findSummariesByIds(
-      rows.flatMap((row) => row.equipment_id ?? []),
-      tx,
-    );
     const people = await this.usersService.findNamesByIds(
       rows.flatMap((row) => row.review?.reviewed_by ?? []),
       tx,
     );
     const emailById = new Map(emails.map((email) => [email.id, email]));
-    const deviceById = new Map(devices.map((device) => [device.id, device]));
     const personById = new Map(people.map((person) => [person.id, person]));
 
     return rows.map((row) => {
@@ -426,12 +427,18 @@ export class EmailReviewService {
       if (!email) {
         throw new Error('EMAIL_MESSAGE_GONE');
       }
+      // The device of an analysed mail is the one it matched. It is read once for both places: M3 may
+      // move it between two reads, and the answer would name two stations.
+      const equipment = row.equipment_id === null ? null : email.equipment;
+      if (equipment && equipment.id !== row.equipment_id) {
+        throw new Error('EMAIL_DEVICE_CHANGED');
+      }
       const { contact, review } = row;
       return {
         email,
         reading: {
           reference_no: row.reference_no,
-          equipment: row.equipment_id === null ? null : (deviceById.get(row.equipment_id) ?? null),
+          equipment,
           fault_start_time: row.fault_start_time && toVnIso(new Date(row.fault_start_time)),
           fault_description: row.fault_description,
           tower: row.tower,

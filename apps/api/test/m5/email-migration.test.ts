@@ -345,7 +345,8 @@ describe(
       expect(tables.filter((table) => after.get(table) !== before.get(table))).toEqual([]);
       const newTables = (await publicTables(upgraded.db)).filter((t) => !tables.includes(t));
       expect(newTables).toEqual(['email_review']);
-      expect((await dumpTables(upgraded.db, newTables)).get('email_review')).toBe('[]');
+      const added = await dumpTables(upgraded.db, newTables);
+      expectSafe(added.get('email_review') === '[]', 'email_review must be empty');
     });
 
     it('#228 T01-02b: refuses the whole upgrade when 0016 holds a mail refused by a person', async () => {

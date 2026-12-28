@@ -15,6 +15,7 @@ import {
   type EmailReviewSummaryDto,
   type Page,
   type ReviewField,
+  type ReviewStatus,
 } from '@vpm/shared';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,6 +33,7 @@ import {
   userSessions,
   userStations,
 } from '../../src/modules/m1-platform/schema.js';
+import { EquipmentScopeService } from '../../src/modules/m3-equipment/equipment-scope.service.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
@@ -59,12 +61,14 @@ import {
 import {
   answers,
   chosenByHand,
+  expectedHash,
   expectedReading,
   ignoredByHand,
   OTHER_NOTE,
   PRIVATE_TEXTS,
   REVIEW_NOTE,
   reviewMailValues,
+  withoutDevice,
   type ReviewMailSpec,
 } from '../helpers/email-review-mails.js';
 import {
@@ -185,14 +189,15 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
     tx.update(equipment).set({ station_id }).where(eq(equipment.id, id));
 
   /** A mail to review: line CRS, device and station A, unless `spec` says otherwise. */
+  const specOf = (spec: Partial<ReviewMailSpec> = {}): ReviewMailSpec => ({
+    customerId,
+    deviceId: devices.A,
+    stationThen: stations.A,
+    line: 'CRS',
+    ...spec,
+  });
   const addMail = async (spec: Partial<ReviewMailSpec> = {}): Promise<number> => {
-    const values = reviewMailValues({
-      customerId,
-      deviceId: devices.A,
-      stationThen: stations.A,
-      line: 'CRS',
-      ...spec,
-    });
+    const values = reviewMailValues(specOf(spec));
     const [row] = await awaitSensitiveDb(
       'insert a mail',
       db.insert(emailMessages).values(values).returning({ id: emailMessages.id }),
@@ -210,17 +215,11 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       'change a mail',
       tx.update(emailMessages).set(values).where(eq(emailMessages.id, id)),
     );
-  /** What `process` leaves when it reads the mail again, here with this tower. */
-  const readAgain = (id: number, tower: 'LEFT' | 'RIGHT', tx: Db = db) => {
-    const { parsed } = reviewMailValues({
-      customerId,
-      deviceId: devices.A,
-      stationThen: stations.A,
-      line: 'CRS',
-      tower,
-    });
-    return setMail(id, { parsed: parsed ?? null }, tx);
-  };
+  /** What `process` leaves in `parsed` when it reads the mail again, here with this result. */
+  const readWith = (id: number, spec: Partial<ReviewMailSpec>, tx: Db = db) =>
+    setMail(id, { parsed: reviewMailValues(specOf(spec)).parsed ?? null }, tx);
+  const readAgain = (id: number, tower: 'LEFT' | 'RIGHT', tx: Db = db) =>
+    readWith(id, { tower }, tx);
 
   const call = (
     session: ApiSession,
@@ -246,17 +245,39 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
     const { total, unmatched, unknown_line } = await summaryOf(session, query);
     return { total, unmatched, unknown_line };
   };
-  /** The tab that shows the mail to `all`, and what it shows. */
-  const find = async (id: number) => {
+  /** Every mail of the three tabs, with the tab. */
+  const tabsOf = async (session: ApiSession) => {
+    const rows: { status: ReviewStatus; item: EmailReviewItemDto }[] = [];
     for (const status of REVIEW_STATUSES) {
-      const { items } = await listOf(all, `status=${status}`);
-      const item = items.find(({ email }) => email.id === id);
-      if (item) {
-        return { status, item };
-      }
+      const { total, items } = await listOf(session, `status=${status}`);
+      expect(total).toBe(items.length);
+      rows.push(...items.map((item) => ({ status, item })));
     }
-    return { status: 'NOT_LISTED', item: null } as const;
+    return rows;
   };
+  /** The tabs show exactly these mails, in this order. A tab that is not named must be empty. */
+  const expectTabs = async (
+    session: ApiSession,
+    wanted: Partial<Record<ReviewStatus, readonly number[]>>,
+  ): Promise<EmailReviewItemDto[]> => {
+    const rows = await tabsOf(session);
+    for (const status of REVIEW_STATUSES) {
+      expectExactIdSet(
+        rows.filter((row) => row.status === status).map(({ item }) => item.email.id),
+        wanted[status] ?? [],
+        `the tab ${status}`,
+        { ordered: true },
+      );
+    }
+    return rows.map(({ item }) => item);
+  };
+  /** What the only tab with this mail shows to `all`. */
+  const itemOf = async (id: number): Promise<EmailReviewItemDto> => {
+    const found = (await tabsOf(all)).filter(({ item }) => item.email.id === id);
+    expectSafe(found.length === 1, 'the mail must be in exactly one tab');
+    return found[0]!.item;
+  };
+  const hashOf = async (id: number) => (await itemOf(id)).reading_hash;
 
   interface Change {
     base?: number;
@@ -274,10 +295,8 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
   const put = (id: number, change: Change = {}) =>
     call(change.session ?? coordA, 'put', `${id}/review`, bodyOf(change));
   /** Like `put`, with the hash that the list shows now. */
-  const save = async (id: number, change: Change = {}) => {
-    const { item } = await find(id);
-    return put(id, { hash: item!.reading_hash, ...change });
-  };
+  const save = async (id: number, change: Change = {}) =>
+    put(id, { hash: await hashOf(id), ...change });
 
   const capture = async () => ({
     reviews: await db.select().from(emailReviews).orderBy(asc(emailReviews.email_id)),
@@ -294,8 +313,28 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       .where(eq(emailReviews.email_id, id));
     return row?.version ?? 0;
   };
-  const auditFieldsAfter = async (afterId: number) =>
-    (await getAuditRowsAfter(db, afterId)).map(({ entity, field }) => `${entity}.${field}`);
+  const expectAuditFields = async (afterId: number, wanted: string[]) => {
+    const rows = await getAuditRowsAfter(db, afterId);
+    expectSafe(
+      isDeepStrictEqual(
+        rows.map(({ entity, field }) => [entity, field]),
+        wanted.map((field) => ['email_review', field]),
+      ),
+      'the log has other rows',
+    );
+  };
+
+  /** No tab, no count, no version, no lock, and the same answer as for a mail that does not exist. */
+  const expectHidden = async (session: ApiSession, id: number) => {
+    await expectTabs(session, {});
+    expect(await countsOf(session)).toEqual({ total: 0, unmatched: 0, unknown_line: 0 });
+    const before = await capture();
+    const locks = await captureAdvisoryLocks(async () => {
+      expect(answerOf(await put(id, { session, base: 7 }))).toBe('404 NOT_FOUND');
+    });
+    expect(locks).toEqual([]);
+    await expectNothingWritten(before);
+  };
 
   const callerOf = async (user: LoggedInTestUser): Promise<WriteCaller> => {
     const [session] = await db
@@ -457,59 +496,80 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         [coordBoth, [foreign, own], 3, 2],
         [all, [foreign, own], 3, 2],
       ] as const) {
-        const page = await listOf(session);
-        expect(page.total).toBe(ids.length);
-        expectExactIdSet(
-          page.items.map(({ email }) => email.id),
-          ids,
-          'T04-02',
-          { ordered: true },
-        );
+        await expectTabs(session, { TODO: ids });
         expect(await countsOf(session)).toEqual({ total: ids.length, unmatched, unknown_line });
       }
 
+      const hash = await hashOf(foreign);
       const before = await capture();
-      const outside = await save(foreign);
-      const unknown = await put(UNKNOWN_ID);
-      expect([answerOf(outside), answerOf(unknown)]).toEqual(['404 NOT_FOUND', '404 NOT_FOUND']);
-      expectSafe(isDeepStrictEqual(outside.body, unknown.body), 'the two answers differ');
-      // Not even the version is told.
-      expect(answerOf(await save(foreign, { base: 7 }))).toBe('404 NOT_FOUND');
+      const locks = await captureAdvisoryLocks(async () => {
+        const outside = await put(foreign, { hash });
+        const unknown = await put(UNKNOWN_ID, { hash });
+        expect([answerOf(outside), answerOf(unknown)]).toEqual(['404 NOT_FOUND', '404 NOT_FOUND']);
+        expectSafe(isDeepStrictEqual(outside.body, unknown.body), 'the two answers differ');
+        // Not even the version is told.
+        expect(answerOf(await put(foreign, { base: 7 }))).toBe('404 NOT_FOUND');
+      });
+      // A wait for the lock would tell that the mail exists.
+      expect(locks).toEqual([]);
       await expectNothingWritten(before);
-      expect(answerOf(await save(foreign, { session: all }))).toBe('200');
+      expect(answerOf(await put(foreign, { hash, session: all }))).toBe('200');
     });
 
     it('T04-18: needs the station of now and the one when the mail was read', async () => {
       const id = await addMail();
       await addMail({ line: null });
       await moveDevice(devices.A, stations.B);
-      const nothing = { total: 0, unmatched: 0, unknown_line: 0 };
       for (const session of [coordA, coordB, coordNone]) {
-        expect((await listOf(session)).total).toBe(0);
-        expect(await countsOf(session)).toEqual(nothing);
-        const before = await capture();
-        expect(answerOf(await save(id, { session }))).toBe('404 NOT_FOUND');
-        await expectNothingWritten(before);
+        await expectHidden(session, id);
       }
       for (const session of [coordBoth, all]) {
-        expectExactIdSet(await idsOf(session), [id], 'T04-18');
+        await expectTabs(session, { TODO: [id] });
         expect(await countsOf(session)).toEqual({ total: 1, unmatched: 0, unknown_line: 1 });
       }
       expect(answerOf(await save(id, { session: coordBoth }))).toBe('200');
     });
 
+    it.each<[string, null | undefined]>([
+      ['null', null],
+      ['missing', undefined],
+    ])(
+      'T04-18: when the station of that time is %s, only a person of every station sees it',
+      async (_name, stationThen) => {
+        const id = await addMail({ stationThen });
+        await addMail({ stationThen, line: null });
+        for (const session of [coordA, coordBoth]) {
+          await expectHidden(session, id);
+        }
+        await expectTabs(all, { TODO: [id] });
+        expect(await countsOf(all)).toEqual({ total: 1, unmatched: 0, unknown_line: 1 });
+        expect(answerOf(await save(id, { session: all }))).toBe('200');
+      },
+    );
+
+    it('T04-18: a device chosen by hand does not open the reading of the matched one', async () => {
+      const id = await addMail({
+        deviceId: devices.B,
+        values: {
+          ...chosenByHand(devices.A),
+          state: 'HANG_DOI_TAY',
+          reason: 'LOAI_LOI_CAN_DUYET',
+        },
+      });
+      // The mail itself is visible at A.
+      expect((await call(coordA, 'get', String(id))).status).toBe(200);
+      await expectHidden(coordA, id);
+      for (const session of [coordBoth, all]) {
+        expect(answerOf(await put(id, { session, base: 7 }))).toBe('409 STALE_VERSION current=0');
+        expect(answerOf(await put(id, { session }))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      }
+    });
+
     it('T04-03: the device of the machine counts, not the one chosen by hand', async () => {
       const id = await addMail({ values: chosenByHand(devices.B) });
-      const { items } = await listOf(coordA);
-      expectExactIdSet(
-        items.map(({ email }) => email.id),
-        [id],
-        'T04-03 station A',
-      );
-      expect(items[0]!.reading.equipment?.id).toBe(devices.A);
-      expect((await listOf(coordB)).total).toBe(0);
-      expect((await countsOf(coordB)).total).toBe(0);
-      expect(answerOf(await save(id, { session: coordB }))).toBe('404 NOT_FOUND');
+      const [item] = await expectTabs(coordA, { TODO: [id] });
+      expectSafe(item!.reading.equipment?.id === devices.A, 'the reading has another device');
+      await expectHidden(coordB, id);
       expect(answerOf(await save(id))).toBe('200');
     });
   });
@@ -521,11 +581,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       const first = await save(id, { wrong: ['tower'], note: REVIEW_NOTE });
       expect(answerOf(first)).toBe('200');
       expect(await versionOf(id)).toBe(1);
-      expect(await auditFieldsAfter(start)).toEqual([
-        'email_review.reading_hash',
-        'email_review.correct',
-        'email_review.note',
-      ]);
+      await expectAuditFields(start, ['reading_hash', 'correct', 'note']);
 
       const before = await capture();
       const again = await save(id, { base: 1, wrong: ['tower'], note: ` ${REVIEW_NOTE} ` });
@@ -550,13 +606,13 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       });
       expect(answerOf(second)).toBe('200');
       expect(await versionOf(id)).toBe(2);
-      expect(await auditFieldsAfter(middle)).toEqual(['email_review.correct']);
+      await expectAuditFields(middle, ['correct']);
       expect((second.body as EmailReviewItemDto).review!.reviewed_by?.id).toBe(all.id);
     });
 
     it('stores exactly the body, and answers with exactly the item of the list', async () => {
       const id = await addMail();
-      const { item } = await find(id);
+      const item = await itemOf(id);
       const from = Date.now();
       const res = await save(id, { wrong: ['equipment', 'lifecycle'], note: REVIEW_NOTE });
       const until = Date.now();
@@ -567,7 +623,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       expectSafe(
         isDeepStrictEqual(stored, {
           email_id: id,
-          reading_hash: item!.reading_hash,
+          reading_hash: item.reading_hash,
           correct: answers('equipment', 'lifecycle'),
           note: REVIEW_NOTE,
           version: 1,
@@ -579,12 +635,11 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       );
       expect(at.getTime() >= from && at.getTime() <= until).toBe(true);
 
-      const listed = await find(id);
-      expect(listed.status).toBe('DONE');
-      expectSafe(isDeepStrictEqual(res.body, listed.item), 'the answer differs from the list');
+      const [listed] = await expectTabs(all, { DONE: [id] });
+      expectSafe(isDeepStrictEqual(res.body, listed), 'the answer differs from the list');
       expectSafe(
-        isDeepStrictEqual(listed.item, {
-          ...item!,
+        isDeepStrictEqual(listed, {
+          ...item,
           review: {
             version: 1,
             stale: false,
@@ -596,12 +651,15 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         }),
         'the item of the list is different',
       );
-      expect(Object.keys(listed.item!.review!.correct)).toEqual([...REVIEW_FIELDS]);
+      expectSafe(
+        isDeepStrictEqual(Object.keys(listed!.review!.correct), [...REVIEW_FIELDS]),
+        'the answers are in another order',
+      );
     });
 
-    it('an item holds the row of EM-01 and the reading, and nothing else', async () => {
-      const id = await addMail();
-      const { item } = await find(id);
+    it('an item holds the row of EM-01, the reading and its SHA-256, and nothing else', async () => {
+      const id = await addMail({ enrichDeviceId: devices.B });
+      const [item] = await expectTabs(all, { TODO: [id] });
       const device: EmailEquipmentDto = {
         id: devices.A,
         serial_no: 'REVIEW-A',
@@ -616,7 +674,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         isDeepStrictEqual(rest, { email: row, reading: expectedReading(device), review: null }),
         'the item is different',
       );
-      expect(/^[0-9a-f]{64}$/.test(hash)).toBe(true);
+      expectSafe(hash === expectedHash(devices.A), 'the hash is not the SHA-256 of the reading');
     });
 
     it('T04-07: 409 for an old hash, and an old version comes before it', async () => {
@@ -627,8 +685,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       await expectNothingWritten(before);
 
       expect(answerOf(await save(id))).toBe('200');
-      const { item } = await find(id);
-      const hash = item!.reading_hash;
+      const hash = await hashOf(id);
       await readAgain(id, 'RIGHT');
       const reviewed = await capture();
       expect(answerOf(await put(id, { base: 1, hash }))).toBe('409 EMAIL_READING_CHANGED');
@@ -637,12 +694,45 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       expect(answerOf(await put(id, { base: 0, hash }))).toBe('409 STALE_VERSION current=1');
       expect(answerOf(await put(id, { base: 1, hash }))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
       // It is in no tab now, and its review counts nowhere.
-      expect((await find(id)).status).toBe('NOT_LISTED');
-      expect((await summaryOf(all)).total).toBe(0);
+      await expectTabs(all, {});
+      expect(await countsOf(all)).toEqual({ total: 0, unmatched: 0, unknown_line: 0 });
       const after = await capture();
       expectSafe(isDeepStrictEqual(after.reviews, reviewed.reviews), 'the review has changed');
       expect(after.audit).toBe(reviewed.audit);
     });
+
+    it.each<
+      [string, () => Partial<ReviewMailSpec>, (id: number) => Promise<unknown>, object, object]
+    >([
+      [
+        'without a device',
+        () => notFound(),
+        (id) => setMail(id, withoutDevice(specOf())),
+        { unmatched: 1, unknown_line: 0 },
+        { unmatched: 2, unknown_line: 0 },
+      ],
+      [
+        'without a line',
+        () => ({ line: null }),
+        (id) => readWith(id, { line: null }),
+        { unmatched: 0, unknown_line: 1 },
+        { unmatched: 0, unknown_line: 2 },
+      ],
+    ])(
+      'T04-07: a reviewed mail that is read again %s counts nowhere, any other mail does',
+      async (_name, never, change, counts, afterAnother) => {
+        await addMail(never());
+        const id = await addMail();
+        expect(answerOf(await save(id))).toBe('200');
+        await expectTabs(all, { DONE: [id] });
+        expect(await countsOf(all)).toEqual({ total: 1, ...counts });
+        await change(id);
+        await expectTabs(all, {});
+        expect(await countsOf(all)).toEqual({ total: 0, ...counts });
+        await addMail(never());
+        expect(await countsOf(all)).toEqual({ total: 0, ...afterAnother });
+      },
+    );
 
     it.each<[string, () => Partial<ReviewMailSpec>]>([
       ['Arrived', () => ({ step: 'Arrived' })],
@@ -687,14 +777,14 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       expect(answerOf(await save(id, { session: all }))).toBe('200');
 
       await readAgain(id, 'LEFT');
-      expect((await find(id)).status).toBe('DONE');
+      await expectTabs(all, { DONE: [id] });
       await moveDevice(devices.A, stations.B);
-      expect((await find(id)).status).toBe('DONE');
+      await expectTabs(all, { DONE: [id] });
       await moveDevice(devices.A, stations.A);
 
       await readAgain(id, 'RIGHT');
-      const { status, item } = await find(id);
-      expect([status, item!.review!.stale, item!.review!.version]).toEqual(['STALE', true, 1]);
+      const [item] = await expectTabs(all, { STALE: [id] });
+      expect([item!.review!.stale, item!.review!.version]).toEqual([true, 1]);
       const { total, reviewed, stale, unreviewed, fields, meets_target } = await summaryOf(all);
       expect({ total, reviewed, stale, unreviewed, meets_target }).toEqual({
         total: 1,
@@ -713,8 +803,8 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       const start = await getMaxAuditId(db);
       expect(answerOf(await save(id, { base: 1, wrong: ['tower'] }))).toBe('200');
       expect(await versionOf(id)).toBe(2);
-      expect((await find(id)).status).toBe('DONE');
-      expect(await auditFieldsAfter(start)).toEqual(['email_review.reading_hash']);
+      await expectTabs(all, { DONE: [id] });
+      await expectAuditFields(start, ['reading_hash']);
     });
 
     it('T04-17: only the note changes: the log has no row for the answers', async () => {
@@ -723,7 +813,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       const start = await getMaxAuditId(db);
       const change = { base: 1, wrong: ['contact'] as ReviewField[], note: OTHER_NOTE };
       expect(answerOf(await save(id, change))).toBe('200');
-      expect(await auditFieldsAfter(start)).toEqual(['email_review.note']);
+      await expectAuditFields(start, ['note']);
       expect(await versionOf(id)).toBe(2);
     });
 
@@ -775,8 +865,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
 
     it('T04-10: refuses a wrong body', async () => {
       const id = await addMail();
-      const { item } = await find(id);
-      const body = bodyOf({ hash: item!.reading_hash });
+      const body = bodyOf({ hash: await hashOf(id) });
       const missing = Object.fromEntries(
         Object.entries(body.correct).filter(([field]) => field !== 'tower'),
       );
@@ -799,25 +888,27 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
   describe('GET /emails/reviews/summary', () => {
     /** Reviews 100 mails. `right` is how many of them are right, by field; the others are all right. */
     const reviewHundred = async (right: Partial<Record<ReviewField, number>>) => {
-      const spec = { customerId, deviceId: devices.A, stationThen: stations.A, line: 'CRS' };
       await awaitSensitiveDb(
         'insert the mails',
         db
           .insert(emailMessages)
-          .values(Array.from({ length: 100 }, () => reviewMailValues({ ...spec }))),
+          .values(Array.from({ length: 100 }, () => reviewMailValues(specOf()))),
       );
       const { items } = await listOf(all, 'page_size=200');
       expect(items.length).toBe(100);
       const at = new Date('2026-12-10T03:00:00Z');
-      await db.insert(emailReviews).values(
-        items.map(({ email, reading_hash }, index) => ({
-          email_id: email.id,
-          reading_hash,
-          correct: answers(...REVIEW_FIELDS.filter((field) => index >= (right[field] ?? 100))),
-          note: null,
-          reviewed_by: all.id,
-          reviewed_at: at,
-        })),
+      await awaitSensitiveDb(
+        'insert the reviews',
+        db.insert(emailReviews).values(
+          items.map(({ email, reading_hash }, index) => ({
+            email_id: email.id,
+            reading_hash,
+            correct: answers(...REVIEW_FIELDS.filter((field) => index >= (right[field] ?? 100))),
+            note: null,
+            reviewed_by: all.id,
+            reviewed_at: at,
+          })),
+        ),
       );
     };
 
@@ -834,34 +925,41 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         wrong: 100 - correct,
         rate: correct / 100,
       });
-      expect(await summaryOf(all)).toEqual({
-        line: 'CRS',
-        from: '2026-12-09',
-        to: '2026-12-09',
-        total: 100,
-        reviewed: 100,
-        stale: 0,
-        unreviewed: 0,
-        unmatched: 0,
-        unknown_line: 0,
-        fields: [
-          row('reference_no', true, 97),
-          row('equipment', true, 97),
-          row('fault_start_time', true, 97),
-          row('fault_description', true, 97),
-          row('tower', true, 97),
-          row('contact', false, 50),
-          row('lifecycle', false, 50),
-        ],
-        meets_target: true,
-      });
+      const summary = await summaryOf(all);
+      expect(summary.meets_target).toBe(true);
+      expectSafe(
+        isDeepStrictEqual(summary, {
+          line: 'CRS',
+          from: '2026-12-09',
+          to: '2026-12-09',
+          total: 100,
+          reviewed: 100,
+          stale: 0,
+          unreviewed: 0,
+          unmatched: 0,
+          unknown_line: 0,
+          fields: [
+            row('reference_no', true, 97),
+            row('equipment', true, 97),
+            row('fault_start_time', true, 97),
+            row('fault_description', true, 97),
+            row('tower', true, 97),
+            row('contact', false, 50),
+            row('lifecycle', false, 50),
+          ],
+          meets_target: true,
+        }),
+        'the summary is different',
+      );
     });
 
-    it('T04-08: one required field at 96 of 100 is not', async () => {
-      await reviewHundred({ tower: 96 });
+    it.each(REQUIRED_REVIEW_FIELDS)('T04-08: only %s at 96 of 100 is not', async (field) => {
+      await reviewHundred({ [field]: 96 });
       const { meets_target, fields } = await summaryOf(all);
       expect(meets_target).toBe(false);
-      expect(fields.map(({ rate }) => rate)).toEqual([1, 1, 1, 1, 0.96, 1, 1]);
+      expect(fields.map(({ rate }) => rate)).toEqual(
+        REVIEW_FIELDS.map((one) => (one === field ? 0.96 : 1)),
+      );
     });
 
     it('T04-09: no rate and no result while nothing is reviewed', async () => {
@@ -874,15 +972,24 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         unreviewed: 1,
         meets_target: null,
       });
-      expect(fields).toEqual(
-        REVIEW_FIELDS.map((field) => ({
-          field,
-          required: (REQUIRED_REVIEW_FIELDS as readonly string[]).includes(field),
-          correct: 0,
-          wrong: 0,
-          rate: null,
-        })),
+      expectSafe(
+        isDeepStrictEqual(
+          fields,
+          REVIEW_FIELDS.map((field) => ({
+            field,
+            required: (REQUIRED_REVIEW_FIELDS as readonly string[]).includes(field),
+            correct: 0,
+            wrong: 0,
+            rate: null,
+          })),
+        ),
+        'the fields are different',
       );
+      // JSON writes NaN as null, so the answer over HTTP does not show a division by zero.
+      const query = emailReviewSummaryQuerySchema.parse({ from: '2026-12-09', to: '2026-12-09' });
+      const direct = await service.summary(query, await callerOf(all));
+      expect(direct.meets_target).toBe(null);
+      expect(direct.fields.map(({ rate }) => rate)).toEqual(REVIEW_FIELDS.map(() => null));
     });
   });
 
@@ -945,7 +1052,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
 
     it('ENG, a person who lost the role, and a request without the CSRF token', async () => {
       const id = await addMail();
-      const hash = (await find(id)).item!.reading_hash;
+      const hash = await hashOf(id);
       const before = await capture();
       expect(await three(engineer, id, hash)).toEqual(FORBIDDEN);
       expect(await withoutRole(coordA.id, () => three(coordA, id, hash))).toEqual(FORBIDDEN);
@@ -958,7 +1065,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
 
     it('the service checks the right again in its own transaction', async () => {
       const id = await addMail();
-      const hash = (await find(id)).item!.reading_hash;
+      const hash = await hashOf(id);
       const caller = await callerOf(coordA);
       const before = await capture();
       const errors = await withoutRole(coordA.id, async () => [
@@ -972,7 +1079,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
 
     it('checks the rights before its only lock, the one of the customer', async () => {
       const id = await addMail();
-      const hash = (await find(id)).item!.reading_hash;
+      const hash = await hashOf(id);
       let locks: number[][] = [];
       const traces = await capturePerTxSql(db, async () => {
         locks = await captureAdvisoryLocks(async () => {
@@ -1046,6 +1153,12 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         '404 NOT_FOUND',
       ],
       [
+        'the mail was read again with a device that was at another station',
+        (tx, id) => readWith(id, { stationThen: stations.B }, tx),
+        7,
+        '404 NOT_FOUND',
+      ],
+      [
         'another customer, and an old version',
         (tx, id) => setMail(id, { customer_id: otherCustomerId }, tx),
         7,
@@ -1072,19 +1185,22 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       [
         'someone else reviewed it',
         (tx, id) =>
-          tx.insert(emailReviews).values({
-            email_id: id,
-            reading_hash: SOME_HASH,
-            correct: answers(),
-            reviewed_by: all.id,
-            reviewed_at: new Date(),
-          }),
+          awaitSensitiveDb(
+            'insert a review',
+            tx.insert(emailReviews).values({
+              email_id: id,
+              reading_hash: SOME_HASH,
+              correct: answers(),
+              reviewed_by: all.id,
+              reviewed_at: new Date(),
+            }),
+          ),
         0,
         '409 STALE_VERSION current=1',
       ],
     ])('%s', async (_name, change, base, answer) => {
       const id = await addMail();
-      const hash = (await find(id)).item!.reading_hash;
+      const hash = await hashOf(id);
       const before = await capture();
       afterFirstRead((tx) => change(tx, id));
       expect(answerOf(await put(id, { base, hash }))).toBe(answer);
@@ -1095,7 +1211,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
 
     it('the device leaves the scope after the write: 404, and the review is undone', async () => {
       const id = await addMail();
-      const hash = (await find(id)).item!.reading_hash;
+      const hash = await hashOf(id);
       const before = await capture();
       const write = internals().write.bind(service);
       vi.spyOn(internals(), 'write').mockImplementationOnce(async (row, input, caller, tx) => {
@@ -1105,6 +1221,25 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       });
       expect(answerOf(await put(id, { hash }))).toBe('404 NOT_FOUND');
       await expectNothingWritten(before);
+    });
+
+    it('the device moves right after it was read: the answer names one station', async () => {
+      const id = await addMail();
+      const hash = await hashOf(id);
+      const scopes = testApp.app.get(EquipmentScopeService, { strict: false });
+      const read = scopes.findSummariesByIds.bind(scopes);
+      vi.spyOn(scopes, 'findSummariesByIds').mockImplementationOnce(async (ids, tx) => {
+        const summaries = await read(ids, tx);
+        await moveDevice(devices.A, stations.B, tx);
+        return summaries;
+      });
+      const res = await put(id, { hash, session: coordBoth });
+      expect(answerOf(res)).toBe('200');
+      const { email, reading } = res.body as EmailReviewItemDto;
+      expect([email.equipment?.station.id, reading.equipment?.station.id]).toEqual([
+        stations.A,
+        stations.A,
+      ]);
     });
   });
 
@@ -1131,10 +1266,9 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       const processor = testApp.app.get(EmailProcessService, { strict: false });
       await awaitSensitiveDb('process a mail', processor.process(id));
 
-      const { status, item } = await find(id);
-      expect(status).toBe('TODO');
+      const [item] = await expectTabs(all, { TODO: [id] });
       const { equipment: device, ...reading } = item!.reading;
-      expect(device?.id).toBe(devices.A);
+      expectSafe(device?.id === devices.A, 'the reading has another device');
       expectSafe(
         isDeepStrictEqual(reading, {
           reference_no: 'INC000000000001',
@@ -1149,7 +1283,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       );
       expect(answerOf(await save(id))).toBe('200');
       await awaitSensitiveDb('process the mail again', processor.process(id));
-      expect((await find(id)).status).toBe('DONE');
+      await expectTabs(all, { DONE: [id] });
     } finally {
       await module.close();
     }
@@ -1159,7 +1293,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
   describe.runIf(HAS_POSTGRES)('PostgreSQL', () => {
     it('T04-05: two people review the same mail for the first time', async () => {
       const id = await addMail();
-      const hash = (await find(id)).item!.reading_hash;
+      const hash = await hashOf(id);
       const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
         { db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
         () => put(id, { hash }),
@@ -1177,7 +1311,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
 
     it('T04-11: the role loses the permission while the request waits for it', async () => {
       const id = await addMail();
-      const hash = (await find(id)).item!.reading_hash;
+      const hash = await hashOf(id);
       const before = await capture();
       const [coord] = await db.select().from(roles).where(eq(roles.code, 'COORD'));
       const grant = and(
@@ -1202,13 +1336,12 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
     });
 
     it('list and summary of 2 000 mails (time only)', async () => {
-      const spec = { customerId, deviceId: devices.A, stationThen: stations.A, line: 'CRS' };
       for (let part = 0; part < 4; part += 1) {
         await awaitSensitiveDb(
           'insert the mails',
           db
             .insert(emailMessages)
-            .values(Array.from({ length: 500 }, () => reviewMailValues({ ...spec }))),
+            .values(Array.from({ length: 500 }, () => reviewMailValues(specOf()))),
         );
       }
       const timeOf = async (run: () => Promise<{ total: number }>) => {

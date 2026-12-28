@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   REVIEW_FIELDS,
   type EmailEquipmentDto,
@@ -12,8 +13,11 @@ import { NOTHING_CORRECTED } from './email-visibility-mails.js';
  * Made-up mails for the review (#294). The texts live here and not next to the assertions, because
  * Vitest prints the lines around an assertion that fails.
  */
-const REFERENCE = 'INC000000000021';
+const PARSED_REFERENCE = 'INC000000000021';
 const STARTS_AT = '2026-12-09T09:00:00+07:00';
+/** The columns hold other values than `parsed`, so that a reading from the wrong place is seen. */
+const COLUMN_REFERENCE = 'INC000000000022';
+const COLUMN_STARTS_AT = '2026-12-09T09:30:00+07:00';
 const DESCRIPTION = 'Lỗi đầu đọc thẻ\nReview line 2';
 const CONTACT = { source: 'DANH_BA', name: 'Review Person', phone: '0900000021' } as const;
 export const REVIEW_NOTE = 'Review note';
@@ -26,8 +30,10 @@ export interface ReviewMailSpec {
   customerId: number | null;
   /** The device that the machine matched. Null: `enrich` is null. */
   deviceId: number | null;
-  /** The station of the device at that time. */
-  stationThen: number;
+  /** The device named in `enrich`, when it is not `deviceId`. */
+  enrichDeviceId?: number;
+  /** The station of the device at that time. Undefined: `enrich` does not have the key. */
+  stationThen: number | null | undefined;
   line: string | null;
   step?: string;
   tower?: 'LEFT' | 'RIGHT';
@@ -42,7 +48,7 @@ function parsedOf(spec: ReviewMailSpec): ParsedEmailV1 {
     email_type: 'TU_DONG',
     has_field_table: true,
     terminal_no: '00900021',
-    reference_no: REFERENCE,
+    reference_no: PARSED_REFERENCE,
     atm_name: { machine_type: 'CRS', location_tag: 'HN' },
     address: '1 Test Street',
     step: spec.step ?? 'Assigned',
@@ -69,8 +75,9 @@ function parsedOf(spec: ReviewMailSpec): ParsedEmailV1 {
       spec.deviceId === null
         ? null
         : {
-            equipment_id: spec.deviceId,
-            station_id: spec.stationThen,
+            equipment_id: spec.enrichDeviceId ?? spec.deviceId,
+            // The type has no such values, but nothing in the database refuses them.
+            station_id: spec.stationThen as number,
             branch_id: null,
             equipment_type: 'CRS',
             equipment_line: spec.line,
@@ -94,11 +101,11 @@ export function reviewMailValues(spec: ReviewMailSpec): MailValues {
     received_at: new Date(spec.receivedAt ?? '2026-12-09T10:00:00+07:00'),
     state: 'DA_PHAN_TICH',
     customer_id: spec.customerId,
-    reference_no: REFERENCE,
+    reference_no: COLUMN_REFERENCE,
     step: spec.step ?? 'Assigned',
     lifecycle: 'TAO_MOI',
     equipment_id: spec.deviceId,
-    fault_start_time: new Date(STARTS_AT),
+    fault_start_time: new Date(COLUMN_STARTS_AT),
     parsed: parsedOf(spec),
     ...spec.values,
   };
@@ -110,7 +117,7 @@ export function expectedReading(
   tower: 'LEFT' | 'RIGHT' = 'LEFT',
 ): EmailReviewItemDto['reading'] {
   return {
-    reference_no: REFERENCE,
+    reference_no: PARSED_REFERENCE,
     equipment,
     fault_start_time: STARTS_AT,
     fault_description: DESCRIPTION,
@@ -118,6 +125,23 @@ export function expectedReading(
     tower_inferred: true,
     contact: { ...CONTACT },
     lifecycle: 'TAO_MOI',
+  };
+}
+
+/** `reading_hash` of a mail with the values above, written out here and not made by the code. */
+export function expectedHash(equipmentId: number, tower: 'LEFT' | 'RIGHT' = 'LEFT'): string {
+  const contact = `["${CONTACT.name}","${CONTACT.phone}","${CONTACT.source}"]`;
+  const text = `[1,"${PARSED_REFERENCE}",${equipmentId},"2026-12-09T02:00:00.000Z","Lỗi đầu đọc thẻ\\nReview line 2","${tower}",true,${contact},"TAO_MOI"]`;
+  return createHash('sha256').update(text.normalize('NFC'), 'utf8').digest('hex');
+}
+
+/** What is left of the result when the mail is read again and no device is found. */
+export function withoutDevice(spec: ReviewMailSpec): Partial<MailValues> {
+  return {
+    state: 'HANG_DOI_TAY',
+    reason: 'KHONG_TIM_THAY_THIET_BI',
+    equipment_id: null,
+    parsed: parsedOf({ ...spec, deviceId: null }),
   };
 }
 

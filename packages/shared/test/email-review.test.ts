@@ -14,6 +14,17 @@ import {
   saveEmailReviewSchema,
   type EmailReviewItemDto,
 } from '../src/index.js';
+import {
+  CHANGES,
+  EMPTY_READING,
+  EMPTY_READING_HASH_INPUT,
+  inForm,
+  OTHER_KEY_ORDER,
+  READING,
+  READING_HASH_INPUT,
+  RENAMED_DEVICE,
+  SAME_INSTANT,
+} from './fixtures/email-review.js';
 
 /** Issue paths and codes only: the rejected value must not reach the test output. */
 function issuesOf(schema: z.ZodType, value: unknown): string[] {
@@ -189,88 +200,33 @@ describe('T04-15: reviewRatePercent', () => {
 });
 
 describe('T04-06: readingHashInput', () => {
-  type Reading = EmailReviewItemDto['reading'];
-  const READING: Reading = {
-    reference_no: 'INC000000000001',
-    equipment: {
-      id: 7,
-      serial_no: 'SN-7',
-      terminal_no: '00900001',
-      equipment_type: 'I60XL',
-      station: { id: 1, name: 'Station A' },
-    },
-    fault_start_time: '2026-12-09T09:00:00+07:00',
-    fault_description: 'Lỗi đầu đọc thẻ\nline 2',
-    tower: 'LEFT',
-    tower_inferred: false,
-    contact: { name: 'Test Person', phone: '0900000001', source: 'EMAIL' },
-    lifecycle: 'TAO_MOI',
-  };
-  const base = readingHashInput(READING);
-  const isSame = (change: Partial<Reading>) => readingHashInput({ ...READING, ...change }) === base;
+  const inputOf = (change: Partial<EmailReviewItemDto['reading']>) =>
+    readingHashInput({ ...READING, ...change });
+  const isSame = (change: Partial<EmailReviewItemDto['reading']>) =>
+    inputOf(change) === READING_HASH_INPUT;
 
   it('is the version of the calculation, then the values in a fixed order', () => {
+    expectSafe(isSame({}), 'the input of the hash is different');
     expectSafe(
-      base ===
-        '[1,"INC000000000001",7,"2026-12-09T02:00:00.000Z","Lỗi đầu đọc thẻ\\nline 2","LEFT",false,["Test Person","0900000001","EMAIL"],"TAO_MOI"]'.normalize(
-          'NFC',
-        ),
-      'the input of the hash is different',
-    );
-    expectSafe(
-      readingHashInput({
-        reference_no: null,
-        equipment: null,
-        fault_start_time: null,
-        fault_description: '',
-        tower: 'RIGHT',
-        tower_inferred: true,
-        contact: null,
-        lifecycle: null,
-      }) === '[1,null,null,null,"","RIGHT",true,null,null]',
+      readingHashInput(EMPTY_READING) === EMPTY_READING_HASH_INPUT,
       'the input of the hash of an empty reading is different',
     );
   });
 
-  it.each<[string, Partial<Reading>]>([
-    ['reference_no', { reference_no: 'INC000000000002' }],
-    ['equipment', { equipment: { ...READING.equipment!, id: 8 } }],
-    ['fault_start_time', { fault_start_time: '2026-12-09T09:00:01+07:00' }],
-    ['fault_description', { fault_description: 'Other' }],
-    ['tower', { tower: 'RIGHT' }],
-    ['tower_inferred', { tower_inferred: true }],
-    ['contact.name', { contact: { ...READING.contact!, name: 'Other' } }],
-    ['contact.phone', { contact: { ...READING.contact!, phone: '0900000002' } }],
-    ['contact.source', { contact: { ...READING.contact!, source: 'DANH_BA' } }],
-    ['lifecycle', { lifecycle: 'BO_SUNG' }],
-  ])('changes with %s', (_name, change) => {
-    expect(isSame(change)).toBe(false);
+  it.each(CHANGES)('changes with %s', (_field, change) => {
+    expectSafe(!isSame(change), 'the input of the hash must change');
   });
 
   it('does not change with the names and the station of the device', () => {
-    const equipment = {
-      id: 7,
-      serial_no: 'SN-8',
-      terminal_no: null,
-      equipment_type: null,
-      station: { id: 2, name: 'Station B' },
-    };
-    expect(isSame({ equipment })).toBe(true);
+    expectSafe(isSame(RENAMED_DEVICE), 'the input of the hash must not change');
   });
 
   it('is the same for one instant in two time zones and for both forms of an accent', () => {
-    expect(isSame({ fault_start_time: '2026-12-09T02:00:00Z' })).toBe(true);
-    const { fault_description, contact } = READING;
-    for (const form of ['NFC', 'NFD'] as const) {
-      expect(isSame({ fault_description: fault_description.normalize(form) }), form).toBe(true);
-    }
-    const nameOf = (form: 'NFC' | 'NFD') =>
-      readingHashInput({ ...READING, contact: { ...contact!, name: 'Người'.normalize(form) } });
-    expect(nameOf('NFC') === nameOf('NFD')).toBe(true);
+    expectSafe(isSame(SAME_INSTANT), 'the time zone must not count');
+    expectSafe(inputOf(inForm('NFC')) === inputOf(inForm('NFD')), 'the form must not count');
   });
 
   it('does not depend on the order of the keys', () => {
-    const contact = { source: 'EMAIL', phone: '0900000001', name: 'Test Person' } as const;
-    expect(isSame({ contact })).toBe(true);
+    expectSafe(isSame(OTHER_KEY_ORDER), 'the order of the keys must not count');
   });
 });
