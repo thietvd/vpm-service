@@ -1006,6 +1006,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       const cacheKey = mailboxKeys.detail(me.id, 301);
       queryClient.setQueryData(cacheKey, 'copy');
       const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+      const cancel = vi.spyOn(queryClient, 'cancelQueries');
       // Mounted before the answer: a mark that hides a mail only counts for a screen that is open.
       const marks = renderHook(() => useMailMarks(me.id, expectedScope, 301));
 
@@ -1016,7 +1017,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       const { hidden, isOutdated } = marks.result.current;
       expect([hidden === null, isOutdated]).toEqual([true, false]);
       expect(queryClient.getQueryData(cacheKey) === 'copy').toBe(true);
-      expect(invalidate.mock.calls.length).toBe(0);
+      expect([invalidate.mock.calls.length, cancel.mock.calls.length]).toEqual([0, 0]);
     });
   });
 
