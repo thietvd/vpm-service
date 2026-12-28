@@ -607,7 +607,9 @@ Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điề
   - Xóa tệp trước, rồi mới để trống `eml_path` và ghi `eml_deleted_at`. Hỏng giữa chừng thì lần sau làm tiếp được, vì tệp không còn được coi là đã xóa. Dòng thư, `parsed` và các trường đã trích giữ nguyên.
   - Chỉ xóa khi khóa tệp đúng là của thư đó (§12.1). Khóa lạ hoặc của thư khác thì không xóa gì, tính là lỗi, log mã `EML_KEY_MISMATCH`.
   - Thư không xóa được tệp thì bỏ qua để làm thư khác; cuối lượt báo lỗi `EMAIL_RETENTION_INCOMPLETE` để hàng đợi thử lại, tối đa 2 lần.
-  - Lượt có xóa hoặc có lỗi thì ghi một dòng `audit_log` (`email_retention`): mốc thời gian, số thư đã xóa, số thư lỗi.
+  - Tiến trình nền đang tắt, hoặc hàng đợi hết giờ chờ: làm xong thư đang xóa rồi dừng, báo cùng mã lỗi trên.
+  - Lượt có xóa hoặc có lỗi thì ghi một dòng `audit_log` (`email_retention`): mốc thời gian (tính tới giây), số thư đã xóa, số thư lỗi. Dừng hoặc lỗi giữa chừng cũng ghi phần đã làm.
+  - Kho S3 không được bật lưu phiên bản: khi đó lệnh xóa chỉ ẩn tệp. Hệ thống coi là chưa xóa được và báo lỗi, không tự xóa phiên bản cũ.
   - Giảm `eml_retention_months` thì lượt kế tiếp xóa ngay, không lấy lại được; màn Cấu hình có câu cảnh báo.
 - **Bảo vệ các tệp thư gốc (`.eml`, `.mbox`):** các bản xuất hộp thư thực tế chứa dữ liệu nhạy cảm **chưa ẩn danh** gồm họ tên, SĐT, email cá nhân trong cả thư cảnh báo lẫn thư trả lời, bảng tiền mặt và các tệp đính kèm từ luồng thư trả lời/chuyển tiếp (căn cứ: CC-03, CC-19). Tuyệt đối không đưa tệp hộp thư gốc chưa ẩn danh lên kho mã hoặc môi trường dùng chung; chỉ lưu cục bộ có kiểm soát truy cập và bắt buộc ẩn danh đầy đủ trước khi trích lập bộ mẫu kiểm thử.
 - **Hạn chế hiển thị dữ liệu tiền mặt:** không đưa bảng hộc tiền vào ticket; khi xem thư gốc, máy chủ không gửi bảng này ra, chỉ báo có bảng đã ẩn (đợt 2.2).

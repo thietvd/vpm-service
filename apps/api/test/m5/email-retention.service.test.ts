@@ -219,6 +219,74 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect(await newAudits()).toEqual([auditOf(1, 0)]);
   });
 
+  it('the cutoff has whole seconds, so the audit row holds the one that was used', async () => {
+    await addMail('before', { received_at: new Date('2026-12-26T09:59:59.999+07:00') });
+    await addMail('same second', { received_at: new Date('2026-12-26T10:00:00.200+07:00') });
+    const now = new Date('2028-12-26T10:00:00.500+07:00');
+    expect(await service.purge(now)).toEqual({ deleted: 1, failed: 0 });
+    expect(await files()).toEqual([gone('before', now), kept('same second')]);
+    expect(await newAudits()).toEqual([auditOf(1, 0)]);
+  });
+
+  it('a stop during a batch: the current mail is completed, no other one is deleted', async () => {
+    for (const name of ['m1', 'm2', 'm3']) {
+      await addMail(name);
+    }
+    const stop = new AbortController();
+    const remove = memory.delete.bind(memory);
+    vi.spyOn(memory, 'delete').mockImplementation(async (key) => {
+      await remove(key);
+      if (key === keyOf('m2')) {
+        stop.abort();
+      }
+    });
+    await expectIncomplete(service.purge(NOW, stop.signal));
+    expect(await files()).toEqual([gone('m1'), gone('m2'), kept('m3')]);
+    expect(memory.deletes).toBe(2);
+    expect(await newAudits()).toEqual([auditOf(2, 0)]);
+
+    expect(await service.purge(NOW, new AbortController().signal)).toEqual({
+      deleted: 1,
+      failed: 0,
+    });
+    expect(await newAudits()).toEqual([auditOf(2, 0), auditOf(1, 0)]);
+  });
+
+  it('a stop before the first batch: no mail is read, nothing is deleted or recorded', async () => {
+    await addMail('m1');
+    const select = vi.spyOn(testDb.db, 'select');
+    await expectIncomplete(service.purge(NOW, AbortSignal.abort()));
+    const reads = select.mock.calls.length;
+    select.mockRestore();
+    // Only the setting.
+    expect([reads, memory.deletes]).toEqual([1, 0]);
+    expect(await files()).toEqual([kept('m1')]);
+    expect(await newAudits()).toEqual([]);
+  });
+
+  it('the next batch cannot be read: what was deleted is on record, then the error leaves', async () => {
+    await addMail('m1');
+    await addMail('m2');
+    memory.undeletable.add(keyOf('m2'));
+    const select = testDb.db.select.bind(testDb.db);
+    let reads = 0;
+    const spy = vi
+      .spyOn(testDb.db, 'select')
+      .mockImplementation((...args: Parameters<typeof select>) => {
+        reads += 1;
+        // The setting, the first batch, then this one.
+        if (reads === 3) {
+          throw new Error('SECOND_BATCH_FAILED');
+        }
+        return select(...args);
+      });
+    const isOriginal = await failsWith(service.purge(NOW), 'SECOND_BATCH_FAILED');
+    spy.mockRestore();
+    expectSafe(isOriginal, 'the error of the read must leave purge');
+    expect(await files()).toEqual([gone('m1'), kept('m2')]);
+    expect(await newAudits()).toEqual([auditOf(1, 1)]);
+  });
+
   it('T01-02: counts months in Vietnam time, back to the last day of a short month', async () => {
     await moduleRef.get(SettingsService).setMany(SYSTEM, { eml_retention_months: 1 });
     const now = new Date('2027-03-31T00:30:00+07:00');

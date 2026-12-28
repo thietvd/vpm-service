@@ -16,7 +16,7 @@ const ALLOWED_MESSAGES = [
   String.raw`Email file kept \((?:stored ${ID}, code=EML_IN_USE|code=EML_CHECK_FAILED, sqlstate=${SQLSTATE})\)`,
   String.raw`Email file not deleted \(${ID}, code=EML_DELETE_FAILED, sqlstate=${SQLSTATE}\)`,
   String.raw`Email file not deleted \(${ID}, code=EML_KEY_MISMATCH\)`,
-  String.raw`Email retention finished \(deleted=\d+, failed=\d+\)`,
+  String.raw`Email retention (?:finished|stopped early) \(deleted=\d+, failed=\d+\)`,
   String.raw`Email not stored \(${ID}, code=(?:EML_FETCH_FAILED|EML_STORE_FAILED)\)`,
   String.raw`Email stored but not readable \(${ID}, code=EML_READ_FAILED\)`,
   String.raw`Email ingest failed \(code=${SQLSTATE}\)`,

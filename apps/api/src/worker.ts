@@ -265,8 +265,8 @@ export async function bootstrapWorker(
     }
 
     const retention = app.get(EmailRetentionService);
-    await boss.workTick(QUEUES.EMAIL_RETENTION, async () => {
-      await retention.purge();
+    await boss.workTick(QUEUES.EMAIL_RETENTION, async (signal) => {
+      await retention.purge(new Date(), signal);
     });
     if (boss.stopSignal.aborted) {
       return null;

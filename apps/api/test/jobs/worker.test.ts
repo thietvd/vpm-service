@@ -906,7 +906,12 @@ describe(
               () => expectSafe(purge.mock.calls.length === 1, 'the job must run purge once'),
               { timeout: 10_000, interval: 50 },
             );
-            expectSafe(purge.mock.calls[0]!.length === 0, 'purge must use the current time');
+            const [now, signal] = purge.mock.calls[0]!;
+            expectSafe(
+              now instanceof Date && Math.abs(Date.now() - now.getTime()) < 60_000,
+              'purge must use the current time',
+            );
+            expectSafe(signal instanceof AbortSignal, 'purge must know when to stop');
           }
         } finally {
           await app?.close();
@@ -952,7 +957,7 @@ describe(
           handlers.set(queue, handler);
           return open(`work:${queue}`);
         });
-        let tick: (() => Promise<void>) | undefined;
+        let tick: Parameters<BossService['workTick']>[1] | undefined;
         vi.spyOn(boss, 'workTick').mockImplementation((queue, handler) => {
           tick = handler;
           return open(`workTick:${queue}`);
@@ -960,9 +965,10 @@ describe(
         vi.spyOn(boss, 'scheduleDaily').mockImplementation((queue, cron) =>
           open(`scheduleDaily:${queue}:${cron}`),
         );
-        const retention = {
-          purge: () => open('purge').then(() => ({ deleted: 1, failed: 0 })),
-        };
+        const purge = vi.fn((_now?: Date, _signal?: AbortSignal) =>
+          open('purge').then(() => ({ deleted: 1, failed: 0 })),
+        );
+        const retention = { purge };
         const emails = {
           process: (id: number) => open(`process:${id}`),
           markExhausted: (id: number) => open(`markExhausted:${id}`),
@@ -982,7 +988,15 @@ describe(
           logger: new AppLogger('TestWorkerJobs', { write: (line) => events.push(line) }),
           createContext: () => Promise.resolve(app),
         });
-        return { boss, booted, complete, events, handlers, tick: () => tick!() };
+        return {
+          boss,
+          booted,
+          complete,
+          events,
+          handlers,
+          purge,
+          tick: (signal: AbortSignal) => tick!(signal),
+        };
       };
 
       it('reports a start only after boss.start(), every registration and the schedule', async () => {
@@ -1003,18 +1017,23 @@ describe(
       });
 
       it('#275: the tick calls purge and stays open until purge is done', async () => {
-        const { booted, complete, events, tick } = bootWithEmailJobs();
+        const { booted, complete, events, purge, tick } = bootWithEmailJobs();
         await settle();
         for (const step of STEPS) {
           await complete(step);
         }
         await booted;
         let done = false;
-        const job = tick().then(() => {
+        const { signal } = new AbortController();
+        const job = tick(signal).then(() => {
           done = true;
         });
         await settle();
         expectSafe(events.at(-1) === 'purge' && !done, 'the tick must wait for purge');
+        expectSafe(
+          purge.mock.calls.length === 1 && purge.mock.calls[0]![1] === signal,
+          'purge must get the signal of the job',
+        );
         await complete('purge');
         await job;
       });

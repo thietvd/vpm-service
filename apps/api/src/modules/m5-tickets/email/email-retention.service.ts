@@ -16,16 +16,25 @@ export const RETENTION_BATCH = 200;
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
+interface RetentionCounts {
+  deleted: number;
+  failed: number;
+}
+
 interface ExpiredMail {
   id: number;
   gmail_message_id: string;
   eml_path: string;
 }
 
-/** The same time `months` earlier on the calendar of `+07:00`, or on the last day of a shorter month. */
+/**
+ * The same time `months` earlier on the calendar of `+07:00`, or on the last day of a shorter month.
+ * In whole seconds, as `toVnIso` writes it.
+ */
 function monthsBefore(now: Date, months: number): Date {
   // The UTC fields of this date are the Vietnam ones, whatever the time zone of the server.
   const vn = new Date(now.getTime() + VN_OFFSET_MS);
+  vn.setUTCMilliseconds(0);
   const day = vn.getUTCDate();
   vn.setUTCDate(1);
   vn.setUTCMonth(vn.getUTCMonth() - months);
@@ -48,43 +57,77 @@ export class EmailRetentionService {
 
   /**
    * Returns how many mails lost their file and how many could not. Safe to stop at any point and to
-   * run again: a mail keeps its `eml_path` until its file is gone.
+   * run again: a mail keeps its `eml_path` until its file is gone. `signal` stops it before the next
+   * mail; the run then fails like one that could not delete every file.
    */
-  async purge(now = new Date()): Promise<{ deleted: number; failed: number }> {
+  async purge(now = new Date(), signal?: AbortSignal): Promise<RetentionCounts> {
     const cutoff = monthsBefore(now, await this.settings.get('eml_retention_months'));
-    let deleted = 0;
-    let failed = 0;
+    const counts: RetentionCounts = { deleted: 0, failed: 0 };
+    let isDone = false;
+    try {
+      isDone = await this.deleteExpired(cutoff, now, counts, signal);
+    } finally {
+      // After an error as well: the files that are gone must be on record.
+      await this.record(cutoff, now, counts, isDone);
+    }
+    if (!isDone || counts.failed > 0) {
+      throw new Error('EMAIL_RETENTION_INCOMPLETE');
+    }
+    return counts;
+  }
+
+  /** Adds to `counts` as it goes. Returns false when `signal` stopped it. */
+  private async deleteExpired(
+    cutoff: Date,
+    now: Date,
+    counts: RetentionCounts,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
     // A mail whose file cannot be deleted stays in the result, so each batch starts after the last id.
     let lastId = 0;
     for (;;) {
+      if (signal?.aborted) {
+        return false;
+      }
       const batch = await this.nextBatch(cutoff, lastId);
-      for (const { id, gmail_message_id, eml_path } of batch) {
-        lastId = id;
+      if (batch.length === 0) {
+        return true;
+      }
+      for (const mail of batch) {
+        if (signal?.aborted) {
+          return false;
+        }
+        lastId = mail.id;
         // A key of another mail, for example after a wrong restore of the database, may be in use.
-        if (!isEmlKeyOf(eml_path, gmail_message_id)) {
-          failed += 1;
+        if (!isEmlKeyOf(mail.eml_path, mail.gmail_message_id)) {
+          counts.failed += 1;
           this.logger.warn(
-            `Email file not deleted (email_message.id=${id}, code=EML_KEY_MISMATCH)`,
+            `Email file not deleted (email_message.id=${mail.id}, code=EML_KEY_MISMATCH)`,
           );
           continue;
         }
         try {
-          if (await this.deleteFile(id, eml_path, now)) {
-            deleted += 1;
+          if (await this.deleteFile(mail, now)) {
+            counts.deleted += 1;
           }
         } catch (err) {
-          failed += 1;
+          counts.failed += 1;
           this.logger.warn(
-            `Email file not deleted (email_message.id=${id}, code=EML_DELETE_FAILED, sqlstate=${postgresSqlState(err)})`,
+            `Email file not deleted (email_message.id=${mail.id}, code=EML_DELETE_FAILED, sqlstate=${postgresSqlState(err)})`,
           );
         }
       }
-      if (batch.length === 0) {
-        break;
-      }
     }
+  }
 
-    this.logger.log(`Email retention finished (deleted=${deleted}, failed=${failed})`);
+  private async record(
+    cutoff: Date,
+    now: Date,
+    { deleted, failed }: RetentionCounts,
+    isDone: boolean,
+  ): Promise<void> {
+    const how = isDone ? 'finished' : 'stopped early';
+    this.logger.log(`Email retention ${how} (deleted=${deleted}, failed=${failed})`);
     if (deleted + failed > 0) {
       await this.audit.write(this.db, { userId: null, source: 'SYSTEM' }, [
         {
@@ -96,10 +139,6 @@ export class EmailRetentionService {
         },
       ]);
     }
-    if (failed > 0) {
-      throw new Error('EMAIL_RETENTION_INCOMPLETE');
-    }
-    return { deleted, failed };
   }
 
   private async nextBatch(cutoff: Date, afterId: number): Promise<ExpiredMail[]> {
@@ -126,12 +165,12 @@ export class EmailRetentionService {
    * The file goes first: when the row cannot be written, the next run deletes a file that is already
    * gone and completes the row. The other way round, a file could stay that no row points at.
    */
-  private async deleteFile(id: number, emlPath: string, now: Date): Promise<boolean> {
-    await this.emlStore.delete(emlPath);
+  private async deleteFile({ id, eml_path }: ExpiredMail, now: Date): Promise<boolean> {
+    await this.emlStore.delete(eml_path);
     const updated = await this.db
       .update(emailMessages)
       .set({ eml_path: null, eml_deleted_at: now, updated_at: now })
-      .where(and(eq(emailMessages.id, id), eq(emailMessages.eml_path, emlPath)))
+      .where(and(eq(emailMessages.id, id), eq(emailMessages.eml_path, eml_path)))
       .returning({ id: emailMessages.id });
     return updated.length === 1;
   }

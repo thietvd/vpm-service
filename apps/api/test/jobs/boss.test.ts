@@ -589,6 +589,44 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
     });
 
     it.each([
+      { name: 'pg-boss gives up on the job', expireSeconds: 1, stops: false },
+      { name: 'the service stops', expireSeconds: 3_600, stops: true },
+    ])('the signal of the handler: $name', async ({ expireSeconds, stops }) => {
+      isolated = await createMigratedHandle();
+      bossService = new BossService(isolated.handle);
+      await bossService.start();
+      await isolated.handle.db.execute(
+        sql`UPDATE pgboss.queue SET expire_seconds = ${expireSeconds}
+            WHERE name = ${QUEUES.EMAIL_RETENTION}`,
+      );
+      const given = createDeferred<AbortSignal>();
+      const aborted = createDeferred<string>();
+      await bossService.workTick(QUEUES.EMAIL_RETENTION, (signal) => {
+        given.resolve(signal);
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => {
+            aborted.resolve('aborted');
+            resolve();
+          });
+        });
+      });
+      await sendByHand(bossService);
+      const signal = await given.promise;
+      expectSafe(
+        signal instanceof AbortSignal && !signal.aborted,
+        'the handler must start with an open signal',
+      );
+      if (stops) {
+        void bossService.stop();
+      }
+      const late = new Promise<string>((resolve) => setTimeout(() => resolve('late'), 8_000));
+      expectSafe(
+        (await Promise.race([aborted.promise, late])) === 'aborted',
+        'the handler must learn at once that it has to stop',
+      );
+    });
+
+    it.each([
       ['a code', 'EMAIL_RETENTION_INCOMPLETE', 'EMAIL_RETENTION_INCOMPLETE'],
       ['any other text', 'cannot delete SENTINEL_FILE', 'JOB_FAILED'],
     ])('a handler that fails with %s: pg-boss stores only a code', async (_name, message, code) => {

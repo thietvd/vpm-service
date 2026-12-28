@@ -223,12 +223,21 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
     });
   }
 
-  /** For jobs without data, which `scheduleDaily` sends. */
+  /**
+   * For jobs without data, which `scheduleDaily` sends. The signal tells the handler to stop: pg-boss
+   * has given up on the job, or this service is stopping. pg-boss alone would only abort its signal
+   * once the time that `stop` waits is over.
+   */
   async workTick(
     queue: typeof QUEUES.EMAIL_RETENTION,
-    handler: () => Promise<void>,
+    handler: (signal: AbortSignal) => Promise<void>,
   ): Promise<void> {
-    await this.requireRunningBoss().work(queue, { batchSize: 1 }, () => runJob(handler));
+    await this.requireRunningBoss().work(queue, { batchSize: 1 }, async (jobs) => {
+      for (const job of jobs) {
+        const signal = AbortSignal.any([job.signal, this.stopSignal]);
+        await runJob(() => handler(signal));
+      }
+    });
   }
 
   /** Replaces the schedule of the queue, so calling it at every start keeps exactly one. */
