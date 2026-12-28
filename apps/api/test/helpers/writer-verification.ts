@@ -45,10 +45,10 @@ export interface ObservedWaiter {
   observedAt: number;
 }
 
-/** One `SELECT ... FOR UPDATE | FOR SHARE`. `ids` are its integer parameters, in order. */
+/** One table locked by `SELECT ... FOR ...`. `ids` are the integer parameters of the query. */
 export interface CapturedRowLock {
   table: string;
-  strength: 'update' | 'share';
+  strength: 'update' | 'no key update' | 'share' | 'key share';
   ids: number[];
 }
 
@@ -82,16 +82,60 @@ function isRbacAdminAdvisoryLock(query: string, params: unknown[]): boolean {
   ).test(query);
 }
 
-function rowLockOf(query: string, params: unknown[]): CapturedRowLock | undefined {
-  const found = /\bfrom\s+"(\w+)"[\s\S]*\bfor\s+(update|share)\b/i.exec(query);
-  if (!found) {
-    return undefined;
+const ROW_LOCK_CLAUSE =
+  /\bfor\s+(no\s+key\s+update|update|key\s+share|share)\b(?:\s+of\s+("?\w+"?(?:\s*,\s*"?\w+"?)*))?/gi;
+const FROM_CLAUSE =
+  /\bfrom\b([\s\S]*?)(?=\b(?:where|group|having|window|union|order|limit|offset|fetch|for)\b|$)/i;
+const TABLE_WITH_ALIAS =
+  /^\s*(?:only\s+)?(?:"?\w+"?\s*\.\s*)?"?(\w+)"?(?:\s+(?:as\s+)?(?!(?:on|using|natural|inner|cross|left|right|full)\b)"?(\w+)"?)?/i;
+
+/** Reads one statement without subqueries. */
+function rowLocksOfFlatSql(flatSql: string, ids: number[]): CapturedRowLock[] {
+  const clauses = [...flatSql.matchAll(ROW_LOCK_CLAUSE)];
+  if (clauses.length === 0) {
+    return [];
   }
-  return {
-    table: found[1]!,
-    strength: found[2]!.toLowerCase() as CapturedRowLock['strength'],
-    ids: params.filter((param) => /^\d+$/.test(String(param))).map(Number),
-  };
+  const sources = (FROM_CLAUSE.exec(flatSql)?.[1] ?? '')
+    .split(/,|\bjoin\b/i)
+    .map((source) => TABLE_WITH_ALIAS.exec(source));
+  return clauses.flatMap(([, strength, of]) => {
+    const targets = of
+      ?.split(',')
+      .map((name) => name.replaceAll('"', '').trim())
+      .map((name) => sources.find((source) => (source?.[2] ?? source?.[1]) === name));
+    return (targets ?? sources).map((source) => {
+      const table = source?.[1];
+      if (table === undefined) {
+        throw new Error('A query locks rows of a table that rowLocksOf does not recognise');
+      }
+      return {
+        table,
+        strength: strength!.toLowerCase().replace(/\s+/g, ' ') as CapturedRowLock['strength'],
+        ids,
+      };
+    });
+  });
+}
+
+/**
+ * The row locks that `query` asks for, one per table, subqueries first. A join without `OF` locks
+ * every joined table. Throws a fixed message when the table is not recognised.
+ */
+export function rowLocksOf(query: string, params: unknown[] = []): CapturedRowLock[] {
+  const ids = params.filter(
+    (param): param is number => typeof param === 'number' && Number.isSafeInteger(param),
+  );
+  const locks: CapturedRowLock[] = [];
+  let rest = query.replace(/'[^']*'/g, "''");
+  // Innermost first, so that a subquery does not lend its tables to the statement around it.
+  for (let outer = ''; outer !== rest;) {
+    outer = rest;
+    rest = outer.replace(/\(([^()]*)\)/g, (_match, inner: string) => {
+      locks.push(...rowLocksOfFlatSql(inner, ids));
+      return ' ? ';
+    });
+  }
+  return [...locks, ...rowLocksOfFlatSql(rest, ids)];
 }
 
 /**
@@ -123,10 +167,11 @@ export async function awaitWithTimeout<T>(
 /**
  * Captures SQL queries and whether `RBAC_ADMIN` advisory lock `(1001, 0)` was acquired,
  * grouped per `db.transaction` invocation. Of the query parameters it stores only lock keys and
- * the integer ids of row locks.
+ * the integer ids of row locks. Rejects when a row lock is on a table it does not recognise.
  */
 export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<CapturedTxTrace[]> {
   const traces: CapturedTxTrace[] = [];
+  let rowLockError: Error | undefined;
   const origTransaction = db.transaction.bind(db);
   db.transaction = ((cb: (tx: Db) => Promise<unknown>, cfg?: unknown) =>
     origTransaction(async (tx) => {
@@ -143,9 +188,11 @@ export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<
       session.logger = {
         logQuery(query, params) {
           trace.queries.push(query);
-          const rowLock = rowLockOf(query, params);
-          if (rowLock) {
-            trace.rowLocks.push(rowLock);
+          try {
+            trace.rowLocks.push(...rowLocksOf(query, params));
+          } catch (err) {
+            // Thrown here, the application would turn it into a 500. Fail the test below instead.
+            rowLockError ??= err as Error;
           }
           if (isRbacAdminAdvisoryLock(query, params)) {
             trace.acquiredRbacAdmin = true;
@@ -167,6 +214,9 @@ export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<
     await fn();
   } finally {
     db.transaction = origTransaction;
+  }
+  if (rowLockError !== undefined) {
+    throw rowLockError;
   }
 
   return traces;

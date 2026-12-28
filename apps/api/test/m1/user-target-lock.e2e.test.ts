@@ -22,6 +22,7 @@ import {
   createCustomRole,
   getBackendPid,
   HAS_POSTGRES,
+  rowLocksOf,
   runLockTimeoutRace,
   waitForBlockedByPid,
   type CapturedTxTrace,
@@ -31,9 +32,25 @@ import {
 const LOCK_TIMEOUT_MS = 1000;
 const HOLD_AFTER_WAITER_MS = 3000;
 const MISSING_USER_ID = 999_999;
+const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 const USER_NOT_FOUND = { code: 'NOT_FOUND', message: 'User not found' };
+const UNAUTHENTICATED = {
+  status: 401,
+  body: { code: 'UNAUTHENTICATED', message: 'Authentication required' },
+};
+const FORBIDDEN = { status: 403, body: { code: 'FORBIDDEN', message: 'Insufficient permissions' } };
+const LOCK_TIMEOUT = {
+  code: 'RATE_LIMITED',
+  message: 'Operation timed out waiting for lock',
+  details: { reason: 'LOCK_TIMEOUT' },
+};
 
 type Action = 'update' | 'reset';
+
+interface ApiResponse {
+  status: number;
+  body: unknown;
+}
 
 /** A user manager of one station must not learn from a lock that a user outside of it exists (#160). */
 describe('M1 row locks on a target user outside the station scope', { timeout: 25_000 }, () => {
@@ -81,7 +98,7 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
     caller: LoggedInTestUser,
     targetId: number,
     opts: { locked?: boolean; baseVersion?: number } = {},
-  ): Promise<{ status: number; body: unknown }> {
+  ): Promise<ApiResponse> {
     const server = testApp.app.getHttpServer();
     const url = `/api/v1/users/${targetId}`;
     const req =
@@ -94,7 +111,7 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
       action === 'reset'
         ? req
         : req.send({
-            full_name: 'T160 Must Not Be Saved',
+            full_name: 'T160 New Name',
             email: null,
             phone: null,
             locale: 'vi',
@@ -110,15 +127,15 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
 
   /** The one transaction under RBAC_ADMIN, with the response of the request that opened it. */
   async function traceWrite(
-    sendWrite: () => Promise<{ status: number; body: unknown }>,
-  ): Promise<{ status: number; body: unknown; trace: CapturedTxTrace }> {
-    let res: { status: number; body: unknown } | undefined;
+    sendWrite: () => Promise<ApiResponse>,
+  ): Promise<{ res: ApiResponse; trace: CapturedTxTrace }> {
+    let res: ApiResponse | undefined;
     const traces = await capturePerTxSql(testApp.db, async () => {
       res = await sendWrite();
     });
     const adminTraces = traces.filter((trace) => trace.acquiredRbacAdmin);
     expect(adminTraces.length).toBe(1);
-    return { ...res!, trace: adminTraces[0]! };
+    return { res: res!, trace: adminTraces[0]! };
   }
 
   /** Commits `change` after the guards and the pre-check, right before the write transaction. */
@@ -163,6 +180,12 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
     );
   }
 
+  /** Compares the whole body, but never prints it: it may carry a password or contact details. */
+  function expectError(res: ApiResponse, status: number, body: Record<string, unknown>): void {
+    expect(res.status).toBe(status);
+    expectSafe(isDeepStrictEqual(res.body, body), 'the response must be exactly the fixed error');
+  }
+
   const callerLocksOnly = (callerId: number) => [
     { table: 'user', strength: 'share', ids: [callerId] },
     { table: 'user_session', strength: 'update', ids: [callerId] },
@@ -175,9 +198,8 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
       const outside = await traceWrite(() => send('update', manager, outsider.id, { locked }));
       const missing = await traceWrite(() => send('update', manager, MISSING_USER_ID, { locked }));
 
-      expect([outside.status, missing.status]).toEqual([404, 404]);
-      expect(outside.body).toEqual(USER_NOT_FOUND);
-      expect(missing.body).toEqual(USER_NOT_FOUND);
+      expectError(outside.res, 404, USER_NOT_FOUND);
+      expectError(missing.res, 404, USER_NOT_FOUND);
       expect(outside.trace.rowLocks).toEqual(callerLocksOnly(manager.id));
       expect(missing.trace.rowLocks).toEqual(callerLocksOnly(manager.id));
       expect(outside.trace.queries).toEqual(missing.trace.queries);
@@ -190,57 +212,104 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
     const before = await readState(target.id);
     beforeWriteTx(() => moveToStation(testApp.db, target.id, otherStationId));
 
-    const { status, body, trace } = await traceWrite(() => send('reset', manager, target.id));
+    const { res, trace } = await traceWrite(() => send('reset', manager, target.id));
 
-    expect(status).toBe(404);
-    expect(body).toEqual(USER_NOT_FOUND);
+    expectError(res, 404, USER_NOT_FOUND);
     expect(trace.rowLocks).toEqual(callerLocksOnly(manager.id));
     await expectUnchanged(before, target.id);
   });
 
   describe.each<Action>(['update', 'reset'])('T160-06: %s', (action) => {
+    const setSession = async (userId: number, set: Partial<typeof userSessions.$inferInsert>) => {
+      await testApp.db.update(userSessions).set(set).where(eq(userSessions.user_id, userId));
+    };
+
     it.each([
       {
-        name: 'account',
-        expected: { status: 401, code: 'UNAUTHENTICATED' },
-        revoke: async (id: number) => {
+        key: 'locked',
+        change: 'account is locked',
+        error: UNAUTHENTICATED,
+        apply: async (id: number) => {
           await testApp.db.update(users).set({ locked: true }).where(eq(users.id, id));
         },
       },
       {
-        name: 'session',
-        expected: { status: 401, code: 'UNAUTHENTICATED' },
-        revoke: async (id: number) => {
-          await testApp.db
-            .update(userSessions)
-            .set({ revoked_at: new Date() })
-            .where(eq(userSessions.user_id, id));
-        },
+        key: 'revoked',
+        change: 'session is revoked',
+        error: UNAUTHENTICATED,
+        apply: (id: number) => setSession(id, { revoked_at: new Date() }),
       },
       {
-        name: 'permission',
-        expected: { status: 403, code: 'FORBIDDEN' },
-        revoke: async (id: number) => {
+        key: 'expired',
+        change: 'session passes its absolute limit',
+        error: UNAUTHENTICATED,
+        apply: (id: number) => setSession(id, { expires_at: new Date(Date.now() - 1000) }),
+      },
+      {
+        key: 'idle',
+        change: 'session passes its idle limit',
+        error: UNAUTHENTICATED,
+        apply: (id: number) => setSession(id, { last_seen_at: new Date(Date.now() - ONE_YEAR_MS) }),
+      },
+      {
+        key: 'demoted',
+        change: 'permission is taken away',
+        error: FORBIDDEN,
+        apply: async (id: number) => {
           await testApp.db.delete(userRoles).where(eq(userRoles.user_id, id));
         },
       },
     ])(
-      'a caller that loses its $name meanwhile gets $expected.status, not 404',
-      async ({ name, expected, revoke }) => {
-        const caller = await createManager(`t160.${action}.${name}`);
-        const target = await createEngineer(`t160.${action}.${name}.target`, ownStationId);
+      'a caller whose $change meanwhile gets $error.status, not 404',
+      async ({ key, error, apply }) => {
+        const caller = await createManager(`t160.${action}.${key}`);
+        const target = await createEngineer(`t160.${action}.${key}.target`, ownStationId);
         beforeWriteTx(async () => {
           await moveToStation(testApp.db, target.id, otherStationId);
-          await revoke(caller.id);
+          await apply(caller.id);
         });
 
-        const { status, body, trace } = await traceWrite(() => send(action, caller, target.id));
+        const { res, trace } = await traceWrite(() => send(action, caller, target.id));
 
-        expect({ status, code: (body as { code?: unknown }).code }).toEqual(expected);
+        expectError(res, error.status, error.body);
         expect(trace.rowLocks).toEqual(callerLocksOnly(caller.id));
+        // An expired session is refused for its dates, not because something revoked it.
+        const sessions = await testApp.db
+          .select({ revoked: userSessions.revoked_at })
+          .from(userSessions)
+          .where(eq(userSessions.user_id, caller.id));
+        expect(sessions.map(({ revoked }) => revoked !== null)).toEqual([key === 'revoked']);
       },
     );
   });
+
+  it.each<Action>(['update', 'reset'])(
+    '%s checks the scope again (assertVisibleTarget) after the row locks and before the first write',
+    async (action) => {
+      const target = await createEngineer(`t160.${action}.recheck`, ownStationId);
+      const baseVersion = await versionOf(testApp.db, 'user', target.id);
+
+      const { res, trace } = await traceWrite(() =>
+        send(action, manager, target.id, { locked: true, baseVersion }),
+      );
+
+      expect(res.status).toBe(200);
+      const indexes = (match: (query: string) => boolean) =>
+        trace.queries.flatMap((query, i) => (match(query) ? [i] : []));
+      const lockIndexes = (table: string) =>
+        indexes((query) => rowLocksOf(query).some((lock) => lock.table === table));
+      const userLocks = lockIndexes('user');
+      const sessionLocks = lockIndexes('user_session');
+      expect([userLocks.length, sessionLocks.length]).toEqual([1, 1]);
+      expect(sessionLocks[0]).toBeGreaterThan(userLocks[0]!);
+      const firstWrite = indexes((query) => /^\s*(?:insert|update|delete)\b/i.test(query))[0]!;
+      // Only the predicate `visibleUser` reads `caller_stations`.
+      const recheck = indexes((query) => query.includes('caller_stations')).filter(
+        (i) => i > sessionLocks[0]! && i < firstWrite,
+      );
+      expect(recheck.length).toBe(1);
+    },
+  );
 
   describe.runIf(HAS_POSTGRES)('PostgreSQL, another transaction holds the lock', () => {
     const lockUserRow = async (tx: Db, userId: number) => {
@@ -273,8 +342,8 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
           }),
         });
 
-        expect(res.outside).toEqual({ status: 404, body: USER_NOT_FOUND });
-        expect(res.missing).toEqual({ status: 404, body: USER_NOT_FOUND });
+        expectError(res.outside, 404, USER_NOT_FOUND);
+        expectError(res.missing, 404, USER_NOT_FOUND);
         expect(waiter).toBeNull();
         expect(responseAt).toBeLessThan(blockerReleasedAt);
         await expectUnchanged(before, outsider.id);
@@ -305,7 +374,7 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
       });
 
       expect(waiter).not.toBeNull();
-      expect(res).toEqual({ status: 404, body: USER_NOT_FOUND });
+      expectError(res, 404, USER_NOT_FOUND);
       await expectUnchanged(before, target.id);
     });
 
@@ -323,11 +392,7 @@ describe('M1 row locks on a target user outside the station scope', { timeout: 2
         });
 
         expect(waiter).not.toBeNull();
-        expect(res.status).toBe(429);
-        expect(res.body).toMatchObject({
-          code: 'RATE_LIMITED',
-          details: { reason: 'LOCK_TIMEOUT' },
-        });
+        expectError(res, 429, LOCK_TIMEOUT);
         expect(responseAt).toBeLessThan(blockerReleasedAt);
         await expectUnchanged(before, colleague.id);
       },

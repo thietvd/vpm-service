@@ -28,6 +28,7 @@ import {
   capturePerTxSql,
   captureTxSql,
   expectWriterVerificationSql,
+  rowLocksOf,
 } from '../helpers/writer-verification.js';
 
 function captureSessionSql(tx: Db): string[] {
@@ -373,7 +374,7 @@ describe('CallerVerificationService.verifyWriterInTx and verifyInTx', () => {
         expect(advisoryKeys).toEqual([ADVISORY_LOCKS.RBAC_ADMIN]);
         const advisoryIdx = queries.findIndex((q) => /pg_advisory_xact_lock\(/i.test(q));
         const probeIdx = queries.findIndex((q) => q.includes('visibility_probe'));
-        const firstRowLockIdx = queries.findIndex((q) => /\bfor\s+(?:update|share)\b/i.test(q));
+        const firstRowLockIdx = queries.findIndex((q) => rowLocksOf(q).length > 0);
         expect(advisoryIdx).toBeGreaterThanOrEqual(0);
         expect(probeIdx).toBeGreaterThan(advisoryIdx);
         expect(firstRowLockIdx).toBeGreaterThan(probeIdx);
@@ -408,5 +409,76 @@ describe('CallerVerificationService.verifyWriterInTx and verifyInTx', () => {
       expect(unchecked.rowLocks).toEqual(visible.rowLocks);
       expect(visible.lockedIds).toEqual([targetId, callerId]);
     });
+
+    it.each([
+      ['FOR UPDATE', 'update'],
+      ['FOR NO KEY UPDATE', 'no key update'],
+      ['FOR SHARE', 'share'],
+      ['FOR KEY SHARE', 'key share'],
+    ])('T160-05: the lock set shows a target session locked %s', async (clause, strength) => {
+      const run = (table: string) =>
+        traceVerify({
+          targetUserId: targetId,
+          isTargetVisible: async (tx) => {
+            await tx.execute(
+              sql`SELECT id FROM ${sql.raw(table)} WHERE user_id = ${targetId} ${sql.raw(clause)}`,
+            );
+            return false;
+          },
+        });
+
+      const targetLock = { table: 'user_session', strength, ids: [targetId] };
+      expect((await run('user_session')).rowLocks[0]).toEqual(targetLock);
+      expect((await run('"user_session"')).rowLocks[0]).toEqual(targetLock);
+    });
+  });
+});
+
+describe('rowLocksOf', () => {
+  it.each([
+    ['a plain read', 'select "id" from "user" where "id" = $1', []],
+    ['an unquoted table', 'SELECT id FROM user_session WHERE user_id = $1 FOR UPDATE', ['update']],
+    ['a schema', 'select 1 from "public"."user_session" for no key update', ['no key update']],
+    [
+      'words inside a string',
+      "select 'x for share' from user_session for key share",
+      ['key share'],
+    ],
+    ['no WHERE, SKIP LOCKED', 'select 1 from only user_session s for share skip locked', ['share']],
+    [
+      'an alias in OF',
+      'select 1 from "user" u join user_session s on true for share of s',
+      ['share'],
+    ],
+    ['a subquery', 'with x as (select 1 from user_session for share) select 1 from x', ['share']],
+  ])('reads %s', (_name, query, strengths) => {
+    expect(rowLocksOf(query, [7])).toEqual(
+      strengths.map((strength) => ({ table: 'user_session', strength, ids: [7] })),
+    );
+  });
+
+  it('names every table of a join without OF, but not those of a subquery', () => {
+    const query =
+      'select 1 from "user" inner join "team" on (true) where "user"."id" in (select user_id from user_role) for update';
+    expect(rowLocksOf(query).map((lock) => lock.table)).toEqual(['user', 'team']);
+  });
+
+  it('keeps integer parameters only', () => {
+    const params = [3, '4', 5.5, Number.NaN, 2 ** 60, null, true, 6];
+    expect(rowLocksOf('select 1 from "user" for update', params)[0]?.ids).toEqual([3, 6]);
+  });
+
+  it.each([
+    'select 1 for update',
+    'select 1 from (select marker_160 from "user") x for update',
+    'select 1 from "user" for update of marker_160',
+  ])('throws a fixed message for a lock on an unknown table: %#', (query) => {
+    let message = '';
+    try {
+      rowLocksOf(query, ['marker_160']);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toBe('A query locks rows of a table that rowLocksOf does not recognise');
   });
 });
