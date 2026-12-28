@@ -92,16 +92,21 @@ jobs:
         run: |
           umask 077
           pg_password=$(openssl rand -hex 24)
+          db_password=$(openssl rand -hex 24)
           s3_key=$(openssl rand -hex 10)
           s3_secret=$(openssl rand -hex 24)
           data_key=$(openssl rand -base64 32)
-          for value in "$pg_password" "$s3_key" "$s3_secret" "$data_key"; do
+          for value in "$pg_password" "$db_password" "$s3_key" "$s3_secret" "$data_key"; do
             echo "::add-mask::$value"
           done
+          # Cổng cao: cổng 443 của máy CI từng bị chương trình khác giữ.
           cat >"$RUNNER_TEMP/vpm.env" <<EOF
           POSTGRES_PASSWORD=$pg_password
-          DATABASE_URL=postgres://vpm:$pg_password@postgres:5432/vpm
-          APP_ORIGIN=http://localhost
+          DB_PASSWORD=$db_password
+          DATABASE_URL=postgres://vpm:$db_password@postgres:5432/vpm
+          HTTP_PORT=18080
+          HTTPS_PORT=18443
+          APP_ORIGIN=http://localhost:18080
           SITE_ADDRESS=:80
           COOKIE_SECURE=false
           DATA_KEYS=1:$data_key
@@ -122,14 +127,16 @@ jobs:
         run: |
           docker compose build >"$RUNNER_TEMP/build.log" 2>&1 &
           build_pid=$!
-          pnpm install --frozen-lockfile
-          pnpm --filter @vpm/web exec playwright install --with-deps chromium
+          browser_code=0
+          { pnpm install --frozen-lockfile &&
+            pnpm --filter @vpm/web exec playwright install --with-deps chromium; } || browser_code=$?
           build_code=0
           wait "$build_pid" || build_code=$?
           echo '::group::Nhật ký dựng ảnh'
           cat "$RUNNER_TEMP/build.log"
           echo '::endgroup::'
-          exit "$build_code"
+          echo "Dựng ảnh: mã $build_code. Cài trình duyệt: mã $browser_code."
+          [ "$build_code" -eq 0 ] && [ "$browser_code" -eq 0 ]
       - run: docker compose up -d --no-build --wait --wait-timeout 180
       - run: bash deploy/smoke.sh "$RUNNER_TEMP/vpm.env"
       - name: Số đo
@@ -142,8 +149,8 @@ jobs:
         if: failure()
         run: |
           docker compose logs --no-color --tail 200
-          # Cổng 443 từng bị chương trình khác trên máy CI giữ.
-          sudo ss -ltnp 'sport = :80 or sport = :443'
+          # Chương trình đang giữ hai cổng của `web`, phòng khi dựng hỏng vì trùng cổng.
+          sudo ss -ltnp 'sport = :18080 or sport = :18443'
       - name: Dọn
         if: always()
         run: docker compose down -v

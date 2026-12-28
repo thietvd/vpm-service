@@ -1,6 +1,7 @@
 // T06-10: đăng nhập bằng trình duyệt thật qua Caddy và bắt lỗi CSP. smoke.sh gọi tệp này:
 //   node deploy/smoke-ui.mjs <địa chỉ web> <lệnh docker compose...>
-// Không in mật khẩu, thân phản hồi hay nhật ký chi tiết của Playwright (có thể kèm giá trị ô nhập).
+// Không in mật khẩu, thân phản hồi, địa chỉ bị chặn hay nội dung lỗi của Playwright (có thể kèm giá trị
+// ô nhập). SMOKE_FAKE_IP là địa chỉ giả gửi trong X-Forwarded-For; smoke.sh xem API có tin nó không.
 import { spawnSync } from 'node:child_process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
@@ -13,15 +14,19 @@ const { chromium } = createRequire(new URL('../apps/web/package.json', import.me
 );
 
 const [baseURL, ...compose] = process.argv.slice(2);
-if (!baseURL || compose.length === 0) {
-  console.error('Usage: node deploy/smoke-ui.mjs <base-url> <docker compose command...>');
+const fakeIp = process.env.SMOKE_FAKE_IP;
+if (!baseURL || compose.length === 0 || !fakeIp) {
+  console.error(
+    'Usage: SMOKE_FAKE_IP=<ip> node deploy/smoke-ui.mjs <base-url> <docker compose command...>',
+  );
   process.exit(2);
 }
 
+// `api`: phản hồi mà màn phải nhận được thì mới có nội dung, không chỉ có tiêu đề.
 const SCREENS = [
-  { path: '/nguoi-dung', heading: 'Người dùng và vai trò' },
-  { path: '/thiet-bi', heading: 'Thiết bị' },
-  { path: '/cau-hinh', heading: 'Cấu hình hệ thống' },
+  { path: '/nguoi-dung', heading: 'Người dùng và vai trò', api: '/api/v1/users' },
+  { path: '/thiet-bi', heading: 'Thiết bị', api: '/api/v1/equipment' },
+  { path: '/cau-hinh', heading: 'Cấu hình hệ thống', api: '/api/v1/settings' },
 ];
 const TIMEOUT_MS = 15_000;
 
@@ -40,6 +45,13 @@ async function step(label, run) {
   return result;
 }
 
+/** Nhờ GitHub Actions che giá trị này trong mọi dòng nhật ký về sau. */
+function maskInCi(secret) {
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    console.log(`::add-mask::${secret}`);
+  }
+}
+
 function createAdmin(username) {
   const args = ['exec', '-T', 'api', 'node', 'apps/api/dist/cli/create-admin.js'];
   const res = spawnSync(
@@ -49,8 +61,10 @@ function createAdmin(username) {
   );
   const password = /^Temporary password \(shown once\): (\S+)$/m.exec(res.stdout ?? '')?.[1];
   if (res.status !== 0 || password === undefined) {
-    throw new Error(`create-admin failed (exit=${res.status})`);
+    console.log(`T06-10 INFO create-admin.js thoát mã ${res.status}`);
+    throw new Error('create-admin failed');
   }
+  maskInCi(password);
   return password;
 }
 
@@ -80,16 +94,43 @@ function isEvalProbe({ directive, blocked }) {
   return directive === 'script-src' && blocked === 'eval';
 }
 
+/** Địa chỉ bị chặn có thể kèm dữ liệu, nên chỉ in loại. */
+function blockedKind(blocked) {
+  if (['inline', 'eval', 'data', 'blob'].includes(blocked)) {
+    return blocked;
+  }
+  return URL.canParse(blocked) && new URL(blocked).origin === new URL(baseURL).origin
+    ? 'cùng nguồn'
+    : 'nguồn ngoài';
+}
+
+/** Mã của mọi phản hồi API từ 500 trở lên. */
+function watchServerErrors(page) {
+  const statuses = [];
+  page.on('response', (res) => {
+    if (new URL(res.url()).pathname.startsWith('/api/v1/') && res.status() >= 500) {
+      statuses.push(res.status());
+    }
+  });
+  return statuses;
+}
+
 async function main() {
   const username = `smoke.${randomBytes(4).toString('hex')}`;
   const newPassword = `Smoke!${randomBytes(16).toString('hex')}`;
+  maskInCi(newPassword);
   const tempPassword = await step('tạo quản trị bằng create-admin.js', () => createAdmin(username));
 
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({ baseURL, locale: 'vi-VN' });
+    const page = await browser.newPage({
+      baseURL,
+      locale: 'vi-VN',
+      extraHTTPHeaders: { 'X-Forwarded-For': fakeIp },
+    });
     page.setDefaultTimeout(TIMEOUT_MS);
     const csp = await watchCsp(page);
+    const serverErrors = watchServerErrors(page);
     const heading = (name) => page.getByRole('heading', { name, exact: true }).first().waitFor();
     const field = (label) => page.getByLabel(label, { exact: true });
 
@@ -112,16 +153,25 @@ async function main() {
     });
     for (const screen of SCREENS) {
       await step(`mở màn ${screen.path}`, async () => {
-        await page.goto(screen.path);
+        await Promise.all([
+          page.waitForResponse(
+            (res) => new URL(res.url()).pathname === screen.api && res.status() === 200,
+          ),
+          page.goto(screen.path),
+        ]);
         await heading(screen.heading);
         await page.waitForLoadState('networkidle');
       });
     }
+    report(
+      serverErrors.length === 0,
+      `API không trả mã từ 500 trở lên${serverErrors.length ? `: ${serverErrors.join(', ')}` : ''}`,
+    );
 
     const probes = csp.violations.filter(isEvalProbe).length;
     const real = csp.violations.filter((v) => !isEvalProbe(v));
     for (const { directive, blocked } of real) {
-      console.log(`T06-10 INFO CSP chặn ${blocked} theo ${directive}`);
+      console.log(`T06-10 INFO CSP chặn ${blockedKind(blocked)} theo ${directive}`);
     }
     console.log(`T06-10 INFO số lần CSP chặn phép thử eval của Zod: ${probes}`);
     report(csp.consoleCount === 0, 'không có lỗi CSP trên bảng điều khiển');
@@ -152,8 +202,7 @@ async function main() {
 try {
   await main();
 } catch (err) {
-  // Chỉ dòng đầu: các dòng sau của lỗi Playwright chép lại phần tử, có thể kèm giá trị ô nhập.
-  const reason = err instanceof Error ? err.message.split('\n')[0] : 'unknown error';
-  report(false, `${currentStep}: ${reason}`);
+  // Chỉ tên lỗi: nội dung lỗi của Playwright chép lại phần tử, có thể kèm giá trị ô nhập.
+  report(false, `${currentStep} (${err instanceof Error ? err.name : 'unknown error'})`);
 }
 process.exitCode = failed ? 1 : 0;

@@ -45,11 +45,13 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     tmpfs: [/tmp, /var/run/postgresql]
     environment:
-      POSTGRES_USER: vpm
-      POSTGRES_DB: vpm
+      # Tài khoản quản trị CSDL. API và tiến trình nền dùng vai trò `vpm`, tạo ở postgres-init.sh.
+      POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      DB_PASSWORD: ${DB_PASSWORD:?}
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-vpm.sh:ro
     healthcheck:
       # Hỏi qua TCP: lúc tạo CSDL lần đầu, máy chủ tạm chỉ nghe ở socket nên chưa bị coi là khỏe.
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, vpm, -d, vpm]
@@ -102,8 +104,9 @@ services:
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?}
     ports:
-      - '80:80'
-      - '443:443'
+      # Hai biến cổng chỉ để thử: đổi cổng thì Caddy không tự xin được chứng chỉ.
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
     volumes:
       # Chứng chỉ HTTPS ở /data: mất mỗi lần dựng lại thì dễ bị giới hạn số lần cấp.
       - caddy-data:/data
