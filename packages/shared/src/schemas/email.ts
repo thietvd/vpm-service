@@ -12,8 +12,9 @@ import {
   type TicketWarningFlag,
 } from '../email-codes.js';
 import type { EquipmentLookupResult } from '../equipment.js';
-import { columnKey, normalizeText } from '../text.js';
+import { columnKey } from '../text.js';
 import { baseVersionSchema } from './base-version.js';
+import { optionalQuery, requiredNormalizedText, vnFirstDate, vnLastDate } from './email-fields.js';
 import type { EmailTemplateDefinition, EmailTemplateFields } from './email-template.js';
 
 const PG_INT_MAX = 2_147_483_647;
@@ -148,13 +149,6 @@ export interface EmailActionResultDto {
   email: EmailDetailDto | null;
 }
 
-/**
- * PostgreSQL has no year 0. `0001-01-01T00:00+07:00` is still in the year 0 of UTC, so a range starts
- * one day later at the earliest. The end of that day is in the year 1, so a range may end on it.
- */
-const vnFirstDate = z.iso.date().refine((val) => val >= '0001-01-02', 'Date is out of range');
-const vnLastDate = z.iso.date().refine((val) => val >= '0001-01-01', 'Date is out of range');
-
 function isRangeInOrder(range: { from?: string | undefined; to?: string | undefined }): boolean {
   return range.from === undefined || range.to === undefined || range.from <= range.to;
 }
@@ -173,10 +167,6 @@ export function vnDayRange(range: { from?: string | undefined; to?: string | und
     to: range.to === undefined ? undefined : new Date(startOfVnDay(range.to).getTime() + DAY_MS),
   };
 }
-
-/** An empty query parameter counts as missing, like in the other lists. Not for `q` and `handled`. */
-const optionalQuery = <T extends z.ZodType>(schema: T) =>
-  z.preprocess((val) => (val === '' ? undefined : val), schema.optional());
 
 const searchQuery = z.string().normalize('NFC').trim().min(1).max(200).optional();
 
@@ -215,12 +205,6 @@ export const listEmailQueueQuerySchema = pageQuerySchema.extend({
 });
 
 export type ListEmailQueueQuery = z.infer<typeof listEmailQueueQuerySchema>;
-
-const requiredNormalizedText = (maxLen: number) =>
-  z
-    .string()
-    .transform((val) => normalizeText(val) ?? '')
-    .pipe(z.string().min(1).max(maxLen));
 
 /** D59, the same rule as `normalizePhone` of `@vpm/email-parser`. */
 const phoneNumber = z

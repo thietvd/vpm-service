@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { EmailListItemDto } from '@vpm/shared';
-import { and, ne, sql, type AnyColumn, type SQL } from 'drizzle-orm';
+import { and, ne, notInArray, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { alias, type BuildAliasTable } from 'drizzle-orm/pg-core';
 import type { UserScope } from '../../m1-platform/core/scope.service.js';
 import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.service.js';
@@ -59,7 +59,8 @@ export class EmailVisibilityService {
     canHandle: boolean,
     columns: { entity: AnyColumn; entityId: AnyColumn },
   ): SQL | undefined {
-    const otherEntity = ne(columns.entity, 'email_message');
+    // The `entity_id` of both is the id of the mail.
+    const otherEntity = notInArray(columns.entity, ['email_message', 'email_review']);
     const notRetention = ne(columns.entity, 'email_retention');
     if (!canHandle) {
       return and(otherEntity, notRetention);

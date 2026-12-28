@@ -19,4 +19,5 @@ export * from './schemas/sla.js';
 export * from './schemas/equipment.js';
 export * from './schemas/email-template.js';
 export * from './schemas/email.js';
+export * from './schemas/email-review.js';
 export * from './ticket.js';

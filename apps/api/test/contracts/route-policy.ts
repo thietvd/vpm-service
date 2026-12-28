@@ -46,9 +46,9 @@ export const DEFAULT_PERMISSIONS: Readonly<Record<RoleCode, readonly Permission[
 
 /**
  * Written by hand from the specification (3.3, 9.2) and, where it names no permission, from the
- * approved plans (`gd1/1-2-nen-tang-api.md`, `gd2/2-2-man-hinh-email`). Never copy it from the
- * controllers: when the two differ, the specification decides, and an open question goes to the
- * owner.
+ * approved plans (`gd1/1-2-nen-tang-api.md`, `gd2/2-2-man-hinh-email`, `gd2/2-3-van-hanh-thu`).
+ * Never copy it from the controllers: when the two differ, the specification decides, and an open
+ * question goes to the owner.
  */
 export const ROUTE_POLICY: Readonly<Record<string, RoutePolicy>> = {
   'GET /health': open,
@@ -130,6 +130,9 @@ export const ROUTE_POLICY: Readonly<Record<string, RoutePolicy>> = {
   'PUT /emails/:id/manual': need('email.handle', 'ADMIN', 'COORD'),
   'POST /emails/:id/ignore': need('email.handle', 'ADMIN', 'COORD'),
   'POST /emails/:id/reprocess': need('email.handle', 'ADMIN', 'COORD'),
+  'GET /emails/reviews': need('email.handle', 'ADMIN', 'COORD'),
+  'GET /emails/reviews/summary': need('email.handle', 'ADMIN', 'COORD'),
+  'PUT /emails/:id/review': need('email.handle', 'ADMIN', 'COORD'),
   'GET /emails/health': need('email_template.manage', 'ADMIN'),
   'GET /emails/templates': need('email_template.manage', 'ADMIN'),
   'GET /emails/templates/:id': need('email_template.manage', 'ADMIN'),

@@ -5,7 +5,7 @@ import {
   SKIP_REASONS,
   type EmailLastError,
 } from '@vpm/shared';
-import { count, sql } from 'drizzle-orm';
+import { count, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   testSender,
@@ -20,6 +20,7 @@ import {
 } from '../../src/modules/m5-tickets/email/mail-source.js';
 import {
   emailMessages,
+  emailReviews,
   emailTemplates,
   mailSourceStates,
   type EmailManualEditV1,
@@ -27,6 +28,7 @@ import {
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
+import { insertTestUser } from '../helpers/test-user.js';
 
 async function pgErrorOf(run: () => PromiseLike<unknown>): Promise<string> {
   try {
@@ -315,6 +317,60 @@ describe('Email tables', { timeout: 60_000 }, () => {
       expect(await pgErrorOf(() => insertState({ source: 'same' }))).toBe(
         '23505 mail_source_state_pkey',
       );
+    });
+  });
+
+  describe('#294: email_review', () => {
+    let userId: number;
+
+    beforeAll(async () => {
+      userId = (await insertTestUser(testDb.db, { username: 'schema.reviewer' })).id;
+    });
+
+    /** Of a new mail each time, unless `values` names one. */
+    const insertReview = async (values: Partial<typeof emailReviews.$inferInsert> = {}) => {
+      const [mail] = await awaitSensitiveDb(
+        'insert a message',
+        insertMessage().returning({ id: emailMessages.id }),
+      );
+      const email_id = values.email_id ?? mail!.id;
+      const error = await pgErrorOf(() =>
+        testDb.db.insert(emailReviews).values({
+          reading_hash: '0123456789abcdef'.repeat(4),
+          correct: {} as (typeof emailReviews.$inferInsert)['correct'],
+          reviewed_by: userId,
+          reviewed_at: new Date('2026-12-10T01:00:00.000Z'),
+          ...values,
+          email_id,
+        }),
+      );
+      return { email_id, error };
+    };
+
+    it('holds one row for each mail, and a mail with a review cannot be deleted', async () => {
+      const { email_id, error } = await insertReview();
+      expect(error).toBe('no error');
+      expect((await insertReview({ email_id })).error).toBe('23505 email_review_pkey');
+      expect(
+        await pgErrorOf(() =>
+          testDb.db.delete(emailMessages).where(eq(emailMessages.id, email_id)),
+        ),
+      ).toBe('23503 email_review_email_id_email_message_id_fk');
+    });
+
+    it.each<[string, Partial<typeof emailReviews.$inferInsert>, string]>([
+      ['version 0', { version: 0 }, '23514 email_review_version_check'],
+      ['a short hash', { reading_hash: 'a'.repeat(63) }, '23514 email_review_reading_hash_check'],
+      ['a long hash', { reading_hash: 'a'.repeat(65) }, '23514 email_review_reading_hash_check'],
+      [
+        'a hash in capital letters',
+        { reading_hash: 'A'.repeat(64) },
+        '23514 email_review_reading_hash_check',
+      ],
+      ['an unknown mail', { email_id: 999_999 }, '23503 email_review_email_id_email_message_id_fk'],
+      ['an unknown person', { reviewed_by: 999_999 }, '23503 email_review_reviewed_by_user_id_fk'],
+    ])('rejects %s', async (_name, values, wanted) => {
+      expect((await insertReview(values)).error).toBe(wanted);
     });
   });
 

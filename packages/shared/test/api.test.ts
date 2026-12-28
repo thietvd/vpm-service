@@ -42,6 +42,8 @@ describe('API shared definitions', () => {
       'EMAIL_TEMPLATE_OFF',
       'EMAIL_PROCESS_FAILED',
       'EMAIL_SOURCE_UNAVAILABLE',
+      'EMAIL_READING_CHANGED',
+      'EMAIL_REVIEW_RANGE_TOO_LARGE',
       'JOB_QUEUE_UNAVAILABLE',
     ]);
     const standard: readonly string[] = API_ERROR_CODES;

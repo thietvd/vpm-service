@@ -148,6 +148,13 @@
       "when": 1798467556260,
       "tag": "0020_m5_mail_source_state",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798479284891,
+      "tag": "0021_m5_email_review",
+      "breakpoints": true
     }
   ]
 }

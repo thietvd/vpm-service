@@ -9,6 +9,7 @@ import type {
   EmailTemplateOptions,
   ManualQueueReason,
   ParsedEmailV1,
+  ReviewField,
   SkipReason,
 } from '@vpm/shared';
 import { sql } from 'drizzle-orm';
@@ -221,6 +222,37 @@ export const mailSourceStates = pgTable(
   ],
 );
 
+/** What a person found right and wrong in the reading of one mail (D28). One row for each mail. */
+export const emailReviews = pgTable(
+  'email_review',
+  {
+    email_id: integer('email_id')
+      .primaryKey()
+      .references(() => emailMessages.id),
+    // The reading that was reviewed. Another one now means that the mail has to be reviewed again.
+    reading_hash: text('reading_hash').notNull(),
+    // `jsonb` does not keep the order of the keys: rebuild it before comparing or logging.
+    correct: jsonb('correct').$type<Record<ReviewField, boolean>>().notNull(),
+    note: text('note'),
+    version: integer('version').notNull().default(1),
+    reviewed_by: integer('reviewed_by')
+      .notNull()
+      .references(() => users.id),
+    reviewed_at: timestamp('reviewed_at', { withTimezone: true }).notNull(),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    check('email_review_version_check', sql`${table.version} >= 1`),
+    check('email_review_reading_hash_check', sql`${table.reading_hash} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
 export type EmailTemplateRow = typeof emailTemplates.$inferSelect;
 export type EmailMessageRow = typeof emailMessages.$inferSelect;
 export type MailSourceStateRow = typeof mailSourceStates.$inferSelect;
+export type EmailReviewRow = typeof emailReviews.$inferSelect;

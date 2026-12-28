@@ -299,6 +299,60 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
       );
     });
 
+    describe('#294 T04-12: email_review follows its mail', () => {
+      const DAY = '2026-12-19';
+      const NAMES = ['review-unmatched', 'review-a', 'review-b', 'review-station'];
+
+      // The row a COORD of A must not see is the newest of the three. The `station` row has the same
+      // entity_id as the mail at B.
+      beforeAll(async () => {
+        const rows: [name: string, entity: string, mail: number][] = [
+          ['review-unmatched', 'email_review', 3],
+          ['review-a', 'email_review', 1],
+          ['review-station', 'station', 2],
+          ['review-b', 'email_review', 2],
+        ];
+        for (const [hour, [name, entity, mail]] of rows.entries()) {
+          const [row] = await testApp.db
+            .insert(auditLog)
+            .values({
+              entity,
+              entity_id: String(mailIds.get(mail)),
+              field: 'correct',
+              old_value: null,
+              new_value: '{}',
+              user_id: null,
+              at: new Date(`${DAY}T0${hour}:00:00Z`),
+              source: 'WEB',
+            })
+            .returning({ id: auditLog.id });
+          rowIds.set(name, Number(row!.id));
+        }
+      });
+
+      it.each([
+        ['coord-a', ['review-a', 'review-unmatched']],
+        ['coord-b', ['review-b', 'review-unmatched']],
+        ['coord-none', ['review-unmatched']],
+        ['coord-all', ['review-b', 'review-a', 'review-unmatched']],
+        ['admin', ['review-b', 'review-a', 'review-unmatched']],
+        ['auditor-a', []],
+        ['auditor-all', []],
+      ])('%s', async (viewer, names) => {
+        const nameOf = (id: number) =>
+          NAMES.find((name) => rowIds.get(name) === id) ?? 'another row';
+        const seen = async (query: string) => {
+          const page = await auditOf(viewer, query, DAY);
+          return { total: page.total, rows: page.items.map(({ id }) => nameOf(id)) };
+        };
+        expect(await seen('entity=email_review')).toEqual({ total: names.length, rows: names });
+        const everyEntity = names.includes('review-b')
+          ? ['review-b', 'review-station', ...names.slice(1)]
+          : ['review-station', ...names];
+        expect(await seen('entity_id=')).toEqual({ total: everyEntity.length, rows: everyEntity });
+      });
+    });
+
     describe('#275: email_retention counts the mails of every station', () => {
       const DAY = '2026-12-18';
       const QUERIES = [

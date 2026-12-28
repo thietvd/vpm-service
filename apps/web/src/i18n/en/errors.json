@@ -51,6 +51,8 @@
   "EMAIL_TEMPLATE_OFF": "The email template is off, so the email cannot be processed again.",
   "EMAIL_PROCESS_FAILED": "Processing the email again failed. Please try again later.",
   "EMAIL_SOURCE_UNAVAILABLE": "The original email could not be read. Please try again later.",
+  "EMAIL_READING_CHANGED": "The email was processed again and gave a different result. Please review the new result.",
+  "EMAIL_REVIEW_RANGE_TOO_LARGE": "There are too many emails in this period. Please choose a shorter one.",
   "JOB_QUEUE_UNAVAILABLE": "Background processing is not ready. Please try again later.",
   "MISSING_COLUMN": "The file is missing a required column.",
   "DUPLICATE_COLUMN": "The file contains duplicate column headers.",

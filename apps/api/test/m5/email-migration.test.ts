@@ -237,7 +237,7 @@ async function emailPermissionsOfMe(
 }
 
 describe(
-  'Migrations 0017 and 0018: manual queue and its permission (#228)',
+  'Migrations 0017, 0018 (#228) and 0021 (#294) on a database with mails',
   {
     timeout: 60_000,
   },
@@ -328,6 +328,25 @@ describe(
         TEAM_LEAD: [],
         ENG: [],
       });
+    });
+
+    it('#294: 0021 adds an empty email_review and changes no old row', async () => {
+      const isolated = await openAt(20);
+      await insertOldData(isolated.handle.db);
+      await insertOldMails(isolated.handle.db, OLD_MAILS);
+      const tables = await publicTables(isolated.handle.db);
+      const before = await dumpTables(isolated.handle.db, tables);
+
+      const targetDir = await buildMigrationsDirThrough(21);
+      tempDirs.push(targetDir);
+      const upgraded = await isolated.reopenWithMigrations(targetDir);
+      expect(await pgErrorCodeOf(() => upgraded.migrate())).toBe('no error');
+      const after = await dumpTables(upgraded.db, tables);
+      expect(tables.filter((table) => after.get(table) !== before.get(table))).toEqual([]);
+      const newTables = (await publicTables(upgraded.db)).filter((t) => !tables.includes(t));
+      expect(newTables).toEqual(['email_review']);
+      const added = await dumpTables(upgraded.db, newTables);
+      expectSafe(added.get('email_review') === '[]', 'email_review must be empty');
     });
 
     it('#228 T01-02b: refuses the whole upgrade when 0016 holds a mail refused by a person', async () => {

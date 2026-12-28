@@ -16,7 +16,20 @@ import {
   type Page,
   type ParsedEmailV1,
 } from '@vpm/shared';
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { ApiError } from '../../../common/errors.js';
 import { AppLogger } from '../../../common/mask-pii.js';
@@ -83,7 +96,7 @@ export function allowedActions(
 }
 
 /** The same error for a mail that does not exist and for one outside the scope. */
-const notFound = () => new ApiError(404, 'NOT_FOUND', 'Email not found');
+export const notFound = () => new ApiError(404, 'NOT_FOUND', 'Email not found');
 
 /**
  * What was looked up about the device (whether it is in use, its station, a contact from the directory)
@@ -353,6 +366,19 @@ export class EmailQueryService {
             });
       return { total, items };
     });
+  }
+
+  /** In the order of `ids`. The caller must already know that the reader may see these mails. */
+  async findItemsByIds(ids: readonly number[], tx: Db): Promise<EmailListItemDto[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const items = await this.readItems(tx, inArray(m.id, [...ids]), [], {
+      limit: ids.length,
+      offset: 0,
+    });
+    const itemById = new Map(items.map((item) => [item.id, item]));
+    return ids.flatMap((id) => itemById.get(id) ?? []);
   }
 
   /** `where` must already limit the mails to the ones the reader may see. */
