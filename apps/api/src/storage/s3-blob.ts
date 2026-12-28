@@ -2,13 +2,12 @@ import type { Readable } from 'node:stream';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
-  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
   S3ServiceException,
 } from '@aws-sdk/client-s3';
 import type { Env } from '../config/env.js';
-import { EmlStoreError, type BlobStore, type GetOptions, type StoredFile } from './eml-store.js';
+import { EmlStoreError, type BlobStore, type GetOptions } from './eml-store.js';
 
 export type S3BlobConfig = NonNullable<Env['s3']>;
 
@@ -101,35 +100,6 @@ export class S3BlobStore implements BlobStore {
       if (!isMissingKey(err)) {
         throw new EmlStoreError('delete');
       }
-    }
-  }
-
-  async *list(prefix: string): AsyncGenerator<StoredFile> {
-    try {
-      let token: string | undefined;
-      do {
-        const page = await this.client.send(
-          new ListObjectsV2Command({
-            Bucket: this.bucket,
-            Prefix: prefix,
-            ContinuationToken: token,
-          }),
-          { abortSignal: AbortSignal.timeout(this.totalTimeoutMs) },
-        );
-        // Trang lạ của proxy cũng là 200, nhưng không có IsTruncated.
-        if (page.IsTruncated === undefined || (page.IsTruncated && !page.NextContinuationToken)) {
-          throw new Error('EML_LIST_INCOMPLETE');
-        }
-        for (const { Key: key, LastModified: modifiedAt } of page.Contents ?? []) {
-          if (key === undefined || modifiedAt === undefined) {
-            throw new Error('EML_LIST_INCOMPLETE');
-          }
-          yield { key, modifiedAt };
-        }
-        token = page.IsTruncated ? page.NextContinuationToken : undefined;
-      } while (token !== undefined);
-    } catch {
-      throw new EmlStoreError('list');
     }
   }
 }

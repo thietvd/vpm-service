@@ -11,7 +11,7 @@ import {
   isEmlKeyOf,
   type BlobStore,
 } from '../../src/storage/eml-store.js';
-import { allOf, expectCleanStoreError } from './expect-store-error.js';
+import { expectCleanStoreError } from './expect-store-error.js';
 
 const SAMPLE_PATH = path.resolve(
   import.meta.dirname,
@@ -19,7 +19,6 @@ const SAMPLE_PATH = path.resolve(
 );
 const KEY = 'eml/2026/12/0123456789abcdef.bin';
 const LEAK = '/srv/fake-eml-root/secret-location';
-const MODIFIED_AT = new Date('2026-12-20T01:02:03Z');
 
 const ring = { keys: new Map([[1, randomBytes(32)]]), currentKeyId: 1 };
 
@@ -36,14 +35,6 @@ function memoryBlobs(): { blobs: BlobStore; stored: Map<string, Buffer> } {
       delete: (key) => {
         stored.delete(key);
         return Promise.resolve();
-      },
-      // eslint-disable-next-line @typescript-eslint/require-await -- giao diện là async
-      list: async function* (prefix) {
-        for (const key of [...stored.keys()].sort()) {
-          if (key.startsWith(prefix)) {
-            yield { key, modifiedAt: MODIFIED_AT };
-          }
-        }
       },
     },
   };
@@ -73,7 +64,6 @@ describe('EncryptedEmlStore', () => {
           return blobs.get(key);
         },
         delete: (key) => blobs.delete(key),
-        list: (prefix) => blobs.list(prefix),
       },
       ring,
     );
@@ -105,36 +95,17 @@ describe('EncryptedEmlStore', () => {
     expectSafe([...stored.keys()].join() === other, 'T01-08: phải xóa đúng một khóa');
   });
 
-  it('list trả đúng khóa, giờ sửa của nơi lưu, chỉ trong tiền tố', async () => {
-    const { blobs } = memoryBlobs();
-    const store = new EncryptedEmlStore(blobs, ring);
-    await store.put(KEY, Buffer.from('x'));
-    await store.put('khac/2026/12/x.bin', Buffer.from('y'));
-
-    expectSafe(
-      isDeepStrictEqual(await allOf(store.list('eml/')), [{ key: KEY, modifiedAt: MODIFIED_AT }]),
-      'sai danh sách',
-    );
-  });
-
-  it('T03-07 nơi lưu ném lỗi gốc thì put, get, delete, list chỉ ném EmlStoreError sạch', async () => {
+  it('T03-07 nơi lưu ném lỗi gốc thì put, get, delete chỉ ném EmlStoreError sạch', async () => {
     const failing: BlobStore = {
       put: () => Promise.reject(new Error(`EACCES: ${LEAK}/${KEY}`)),
       get: () => Promise.reject(new Error(`ENOENT: ${LEAK}/${KEY}`)),
       delete: () => Promise.reject(new Error(`EPERM: ${LEAK}/${KEY}`)),
-      // Hỏng sau tệp đầu tiên.
-      // eslint-disable-next-line @typescript-eslint/require-await -- giao diện là async
-      list: async function* () {
-        yield { key: KEY, modifiedAt: MODIFIED_AT };
-        throw new Error(`EIO: ${LEAK}/${KEY}`);
-      },
     };
     const store = new EncryptedEmlStore(failing, ring);
 
     await expectCleanStoreError(store.put(KEY, Buffer.from('x')), 'put', [LEAK, KEY]);
     await expectCleanStoreError(store.get(KEY), 'get', [LEAK, KEY]);
     await expectCleanStoreError(store.delete(KEY), 'delete', [LEAK, KEY]);
-    await expectCleanStoreError(allOf(store.list('eml/')), 'list', [LEAK, KEY]);
   });
 
   it('chuyển tiếp isMissing của nơi lưu; giải mã hỏng không phải là thiếu tệp', async () => {

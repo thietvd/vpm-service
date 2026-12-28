@@ -298,9 +298,6 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         },
         get: (key) => Promise.resolve(blobs.get(key)!),
         delete: () => Promise.reject(new Error('nothing may be deleted here')),
-        list: () => {
-          throw new Error('nothing may be listed here');
-        },
       },
       { keys: new Map([[1, randomBytes(32)]]), currentKeyId: 1 },
     );
@@ -821,30 +818,11 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       await fetching.promise;
       const { emailId } = await service.ingest(mailOf('m1'));
       const purged = await moduleRef.get(EmailRetentionService).purge(new Date('2030-01-01Z'));
-      expect(purged).toEqual({ deleted: 1, failed: 0, orphans: 0 });
+      expect(purged).toEqual({ deleted: 1, failed: 0 });
       release.resolve();
 
       expect(await slow).toEqual({ outcome: 'DA_CO', emailId });
       expect(store.puts).toBe(2);
-      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 1 });
-    });
-
-    it('the process stops between the file and the row: both files are gone when the mail expires', async () => {
-      const written = createDeferred<void>();
-      const put = store.put.bind(store);
-      vi.spyOn(store, 'put').mockImplementationOnce(async (key, eml) => {
-        await put(key, eml);
-        written.resolve();
-        // This run never goes on.
-        await new Promise(() => {});
-      });
-      void service.ingest(mailOf('m1'));
-      await written.promise;
-      expect((await service.ingest(mailOf('m1'))).outcome).toBe('DA_LUU');
-      expect(await totals()).toEqual({ mails: 1, files: 2, jobs: 1 });
-
-      const purged = await moduleRef.get(EmailRetentionService).purge(new Date('2030-01-01Z'));
-      expect(purged).toEqual({ deleted: 1, failed: 0, orphans: 1 });
       expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 1 });
     });
 

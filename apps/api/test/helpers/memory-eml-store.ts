@@ -1,4 +1,4 @@
-import { EmlStoreError, type EmlStore, type StoredFile } from '../../src/storage/eml-store.js';
+import { EmlStoreError, type EmlStore } from '../../src/storage/eml-store.js';
 
 // The real-server build compiles this file, so it must not import anything outside `apps/api`.
 
@@ -10,8 +10,6 @@ export class MemoryEmlStore implements EmlStore {
   failing = false;
   /** The keys that only `delete` refuses. */
   readonly undeletable = new Set<string>();
-  /** What `list` says about a key; now, when it is not here. */
-  readonly modifiedAt = new Map<string, Date>();
   /** Runs before each `get` returns, which is between the analysis and the customer lock. */
   duringGet: (() => Promise<unknown>) | null = null;
 
@@ -44,17 +42,5 @@ export class MemoryEmlStore implements EmlStore {
     }
     this.stored.delete(key);
     return Promise.resolve();
-  }
-
-  // eslint-disable-next-line @typescript-eslint/require-await -- as the interface wants it
-  async *list(prefix: string): AsyncGenerator<StoredFile> {
-    if (this.failing) {
-      throw new Error(`cannot list ${prefix} of tms.alerts@example.com`);
-    }
-    for (const key of [...this.stored.keys()].sort()) {
-      if (key.startsWith(prefix)) {
-        yield { key, modifiedAt: this.modifiedAt.get(key) ?? new Date() };
-      }
-    }
   }
 }

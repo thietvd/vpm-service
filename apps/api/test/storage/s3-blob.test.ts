@@ -7,7 +7,7 @@ import { afterEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { EmlStoreError } from '../../src/storage/eml-store.js';
 import { S3BlobStore } from '../../src/storage/s3-blob.js';
-import { allOf, expectCleanStoreError } from './expect-store-error.js';
+import { expectCleanStoreError } from './expect-store-error.js';
 
 const BUCKET = 'vpm-test-bucket';
 const KEY = 'eml/2026/12/0123456789abcdef.bin';
@@ -387,94 +387,6 @@ describe('S3BlobStore', () => {
     },
     15_000,
   );
-
-  describe('list', () => {
-    const page = (keys: string[], next?: string) =>
-      `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>eml/</Prefix><KeyCount>${keys.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>${next !== undefined}</IsTruncated>${next === undefined ? '' : `<NextContinuationToken>${next}</NextContinuationToken>`}${keys
-        .map(
-          (key) =>
-            `<Contents><Key>${key}</Key><LastModified>2026-12-20T01:02:03.000Z</LastModified><Size>1</Size></Contents>`,
-        )
-        .join('')}</ListBucketResult>`;
-    const startPages = (...pages: string[]) => {
-      const left = [...pages];
-      return startServer((_req, res) => {
-        res.writeHead(200, { 'content-type': 'application/xml' }).end(left.shift());
-      });
-    };
-
-    it('đọc đủ hai trang, đúng tiền tố và dấu trang, mỗi trang có hạn 120 giây', async () => {
-      const { endpoint, seen } = await startPages(
-        page(['eml/2026/11/a.bin', 'eml/2026/11/b.bin'], 'trang-2'),
-        page(['eml/2026/12/c.bin']),
-      );
-      const timeout = vi.spyOn(AbortSignal, 'timeout');
-
-      const files = await allOf(new S3BlobStore(configFor(endpoint)).list('eml/'));
-
-      const modifiedAt = new Date('2026-12-20T01:02:03Z');
-      const expected = ['11/a', '11/b', '12/c'].map((name) => ({
-        key: `eml/2026/${name}.bin`,
-        modifiedAt,
-      }));
-      expectSafe(isDeepStrictEqual(files, expected), 'sai danh sách');
-      const asked = seen.map(({ method, url }) => {
-        const { pathname, searchParams: query } = new URL(url, endpoint);
-        return [
-          method,
-          pathname.replace(/\/$/, ''),
-          query.get('list-type'),
-          query.get('prefix'),
-          query.get('continuation-token'),
-        ];
-      });
-      expectSafe(
-        isDeepStrictEqual(asked, [
-          ['GET', `/${BUCKET}`, '2', 'eml/', null],
-          ['GET', `/${BUCKET}`, '2', 'eml/', 'trang-2'],
-        ]),
-        'sai yêu cầu tới máy chủ',
-      );
-      expectSafe(
-        timeout.mock.calls.map(([ms]) => ms).join() === '120000,120000',
-        'mỗi trang phải có hạn tổng 120 giây',
-      );
-    });
-
-    it('danh sách rỗng thì không trả gì', async () => {
-      const { endpoint } = await startPages(page([]));
-      expectSafe(
-        (await allOf(new S3BlobStore(configFor(endpoint)).list('eml/'))).length === 0,
-        'danh sách phải rỗng',
-      );
-    });
-
-    it.each([
-      ['trang lạ', '<html><body>Sign in</body></html>'],
-      ['không có thân', ''],
-      ['còn trang sau mà không có dấu trang', page([KEY], '')],
-      ['thiếu giờ sửa', page([KEY]).replace(/<LastModified>.*<\/LastModified>/, '')],
-    ])('200 mà %s thì ném EmlStoreError sạch', async (_name, body) => {
-      const { endpoint, seen } = await startPages(body);
-      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
-      await expectCleanStoreError(allOf(blobs.list('eml/')), 'list', forbiddenFor(endpoint));
-      expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
-    });
-
-    it('không có quyền liệt kê thì ném EmlStoreError sạch', async () => {
-      const { endpoint } = await startErrorServer(403, 'AccessDenied');
-      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
-      await expectCleanStoreError(allOf(blobs.list('eml/')), 'list', forbiddenFor(endpoint));
-    });
-
-    it('thân phản hồi nhỏ giọt không dừng thì hết hạn tổng', async () => {
-      const { endpoint, sent } = await startTrickleServer();
-      const blobs = new S3BlobStore(configFor(endpoint), totalOnly);
-      const outcome = await outcomeWithinLimit(allOf(blobs.list('eml/')));
-      expectSafe(outcome === 'store-error', 'phải ném EmlStoreError trong 5 giây');
-      expectSafe(sent.bytes > 0, 'hạn phải nổ khi thân đang nhỏ giọt');
-    }, 15_000);
-  });
 
   it('cấu hình mặc định: 5.000/30.000/30.000 ms, ném khi quá hạn, 3 lần thử', () => {
     clientConfigs.length = 0;

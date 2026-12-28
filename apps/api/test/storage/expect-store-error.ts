@@ -1,22 +1,12 @@
 import { inspect } from 'node:util';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
-import { EmlStoreError, type StoredFile } from '../../src/storage/eml-store.js';
+import { EmlStoreError } from '../../src/storage/eml-store.js';
 
 const FIXED_MESSAGES = {
   put: 'EML_STORE_PUT_FAILED',
   get: 'EML_STORE_GET_FAILED',
   delete: 'EML_STORE_DELETE_FAILED',
-  list: 'EML_STORE_LIST_FAILED',
 } as const;
-
-/** Đọc hết danh sách của `list`. */
-export async function allOf(files: AsyncIterable<StoredFile>): Promise<StoredFile[]> {
-  const all: StoredFile[] = [];
-  for await (const file of files) {
-    all.push(file);
-  }
-  return all;
-}
 
 /** Lỗi phải là EmlStoreError đúng thao tác, thông báo cố định, không mang lỗi gốc hay chi tiết kho. */
 export async function expectCleanStoreError(

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { FileBlobStore, isInside } from '../../src/storage/file-blob.js';
-import { allOf, expectCleanStoreError } from './expect-store-error.js';
+import { expectCleanStoreError } from './expect-store-error.js';
 
 const KEY = 'eml/2026/12/0123456789abcdef.bin';
 
@@ -201,68 +201,6 @@ describe('FileBlobStore', () => {
 
     const names = await fs.readdir(path.dirname(target));
     expectSafe(names.length === 1, 'không được để lại tệp tạm');
-  });
-
-  describe('list', () => {
-    const keysOf = async (prefix: string) =>
-      (await allOf(new FileBlobStore(root).list(prefix))).map(({ key }) => key);
-    const putAll = async (...keys: string[]) => {
-      for (const key of keys) {
-        await new FileBlobStore(root).put(key, Buffer.from('x'));
-      }
-    };
-
-    it('trả đủ tệp trong tiền tố theo thứ tự khóa, đúng giờ sửa, bỏ tệp tạm', async () => {
-      // Theo thứ tự khóa thì "." < "/" < "0", nên thư mục "a" đứng giữa hai tệp.
-      const keys = ['eml/a.bin', 'eml/a/z.bin', 'eml/a0.bin', 'eml/b/1/x.bin', 'eml/b/1/y.bin'];
-      await putAll('other/x.bin', 'eml-2/x.bin', ...[...keys].reverse());
-      const modifiedAt = new Date('2026-12-20T01:02:03Z');
-      await fs.utimes(path.join(root, 'eml/a/z.bin'), new Date(), modifiedAt);
-      await fs.writeFile(path.join(root, `eml/a/.${'0a'.repeat(16)}.tmp`), 'x');
-
-      expectSafe((await keysOf('eml/')).join() === keys.join(), 'sai tập hoặc sai thứ tự khóa');
-      const [file, ...others] = await allOf(new FileBlobStore(root).list('eml/a/'));
-      expectSafe(
-        others.length === 0 && file?.modifiedAt.getTime() === modifiedAt.getTime(),
-        'sai giờ sửa',
-      );
-    });
-
-    it('không đi qua liên kết tới thư mục', async () => {
-      await putAll('eml/2026/12/x.bin', 'other/y.bin');
-      await linkDir(path.join(root, 'other'), path.join(root, 'eml', '2025'));
-
-      expectSafe((await keysOf('eml/')).join() === 'eml/2026/12/x.bin', 'đã đi qua liên kết');
-    });
-
-    it('thiếu gốc thì ném lỗi; gốc rỗng thì danh sách rỗng', async () => {
-      await expectCleanStoreError(keysOf('eml/'), 'list', storeDetails());
-      await fs.mkdir(root);
-      expectSafe((await keysOf('eml/')).length === 0, 'danh sách phải rỗng');
-    });
-
-    it('tệp vừa bị xóa thì bỏ qua; mất ổ đĩa giữa chừng thì ném lỗi', async () => {
-      await putAll('eml/a/1.bin', 'eml/a/2.bin', 'eml/a/3.bin');
-      const { readdir } = fs;
-      const afterRead = (change: () => Promise<unknown>) => {
-        let reads = 0;
-        vi.spyOn(fs, 'readdir').mockImplementation(async (...args: Parameters<typeof readdir>) => {
-          const entries = await readdir(...args);
-          reads += 1;
-          // Gốc, "eml", rồi "a".
-          if (reads === 3) {
-            await change();
-          }
-          return entries;
-        });
-      };
-      afterRead(() => fs.rm(path.join(root, 'eml/a/2.bin')));
-      expectSafe((await keysOf('eml/')).join() === 'eml/a/1.bin,eml/a/3.bin', 'sai danh sách');
-
-      vi.restoreAllMocks();
-      afterRead(() => fs.rename(root, path.join(parent, 'away')));
-      await expectCleanStoreError(keysOf('eml/'), 'list', storeDetails());
-    });
   });
 
   it('T03-08 khóa ra ngoài thư mục gốc bị từ chối, không tạo tệp', async () => {

@@ -1,17 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { toVnIso } from '@vpm/shared';
-import { and, asc, eq, gt, inArray, isNotNull, lt } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, lt } from 'drizzle-orm';
 import { AppLogger } from '../../../common/mask-pii.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
-import {
-  EML_KEY_PREFIX,
-  EML_STORE,
-  emlMonthPrefixOf,
-  isEmlKey,
-  isEmlKeyOf,
-  type EmlStore,
-} from '../../../storage/eml-store.js';
+import { EML_STORE, isEmlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
 import { SettingsService } from '../../m1-platform/core/settings.service.js';
 import { postgresSqlState } from './email-template.service.js';
@@ -26,16 +19,9 @@ const RECORD_PAUSE_MS = 500;
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
-/** A run of the ingest writes its file before its row, so a newer file may still get one. */
-const ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000;
-
 interface RetentionCounts {
-  /** Mails that lost their file. */
   deleted: number;
-  /** Mails and files that could not be handled, and a list of files that could not be read. */
   failed: number;
-  /** Deleted files that no mail pointed at. */
-  orphans: number;
 }
 
 interface ExpiredMail {
@@ -73,18 +59,17 @@ export class EmailRetentionService {
   ) {}
 
   /**
-   * Safe to stop at any point and to run again: a mail keeps its `eml_path` until its file is gone.
-   * `signal` stops it before the next file; the run then fails like one that could not delete them all.
+   * Returns how many mails lost their file and how many could not. Safe to stop at any point and to
+   * run again: a mail keeps its `eml_path` until its file is gone. `signal` stops it before the next
+   * mail; the run then fails like one that could not delete every file.
    */
   async purge(now = new Date(), signal?: AbortSignal): Promise<RetentionCounts> {
     const cutoff = monthsBefore(now, await this.settings.get('eml_retention_months'));
-    const counts: RetentionCounts = { deleted: 0, failed: 0, orphans: 0 };
+    const counts: RetentionCounts = { deleted: 0, failed: 0 };
     let isDone = false;
     const errors: unknown[] = [];
     try {
-      isDone =
-        (await this.deleteExpired(cutoff, now, counts, signal)) &&
-        (await this.deleteOrphans(cutoff, now, counts, signal));
+      isDone = await this.deleteExpired(cutoff, now, counts, signal);
     } catch (err) {
       errors.push(err);
     }
@@ -149,83 +134,16 @@ export class EmailRetentionService {
     }
   }
 
-  /**
-   * Deletes the files that no row points at: a run of the ingest that stopped between the file and the
-   * row leaves one. Adds to `counts` as it goes. Returns false when `signal` stopped it.
-   */
-  private async deleteOrphans(
-    cutoff: Date,
-    now: Date,
-    counts: RetentionCounts,
-    signal: AbortSignal | undefined,
-  ): Promise<boolean> {
-    for await (const keys of this.oldKeys(cutoff, now, counts, signal)) {
-      if (signal?.aborted) {
-        return false;
-      }
-      const rows = await this.db
-        .select({ eml_path: emailMessages.eml_path })
-        .from(emailMessages)
-        .where(inArray(emailMessages.eml_path, keys));
-      const used = new Set(rows.map((row) => row.eml_path));
-      for (const key of keys.filter((key) => !used.has(key))) {
-        if (signal?.aborted) {
-          return false;
-        }
-        try {
-          await this.emlStore.delete(key);
-          counts.orphans += 1;
-        } catch {
-          counts.failed += 1;
-          this.logger.warn('Email file without a mail not deleted (code=EML_DELETE_FAILED)');
-        }
-      }
-    }
-    return !signal?.aborted;
-  }
-
-  /** In batches, the keys that are old enough to be deleted if no row points at them. */
-  private async *oldKeys(
-    cutoff: Date,
-    now: Date,
-    counts: RetentionCounts,
-    signal: AbortSignal | undefined,
-  ): AsyncGenerator<string[]> {
-    const end = emlMonthPrefixOf(cutoff);
-    let keys: string[] = [];
-    try {
-      for await (const { key, modifiedAt } of this.emlStore.list(EML_KEY_PREFIX)) {
-        // The keys come in order, so all the others are of this month or later as well.
-        if (signal?.aborted || key >= end) {
-          break;
-        }
-        if (isEmlKey(key) && now.getTime() - modifiedAt.getTime() > ORPHAN_MIN_AGE_MS) {
-          keys.push(key);
-        }
-        if (keys.length === RETENTION_BATCH) {
-          yield keys;
-          keys = [];
-        }
-      }
-    } catch {
-      counts.failed += 1;
-      this.logger.warn('Email files not listed (code=EML_LIST_FAILED)');
-    }
-    if (keys.length > 0) {
-      yield keys;
-    }
-  }
-
   private async record(
     cutoff: Date,
     now: Date,
-    { deleted, failed, orphans }: RetentionCounts,
+    { deleted, failed }: RetentionCounts,
     isDone: boolean,
   ): Promise<void> {
     const how = isDone ? 'finished' : 'stopped early';
-    const summary = `deleted=${deleted}, failed=${failed}, orphans=${orphans}`;
+    const summary = `deleted=${deleted}, failed=${failed}`;
     this.logger.log(`Email retention ${how} (${summary})`);
-    if (deleted + failed + orphans === 0) {
+    if (deleted + failed === 0) {
       return;
     }
     const row = {
@@ -233,7 +151,7 @@ export class EmailRetentionService {
       entity_id: toVnIso(now).slice(0, 10),
       field: null,
       old_value: null,
-      new_value: JSON.stringify({ cutoff: toVnIso(cutoff), deleted, failed, orphans }),
+      new_value: JSON.stringify({ cutoff: toVnIso(cutoff), deleted, failed }),
     };
     // The next run no longer finds these mails, so it cannot write this row for them.
     for (let attempt = 1; ; attempt += 1) {
