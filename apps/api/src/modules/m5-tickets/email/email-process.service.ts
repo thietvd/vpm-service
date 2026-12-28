@@ -87,18 +87,22 @@ export class EmailProcessService {
     @Inject(JOB_QUEUE) private readonly jobs: JobQueue,
   ) {}
 
-  /** Safe to repeat: the result does not depend on how often or in which order mails are processed. */
-  async process(emailId: number): Promise<void> {
-    await this.withSafeErrors(emailId, async () => {
+  /**
+   * Safe to repeat: the result does not depend on how often or in which order mails are processed.
+   * Returns false when there was nothing to do (see `findTarget`), so nothing was written.
+   */
+  async process(emailId: number): Promise<boolean> {
+    return this.withSafeErrors(emailId, async () => {
       for (let restarts = 0; restarts <= MAX_RESTARTS; restarts += 1) {
         const target = await this.findTarget(emailId, this.db);
         if (target === null) {
-          return;
+          return false;
         }
         // Outside the transaction: the customer lock must not wait for the file store.
         const analysis = await this.analyse(target);
-        if (await this.save(target, analysis)) {
-          return;
+        const saved = await this.save(target, analysis);
+        if (saved !== 'TEMPLATE_CHANGED') {
+          return saved === 'SAVED';
         }
       }
       throw new StepFailure('PROCESS_FAILED');
@@ -313,16 +317,19 @@ export class EmailProcessService {
     }
   }
 
-  /** Returns false, with nothing written, when the template changed since `analysed` was read. */
-  private async save(analysed: Target, analysis: Analysis): Promise<boolean> {
+  /** Nothing is written unless it returns `SAVED`. The template may have changed since `analysed`. */
+  private async save(
+    analysed: Target,
+    analysis: Analysis,
+  ): Promise<'SAVED' | 'NOTHING_TO_DO' | 'TEMPLATE_CHANGED'> {
     return this.db.transaction(async (tx) => {
       await this.lockCustomer(tx, analysed.customerId);
       const target = await this.findTarget(analysed.mail.id, tx);
       if (target === null) {
-        return true;
+        return 'NOTHING_TO_DO';
       }
       if (target.template.version !== analysed.template.version) {
-        return false;
+        return 'TEMPLATE_CHANGED';
       }
 
       const { mail, customerId } = target;
@@ -334,7 +341,7 @@ export class EmailProcessService {
         before: chainPointOf(mail),
         now,
       });
-      return true;
+      return 'SAVED';
     });
   }
 

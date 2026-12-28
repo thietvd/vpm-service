@@ -284,8 +284,9 @@ export class EmailActionService {
 
     // Outside the transaction: `process` opens its own.
     let isProcessed = true;
+    let hasResult = false;
     try {
-      await this.emailProcess.process(id);
+      hasResult = await this.emailProcess.process(id);
     } catch {
       // `process` has logged the failure and stored its code.
       isProcessed = false;
@@ -300,6 +301,10 @@ export class EmailActionService {
       }
       // Before the failure: the reason of a failed run is not stored in a refused mail.
       if (mail.reason === 'TU_CHOI_THU_CONG') {
+        throw stateNotAllowed();
+      }
+      // The file expired after the check above. A result written before that still counts.
+      if (!hasResult && mail.eml_path === null) {
         throw stateNotAllowed();
       }
       if (!isProcessed) {

@@ -1094,6 +1094,66 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         expect(answerOf(await reprocess(id))).toBe('422 EMAIL_TEMPLATE_OFF');
       });
 
+      describe('#275: the file expires', () => {
+        const expire = async () => {
+          const now = new Date('2029-01-10T02:00:00+07:00');
+          const purged = await mailModule.get(EmailRetentionService).purge(now);
+          expect(purged).toEqual({ deleted: 1, failed: 0 });
+        };
+
+        it.each([
+          ['before the run', () => beforeProcess(expire)],
+          [
+            'while the mail is analysed',
+            () => {
+              store.duringGet = expire;
+            },
+          ],
+          [
+            'just before the file is read',
+            () => {
+              store.duringGet = async () => {
+                await expire();
+                throw new Error('no file');
+              };
+            },
+          ],
+        ] as const)('%s: nothing was processed, so 422', async (_name, arrange) => {
+          const id = await addWaiting();
+          // A run that writes a result would find this device.
+          await addDevice();
+          const before = await rowOf(id);
+          arrange();
+          expect(answerOf(await reprocess(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+          expect(await resultOf(id)).toEqual(['HANG_DOI_TAY', NOT_FOUND_DEVICE, 'TAO_MOI', id]);
+          const after = await rowOf(id);
+          expect([after.eml_path, after.processed_at]).toEqual([null, before.processed_at]);
+        });
+
+        it('after the run: the mail was processed, so 200', async () => {
+          const id = await addWaiting();
+          await addDevice();
+          const process = processor.process.bind(processor);
+          vi.spyOn(processor, 'process').mockImplementationOnce(async (mailId) => {
+            const isWritten = await process(mailId);
+            await expire();
+            return isWritten;
+          });
+          await expectCurrentDetail(await reprocess(id), id);
+          expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
+          expect((await rowOf(id)).eml_path).toBe(null);
+        });
+
+        it('someone who no longer sees the mail only learns that', async () => {
+          const { id, deviceId } = await addMatched();
+          beforeProcess(async () => {
+            await expire();
+            await moveDevice(deviceId, stationB);
+          });
+          expectGone(await reprocess(id));
+        });
+      });
+
       it.each([
         [
           'another person ignores the mail',

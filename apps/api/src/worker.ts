@@ -255,7 +255,9 @@ export async function bootstrapWorker(
     }
 
     const emails = app.get(EmailProcessService);
-    await boss.work(QUEUES.EMAIL_PROCESS, ({ email_id }) => emails.process(email_id));
+    await boss.work(QUEUES.EMAIL_PROCESS, async ({ email_id }) => {
+      await emails.process(email_id);
+    });
     if (boss.stopSignal.aborted) {
       return null;
     }
