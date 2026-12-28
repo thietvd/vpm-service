@@ -55,6 +55,20 @@ function accessDeclared(handler: object, controller: object): string {
   return access + (has(REQUIRE_WEB_SESSION_KEY) ? WEB_ONLY : '');
 }
 
+/** How a call ends with 403: whether `PermissionGuard` let it in, and the code of the error. */
+const REFUSALS = {
+  REFUSED: { passed: false, code: 'FORBIDDEN' },
+  WEB_ONLY: { passed: true, code: 'WEB_SESSION_REQUIRED' },
+  REFUSED_BY_SERVICE: { passed: true, code: 'FORBIDDEN' },
+};
+
+/**
+ * The only route without `webOnly` that refuses a session of the app: the app never gets the
+ * password of the BIOS (specification 3.3, sensitive fields). Its service refuses, before it looks
+ * for the machine.
+ */
+const BIOS_PASSWORD_ROUTE = 'GET /equipment/:id/bios-password';
+
 interface DeclaredRoute {
   access: string;
   handler: unknown;
@@ -145,6 +159,10 @@ class PermissionOnClass {
   @Get('any-user')
   anyUser() {}
 
+  @RequirePermission('team.view', 'equipment.view')
+  @Get('permission')
+  permission() {}
+
   @Public()
   @Get('public')
   public() {}
@@ -233,7 +251,7 @@ describe('route policy', () => {
   async function call(
     route: string,
     as: LoggedInTestUser | null,
-    expected: 'NO_SESSION' | 'REFUSED' | 'PASSED' | 'WEB_ONLY',
+    expected: 'NO_SESSION' | 'PASSED' | keyof typeof REFUSALS,
   ): Promise<string | null> {
     const [method, path] = route.split(' ') as [string, string];
     const url = origin + PREFIX + path.replace(':group', 'GENDER').replace(/:\w+/g, '2147483647');
@@ -247,17 +265,18 @@ describe('route policy', () => {
     if (expected === 'NO_SESSION')
       return res.status === 401 && seen === null ? null : `${route}: ${res.status} without session`;
     if (seen?.handler !== declared.get(route)?.handler) return `${route}: another handler answers`;
-    if (expected === 'PASSED')
-      return seen?.passed && ![401, 403].includes(res.status) && res.status < 500
-        ? null
-        : `${route}: ${res.status}, the guard ${seen?.passed ? 'let it in' : 'refused'}`;
     // Another status may come with a file.
     const { code } = JSON.parse(res.status === 403 ? text : '{}') as { code?: string };
-    // The kind of session is checked after the permission.
-    const refusal = expected === 'WEB_ONLY' ? 'WEB_SESSION_REQUIRED' : 'FORBIDDEN';
-    return seen?.passed === (expected === 'WEB_ONLY') && res.status === 403 && code === refusal
+    const asExpected =
+      expected === 'PASSED'
+        ? seen?.passed && ![401, 403].includes(res.status) && res.status < 500
+        : seen?.passed === REFUSALS[expected].passed &&
+          res.status === 403 &&
+          code === REFUSALS[expected].code;
+    const answer = [res.status, code].filter(Boolean).join(' ');
+    return asExpected
       ? null
-      : `${route}: ${res.status}, the guard ${seen?.passed ? 'let it in' : 'refused'}`;
+      : `${route}: ${answer}, the guard ${seen?.passed ? 'let it in' : 'refused'}, expected ${expected}`;
   }
 
   const byKind = <K extends RoutePolicy['kind']>(kind: K) =>
@@ -337,6 +356,7 @@ describe('route policy', () => {
       'GET /open/public-any-user': 'PUBLIC with another declaration',
       'GET /closed/nothing': 'audit.view, web only',
       'GET /closed/any-user': 'LOGIN, web only',
+      'GET /closed/permission': 'equipment.view|team.view, web only',
       'GET /closed/public': 'PUBLIC with another declaration, web only',
       'GET /public/nothing': 'PUBLIC',
       'GET /public/any-user': 'PUBLIC with another declaration',
@@ -392,20 +412,30 @@ describe('route policy', () => {
     expect(wrong.filter(Boolean)).toEqual([]);
   }, 60_000);
 
-  it('WEB_SESSION_REQUIRED for a session of the app on the web-only routes, and on no other', async () => {
+  it('a session of the app: refused by the web-only routes and the BIOS password, let in by all others', async () => {
     await grant(PERMISSIONS);
     const appUser = await createAndLoginUser(testApp.db, testApp.app.getHttpServer(), {
       username: 'policy.app',
       roleCodes: [roleCode],
       clientType: 'APP',
     });
-    const refused: string[] = [];
-    for (const [route] of byKind('PERMISSION')) {
-      if ((await call(route, appUser, 'WEB_ONLY')) === null) refused.push(route);
+    const wrong: (string | null)[] = [];
+    for (const [route, policy] of byKind('PERMISSION')) {
+      const expected = policy.webOnly
+        ? 'WEB_ONLY'
+        : route === BIOS_PASSWORD_ROUTE
+          ? 'REFUSED_BY_SERVICE'
+          : 'PASSED';
+      wrong.push(await call(route, appUser, expected));
     }
-    const webOnly = byKind('PERMISSION').filter(([, policy]) => policy.webOnly);
-    expect(refused).toEqual(webOnly.map(([route]) => route));
-    expect(refused).toHaveLength(8);
+    // The logout comes last and ends the session.
+    const last = 'POST /auth/logout';
+    for (const [route] of byKind('LOGIN')) {
+      if (route !== last) wrong.push(await call(route, appUser, 'PASSED'));
+    }
+    wrong.push(await call(last, appUser, 'PASSED'));
+    expect(wrong.filter(Boolean)).toEqual([]);
+    expect(byKind('PERMISSION').filter(([, policy]) => policy.webOnly)).toHaveLength(8);
   }, 60_000);
 
   it('a user without any permission may use the routes that need only a session', async () => {
