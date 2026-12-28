@@ -1,4 +1,4 @@
-import type { Permission, RoleCode } from '@vpm/shared';
+import { PERMISSIONS, type Permission, type RoleCode } from '@vpm/shared';
 
 type DefaultRole = Exclude<RoleCode, 'CUSTOMER_SIGNER'>;
 
@@ -22,9 +22,28 @@ const need = (
   roles,
 });
 
+/** Specification 3.3, as granted up to now: tickets come with their phase. */
+export const DEFAULT_PERMISSIONS: Readonly<Record<RoleCode, readonly Permission[]>> = {
+  ADMIN: PERMISSIONS,
+  COORD: [
+    'customer.view',
+    'contact.manage',
+    'equipment.view',
+    'team.view',
+    'team.manage',
+    'audit.view',
+    'email.handle',
+  ],
+  TEAM_LEAD: ['team.view'],
+  ENG: [],
+  CUSTOMER_SIGNER: [],
+};
+
 /**
- * Written by hand from the specification (3.3, 9.2). Never copy it from the controllers: when the
- * two differ, the specification decides, and an open question goes to the owner.
+ * Written by hand from the specification (3.3, 9.2) and, where it names no permission, from the
+ * approved plans (`gd1/1-2-nen-tang-api.md`, `gd2/2-2-man-hinh-email`). Never copy it from the
+ * controllers: when the two differ, the specification decides, and an open question goes to the
+ * owner.
  */
 export const ROUTE_POLICY: Readonly<Record<string, RoutePolicy>> = {
   'GET /health': open,
