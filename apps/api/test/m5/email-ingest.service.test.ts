@@ -56,6 +56,9 @@ import { HAS_POSTGRES } from '../helpers/writer-verification.js';
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
 const [TMS_LOCAL, TMS_DOMAIN] = TMS_SENDER.split('@');
 const SYSTEM_SENDER = testSender('vpm.system');
+const ALERT_SUBJECT = 'KPSC';
+const REPLY_SUBJECT = 'Re: KPSC';
+const NUL_SUBJECT = '=?utf-8?B?AEtQU0M=?=';
 const HEADER_DATE = new Date('2026-12-09T03:00:00Z');
 const SAMPLE_PATH = path.resolve(
   import.meta.dirname,
@@ -198,7 +201,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         [testSender('alerts'), testSender('second'), testSender('copy')].join(' '),
       'recipients must be To then Cc, lowercase, without duplicates',
     );
-    expectSafe(row?.subject.includes('KPSC') === true, 'subject must be stored');
+    expectSafe(row?.subject.includes(ALERT_SUBJECT) === true, 'subject must be stored');
     expectSafe(row?.header_date?.getTime() === HEADER_DATE.getTime(), 'wrong header_date');
     expectSafe(row?.received_at.getTime() === RECEIVED_AT.getTime(), 'wrong received_at');
     expectSafe(row?.gmail_thread_id === 'thread-1', 'wrong gmail_thread_id');
@@ -229,8 +232,11 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     });
 
     it('is set when the message is skipped, and stays empty when it waits', async () => {
-      const skipped = mailOf('skip', { subject: 'Re: KPSC' });
-      expect((await service.ingest(skipped)).outcome).toBe('BO_QUA');
+      const skipped = mailOf('skip', { subject: REPLY_SUBJECT });
+      expectSafe(
+        (await service.ingest(skipped)).outcome === 'BO_QUA',
+        'T01-07: skipped message must be BO_QUA',
+      );
       expect(await timeOf('skip')).toEqual(FIRST);
       expect((await service.ingest(mailOf('kept'))).outcome).toBe('DA_LUU');
       expect(await timeOf('kept')).toBe(null);
@@ -249,14 +255,14 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   describe('messages that are skipped', () => {
     const stranger = testSender('stranger');
     it.each([
-      ['reply', TMS_SENDER, 'Re: KPSC', 'RE_FW', true],
-      ['unknown sender', stranger, 'KPSC', 'NGUOI_GUI_LA', false],
-      ['system sender', SYSTEM_SENDER.toUpperCase(), 'KPSC', 'VONG_LAP', false],
-      ['reply of an unknown sender', stranger, 'Re: KPSC', 'RE_FW', false],
+      ['reply', TMS_SENDER, REPLY_SUBJECT, 'RE_FW', true],
+      ['unknown sender', stranger, ALERT_SUBJECT, 'NGUOI_GUI_LA', false],
+      ['system sender', SYSTEM_SENDER.toUpperCase(), ALERT_SUBJECT, 'VONG_LAP', false],
+      ['reply of an unknown sender', stranger, REPLY_SUBJECT, 'RE_FW', false],
     ])('T07-02: %s: no download, no file, no job', async (_name, from, subject, reason, known) => {
       const mail = mailOf('skip', { from: `Name <${from}>`, subject });
       const result = await service.ingest(mail);
-      expect(result.outcome).toBe('BO_QUA');
+      expectSafe(result.outcome === 'BO_QUA', 'T07-02: skipped message must be BO_QUA');
       expect(await stateOf('skip')).toEqual({
         id: result.emailId,
         state: 'BO_QUA',
@@ -342,11 +348,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     expect(await stateOf('m1')).toEqual(before);
     expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
 
-    const skipped = await service.ingest(mailOf('m2', { subject: 'Re: KPSC' }));
-    expect(await service.ingest(mailOf('m2'))).toEqual({
-      outcome: 'DA_CO',
-      emailId: skipped.emailId,
-    });
+    const skipped = await service.ingest(mailOf('m2', { subject: REPLY_SUBJECT }));
+    const dupSkipped = await service.ingest(mailOf('m2'));
+    expectSafe(
+      dupSkipped.outcome === 'DA_CO' && dupSkipped.emailId === skipped.emailId,
+      'T07-04: duplicate skipped message must be DA_CO',
+    );
     expect(await totals()).toEqual({ mails: 2, files: 1, jobs: 1 });
   });
 
@@ -383,8 +390,8 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     });
 
     it('(c) BO_QUA, then pass: stored', async () => {
-      const skipped = await service.ingest(mailOf('c1', { messageId, subject: 'Re: KPSC' }));
-      expect(skipped.outcome).toBe('BO_QUA');
+      const skipped = await service.ingest(mailOf('c1', { messageId, subject: REPLY_SUBJECT }));
+      expectSafe(skipped.outcome === 'BO_QUA', 'T07-05: reply must be skipped');
       expect((await service.ingest(mailOf('c2', { messageId }))).outcome).toBe('DA_LUU');
       expect(await totals()).toEqual({ mails: 2, files: 1, jobs: 1 });
     });
@@ -422,7 +429,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   it.each([
     ['DMARC pass', { dmarc: 'pass' }, 'DA_LUU', 'MOI', null, 1],
     ['DMARC fail', { dmarc: 'fail' }, 'DA_LUU', 'MOI', null, 1],
-    ['reply', { subject: 'Re: KPSC' }, 'BO_QUA', 'BO_QUA', 'RE_FW', 0],
+    ['reply', { subject: REPLY_SUBJECT }, 'BO_QUA', 'BO_QUA', 'RE_FW', 0],
   ])('T07-06: template OFF, %s: no job', async (_name, opts, outcome, state, reason, files) => {
     await templates.setMode(SYSTEM, template.id, 'OFF');
     const mail = mailOf('off', opts);
@@ -1281,7 +1288,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     let before: Awaited<ReturnType<typeof stateOf>> = null;
     const late = mailOf('m1', {
       duringFetch: async () => {
-        await service.ingest(mailOf('m1', hasFile ? {} : { subject: 'Re: KPSC' }));
+        await service.ingest(mailOf('m1', hasFile ? {} : { subject: REPLY_SUBJECT }));
         if (hasFile) {
           await testDb.db
             .update(emailMessages)
@@ -1352,7 +1359,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     };
 
     it.each([
-      ['a skipped message', { subject: 'Re: KPSC' }],
+      ['a skipped message', { subject: REPLY_SUBJECT }],
       ['a failed download', { fetchError: new Error('network') }],
       ['a stored message', {}],
       ['an unreadable message', { headers: [`X-Filler: ${'a'.repeat(1_100_000)}`] }],
@@ -1396,7 +1403,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   describe('headers that PostgreSQL cannot store', () => {
     type Row = typeof emailMessages.$inferSelect;
     const cases: [string, MailOptions, (row: Row) => boolean][] = [
-      ['NUL in the subject', { subject: '=?utf-8?B?AEtQU0M=?=' }, (row) => row.subject === 'KPSC'],
+      ['NUL in the subject', { subject: NUL_SUBJECT }, (row) => row.subject === ALERT_SUBJECT],
       [
         'NUL in a recipient',
         { headers: ['To: <=?utf-8?B?AGE=?=@example.com>'] },
