@@ -74,6 +74,7 @@
         "MOI": "Thư mới nhận, hệ thống chưa đọc.",
         "LOI": "Hệ thống gặp lỗi khi xử lý nên chưa đọc được thư này.",
         "BO_QUA": "Thư bị bỏ qua nên hệ thống không đọc nội dung.",
+        "TU_CHOI_THU_CONG": "Hệ thống không đọc được nội dung thư này.",
         "HANG_DOI_TAY": "Thư đang chờ xử lý tay, hệ thống chưa đọc nội dung.",
         "LOI_HE_THONG": "Hệ thống không đọc được thư này.",
         "other": "Thư này chưa có kết quả đọc."
