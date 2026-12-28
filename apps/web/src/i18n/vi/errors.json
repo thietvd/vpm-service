@@ -51,6 +51,8 @@
   "EMAIL_TEMPLATE_OFF": "Mẫu email đang tắt nên không thể chạy lại phân tích.",
   "EMAIL_PROCESS_FAILED": "Chạy lại phân tích thư không thành công. Vui lòng thử lại sau.",
   "EMAIL_SOURCE_UNAVAILABLE": "Chưa đọc được thư gốc. Vui lòng thử lại sau.",
+  "EMAIL_READING_CHANGED": "Thư vừa được phân tích lại và cho kết quả khác. Vui lòng kiểm lại theo kết quả mới.",
+  "EMAIL_REVIEW_RANGE_TOO_LARGE": "Khoảng ngày này có quá nhiều thư. Vui lòng chọn khoảng ngày ngắn hơn.",
   "JOB_QUEUE_UNAVAILABLE": "Bộ phận xử lý nền chưa sẵn sàng. Vui lòng thử lại sau.",
   "MISSING_COLUMN": "Tệp thiếu cột bắt buộc.",
   "DUPLICATE_COLUMN": "Tệp có nhiều cột bị trùng tiêu đề.",
