@@ -1,12 +1,15 @@
-import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../src/common/errors.js';
 import type { WriteCaller } from '../../src/common/request-context.js';
 import type { Env } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
 import { ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
-import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
+import {
+  CallerVerificationService,
+  type VerifyCallerOptions,
+} from '../../src/modules/m1-platform/core/caller-verification.service.js';
 import { PermissionService } from '../../src/modules/m1-platform/core/permission.service.js';
 import { ScopeService } from '../../src/modules/m1-platform/core/scope.service.js';
 import { SessionService } from '../../src/modules/m1-platform/core/session.service.js';
@@ -52,7 +55,7 @@ function makeCaller(userId: number, sessionId: string): WriteCaller {
   };
 }
 
-describe('CallerVerificationService.verifyWriterInTx', () => {
+describe('CallerVerificationService.verifyWriterInTx and verifyInTx', () => {
   let testDb: TestDb;
   let sessionService: SessionService;
   let verifier: CallerVerificationService;
@@ -316,5 +319,94 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
       });
     });
     expectWriterVerificationSql(writerTrace);
+  });
+
+  describe('verifyInTx with isTargetVisible (#160)', () => {
+    let caller: WriteCaller;
+    let callerId: number;
+    let targetId: number;
+
+    beforeAll(async () => {
+      // The target gets the lower id: ascending order must put it before the caller.
+      const target = await insertTestUser(testDb.db, { username: 'vw.visible.target' });
+      targetId = target.id;
+      await sessionService.create(target.id, '127.0.0.1', 'vitest', 'WEB');
+      const admin = await insertTestUser(testDb.db, {
+        username: 'vw.visible.caller',
+        all_stations: true,
+      });
+      await assignRolesToUser(testDb.db, admin.id, ['ADMIN']);
+      const session = await sessionService.create(admin.id, '127.0.0.1', 'vitest', 'WEB');
+      callerId = admin.id;
+      caller = makeCaller(admin.id, session.sessionId);
+    });
+
+    async function traceVerify(opts?: VerifyCallerOptions) {
+      let lockedIds: number[] = [];
+      const [trace] = await capturePerTxSql(testDb.db, () =>
+        verifier.runAdminTx(testDb.db, async (tx) => {
+          const { lockedUsers } = await verifier.verifyInTx(tx, caller, ['user.manage'], opts);
+          lockedIds = [...lockedUsers.keys()];
+        }),
+      );
+      return { ...trace!, lockedIds };
+    }
+
+    function visibilityProbe(visible: boolean) {
+      return vi.fn(async (tx: Db) => {
+        await tx.execute(sql`SELECT 160 AS visibility_probe`);
+        return visible;
+      });
+    }
+
+    it.each([true, false])(
+      'T160-05: asks isTargetVisible once, after RBAC_ADMIN and before any row lock (visible=%s)',
+      async (visible) => {
+        const isTargetVisible = visibilityProbe(visible);
+        const { queries, advisoryKeys } = await traceVerify({
+          targetUserId: targetId,
+          revokeTargetSessions: true,
+          isTargetVisible,
+        });
+
+        expect(isTargetVisible.mock.calls.length).toBe(1);
+        expect(advisoryKeys).toEqual([ADVISORY_LOCKS.RBAC_ADMIN]);
+        const advisoryIdx = queries.findIndex((q) => /pg_advisory_xact_lock\(/i.test(q));
+        const probeIdx = queries.findIndex((q) => q.includes('visibility_probe'));
+        const firstRowLockIdx = queries.findIndex((q) => /\bfor\s+(?:update|share)\b/i.test(q));
+        expect(advisoryIdx).toBeGreaterThanOrEqual(0);
+        expect(probeIdx).toBeGreaterThan(advisoryIdx);
+        expect(firstRowLockIdx).toBeGreaterThan(probeIdx);
+      },
+    );
+
+    it('T160-05: an invisible target takes the same locks as no target at all', async () => {
+      const invisible = await traceVerify({
+        targetUserId: targetId,
+        revokeTargetSessions: true,
+        isTargetVisible: visibilityProbe(false),
+      });
+      const withoutTarget = await traceVerify();
+
+      expect(invisible.rowLocks).toEqual([
+        { table: 'user', strength: 'share', ids: [callerId] },
+        { table: 'user_session', strength: 'update', ids: [callerId] },
+      ]);
+      expect(invisible.rowLocks).toEqual(withoutTarget.rowLocks);
+      expect(invisible.lockedIds).toEqual([callerId]);
+    });
+
+    it('[Hồi quy] a visible target, or one without isTargetVisible, is locked with its sessions', async () => {
+      const target = { targetUserId: targetId, revokeTargetSessions: true };
+      const visible = await traceVerify({ ...target, isTargetVisible: visibilityProbe(true) });
+      const unchecked = await traceVerify(target);
+
+      expect(visible.rowLocks).toEqual([
+        { table: 'user', strength: 'update', ids: [targetId, callerId] },
+        { table: 'user_session', strength: 'update', ids: [callerId, targetId] },
+      ]);
+      expect(unchecked.rowLocks).toEqual(visible.rowLocks);
+      expect(visible.lockedIds).toEqual([targetId, callerId]);
+    });
   });
 });

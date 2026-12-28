@@ -39,6 +39,14 @@ export interface VerifiedWriterCaller {
 export interface VerifyCallerOptions {
   /** Lock the target and caller FOR UPDATE before locking any sessions. */
   targetUserId?: number;
+  /**
+   * Only read together with `targetUserId`. Runs AFTER RBAC_ADMIN is held and BEFORE any "user" row
+   * is locked. It must not lock anything, nor throw: a caller that lost its rights meanwhile still
+   * gets 401 or 403. On false (out of scope or missing) neither the target nor its sessions are
+   * locked, so a lock timeout never tells that an out-of-scope user exists. The caller of
+   * `verifyInTx` then finds no target in `lockedUsers` and answers 404.
+   */
+  isTargetVisible?: (tx: Db) => Promise<boolean>;
   revokeTargetSessions?: boolean;
   /** Additional user IDs to lock FOR UPDATE in ascending id order together with caller/target. */
   lockUserIds?: number[];
@@ -56,8 +64,11 @@ export interface VerifyCallerOptions {
  *
  *   0. `set_config('lock_timeout', '<ADMIN_LOCK_TIMEOUT_MS>ms', true)` (55P03 -> 429 LOCK_TIMEOUT)
  *   1. Global advisory xact lock `RBAC_ADMIN (1001, 0)` (serializes all RBAC & team writes)
- *   2. `"user"` row(s) in ascending `id ASC` order (`FOR SHARE` or `FOR UPDATE`)
- *   3. Caller session and any target sessions to revoke, together in id ASC order FOR UPDATE
+ *      Then `isTargetVisible` and `resolveExtraUserIds` pick the rows to lock, without locking
+ *   2. `"user"` row(s) in ascending `id ASC` order (`FOR SHARE` or `FOR UPDATE`), never the row of
+ *      a target that `isTargetVisible` rejects
+ *   3. Caller session and any sessions to revoke of a locked target, together in id ASC order
+ *      FOR UPDATE
  *   4. `"team"` row(s) in ascending `id ASC` order (acquired by caller service after verifyInTx)
  *   5. Live reads & checks (locked, permissions, scope, rules) — no waits after
  *   6. Entity writes, `revokeAllForUser`, `audit_log`
@@ -95,19 +106,24 @@ export class CallerVerificationService {
     await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.RBAC_ADMIN);
 
     // 2. Lock "user" row(s) in strict ascending id order.
-    //    When `resolveExtraUserIds` is supplied, run non-locking scope pre-filtering under
-    //    RBAC_ADMIN first so requests that will be rejected never lock out-of-scope users.
+    //    When `isTargetVisible` or `resolveExtraUserIds` is supplied, run non-locking scope
+    //    pre-filtering under RBAC_ADMIN first so requests that will be rejected never lock
+    //    out-of-scope users.
     const lockedUsers = new Map<number, UserEntityRow>();
+    let targetUserId = opts?.targetUserId;
+    if (targetUserId !== undefined && opts?.isTargetVisible && !(await opts.isTargetVisible(tx))) {
+      targetUserId = undefined;
+    }
     const extraResolved = opts?.resolveExtraUserIds ? await opts.resolveExtraUserIds(tx) : [];
     const hasForUpdateUsers =
-      opts?.targetUserId !== undefined ||
+      targetUserId !== undefined ||
       (opts?.lockUserIds !== undefined && opts.lockUserIds.length > 0) ||
       extraResolved.length > 0;
 
     if (hasForUpdateUsers) {
       const userIdSet = new Set<number>([caller.userId]);
-      if (opts?.targetUserId !== undefined) {
-        userIdSet.add(opts.targetUserId);
+      if (targetUserId !== undefined) {
+        userIdSet.add(targetUserId);
       }
       if (opts?.lockUserIds) {
         for (const uid of opts.lockUserIds) {
@@ -140,7 +156,7 @@ export class CallerVerificationService {
       caller.sessionId,
       caller.userId,
       tx,
-      opts?.revokeTargetSessions && opts.targetUserId !== undefined ? opts.targetUserId : undefined,
+      opts?.revokeTargetSessions ? targetUserId : undefined,
     );
 
     // 4. All user/session locks are now held — evaluate caller lock state, session validity,

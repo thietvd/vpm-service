@@ -380,6 +380,20 @@ export class UsersService {
     }
   }
 
+  private async isVisibleTarget(
+    id: number,
+    callerUserId: number,
+    callerIsAdmin: boolean,
+    callerScope: UserScope,
+    tx: Db,
+  ): Promise<boolean> {
+    const [target] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, id), visibleUser(callerUserId, callerIsAdmin, callerScope)));
+    return target !== undefined;
+  }
+
   private async assertVisibleTarget(
     id: number,
     callerUserId: number,
@@ -387,13 +401,20 @@ export class UsersService {
     callerScope: UserScope,
     tx: Db,
   ): Promise<void> {
-    const [target] = await tx
-      .select({ id: users.id })
-      .from(users)
-      .where(and(eq(users.id, id), visibleUser(callerUserId, callerIsAdmin, callerScope)));
-    if (!target) {
+    if (!(await this.isVisibleTarget(id, callerUserId, callerIsAdmin, callerScope, tx))) {
       throw new ApiError(404, 'NOT_FOUND', 'User not found');
     }
+  }
+
+  /** `isTargetVisible` of `verifyInTx`: reads the caller's live roles and scope, locks nothing. */
+  private async isTargetVisibleToCaller(
+    id: number,
+    callerUserId: number,
+    tx: Db,
+  ): Promise<boolean> {
+    const callerRoles = await this.permissionService.rolesOf(callerUserId, tx);
+    const callerScope = await this.scopeService.forUser(callerUserId, tx);
+    return this.isVisibleTarget(id, callerUserId, callerRoles.includes('ADMIN'), callerScope, tx);
   }
 
   private async verifyStationsExistAndInScope(
@@ -1029,11 +1050,13 @@ export class UsersService {
     );
 
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      // C1 + C2: Acquire global RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE,
+      // C1 + C2: Acquire global RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE
+      // (only the caller when `id` is not visible to it),
       // lock & verify caller session/lock/permissions/scope before any read/write decision.
       const { callerIsAdmin, callerPermissions, callerScope, lockedUsers } =
         await this.callerVerification.verifyInTx(tx, caller, ['user.manage'], {
           targetUserId: id,
+          isTargetVisible: (t) => this.isTargetVisibleToCaller(id, caller.userId, t),
           revokeTargetSessions: input.locked,
         });
 
@@ -1285,7 +1308,8 @@ export class UsersService {
     const passwordHash = await hashPassword(tempPassword);
 
     await this.callerVerification.runAdminTx(this.db, async (tx) => {
-      // C1 + C2: Acquire RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE,
+      // C1 + C2: Acquire RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE
+      // (only the caller when `id` is no longer visible to it),
       // and re-verify caller & target after all locks are held.
       const { callerIsAdmin, callerScope, lockedUsers } = await this.callerVerification.verifyInTx(
         tx,
@@ -1293,6 +1317,7 @@ export class UsersService {
         ['user.manage'],
         {
           targetUserId: id,
+          isTargetVisible: (t) => this.isTargetVisibleToCaller(id, caller.userId, t),
           revokeTargetSessions: true,
         },
       );

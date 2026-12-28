@@ -45,8 +45,17 @@ export interface ObservedWaiter {
   observedAt: number;
 }
 
+/** One `SELECT ... FOR UPDATE | FOR SHARE`. `ids` are its integer parameters, in order. */
+export interface CapturedRowLock {
+  table: string;
+  strength: 'update' | 'share';
+  ids: number[];
+}
+
 export interface CapturedTxTrace {
   queries: string[];
+  /** The row locks asked for by `SELECT`, in order. */
+  rowLocks: CapturedRowLock[];
   acquiredRbacAdmin: boolean;
   /** The keys of all advisory locks asked for, shared or not, in order. */
   advisoryKeys: (readonly number[])[];
@@ -71,6 +80,18 @@ function isRbacAdminAdvisoryLock(query: string, params: unknown[]): boolean {
     `${ANY_ADVISORY_LOCK.source}\\s*${ADVISORY_LOCKS.RBAC_ADMIN[0]}\\s*,\\s*${ADVISORY_LOCKS.RBAC_ADMIN[1]}\\s*\\)`,
     'i',
   ).test(query);
+}
+
+function rowLockOf(query: string, params: unknown[]): CapturedRowLock | undefined {
+  const found = /\bfrom\s+"(\w+)"[\s\S]*\bfor\s+(update|share)\b/i.exec(query);
+  if (!found) {
+    return undefined;
+  }
+  return {
+    table: found[1]!,
+    strength: found[2]!.toLowerCase() as CapturedRowLock['strength'],
+    ids: params.filter((param) => /^\d+$/.test(String(param))).map(Number),
+  };
 }
 
 /**
@@ -101,7 +122,8 @@ export async function awaitWithTimeout<T>(
 
 /**
  * Captures SQL queries and whether `RBAC_ADMIN` advisory lock `(1001, 0)` was acquired,
- * grouped per `db.transaction` invocation. Never stores query parameter values.
+ * grouped per `db.transaction` invocation. Of the query parameters it stores only lock keys and
+ * the integer ids of row locks.
  */
 export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<CapturedTxTrace[]> {
   const traces: CapturedTxTrace[] = [];
@@ -110,6 +132,7 @@ export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<
     origTransaction(async (tx) => {
       const trace: CapturedTxTrace = {
         queries: [],
+        rowLocks: [],
         acquiredRbacAdmin: false,
         advisoryKeys: [],
         config: cfg,
@@ -120,6 +143,10 @@ export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<
       session.logger = {
         logQuery(query, params) {
           trace.queries.push(query);
+          const rowLock = rowLockOf(query, params);
+          if (rowLock) {
+            trace.rowLocks.push(rowLock);
+          }
           if (isRbacAdminAdvisoryLock(query, params)) {
             trace.acquiredRbacAdmin = true;
           }
@@ -153,6 +180,7 @@ export async function captureTxSql(db: Db, fn: () => Promise<void>): Promise<Cap
   const traces = await capturePerTxSql(db, fn);
   return {
     queries: traces.flatMap((t) => t.queries),
+    rowLocks: traces.flatMap((t) => t.rowLocks),
     acquiredRbacAdmin: traces.some((t) => t.acquiredRbacAdmin),
     advisoryKeys: traces.flatMap((t) => t.advisoryKeys),
   };
