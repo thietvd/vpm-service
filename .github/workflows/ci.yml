@@ -130,6 +130,8 @@ jobs:
           cat "$RUNNER_TEMP/build.log"
           echo '::endgroup::'
           exit "$build_code"
+      - name: "Tạm: ai giữ cổng 80, 443"
+        run: sudo ss -ltnp "sport = :443 or sport = :80"
       - run: docker compose up -d --no-build --wait --wait-timeout 180
       - run: bash deploy/smoke.sh "$RUNNER_TEMP/vpm.env"
       - name: Số đo
