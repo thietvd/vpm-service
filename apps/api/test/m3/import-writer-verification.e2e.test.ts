@@ -1509,7 +1509,9 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         links: 0,
       });
 
-      // 3. customer_name and station_name with quote-only cells fail with "is required"
+      // 3. customer_name and station_name with quote-only cells fail with "is required". A customer
+      // whose own name is quote-only is neither matched nor locked.
+      await insertTestCustomer(testApp.db, { name: "' '" });
       const reqErrFile = await makeEqFile([
         {
           serialNo: 'SN-IMP-284-07-REQ-1',
@@ -1526,11 +1528,17 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
       ]);
       for (const dryRun of ['true', 'false'] as const) {
         const auditBeforeReq = await getMaxAuditId(testApp.db);
-        const resReq = await postImport('import', impWriter, reqErrFile, {
-          mode: 'VALID_ONLY',
-          dry_run: dryRun,
-          ...CREATE_BRANCHES,
+        let resReq!: request.Response;
+        const { advisoryKeys } = await captureTxSql(testApp.db, async () => {
+          resReq = await postImport('import', impWriter, reqErrFile, {
+            mode: 'VALID_ONLY',
+            dry_run: dryRun,
+            ...CREATE_BRANCHES,
+          });
         });
+        expect(advisoryKeys.filter(([ns]) => ns === CUSTOMER_LOCK_NS)).toEqual(
+          dryRun === 'true' ? [] : [[CUSTOMER_LOCK_NS, bankNoQuoteBr.id]],
+        );
         expect(resReq.status).toBe(200);
         expect(resReq.body).toEqual({
           total_rows: 2,
@@ -1631,18 +1639,23 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
 
         const ctFile = await buildXlsx(
           ['Số seri thiết bị', 'Họ tên', 'Giới tính', 'SĐT di động'],
-          [[textCell(sn), strCell('LH Gender 284'), strCell('Nữ'), strCell('0900000288')]],
+          [
+            [textCell(sn), strCell('LH Gender 284'), strCell('Nữ'), strCell('0900000288')],
+            // The parser takes off one group of quotes, which leaves exactly the label of MALE.
+            [textCell(sn), strCell('LH Gender 285'), strCell("' ' 'Nữ"), strCell('0900000289')],
+          ],
         );
 
         const res = await postImport('import-contacts', impWriter, ctFile);
-        expect(outcomeOf(res)).toEqual(ONE_ROW_IMPORTED);
-        expect((res.body as Partial<ImportResult>).created).toBe(1);
+        expect(outcomeOf(res)).toEqual({ ...ONE_ROW_IMPORTED, total_rows: 2, imported_rows: 2 });
+        expect((res.body as Partial<ImportResult>).created).toBe(2);
 
         const saved = await testApp.db
           .select({ gender: contacts.gender })
           .from(contacts)
-          .where(eq(contacts.customer_id, bank.id));
-        expect(saved).toEqual([{ gender: 'FEMALE' }]);
+          .where(eq(contacts.customer_id, bank.id))
+          .orderBy(asc(contacts.mobile_phone));
+        expect(saved).toEqual([{ gender: 'FEMALE' }, { gender: 'MALE' }]);
       } finally {
         await testApp.db
           .update(catalogs)
