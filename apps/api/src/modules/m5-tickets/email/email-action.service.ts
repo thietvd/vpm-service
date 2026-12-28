@@ -40,10 +40,9 @@ const AUDIT_OPTIONS = {
   secretFields: ['fault_description', 'contact_name', 'contact_phone', 'ignored_note'],
 };
 
-/** A mail that waits for a person, read under the lock of its customer. */
+/** A mail that waits for a person, read under its lock (see `lockVisible`). */
 interface WaitingMail {
   mail: EmailMessageRow;
-  customerId: number;
   scope: UserScope;
 }
 
@@ -165,10 +164,14 @@ export class EmailActionService {
       return this.callerVerification.runAdminTx(this.db, async (tx) => {
         const waiting = await this.lockWaiting(id, input.base_version, caller, tx);
         const { mail } = waiting;
+        const customerId = mail.customer_id;
+        if (customerId === null) {
+          throw stateNotAllowed();
+        }
         const scope =
           equipmentId === null
             ? waiting.scope
-            : await this.lockDevice(equipmentId, waiting, caller, tx);
+            : await this.lockDevice(equipmentId, customerId, waiting, caller, tx);
         if (mail.manual_equipment_id === equipmentId && isDeepStrictEqual(mail.manual_edit, edit)) {
           return { email: await this.emailQuery.detailInTx(id, scope, tx) };
         }
@@ -201,7 +204,10 @@ export class EmailActionService {
     });
   }
 
-  /** Takes the mail out of its incident, as if it had never been received. */
+  /**
+   * Takes the mail out of its incident, as if it had never been received. Also for a mail without a
+   * customer, which is in no incident.
+   */
   async ignore(
     id: number,
     input: IgnoreEmailInput,
@@ -210,12 +216,7 @@ export class EmailActionService {
     return withSafeErrors(async () => {
       assertStorable({ note: input.note });
       return this.callerVerification.runAdminTx(this.db, async (tx) => {
-        const { mail, customerId, scope } = await this.lockWaiting(
-          id,
-          input.base_version,
-          caller,
-          tx,
-        );
+        const { mail, scope } = await this.lockWaiting(id, input.base_version, caller, tx);
         const now = new Date();
         const values = {
           state: 'BO_QUA',
@@ -236,7 +237,10 @@ export class EmailActionService {
           caller.actor,
           auditDiff('email_message', id, toIgnoreAudit(mail), toIgnoreAudit(values), AUDIT_OPTIONS),
         );
-        await this.chain.replay(tx, { customerId, emailId: id, before: chainPointOf(mail), now });
+        const customerId = mail.customer_id;
+        if (customerId !== null) {
+          await this.chain.replay(tx, { customerId, emailId: id, before: chainPointOf(mail), now });
+        }
         return { email: await this.detailAfterChange(id, scope, tx) };
       });
     });
@@ -315,12 +319,14 @@ export class EmailActionService {
 
   /**
    * Checks the rights, takes the lock of the customer and returns the mail as it is under that lock,
-   * or 404. A mail without a customer has no lock to take.
+   * or 404, then 409 when the caller names a version. A mail without a customer has no such lock, so
+   * its own row is locked instead.
    */
   private async lockVisible(
     id: number,
     caller: WriteCaller,
     tx: Db,
+    baseVersion?: number,
   ): Promise<{ mail: EmailMessageRow; scope: UserScope }> {
     const { callerScope } = await this.callerVerification.verifyWriterInTx(
       tx,
@@ -329,12 +335,20 @@ export class EmailActionService {
     );
     const found = await this.emailQuery.requireVisible(id, callerScope, tx);
     if (found.customer_id === null) {
-      return { mail: found, scope: callerScope };
+      await tx
+        .select({ id: emailMessages.id })
+        .from(emailMessages)
+        .where(eq(emailMessages.id, id))
+        .for('update');
+    } else {
+      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
     }
-    await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
     // The mail, the station of its device and the scope may all have changed during the wait.
     const scope = await this.scopeService.forUser(caller.userId, tx);
     const mail = await this.emailQuery.requireVisible(id, scope, tx);
+    if (baseVersion !== undefined) {
+      assertBaseVersion('Email', baseVersion, mail.version);
+    }
     // The lock is of the wrong customer. Only a mail without a file (`LOI`) can move to another one,
     // and at the first read such a mail allowed no action anyway.
     if (mail.customer_id !== found.customer_id) {
@@ -349,12 +363,11 @@ export class EmailActionService {
     caller: WriteCaller,
     tx: Db,
   ): Promise<WaitingMail> {
-    const { mail, scope } = await this.lockVisible(id, caller, tx);
-    assertBaseVersion('Email', baseVersion, mail.version);
-    if (mail.customer_id === null || mail.state !== 'HANG_DOI_TAY') {
+    const { mail, scope } = await this.lockVisible(id, caller, tx, baseVersion);
+    if (mail.state !== 'HANG_DOI_TAY') {
       throw stateNotAllowed();
     }
-    return { mail, customerId: mail.customer_id, scope };
+    return { mail, scope };
   }
 
   /**
@@ -364,7 +377,8 @@ export class EmailActionService {
    */
   private async lockDevice(
     equipmentId: number,
-    { mail, customerId, scope: scopeBefore }: WaitingMail,
+    customerId: number,
+    { mail, scope: scopeBefore }: WaitingMail,
     caller: WriteCaller,
     tx: Db,
   ): Promise<UserScope> {

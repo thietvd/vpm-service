@@ -318,7 +318,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
 
     it.each<[string, () => NewMail, string[]]>([
       ['waits for a person', () => ({}), ['EDIT', 'IGNORE', 'REPROCESS']],
-      ['no customer', () => ({ customer_id: null }), []],
+      ['no customer', () => ({ customer_id: null }), ['IGNORE']],
       ['template OFF', () => ({ template_id: templates.off }), ['EDIT', 'IGNORE']],
       ['no template', () => ({ template_id: null }), ['EDIT', 'IGNORE']],
       ['no file', () => ({ eml_path: null }), ['EDIT', 'IGNORE']],
