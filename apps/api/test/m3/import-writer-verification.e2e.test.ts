@@ -993,7 +993,7 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
           });
 
         const { send, settle } = trackRequests();
-        let waiter: Awaited<ReturnType<typeof waitForBlockedByPid>> = null;
+        let waiter!: Awaited<ReturnType<typeof waitForBlockedByPid>>;
         let firstRes!: request.Response;
         let secondRes!: request.Response;
         try {
@@ -1128,7 +1128,7 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
           });
 
         const { send, settle } = trackRequests();
-        let waiter: Awaited<ReturnType<typeof waitForBlockedByPid>> = null;
+        let waiter!: Awaited<ReturnType<typeof waitForBlockedByPid>>;
         let firstRes!: request.Response;
         let secondRes!: request.Response;
         try {
