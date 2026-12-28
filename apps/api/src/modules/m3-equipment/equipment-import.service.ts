@@ -118,15 +118,19 @@ function parseNonNegativePrice(raw: string): number | null {
   return num;
 }
 
-function normalizeLookupKey(name: string): string {
-  let current = name;
-  for (;;) {
-    const next = normalizeText(current) ?? '';
-    if (next === current) {
-      return current.toLowerCase();
-    }
-    current = next;
+export function normalizeLookupKey(name: string): string {
+  return name
+    .normalize('NFC')
+    .replace(/^[\s']+/, '')
+    .trimEnd()
+    .toLowerCase();
+}
+
+function lookupNameCell(cell: string | null | undefined): string | null {
+  if (cell === null || cell === undefined || normalizeLookupKey(cell) === '') {
+    return null;
   }
+  return cell;
 }
 
 function isSerialNoConflictApiError(err: unknown): err is ApiError {
@@ -175,8 +179,9 @@ function resolveCatalogCandidate(
 
   // Chỉ mở cho giới tính. Nhãn tiếng Việt của nhóm khác quản trị sửa được và có thể trùng nhau.
   if (group === 'GENDER') {
+    const normalizedRaw = (normalizeText(rawValue) ?? '').toLowerCase();
     const byLabelVi = items.find(
-      (item) => normalizeLookupKey(item.label_vi) === normalizeLookupKey(rawValue),
+      (item) => (normalizeText(item.label_vi) ?? '').toLowerCase() === normalizedRaw,
     );
     if (byLabelVi) {
       return byLabelVi.code;
@@ -563,8 +568,8 @@ export class EquipmentImportService {
         // Load branches for all customers referenced in the file.
         const referencedCustomerIds = new Set<number>();
         for (const row of parsed.rows) {
-          const custName = row.cells['customer_name'];
-          if (custName !== null && custName !== undefined) {
+          const custName = lookupNameCell(row.cells['customer_name']);
+          if (custName !== null) {
             const matches = customersByLower.get(normalizeLookupKey(custName));
             if (matches && matches.length === 1) {
               referencedCustomerIds.add(matches[0]!.id);
@@ -600,8 +605,8 @@ export class EquipmentImportService {
           const excelRow = parsedRow.row;
 
           const serialNo = cells['serial_no'] ?? null;
-          const customerNameCell = cells['customer_name'] ?? null;
-          const stationNameCell = cells['station_name'] ?? null;
+          const customerNameCell = lookupNameCell(cells['customer_name']);
+          const stationNameCell = lookupNameCell(cells['station_name']);
 
           let serialValid = false;
           if (!parseErrCols.has('serial_no')) {
@@ -723,7 +728,7 @@ export class EquipmentImportService {
           }
 
           // Task 7 cross-entity checks on update (changing customer with linked contacts or mismatched preserved branch)
-          const branchNameCell = cells['branch_name'] ?? null;
+          const branchNameCell = lookupNameCell(cells['branch_name']);
           if (existingEq !== null && customer !== null && customer.id !== existingEq.customer_id) {
             if (existingEqWithContacts.has(existingEq.id)) {
               rowErrors.push({
@@ -744,7 +749,7 @@ export class EquipmentImportService {
           }
 
           // Resolve SLA level
-          const slaNameCell = cells['sla_level_name'] ?? null;
+          const slaNameCell = lookupNameCell(cells['sla_level_name']);
           let slaLevelId: number | null = null;
           if (slaNameCell !== null) {
             const matches = slaByLower.get(normalizeLookupKey(slaNameCell)) ?? [];
@@ -1706,7 +1711,7 @@ export class EquipmentImportService {
             }
           }
 
-          const name = cells['name'] ?? null;
+          const name = lookupNameCell(cells['name']);
           if (name === null || name.length > 200) {
             rowErrors.push({
               row: excelRow,
