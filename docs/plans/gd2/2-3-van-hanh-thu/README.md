@@ -91,8 +91,10 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | [04](task-04-api-kiem-tay.md) | API kiểm tay | 01, 2.2 Task 02 | Khó (phạm vi, tính tỷ lệ) | – |
 | [05](task-05-man-kiem-tay.md) | Màn `EM-03`, phần kiểm tay | 04, 2.2 Task 05 | Vừa | – |
 | [06](task-06-goi-trien-khai.md) | Gói triển khai | 2.1 Task 06 và 08 | Vừa | – |
+| [09a](task-09-sao-luu-csdl.md) | Sao lưu, phục hồi CSDL bằng tay. Trước lần nâng cấp có đổi cấu trúc CSDL | 06 | Khó (dữ liệu thật, quyền) | – |
+| [10](task-10-don-tep-khong-co-dong-thu.md) | Dọn tệp thư gốc không có dòng thư. Trước khi nối hộp thư thật | 01 | Khó (xóa dữ liệu, đồng thời) | #286 |
 
-**Chạy song song được:** 01 và 06; rồi 02 và 04; rồi 03 và 05. Task 01, 02, 04 đều có migration nên gộp lần lượt; PR sau sinh lại migration trên `dev` mới.
+**Chạy song song được:** 01 và 06; rồi 02 và 04; rồi 03 và 05. Task 09a và 10 không đụng tệp mã nào của 02–05, chạy lúc nào cũng được. Task 01, 02, 04 đều có migration nên gộp lần lượt; PR sau sinh lại migration trên `dev` mới.
 
 **Tệp nhiều task cùng sửa:**
 
@@ -105,7 +107,8 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | `apps/web/src/i18n/{vi,en}/settings.json`, `SettingsPage.test.tsx`, `e2e/real/settings.spec.ts` | 01, 03 |
 | `audit.json`, `pages/audit/audit-entities.ts`, `AuditLogPage.test.tsx` | 01, 04 |
 | `e2e/real/phan-quyen-gd1.spec.ts` | 03, 05 |
-| `docs/thiet-ke/bo-doc-email.md` | 01 (§12.1, §14), 02 (§4, §12.1), 04 (§10, §12.1) |
+| `docs/thiet-ke/bo-doc-email.md` | 01 (§12.1, §14), 02 (§4, §12.1), 04 (§10, §12.1), 10 (§12.3, §14) |
+| `deploy/README.md` | 06, 09a, 10 (một câu ở quyền S3) |
 
 ## Giao việc
 
@@ -113,10 +116,11 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 |---|---|---|---|
 | 02, 04 | Theo mốc 04/01/2027 của đợt 2.1, `high` | Codex `gpt-6.3-astra`, `high` | Bất đồng bộ; phạm vi dữ liệu |
 | 01 | như trên, `high` | Codex `gpt-6.3-astra`, `high` | Xóa dữ liệu thật, không lấy lại được |
+| 09a, 10 | như trên, `high` | Codex `gpt-6.3-astra`, `high`; 09a thêm một lượt soát bảo mật | Phục hồi sai là mất dữ liệu; xóa nhầm không lấy lại được |
 | 03, 05 | như trên, `high` | Codex `gpt-6.2-sol`, `medium` | Giao diện và e2e |
 | 06 | như trên, `high` | Codex `gpt-6.2-sol`, `medium`, thêm một lượt soát bảo mật | Máy làm việc không có Docker, chỉ kiểm được ở CI |
 
-Chủ dự án duyệt PR 01, 02, 04 (migration, thiết kế, đặc tả), 03 (đặc tả), 06 (`.github/`).
+Chủ dự án duyệt PR 01, 02, 04 (migration, thiết kế, đặc tả), 03 (đặc tả), 06 (`.github/`), 10 (thiết kế).
 
 ## Câu hỏi chờ chủ dự án
 
@@ -127,14 +131,18 @@ Chủ dự án duyệt PR 01, 02, 04 (migration, thiết kế, đặc tả), 03 
 | Q3 | Kiểm mọi thư giao, hay lấy mẫu một phần? | Mọi thư giao; tỷ lệ tính trên thư đã kiểm và luôn hiện kèm số chưa kiểm | Thêm bước chọn mẫu |
 | Q4 | Cảnh báo lâu không có thư: 2 giờ là cảnh báo, 4 giờ là nghiêm trọng, **cả hai chỉ đếm giờ từ 08:00 đến 21:00**? Đếm 4 giờ cả ban đêm thì đêm nào cũng báo | Chỉ đếm 08:00–21:00 | Đổi một phép tính |
 | Q5 | Cho kiểm tay cả VTM, CDM bằng cùng màn này (dùng khi không lấy được tệp từ iService)? | Có, mặc định mở CRS | Bỏ một bộ lọc |
+| Q6 | Bản sao lưu giữ **thư gốc** bao lâu (D29 chỉ cho 24 tháng)? Ba phương án ở [Task 09](task-09-sao-luu-csdl.md#thư-gốc-trong-bản-sao-lưu-d29-q6) | A: sao lưu thư gốc, giữ thêm tối đa 30 ngày | Chỉ ảnh hưởng 09b |
+| Q7 | "Mất tối đa 1 giờ dữ liệu": sao lưu đầy đủ mỗi 30 phút, hay ghi nhật ký giao dịch liên tục như chữ của 11.5? | Mỗi 30 phút | Chỉ ảnh hưởng 09b |
+| Q8 | Bản sao lưu để ở đâu, ngoài máy chủ chính? | Chờ cùng chỗ đặt máy chủ | Chỉ ảnh hưởng 09b |
+| Q9 | Phục hồi xong, tài khoản nào khác với lúc trước sự cố thì **tự khóa** cho tới khi quản trị xem lại? | Có | Bỏ một bước ở 09a; rủi ro là người đã bị thu quyền có lại quyền |
 
 ## Phần còn chờ
 
 | Việc | Chờ gì | Sẽ viết |
 |---|---|---|
-| Nối hộp thư | Anh hỏi IT: dùng hộp nào, có IMAP không, hay mua Google Workspace (D19) | Task 07: một lớp `MailSource` cho IMAP hoặc Gmail, biến môi trường, thử trên hộp thật. Nếu dùng IMAP thì phải đổi D19 và tra thư viện |
+| Nối hộp thư | Anh hỏi IT: dùng hộp nào, có IMAP không, hay mua Google Workspace (D19) | Task 07: một lớp `MailSource` cho IMAP hoặc Gmail, biến môi trường, thử trên hộp thật, cách đọc lại thư từ một thời điểm (cần sau khi phục hồi CSDL, Task 09). Nếu dùng IMAP thì phải đổi D19 và tra thư viện |
 | Nhập tệp iService ở `EM-03` | Một tệp xuất thật, đã ẩn danh | Task 08 |
-| Máy chủ, kho tệp S3, sao lưu | Nơi đặt máy chủ (đặc tả 16.1 dòng 21) | Task 09: địa chỉ thật, chứng chỉ, sao lưu theo 11.5, thử khôi phục, Uptime Kuma |
+| Máy chủ, kho tệp S3, sao lưu tự động | Nơi đặt máy chủ (đặc tả 16.1 dòng 21), Q6–Q8 | [Task 09](task-09-sao-luu-csdl.md) phần 09b: địa chỉ thật, chứng chỉ, sao lưu theo 11.5, thử khôi phục, Uptime Kuma |
 
 Lưu ý cho việc chọn kho tệp: MinIO bản cộng đồng đã ngừng, kho mã lưu trữ từ 25/04/2026, không còn phát hành ảnh Docker. Nếu tự dựng thì phải tra phương án khác.
 

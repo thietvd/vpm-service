@@ -1,0 +1,158 @@
+# Task 09 – Sao lưu, phục hồi CSDL
+
+> Đối chiếu mã ở `dev` `3c19f5e`. Chia hai phần: **09a** (chi tiết dưới đây) làm được ngay, **phải xong trước lần nâng cấp có đổi cấu trúc CSDL**. **09b** (cuối tệp, mới là khung) chờ chỗ đặt máy chủ và ba câu trả lời của chủ dự án. **Xong 09a chưa phải là an toàn khi hỏng đĩa**: bản sao lưu vẫn nằm cùng máy.
+
+**Đọc trước:** [phần chung](README.md); đặc tả D29, D32, 11.5, 11.9; `deploy/README.md`, `deploy/compose.yaml`, `deploy/postgres-init.sh`, `deploy/smoke.sh`; PR #283 mục "Sau soát lượt 3".
+
+**Mã tham khảo:** `1540ab8` (`deploy/db-backup.sh`, `deploy/db-restore.sh`, khối T06-13 của `deploy/smoke.sh`, mục nâng cấp của `deploy/README.md`). Bản đó đã xanh trên CI, dùng làm gốc rồi sửa sáu chỗ ở bảng "Khác bản tham khảo".
+
+# 09a – Sao lưu, phục hồi bằng tay
+
+## Phạm vi
+
+| Tệp | Việc |
+|---|---|
+| `deploy/db-backup.sh`, `deploy/db-restore.sh` (mới) | Hai script |
+| `deploy/smoke.sh` | Khối T09, đặt ngay trước khối T06-08 |
+| `deploy/README.md` | Sao lưu, phục hồi, nâng cấp có đổi cấu trúc CSDL, dựng lại trên máy mới |
+
+**Không làm:** lịch tự chạy, chép ra nơi khác, mã hóa tệp, tự xóa bản cũ, cảnh báo (09b); sao lưu kho S3; đổi `compose.yaml`, `.github/`, mã ứng dụng, migration; tách vai trò chạy migration. Thấy cần thì dừng và hỏi. Soát nêu rủi ro phải thêm tính năng mới mới đóng được thì mở issue, không làm trong vòng sửa.
+
+## Khác bản tham khảo
+
+| # | Lỗi còn mở ở #283 | Cách làm đã chốt |
+|---|---|---|
+| 1 | Khóa theo tệp của từng bản checkout | Khóa bằng `flock -n` trên **thư mục chứa tệp biến môi trường** (tệp đầu tiên trong `COMPOSE_ENV_FILES`, qua `realpath`). Mọi checkout của cùng một bản cài dùng chung tệp này. Khóa thư mục chứ không khóa tệp, vì sửa tệp có thể đổi inode. Không tạo tệp mới |
+| 2 | Giá trị trong câu lỗi chính vào nhật ký PostgreSQL | Ngay sau khi tạo CSDL tạm, tài khoản `postgres` đặt `log_min_messages = panic` và `log_min_error_statement = panic` **cho riêng CSDL tạm** (`alter database … set`; vai trò `vpm` không tự đặt được). Nạp xong thì `alter database … reset all` **trước khi** đổi tên, vì thiết lập đi theo CSDL chứ không theo tên. Lỗi phía `pg_restore` vẫn vào tệp `600` |
+| 3 | So tài khoản thiếu `locked_until` | Thêm phần `khóa tạm`: chỉ tính khi `locked_until` còn ở tương lai, để lần khóa đã hết hạn không bị báo |
+| 4 | Quản trị duy nhất nằm trong danh sách phải khóa | Script **tự khóa** tài khoản lệch, không để người vận hành làm tay; tạo quản trị phục hồi bằng CLI khi `web` còn dừng. Xem "Tài khoản lệch" |
+| 5 | Hai lần sao lưu cùng giây ở ca kiểm | Ca phục hồi hỏng dùng thư mục riêng |
+| 6 | Phiên bản trong tên tệp lấy theo `VPM_VERSION` của phiên làm việc | Lấy từ thẻ ảnh của container `api` (kể cả container đang dừng). Không có container thì ghi `khong-ro` |
+
+## Hợp đồng riêng
+
+Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu tên biến.
+
+| | `db-backup.sh <thư mục>` | `db-restore.sh <tệp .dump>` |
+|---|---|---|
+| Điều kiện | `postgres` đang chạy. Dịch vụ khác chạy hay dừng đều được | `web`, `api`, `worker` đã dừng; nếu không thì từ chối |
+| Đầu ra màn hình | Dòng cuối là đường dẫn tệp | Danh sách tài khoản lệch, tên CSDL cũ được giữ |
+| Tệp | `vpm-<YYYYMMDD-HHMMSS>-<phiên bản>.dump`, quyền `600`, thư mục `700` | – |
+| Mã thoát 0 | Tệp đọc lại được trọn vẹn | Xong, và đã so được tài khoản hoặc CSDL cũ trống |
+| Mã thoát 1 | Không có tệp mới, bản cũ nguyên vẹn | CSDL đang dùng nguyên vẹn, CSDL tạm đã xóa |
+| Mã thoát 3 | – | Đã phục hồi nhưng **không so được** tài khoản |
+
+Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-phuc-hoi.*` quyền `600`, màn hình chỉ có đường dẫn. Xong việc mà không lỗi thì xóa tệp này.
+
+**`db-backup.sh`:** khóa → kiểm thư mục → `pg_dump -Fc` vào tệp tạm cùng thư mục → đọc lại toàn bộ bằng `pg_restore -f /dev/null` → `sync` → đặt tên bằng `ln -T` (từ chối khi tên đã có) → xóa tệp tạm.
+
+**`db-restore.sh`**
+
+| Pha | Việc | Hỏng thì |
+|---|---|---|
+| 1 Kiểm | Khóa; ba dịch vụ đã dừng; tệp đọc được | Mã 1, chưa đụng gì |
+| 2 Nạp | Xóa CSDL tạm sót lại, tạo `vpm_phuc_hoi`, tắt ghi lỗi, nạp trong một giao dịch | Xóa CSDL tạm, mã 1 |
+| 3 Chỉnh | Thu hồi mọi phiên; so tài khoản; khóa tài khoản lệch; bật lại ghi lỗi | Thu hồi, khóa hoặc bật lại hỏng: xóa CSDL tạm, mã 1. Chỉ phép **đọc để so** hỏng: đi tiếp, nhớ mã 3 |
+| 4 Đổi tên | Một giao dịch: `vpm` → `vpm_truoc_<giờ>` (chủ là `postgres`, bỏ quyền nối của `public`), `vpm_phuc_hoi` → `vpm` | Cả hai tên giữ như cũ; xóa CSDL tạm; mã 1 |
+
+Bị ngắt (Ctrl-C, mất điện) ở pha 1–3: CSDL đang dùng nguyên vẹn, CSDL tạm sót lại bị xóa ở lần chạy sau. Chỉ pha 4 mới đổi CSDL đang dùng.
+
+**Tài khoản lệch.** Phục hồi đưa mật khẩu, vai trò, phạm vi, trạng thái khóa về lúc sao lưu: người đã bị khóa hoặc bị thu quyền sau lúc đó sẽ có lại quyền. So CSDL cũ với CSDL vừa nạp theo năm phần: `khóa`, `khóa tạm`, `mật khẩu`, `vai trò`, `phạm vi` (trạm tính cả trạm con, như API).
+
+| Trường hợp | Làm |
+|---|---|
+| Có ở cả hai, khác ít nhất một phần | `locked = true`, `version + 1`, `updated_at`; một dòng `audit_log` (`entity = 'user'`, `field = 'locked'`, `source = 'SYSTEM'`) nếu trước đó chưa khóa. In `id <số>: <các phần>` |
+| Chỉ có ở CSDL cũ | In `id <số>: không có trong bản sao lưu` |
+| Chỉ có ở bản sao lưu | Khóa như trên, in `id <số>: không có ở CSDL cũ` |
+| CSDL cũ chưa có bảng `user` (máy mới dựng) | Không so, không khóa ai, nói rõ, mã 0 |
+| Câu so hỏng (ví dụ CSDL cũ đã ở cấu trúc mới) | Không khóa ai, in câu cảnh báo, mã 3 |
+
+Chỉ in `id` và tên phần, không in tên đăng nhập, mã băm. Cuối cùng đếm tài khoản vai trò `ADMIN` chưa khóa; bằng 0 thì in câu "không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web".
+
+## Hướng dẫn trong `deploy/README.md`
+
+Khối lệnh theo quy ước sẵn có: nối bằng `&&`, biến phải điền ở đầu khối, để trống thì dừng.
+
+**Nâng cấp có đổi cấu trúc CSDL** (thay câu "chưa được nâng cấp" hiện nay; bước 1, 2 giữ nguyên, bước 2 in "đã đổi" thì đi đường này; **không kiểm được** thì vẫn dừng):
+1. Lấy mã mới, `docker compose build` trước, để thời gian ngừng ngắn.
+2. Dừng `web`, `worker`, `api` → sao lưu, chép lại đường dẫn tệp.
+3. `docker compose up -d --wait api`: API tự migrate. Chưa chạy `worker`, `web`.
+4. Đạt thì chạy `worker`, `web`, rồi "Kiểm sau khi chạy".
+
+**Quay lại bản trước khi cấu trúc đã đổi:** dừng ba dịch vụ → `db-restore.sh` với tệp ở bước 2 → `git checkout "$OLD"`, đặt `VPM_VERSION` cũ → `up -d --no-build --wait api` → `worker`, `web`. Chưa mở `web` cho người dùng thì không mất gì, và mã 3 chấp nhận được vì chưa ai đổi được tài khoản. **Đã mở `web`** thì dữ liệu ghi từ lúc sao lưu sẽ mất: phải hỏi chủ dự án trước.
+
+**Phục hồi vì sự cố:**
+1. Dừng ba dịch vụ, sao lưu hiện trạng nếu còn đọc được, rồi phục hồi.
+2. `up -d --wait api`, `web` vẫn dừng. Không còn quản trị nào chưa khóa thì tạo quản trị phục hồi tên mới: `docker compose exec api node apps/api/dist/cli/create-admin.js`.
+3. Mã 3: chỉ mở `web` sau khi đã tự kiểm mọi tài khoản; không kiểm được thì khóa hết trừ quản trị phục hồi, bằng câu SQL ghi sẵn trong README.
+4. Mở `web`, quản trị đăng nhập, xem từng tài khoản trong danh sách, chỉnh vai trò, phạm vi, cấp lại mật khẩu rồi mới mở khóa. Xong thì khóa tài khoản phục hồi nếu không dùng nữa.
+5. Chạy `worker`.
+
+Ghi rõ ba điều: phục hồi cần đúng `DATA_KEYS` của lúc sao lưu; bản sao lưu và CSDL `vpm_truoc_*` có dữ liệu cá nhân, xóa khi không cần; **thư nhận sau lúc sao lưu** không còn trong CSDL mà hộp thư có thể đã đánh dấu là đã đọc, nên Task 07 (nối hộp thư) phải có cách đọc lại từ một thời điểm.
+
+Kho tệp sau khi phục hồi không cần làm gì: dòng thư trỏ tới tệp đã xóa vì hết hạn thì lượt 02:00 kế tiếp sửa lại (xóa tệp không có được coi là xong); tệp không còn dòng thư thì [Task 10](task-10-don-tep-khong-co-dong-thu.md) dọn khi quá hạn.
+
+## Tiêu chí đạt
+
+Ca chạy trong `smoke.sh` ở job `docker`. Giữ các ca của T06-13 cũ, đổi mã.
+
+| ID | Ca | Khẳng định | Bỏ gì để đỏ |
+|---|---|---|---|
+| T09-01 | Sao lưu, đổi dữ liệu, tạo thêm bảng, phục hồi, chạy lại mọi dịch vụ | Dữ liệu đúng lúc sao lưu, bảng thêm không còn; API, `worker` khỏe; CSDL cũ được giữ, `vpm` không nối, không xóa được; phiên cũ nhận 401 | Bỏ câu thu hồi phiên |
+| T09-02 | Tệp bị cắt nửa; `postgres` dừng lúc sao lưu; tên tệp đã có | Mã 1; CSDL và mọi bản sao lưu cũ nguyên từng byte; không còn `vpm_phuc_hoi`, không còn tệp tạm | Đổi `ln -T` thành `mv` |
+| T09-03 | Chép thư mục `deploy/` sang chỗ khác, giữ khóa từ bản này, chạy cả hai script từ bản kia; rồi thả khóa chạy lại | Từ chối trước khi chạm CSDL, trước khi tạo tệp; thả khóa thì chạy được | Quay về khóa `compose.yaml` cạnh script |
+| T09-04 | Bản sao lưu nạp hỏng vì CHECK, giá trị giả nằm ở `DETAIL`; bản khác nạp hỏng với giá trị giả **ngay trong câu lỗi chính** (ví dụ hàm trong CHECK ép kiểu chuỗi sang số) | Màn hình và nhật ký `postgres` không có giá trị giả; tệp lỗi `600` có giá trị đó (chứng tỏ phép kiểm có thứ để bắt) | Bỏ `log_min_messages` |
+| T09-05 | Sau khi phục hồi xong | CSDL `vpm` không còn thiết lập riêng nào trong `pg_db_role_setting`; một câu lỗi cố ý lại hiện trong nhật ký | Bỏ `reset all` |
+| T09-06 | Sau lúc sao lưu, mỗi tài khoản đổi đúng **một** thứ: khóa, khóa tạm còn hạn, khóa tạm đã hết hạn, mật khẩu, vai trò, quyền của vai trò, trạm, trạm con của trạm được gán, nhóm; một tài khoản không đổi; một tài khoản tạo mới; một tài khoản chỉ có ở bản sao lưu | In đúng tập `id` và đúng phần; đúng các tài khoản phải khóa bị khóa, mỗi tài khoản một dòng nhật ký; tài khoản không đổi và tài khoản có khóa tạm hết hạn không bị khóa | Bỏ từng phần trong câu so, mỗi lần một phần |
+| T09-07 | Quản trị duy nhất nằm trong danh sách lệch | Script báo không còn quản trị; `web` dừng, `api` chạy: CLI tạo được quản trị phục hồi; mở `web`: người này đăng nhập, đổi mật khẩu tạm, mở khóa được quản trị cũ qua API; quản trị cũ bị từ chối đăng nhập trước lúc đó | Bỏ câu khóa |
+| T09-08 | CSDL cũ thiếu cột mà câu so cần; CSDL cũ không có bảng nào | Mã 3, có cảnh báo, đã phục hồi; mã 0, không khóa ai | Bỏ nhánh |
+| T09-09 | Phục hồi khi `api` đang chạy; chạy lại khi `vpm_phuc_hoi` còn sót | Từ chối, không đổi gì; phục hồi được | Bỏ kiểm dịch vụ |
+| T09-10 | Quyền thư mục `700`, tệp `600`; thư mục có sẵn quyền khác | Đúng; từ chối, không tự đổi quyền | – |
+
+Hai đường trong README (nâng cấp có đổi cấu trúc, quay lại) chưa có hai bản thật khác cấu trúc để thử trong CI: người làm giả lập bằng một migration thử trên nhánh tạm, dán log vào PR, không gộp migration đó.
+
+## Bẫy
+
+- Máy làm việc không có Docker: đẩy nhánh sớm để CI kiểm. Trước đó chạy `bash -n`.
+- `pg_restore` chạy bằng vai trò `vpm`; chỉ tạo, đặt thiết lập, đổi tên, xóa CSDL mới dùng `postgres`.
+- `set -e` không dừng trong lệnh đứng sau `if`, `&&`, `||`; `export X=$(…)` che mất lỗi. Mỗi phép kiểm "không có" phải phân biệt "không thấy" với "lệnh hỏng" (dùng `lacks`, `no_secret`).
+- `sort | uniq -u` chỉ tìm được dòng khác khi mỗi bên không có dòng lặp; giữ khóa `id|phần`.
+- Đổi tên CSDL khi còn kết nối thì lỗi: `api`, `worker` phải dừng hẳn, và phiên `psql` của chính script phải nối vào `postgres`.
+- Khối T09 làm `postgres` dừng, chạy lại; các khối sau của `smoke.sh` cần đủ bốn dịch vụ.
+- Không in `docker compose config`, tên đăng nhập, mật khẩu tạm của CLI vào log CI (`::add-mask::`, tệp `$TMP/secrets`).
+
+## Bằng chứng trong PR
+
+Log job `docker`; dòng đỏ của T09-01 tới 09 theo cách của #283 (tệp vá trong nhánh, chạy một lần trên CI rồi hoàn lại); bảng sáu lỗi của #283 → ca; thời gian sao lưu, phục hồi và dung lượng tệp đo ở CI. Soát: Codex `gpt-6.3-astra` `high`, thêm lượt bảo mật.
+
+**Chưa chạy thử khi viết kế hoạch:** mọi thứ khác bản tham khảo, nhất là hai thiết lập ghi lỗi theo CSDL (mục 2) và khóa thư mục (mục 1).
+
+# 09b – Sao lưu tự động, để nơi khác (khung)
+
+**Chờ:** chỗ đặt máy chủ (đặc tả 16.1 dòng 21) và Q6–Q8 ở [phần chung](README.md#câu-hỏi-chờ-chủ-dự-án). **Phải xong trước khi chạy thật.**
+
+Yêu cầu đã có ở đặc tả 11.5: mất tối đa 1 giờ dữ liệu, dựng lại trong 4 giờ; bản sao lưu để ở nơi khác, có mã hóa; giữ 30 bản ngày, 12 bản tháng; thử phục hồi mỗi quý.
+
+## Thư gốc trong bản sao lưu (D29, Q6)
+
+Bản sao lưu CSDL **không có** nội dung thư gốc: thư nằm ở kho S3, CSDL chỉ có đường dẫn và các trường đã trích, là phần D29 cho giữ. Câu hỏi chỉ về **bản sao của kho tệp**. Hệ thống xóa thư ở kho chính khi đủ 24 tháng, nhưng bản sao vẫn còn thư đó cho tới khi chính bản sao hết hạn.
+
+| Phương án | Thư gốc tồn tại lâu nhất | Mất kho tệp chính thì | Ghi chú |
+|---|---|---|---|
+| **A. Sao lưu thư gốc, chỉ giữ bản ngày 30 ngày (đề xuất)** | 24 tháng + 30 ngày | Lấy lại được hết | Sửa D29, 11.5, 11.9 một câu: "bản sao lưu giữ thêm tối đa 30 ngày" |
+| B. Không sao lưu thư gốc | Đúng 24 tháng | Chỉ tải lại được thư còn trong hộp thư; các trường đã trích vẫn còn trong CSDL | Rẻ nhất. Xem lại thư cũ hoặc chạy lại mẫu có thể không được |
+| C. Giữ như mọi tệp khác: 30 bản ngày và 12 bản tháng | Khoảng 36 tháng | Lấy lại được hết | Trái D29, phải đổi quyết định |
+
+Đề xuất A: vẫn cứu được thư khi hỏng kho, phần giữ thêm ngắn và nói rõ được với ngân hàng. Ảnh hiện trường, chữ ký (GĐ3 trở đi) theo 11.5, không theo giới hạn này; nên để thư gốc ở bucket hoặc tiền tố riêng để đặt hạn riêng.
+
+## Cách đạt "mất tối đa 1 giờ" (Q7)
+
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| **1. Bản đầy đủ mỗi 30 phút bằng `db-backup.sh`, chép ra nơi khác (đề xuất lúc đầu)** | Dùng lại 09a, dễ thử, ít thứ hỏng. CSDL còn nhỏ | Khác chữ của 11.5 ("nhật ký giao dịch liên tục"). CSDL lớn lên thì phải chuyển sang 2 |
+| 2. Bản đầy đủ hằng ngày kèm nhật ký giao dịch | Đúng chữ 11.5, phục hồi được tới từng phút | Thêm công cụ, thêm bước phục hồi. Tra 28/12/2026: pgBackRest (MIT) từng dừng bảo trì tháng 4/2026 rồi chạy lại, WAL-G (Apache) nguồn nói còn, nguồn nói ngừng: phải tra lại ở kho gốc |
+
+Đề xuất 1 kèm ngưỡng chuyển sang 2: một lần sao lưu quá 5 phút, hoặc tệp quá 2 GB. Hai số này là ước lượng, đo thật rồi chỉnh.
+
+## Việc khác của 09b
+Công cụ mã hóa và chép ra ngoài (ứng viên `restic`, BSD-2, có kho S3; tra lại phiên bản, lỗ hổng, lệnh xóa bản cũ lúc viết chi tiết); chỗ cất khóa giải mã và `DATA_KEYS` ngoài máy chủ; cảnh báo khi quá 2 giờ không có bản mới; Uptime Kuma; phiếu thử phục hồi mỗi quý; kiểm bản tệp và bản CSDL lệch giờ nhau.
