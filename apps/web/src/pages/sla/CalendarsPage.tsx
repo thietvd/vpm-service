@@ -1,6 +1,7 @@
 import { Badge, Button, Group, Stack, Text, Title } from '@mantine/core';
 import { IconCalendarOff, IconClockEdit, IconPlus } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
+import { ApiRequestError } from '@vpm/api-client';
 import type { StationDto, WorkCalendarDto } from '@vpm/shared';
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -57,6 +58,19 @@ interface SavedNotice {
   scope: number;
 }
 
+/** Lịch của phạm vi `key`, chỉ khi người dùng còn được sửa. */
+function findEditable(
+  calendars: readonly WorkCalendarDto[] | undefined,
+  key: string | null | undefined,
+): WorkCalendarDto | undefined {
+  return calendars?.find((item) => scopeKey(item) === key && item.can_edit);
+}
+
+/** Máy chủ từ chối vì quyền, phạm vi hoặc bản ghi không còn, nên danh sách đang hiện đã cũ. */
+function isRefusedWrite(error: unknown): boolean {
+  return error instanceof ApiRequestError && (error.status === 403 || error.status === 404);
+}
+
 /** Tên khách hàng của một dòng. Lỗi hay thiếu quyền chỉ ảnh hưởng đúng ô này. */
 function CustomerNameText({ customerId }: { customerId: number }) {
   const { t } = useTranslation('sla');
@@ -78,9 +92,11 @@ function CustomerNameText({ customerId }: { customerId: number }) {
 function StationNameText({
   stationId,
   stations,
+  canEdit,
 }: {
   stationId: number;
   stations: SourceState<StationDto[]>;
+  canEdit: boolean;
 }) {
   const { t } = useTranslation('sla');
   const name = stations.data?.find((station) => station.id === stationId)?.name;
@@ -88,7 +104,7 @@ function StationNameText({
     return name;
   }
   if (stations.isReady) {
-    return t('sla:calendars.stationOutOfScope');
+    return t(canEdit ? 'sla:calendars.stationOutOfScope' : 'sla:calendars.parentStation');
   }
   return t(stations.isFailed ? 'sla:calendars.nameLoadError' : 'sla:calendars.nameLoading');
 }
@@ -96,8 +112,10 @@ function StationNameText({
 export function CalendarsPage() {
   const { t } = useTranslation(['sla', 'preferences', 'common', 'errors']);
   const queryClient = useQueryClient();
-  const { can } = useSession();
+  const { me, can } = useSession();
   const canViewCustomers = can('customer.view');
+  const hasAllStations = me?.stations.all === true;
+  const hasNoStation = me !== null && !hasAllStations && me.stations.ids.length === 0;
   const { ready: sessionReady, userId } = useSessionReady({ permission: 'sla.manage' });
 
   const mutations = useCalendarMutations();
@@ -177,7 +195,7 @@ export function CalendarsPage() {
 
   // Chỉ bản đã tải xong, không đang tải lại và chưa bị đánh dấu cũ.
   const readyList = readyData(calendarsQuery, settledList);
-  const settledCalendar = readyList?.find((item) => scopeKey(item) === modal?.calendarKey);
+  const settledCalendar = findEditable(readyList, modal?.calendarKey);
   // Tạo lịch cũng cần danh sách đã tải xong và còn mới, chỉ khác là không tìm theo phạm vi.
   const isBaseReady =
     modal?.kind === 'create' ? readyList !== undefined : settledCalendar !== undefined;
@@ -201,7 +219,11 @@ export function CalendarsPage() {
     calendar.station_id === null ? (
       dash
     ) : (
-      <StationNameText stationId={calendar.station_id} stations={stations} />
+      <StationNameText
+        stationId={calendar.station_id}
+        stations={stations}
+        canEdit={calendar.can_edit}
+      />
     );
 
   const optionalColumns: Record<CalendarColumn, ResponsiveRecordColumn<WorkCalendarDto>['render']> =
@@ -318,7 +340,10 @@ export function CalendarsPage() {
     return true;
   };
 
-  /** null khi lịch không còn, undefined khi lượt mở đã hết hiệu lực, ném lỗi khi GET lỗi. */
+  /**
+   * null khi lịch không còn hoặc không còn được sửa, undefined khi lượt mở đã hết hiệu lực,
+   * ném lỗi khi GET lỗi.
+   */
   const loadLatest = async ({
     openSeq,
     calendarKey,
@@ -338,7 +363,7 @@ export function CalendarsPage() {
     if (latestList === undefined) {
       throw new Error('Reload failed');
     }
-    return latestList.find((item) => scopeKey(item) === calendarKey) ?? null;
+    return findEditable(latestList, calendarKey) ?? null;
   };
 
   const runWrite = (payload: CalendarFormSubmitPayload | HolidaysSubmitPayload) => {
@@ -368,7 +393,7 @@ export function CalendarsPage() {
     const liveList = readSettledQuery<WorkCalendarDto[]>(queryClient, listKey);
     if (
       liveList === undefined ||
-      (calendarKey !== null && !liveList.some((item) => scopeKey(item) === calendarKey))
+      (calendarKey !== null && findEditable(liveList, calendarKey) === undefined)
     ) {
       return;
     }
@@ -380,18 +405,21 @@ export function CalendarsPage() {
       const result = await runWrite(payload);
       const isStale =
         payload.kind !== 'create' && result.status === 'error' && isStaleVersionError(result.error);
+      const isRefused = result.status === 'error' && isRefusedWrite(result.error);
       // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
       // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
-      if (isStale && isScopeCurrent()) {
-        // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+      if ((isStale || isRefused) && isScopeCurrent()) {
+        // GET nền phát trước lỗi này về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
         // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
         await queryClient.cancelQueries({ queryKey: listKey, exact: true });
         if (isScopeCurrent()) {
-          // Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải.
+          // Bị từ chối thì tải lại ngay, không chờ GET xong mới báo lỗi. Còn 409 thì để người dùng
+          // tải, trừ khi chưa có dữ liệu: GET vừa bị hủy phải phát lại, không thì kẹt ở đang tải.
           void queryClient.invalidateQueries({
             queryKey: listKey,
             exact: true,
-            refetchType: queryClient.getQueryData(listKey) === undefined ? 'active' : 'none',
+            refetchType:
+              isRefused || queryClient.getQueryData(listKey) === undefined ? 'active' : 'none',
           });
         }
       }
@@ -423,6 +451,7 @@ export function CalendarsPage() {
         t('sla:calendars.actions.editHoursOf', { index: indexOf(item), scope: scopeName(item) }),
       icon: <IconClockEdit size={14} aria-hidden="true" />,
       disabled: () => actionsLocked,
+      hidden: (item) => !item.can_edit,
       onClick: (item) => openModal('hours', item),
     },
     {
@@ -432,6 +461,7 @@ export function CalendarsPage() {
         t('sla:calendars.actions.editHolidaysOf', { index: indexOf(item), scope: scopeName(item) }),
       icon: <IconCalendarOff size={14} aria-hidden="true" />,
       disabled: () => actionsLocked,
+      hidden: (item) => !item.can_edit,
       onClick: (item) => openModal('holidays', item),
     },
   ];
@@ -469,16 +499,18 @@ export function CalendarsPage() {
         </Stack>
         <Group gap="sm" wrap="wrap">
           <ListPreferences state={prefs} options={columnOptions} filters={{}} onReset={() => {}} />
-          <Button
-            type="button"
-            leftSection={<IconPlus size={16} aria-hidden="true" />}
-            className="vpm-touch-control"
-            disabled={actionsLocked}
-            data-testid="sla-calendar-create-btn"
-            onClick={() => openModal('create', null)}
-          >
-            {t('sla:calendars.actions.create')}
-          </Button>
+          {hasNoStation ? null : (
+            <Button
+              type="button"
+              leftSection={<IconPlus size={16} aria-hidden="true" />}
+              className="vpm-touch-control"
+              disabled={actionsLocked}
+              data-testid="sla-calendar-create-btn"
+              onClick={() => openModal('create', null)}
+            >
+              {t('sla:calendars.actions.create')}
+            </Button>
+          )}
         </Group>
       </Group>
 
@@ -559,6 +591,7 @@ export function CalendarsPage() {
           baseStatus={baseStatus}
           scopeSummary={scopeSummary}
           canViewCustomers={canViewCustomers}
+          canCreateWithoutStation={hasAllStations}
           sourcesEnabled={sessionReady && canViewCustomers}
           stations={stations}
           isSubmitting={isSaving}

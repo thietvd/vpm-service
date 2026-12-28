@@ -88,6 +88,8 @@ export interface CalendarFormModalProps {
   /** Phạm vi của lịch đang sửa, để người dùng biết mình đang mở lịch nào. */
   scopeSummary: ReactNode;
   canViewCustomers: boolean;
+  /** Lịch không gắn trạm chỉ dành cho người có tất cả trạm. */
+  canCreateWithoutStation: boolean;
   sourcesEnabled: boolean;
   stations: SourceState<StationDto[]>;
   isSubmitting: boolean;
@@ -159,6 +161,7 @@ export function CalendarFormModal({
   baseStatus,
   scopeSummary,
   canViewCustomers,
+  canCreateWithoutStation,
   sourcesEnabled,
   stations,
   isSubmitting,
@@ -409,16 +412,18 @@ export function CalendarFormModal({
           }
         }}
       >
-        {CREATE_SCOPES.map((item) => (
-          <Radio
-            key={item}
-            value={item}
-            label={t(`sla:calendars.scopes.${item}`)}
-            disabled={readOnly || (item !== 'STATION' && !canViewCustomers)}
-            styles={CHOICE_STYLES}
-            data-testid={`sla-calendar-scope-${item}`}
-          />
-        ))}
+        {CREATE_SCOPES.filter((item) => item !== 'CUSTOMER' || canCreateWithoutStation).map(
+          (item) => (
+            <Radio
+              key={item}
+              value={item}
+              label={t(`sla:calendars.scopes.${item}`)}
+              disabled={readOnly || (item !== 'STATION' && !canViewCustomers)}
+              styles={CHOICE_STYLES}
+              data-testid={`sla-calendar-scope-${item}`}
+            />
+          ),
+        )}
       </Radio.Group>
       {scope.scope !== 'STATION' ? (
         <CustomerField

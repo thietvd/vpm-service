@@ -46,6 +46,7 @@ function makeCalendar(overrides: Partial<WorkCalendarDto> = {}): WorkCalendarDto
         updated_at: '2026-12-01T08:00:00+07:00',
       },
     ],
+    can_edit: true,
     created_at: '2026-12-01T08:00:00+07:00',
     updated_at: '2026-12-01T08:00:00+07:00',
     ...overrides,
