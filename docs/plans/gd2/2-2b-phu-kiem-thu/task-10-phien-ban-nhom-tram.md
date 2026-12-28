@@ -65,7 +65,7 @@ Vị trí chèn: ngay sau đoạn trả 404 của mỗi hàm `update`. `teams.se
 
 ## Web
 
-Dùng lại `isStaleVersionError`, `useLatestRecord`, `ConflictAlert` và chữ `customers:sync.*`. Không thêm chữ mới. Không chuyển hai màn sang `useRecordModal`: chúng có khóa riêng đang chạy tốt.
+Dùng lại `isStaleVersionError`, `useLatestRecord`, `ConflictAlert` và chữ `customers:sync.*`. Không thêm chữ mới (mọi tệp ngôn ngữ nạp sẵn ở `i18n/index.ts`). Không chuyển hai màn sang `useRecordModal`: chúng có khóa riêng đang chạy tốt.
 
 **Prop mới** của `TeamFormModal` và `StationFormModal`:
 
@@ -110,7 +110,7 @@ Các ca đang gọi `PUT` không có `base_version` sẽ ra 400. Sửa bằng ph
 
 | Nhóm | Tệp |
 |---|---|
-| API | `m1/`: `teams`, `stations`, `station-tree-lock`, `app-session-admin-boundary`, `audit`, `record-version` (`putTeam`); `users` chỉ sửa ca đếm câu khóa nhóm nếu câu tăng phiên bản làm nó đỏ; `m5/email-actions` |
+| API | `m1/`: `teams`, `stations`, `station-tree-lock`, `app-session-admin-boundary`, `audit`, `record-version` (`putTeam`); `users` không phải sửa: ca đếm câu khóa nhóm chỉ bắt câu có `from "team"`, câu `update "team"` không dính; `m5/email-actions` |
 | Migration | `record-version-migration.test.ts`: thêm khối cho migration mới, theo khối 0015 |
 | Gói | `packages/shared/test/record-version.test.ts` (thêm hai loại vào `UPDATE_CASES`, `CREATE_CASES`); `packages/api-client/test/teams.test.ts` |
 | Web đơn vị | `StationsPage.test.tsx`, `station-mutations.test.tsx`, `TeamsPage.test.tsx`, `queries/teams.test.tsx`, `users/temp-password.test.tsx`, `EquipmentFormModal.test.tsx`; `test/helpers/{equipment,users-form,users-tab}.tsx` |
@@ -148,6 +148,9 @@ Ca nào kiểm lỗi nghiệp vụ (422, `CONFLICT`) phải gửi phiên bản *
 - Màn Trạm không có số thứ tự lượt mở như màn Nhóm: phản hồi muộn của hộp đã đóng đặt lỗi lên hộp đang mở. Xung đột phải gắn với đúng lượt mở; `getTargetKey` theo id không phân biệt đóng rồi mở lại cùng trạm.
 - `errorOf` chỉ biết một số nhóm mã, mã lạ thành `(unknown code)`: thêm `M1_STATION_ERROR_CODES`, `M1_TEAM_ERROR_CODES` vào `PRINTABLE_CODES` cho T10-08.
 - Không in tên người, tài khoản khi ca đỏ: dùng `errorOf`, `expectSafe`, `expectExactIdSet`.
+
+- `useLatestRecord` trả `failed` khi truy vấn đang bị tắt và `reload` khi đó không làm gì. Màn Trạm tắt truy vấn lúc đang ghi hoặc đang kiểm lại phiên: không đặt trạng thái xung đột trước khi lõi ghi về `idle`.
+- Câu tăng phiên bản nhóm kia trong `PUT /teams` lọc theo **tập** `team_id` cũ của `toAdd`, bỏ `null` và chính nhóm đang sửa.
 
 ## Bằng chứng trong PR
 Dòng `FAIL` thật của T10-02 đến T10-14 theo cột cuối; T10-03 chạy trên PostgreSQL (job `api-postgres`); kết luận về đặc tả 9.1; ảnh hộp Nhóm và hộp Trạm lúc xung đột ở hai khổ, hai ngôn ngữ. Ghi `Closes #134`: mục kiểm vòng cha–con của issue đã được khóa `RBAC_ADMIN` và ca có sẵn ở `stations.e2e.test.ts` che.

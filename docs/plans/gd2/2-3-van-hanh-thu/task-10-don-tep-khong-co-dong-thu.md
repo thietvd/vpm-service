@@ -88,7 +88,22 @@ purge(now?: Date, signal?: AbortSignal): Promise<RetentionCounts>;       // ch�
 | `listFiles` | Một lệnh `ListObjectsV2`; `cursor` là `ContinuationToken` | Mọi tệp của thư mục trong một trang, `next` null. Tệp biến mất giữa `readdir` và `lstat` thì bỏ qua |
 | `exists` | `HeadObject`; chỉ 404 là sai, còn lại (403, 5xx, hết giờ) là lỗi | Có tệp → đúng. `isMissing` sẵn có trả đúng → sai. Còn lại là lỗi |
 
+`HeadObject` không có thân phản hồi nên SDK báo lỗi tên `NotFound`, không phải `NoSuchKey`: `isMissingKey` sẵn có trả sai. `exists` xét mã HTTP 404, không dùng hàm đó. Bucket không có cũng ra 404; khi đó `exists` sai, bên quét bỏ qua tệp, không xóa gì.
+
 S3 trả trang thiếu `IsTruncated`, hoặc báo còn trang mà không có `NextContinuationToken`, hoặc tệp thiếu `Key`, `LastModified` → lỗi, không coi là hết. Mỗi lệnh S3 có hạn tổng như `get`, gộp với `signal`.
+
+**Kho giả** (`MemoryEmlStore`), thêm:
+
+```ts
+pageSize = 1000;                                        // số tệp một trang của listFiles
+readonly modifiedAt = new Map<string, Date>();          // put ghi new Date(); ca được đặt lại
+readonly unlistable = new Set<string>();                // prefix mà listDirs, listFiles báo lỗi
+duringPut: ((key: string) => Promise<unknown>) | null;  // chạy sau khi đã lưu, trước khi put trả về
+duringList: ((prefix: string, signal?: AbortSignal) => Promise<unknown>) | null; // trước khi listDirs, listFiles trả về
+duringDelete: ((key: string) => Promise<unknown>) | null; // sau khi đã xóa, trước khi delete trả về
+```
+
+`listFiles` trả tệp theo khóa tăng dần, `cursor` là khóa cuối của trang trước, nên xóa tệp giữa hai trang không làm sót tệp.
 
 ## Bước quét
 
@@ -106,7 +121,7 @@ Chạy sau `deleteExpired`, chỉ khi bước đó chạy hết (`true`). Thư x
 | `listDirs('eml/')` lỗi | `failed + 1`, kết thúc bước quét |
 | `listDirs` của một năm, hoặc `listFiles` của một tháng lỗi | `failed + 1`, sang năm hoặc tháng kế tiếp. Các trang đã đọc vẫn được xử lý |
 | `exists`, `delete` lỗi | `failed + 1`, sang tệp kế tiếp |
-| Không lấy được khóa trong 5 giây | `failed + 1`, kết thúc bước quét. Hàng đợi thử lại sau 5 phút |
+| Không lấy được khóa trong 5 giây | `failed + 1`, kết thúc bước quét, trả `false` (chưa quét hết). Hàng đợi thử lại sau 5 phút |
 | CSDL lỗi (trừ hết giờ chờ khóa) | Ném ra; nhật ký vẫn ghi phần đã làm, như `deleteExpired` hiện nay |
 | CSDL lỗi sau khi `delete` đã xong | Tệp đó vẫn tính vào `orphans` |
 
@@ -114,18 +129,20 @@ Log chỉ có mã (`EML_LIST_FAILED`, `EML_DELETE_FAILED`, `EML_SWEEP_LOCK_TIMEO
 
 ## Tiêu chí đạt
 
+Lượt có `failed > 0` hoặc dừng sớm thì `purge` ném `EMAIL_RETENTION_INCOMPLETE`: các ca đó đọc số ở dòng `audit_log`, không ở giá trị trả về. Thư trong T10-07, 08, 09, 14 có giờ nhận hơn 24 tháng trước `now`, để tháng của khóa nằm trong vùng quét.
+
 | ID | Ca | Khẳng định | Bỏ gì để đỏ |
 |---|---|---|---|
 | T10-01 | `now` 01/03/2027 12:00 `+07:00`, 24 tháng. Tệp không có dòng thư ở `2025/02`, `2025/03`, `2025/04`; một tệp `2025/02` có dòng thư nhưng xóa hỏng ở bước trước; một tệp `2025/02` tên sai mẫu | Chỉ tệp đầu bị xóa; `orphans: 1`, `failed: 1` | Bỏ từng điều kiện: tháng, dòng thư, mẫu khóa |
 | T10-02 | `cutoff` rơi vào 01/03 03:00 `+07:00` (tháng 2 theo UTC) | Tệp tháng 2 còn nguyên | Tính tháng theo `+07:00` |
 | T10-03 | Tệp ghi đúng 24 giờ và 24 giờ + 1 ms trước `now` | Chỉ tệp sau bị xóa | `>=` |
-| T10-04 | Tín hiệu dừng đến trong lần xóa tệp thứ 200 của một trang đầy, còn trang sau | Không gọi thêm `listFiles`, `listDirs` hay câu CSDL nào; `orphans: 200` trong nhật ký; `EMAIL_RETENTION_INCOMPLETE` | Bỏ kiểm tín hiệu trước `listFiles` |
+| T10-04 | `pageSize = 200`, 201 tệp quá hạn. Tín hiệu dừng đến trong lần xóa tệp thứ 200 (`duringDelete`) | Không gọi thêm `listFiles`, `listDirs` hay câu CSDL nào; `orphans: 200` trong nhật ký; `EMAIL_RETENTION_INCOMPLETE` | Bỏ kiểm tín hiệu trước `listFiles` |
 | T10-05 | Tín hiệu dừng đến lúc `deleteExpired` đọc lô cuối rỗng | `listDirs` 0 lần | Bỏ kiểm tín hiệu sau `nextBatch` |
 | T10-06 | Tín hiệu dừng đến khi kho đang trả trang, kho không bao giờ trả lời (S3: máy chủ `node:http` treo) | `purge` kết thúc ngay, `failed: 0`, `EMAIL_RETENTION_INCOMPLETE` | Không truyền `signal` |
-| T10-07 | Giữ lượt thu nhận sau `put`, đẩy giờ thêm 25 giờ, chạy quét (tệp bị xóa), thả cho chạy tiếp. Làm với thư thường và thư không đọc được header | `ingest` ném lỗi; không dòng thư nào có khóa đó; kho không còn tệp của lượt đó; gọi `ingest` lại thì `DA_LUU` và `get` đọc được tệp | Bỏ R1 bước 3 |
+| T10-07 | Giữ lượt thu nhận sau `put` (`duringPut`), đẩy giờ thêm 25 giờ, chạy quét (tệp bị xóa), thả cho chạy tiếp. Làm với thư thường và thư không đọc được header | `ingest` ném lỗi; không dòng thư nào có khóa đó; kho không còn tệp của lượt đó; gọi `ingest` lại thì `DA_LUU` và `get` đọc được tệp | Bỏ R1 bước 3 |
 | T10-08 | PostgreSQL: giao dịch thu nhận đã ghi dòng thư, chưa commit (giữ trong `MemoryQueue.duringEnqueue`); `purge` với `now` + 25 giờ; rồi commit | Tệp còn; `failed: 1`, `orphans: 0`; dòng thư đọc được tệp | Bỏ khóa dùng chung ở R1. Thêm: bỏ khóa riêng ở R2 |
-| T10-09 | PostgreSQL: hai `purge` cùng liệt kê xong một tệp rồi mới cho xóa | Tổng `orphans` của hai kết quả và của nhật ký đều là 1 | Bỏ `exists` |
-| T10-10 | Một tháng không đọc được, tháng sau có tệp quá hạn; một năm không đọc được, năm sau có tệp quá hạn. Kho đĩa thật (Linux, bỏ quyền đọc thư mục) và kho giả | Tệp phía sau bị xóa; `failed` đúng số nhánh lỗi; `EMAIL_RETENTION_INCOMPLETE` | Bỏ xử lý lỗi theo nhánh |
+| T10-09 | PostgreSQL: hai `purge` cùng liệt kê xong một tệp (`duringList` giữ tới khi đủ hai lượt) rồi mới cho xóa | Tổng `orphans` của hai kết quả và của nhật ký đều là 1 | Bỏ `exists` |
+| T10-10 | Một tháng không đọc được, tháng sau có tệp quá hạn; một năm không đọc được, năm sau có tệp quá hạn. Kho giả; thêm kho đĩa thật với thư mục `chmod 000` (bỏ qua ca này trên Windows hoặc khi chạy bằng `root`) | Tệp phía sau bị xóa; `failed` đúng số nhánh lỗi; `EMAIL_RETENTION_INCOMPLETE` | Bỏ xử lý lỗi theo nhánh |
 | T10-11 | `listDirs('eml/')` lỗi; `delete` lỗi ở tệp giữa ba tệp; CSDL lỗi ở lô thứ hai | Theo bảng ở trên; nhật ký có đúng số đã xóa | Đếm sau vòng lặp thay vì ngay khi xóa |
 | T10-12 | `S3BlobStore` với máy chủ `node:http`: hai trang; `CommonPrefixes` hai trang; trang thiếu `IsTruncated`; còn trang mà thiếu mã trang; `HeadObject` 200, 404, 403, 500 | Đủ tệp; đủ thư mục; ba trường hợp sau là lỗi; đúng, sai, lỗi, lỗi | Đọc một trang; coi 403 là không có |
 | T10-13 | `FileBlobStore`: liên kết tới thư mục và tới tệp; tệp `.tmp`; gốc không có; gốc có mà chưa có `eml` | Bỏ qua; bị `isEmlKey` loại ở bước quét; lỗi; rỗng | Đi theo liên kết |

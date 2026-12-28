@@ -91,7 +91,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | [04](task-04-api-kiem-tay.md) | API kiểm tay | 01, 2.2 Task 02 | Khó (phạm vi, tính tỷ lệ) | – |
 | [05](task-05-man-kiem-tay.md) | Màn `EM-03`, phần kiểm tay | 04, 2.2 Task 05 | Vừa | – |
 | [06](task-06-goi-trien-khai.md) | Gói triển khai | 2.1 Task 06 và 08 | Vừa | – |
-| [09a](task-09-sao-luu-csdl.md) | Sao lưu, phục hồi CSDL bằng tay. Trước lần nâng cấp có đổi cấu trúc CSDL | 06 | Khó (dữ liệu thật, quyền) | – |
+| [09a](task-09-sao-luu-csdl.md) | Sao lưu, phục hồi CSDL bằng tay. Trước lần nâng cấp có đổi cấu trúc CSDL | 06; trả lời Q9 | Khó (dữ liệu thật, quyền) | – |
 | [10](task-10-don-tep-khong-co-dong-thu.md) | Dọn tệp thư gốc không có dòng thư. Trước khi nối hộp thư thật | 01 | Khó (xóa dữ liệu, đồng thời) | #286 |
 
 **Chạy song song được:** 01 và 06; rồi 02 và 04; rồi 03 và 05. Task 09a và 10 không đụng tệp mã nào của 02–05, chạy lúc nào cũng được. Task 01, 02, 04 đều có migration nên gộp lần lượt; PR sau sinh lại migration trên `dev` mới.
@@ -124,12 +124,13 @@ Chủ dự án duyệt PR 01, 02, 04 (migration, thiết kế, đặc tả), 03 
 
 ## Câu hỏi chờ chủ dự án
 
+Q4 (giờ đếm "lâu không có thư") đã chốt 26/12/2026: D67, chỉ đếm 08:00–21:00.
+
 | # | Câu hỏi | Đang viết theo | Ảnh hưởng nếu khác |
 |---|---|---|---|
 | Q1 | Kiểm tay **những trường nào**, và trường nào bắt buộc đạt 97%? | Bảy trường: mã sự cố, máy, giờ lỗi, mô tả lỗi, tháp, liên hệ, nhánh xử lý. Năm trường đầu bắt buộc | Đổi một danh sách hằng số |
 | Q2 | "Đạt 97%" là **từng** trường bắt buộc đều đạt, hay tính gộp? | Từng trường | Đổi một phép tính |
 | Q3 | Kiểm mọi thư giao, hay lấy mẫu một phần? | Mọi thư giao; tỷ lệ tính trên thư đã kiểm và luôn hiện kèm số chưa kiểm | Thêm bước chọn mẫu |
-| Q4 | Cảnh báo lâu không có thư: 2 giờ là cảnh báo, 4 giờ là nghiêm trọng, **cả hai chỉ đếm giờ từ 08:00 đến 21:00**? Đếm 4 giờ cả ban đêm thì đêm nào cũng báo | Chỉ đếm 08:00–21:00 | Đổi một phép tính |
 | Q5 | Cho kiểm tay cả VTM, CDM bằng cùng màn này (dùng khi không lấy được tệp từ iService)? | Có, mặc định mở CRS | Bỏ một bộ lọc |
 | Q6 | Bản sao lưu giữ **thư gốc** bao lâu (D29 chỉ cho 24 tháng)? Ba phương án ở [Task 09](task-09-sao-luu-csdl.md#thư-gốc-trong-bản-sao-lưu-d29-q6) | A: sao lưu thư gốc, giữ thêm tối đa 30 ngày | Chỉ ảnh hưởng 09b |
 | Q7 | "Mất tối đa 1 giờ dữ liệu": sao lưu đầy đủ mỗi 30 phút, hay ghi nhật ký giao dịch liên tục như chữ của 11.5? | Mỗi 30 phút | Chỉ ảnh hưởng 09b |

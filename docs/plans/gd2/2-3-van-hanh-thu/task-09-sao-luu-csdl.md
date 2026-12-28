@@ -2,6 +2,8 @@
 
 > Đối chiếu mã ở `dev` `3c19f5e`. Chia hai phần: **09a** (chi tiết dưới đây) làm được ngay, **phải xong trước lần nâng cấp có đổi cấu trúc CSDL**. **09b** (cuối tệp, mới là khung) chờ chỗ đặt máy chủ và ba câu trả lời của chủ dự án. **Xong 09a chưa phải là an toàn khi hỏng đĩa**: bản sao lưu vẫn nằm cùng máy.
 
+**Trước khi giao 09a:** cần câu trả lời Q9 (tự khóa tài khoản lệch). Trả lời "không" thì bỏ hẳn câu khóa, chỉ in danh sách, và viết lại T09-06, T09-07.
+
 **Đọc trước:** [phần chung](README.md); đặc tả D29, D32, 11.5, 11.9; `deploy/README.md`, `deploy/compose.yaml`, `deploy/postgres-init.sh`, `deploy/smoke.sh`; PR #283 mục "Sau soát lượt 3".
 
 **Mã tham khảo:** `1540ab8` (`deploy/db-backup.sh`, `deploy/db-restore.sh`, khối T06-13 của `deploy/smoke.sh`, mục nâng cấp của `deploy/README.md`). Bản đó đã xanh trên CI, dùng làm gốc rồi sửa sáu chỗ ở bảng "Khác bản tham khảo".
@@ -24,14 +26,14 @@
 |---|---|---|
 | 1 | Khóa theo tệp của từng bản checkout | Khóa bằng `flock -n` trên **thư mục chứa tệp biến môi trường** (tệp đầu tiên trong `COMPOSE_ENV_FILES`, qua `realpath`). Mọi checkout của cùng một bản cài dùng chung tệp này. Khóa thư mục chứ không khóa tệp, vì sửa tệp có thể đổi inode. Không tạo tệp mới |
 | 2 | Giá trị trong câu lỗi chính vào nhật ký PostgreSQL | Ngay sau khi tạo CSDL tạm, tài khoản `postgres` đặt `log_min_messages = panic` và `log_min_error_statement = panic` **cho riêng CSDL tạm** (`alter database … set`; vai trò `vpm` không tự đặt được). Nạp xong thì `alter database … reset all` **trước khi** đổi tên, vì thiết lập đi theo CSDL chứ không theo tên. Lỗi phía `pg_restore` vẫn vào tệp `600` |
-| 3 | So tài khoản thiếu `locked_until` | Thêm phần `khóa tạm`: chỉ tính khi `locked_until` còn ở tương lai, để lần khóa đã hết hạn không bị báo |
+| 3 | So tài khoản thiếu `locked_until` | Thêm phần `khóa tạm`: chỉ tính khi `locked_until` còn ở tương lai, để lần khóa đã hết hạn không bị báo. Lấy giờ **một lần** ở đầu pha 3 và dùng cho cả hai CSDL; mỗi bên tự gọi `now()` thì lần khóa hết hạn giữa hai câu bị báo nhầm |
 | 4 | Quản trị duy nhất nằm trong danh sách phải khóa | Script **tự khóa** tài khoản lệch, không để người vận hành làm tay; tạo quản trị phục hồi bằng CLI khi `web` còn dừng. Xem "Tài khoản lệch" |
 | 5 | Hai lần sao lưu cùng giây ở ca kiểm | Ca phục hồi hỏng dùng thư mục riêng |
 | 6 | Phiên bản trong tên tệp lấy theo `VPM_VERSION` của phiên làm việc | Lấy từ thẻ ảnh của container `api` (kể cả container đang dừng). Không có container thì ghi `khong-ro` |
 
 ## Hợp đồng riêng
 
-Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu tên biến.
+Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu tên biến. `COMPOSE_ENV_FILES` có nhiều tệp thì cách nhau bằng dấu phẩy; đường dẫn tương đối tính từ thư mục đang đứng.
 
 | | `db-backup.sh <thư mục>` | `db-restore.sh <tệp .dump>` |
 |---|---|---|
@@ -113,6 +115,8 @@ Hai đường trong README (nâng cấp có đổi cấu trúc, quay lại) chư
 
 ## Bẫy
 
+- Câu khóa tài khoản và dòng `audit_log` chạy trong **một** giao dịch ở `vpm_phuc_hoi`, bằng vai trò `vpm`. `audit_log.at` không có mặc định, `user_id` để trống, `old_value`, `new_value` ghi `false`, `true` như `auditDiff`.
+- Đổi tên trong một giao dịch: `alter database … rename` chạy được trong giao dịch, `create database`, `drop database` thì không.
 - Máy làm việc không có Docker: đẩy nhánh sớm để CI kiểm. Trước đó chạy `bash -n`.
 - `pg_restore` chạy bằng vai trò `vpm`; chỉ tạo, đặt thiết lập, đổi tên, xóa CSDL mới dùng `postgres`.
 - `set -e` không dừng trong lệnh đứng sau `if`, `&&`, `||`; `export X=$(…)` che mất lỗi. Mỗi phép kiểm "không có" phải phân biệt "không thấy" với "lệnh hỏng" (dùng `lacks`, `no_secret`).

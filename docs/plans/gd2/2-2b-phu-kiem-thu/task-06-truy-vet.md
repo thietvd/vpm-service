@@ -63,14 +63,20 @@ Vì vậy khớp ca bằng **tệp + tiêu đề viết trong mã** là đủ, k
 ```js
 /** @returns {string[]} mã yêu cầu theo thứ tự, giữ cả mã lặp */
 export function readRequirements(specText)
-/** @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off' }[]} */
+/**
+ * condition: biểu thức trong skipIf, runIf; có hai lớp thì nối bằng " && ". Chỉ có khi state là 'conditional'.
+ * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
+ */
 export function readCases(sourceText)
 /**
  * @param {{ requirements: string[], groups: Record<string, object>, casesOf: (file: string) => ReturnType<typeof readCases> | null }} input
  * @returns {{ rule: string, id: string, message: string }[]} rỗng là đạt
  */
 export function checkTraceability(input)
-/** @returns {{ group: string, met: number, gap: number, later: number, pending: number }[]} */
+/**
+ * met, gap: số điều kiện. later: số điều kiện và số yêu cầu `later`. pending: số yêu cầu.
+ * @returns {{ group: string, met: number, gap: number, later: number, pending: number }[]}
+ */
 export function summarize(groups)
 ```
 
@@ -91,7 +97,7 @@ export function summarize(groups)
 | `test-off` | Ca ở trạng thái `off` |
 | `test-condition` | Ca `conditional` theo điều kiện ngoài `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform === 'win32'` (kể cả dạng phủ định) |
 
-- `readCases` phải trả thêm biểu thức điều kiện (`condition?: string`) để luật cuối dùng.
+- Luật cuối tách `condition` theo `&&`, `||`, bỏ `!` và ngoặc; mọi vế phải nằm trong ba điều kiện được phép.
 - In mỗi lỗi một dòng `<mã> <luật> <câu chỉ cách sửa>`, thoát 1. `test-missing` nêu tiêu đề gần giống nhất trong tệp để người đổi tên ca sửa nhanh.
 - `--report` in bảng theo nhóm và danh sách `gap`, luôn thoát 0.
 - Khóa JSON lặp trong một tệp bị `JSON.parse` nuốt mất: đọc thêm bằng biểu thức chính quy trên văn bản để bắt.
@@ -130,7 +136,7 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.scope` | Người phụ trách một trạm chỉ thấy và sửa được trong cây của mình | `stations` "enforces station scope…"; `e2e:teams` "07A-1, 07A-3…" |
 | `.inherit-list` | Danh sách thiết bị của người gán trạm cha gồm máy ở trạm con | tìm trong `m3/equipment-scope.e2e.test.ts` |
 | **FR-M1-05** `.content` | Mỗi dòng có người, thời điểm, trường, giá trị cũ, giá trị mới | `audit` "returns station audit diffs…" |
-| `.source` | Ghi đúng web hay app theo phiên, không theo header tự khai | `auth` "persists user_session.client_type…"; `test/audit.test.ts` "actorFrom and callerFrom…" |
+| `.source` | Ghi đúng web hay app theo phiên, không theo header tự khai | `auth` "persists user_session.client_type…"; `test/audit.test.ts` "actorFrom and callerFrom use req.authSession…" |
 | `.append-only` | Không sửa, không xóa được nhật ký | `test/audit.test.ts` "writes rows on commit…" |
 | `.atomic` | Lệnh ghi bị hoàn tác thì nhật ký cũng không còn | `test/audit.test.ts` "rolls back audit_log rows…" |
 | `.entities` | Mọi loại bản ghi của GĐ1 có nhật ký khi tạo và sửa: người dùng, vai trò, trạm, nhóm, danh mục, cấu hình, khách hàng, chi nhánh, liên hệ, thiết bị, mức SLA, lịch | tìm từng loại; thiếu loại nào thì tách thành điều kiện riêng có `gap` |
@@ -144,13 +150,13 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.permission` | Không có quyền thì không sửa được | `catalog` "returns 404 for unknown catalog groups and 403…" |
 | **FR-M1-07** `.parity` | Hai tệp ngôn ngữ đủ cùng khóa, cùng chỗ thay | `apps/web/src/i18n/resources.test.ts` "matches key tree… for every namespace" |
 | `.switch` | Đổi ngôn ngữ thì màn hình đổi theo và còn sau khi tải lại | `e2e:auth` "updates profile and locale…" |
-| `.catalog-label` | Nhãn danh mục hiện theo ngôn ngữ | `apps/web/src/pages/equipment/equipment-filters.test.ts` "12-F7…" |
+| `.catalog-label` | Nhãn danh mục hiện theo ngôn ngữ | `apps/web/src/pages/equipment/equipment-filters.test.ts` "12-F7: catalogLabel chọn nhãn theo ngôn ngữ…" |
 | `.errors` | Mọi mã lỗi có câu ở hai ngôn ngữ | `apps/web/src/i18n/api-error.test.ts` "translates every shared…" |
 | `.no-hardcode` | Không có chữ giao diện viết cứng trong mã web | tìm; dự kiến `gap` |
 | **FR-M1-08** `.save` | Lưu cột và bộ lọc, tải lại còn nguyên | `me` "saves and retrieves…"; `e2e:users` "08-3, 08-13a…" |
 | `.per-user-screen` | Riêng từng người, từng màn | `apps/web/src/queries/preferences.test.tsx` "isolates preferences…" |
 | `.every-list` | Mọi màn danh sách của GĐ1 có nút lưu tùy chọn: người dùng, vai trò, nhóm, nhật ký, danh mục, khách hàng, thiết bị | tìm từng màn, như `.entities` |
-| **FR-M1-09** `.template` | Tải mẫu đúng cột cho từng loại | `e2e:excel` "14-E1…" |
+| **FR-M1-09** `.template` | Tải mẫu đúng cột cho từng loại | `e2e:excel` "14-E1 [Hồi quy]…" |
 | `.row-errors` | Lỗi báo đúng số dòng, đúng cột | `e2e:excel` "14-E3…"; `test/excel/excel-import.test.ts` "preserves real Excel row numbers…" |
 | `.valid-only` | Chọn nhập dòng hợp lệ: dòng đúng vào, dòng sai được liệt kê | `e2e:excel` "14-E3…"; tìm ca API |
 | `.all-or-nothing` | Chọn dừng khi có lỗi: có dòng sai thì không ghi gì | tìm trong `m3/import-equipment.e2e.test.ts` |
@@ -158,7 +164,7 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.export` | Xuất đúng dữ liệu đang lọc trong phạm vi | `e2e:excel-export` "14-E7…" |
 | **FR-M1-10** `.read` | Đọc được mọi khóa kèm mặc định; sai giới hạn thì từ chối | `settings` "returns all 8…" và "rejects out-of-range…" |
 | `.effect` | Đổi giá trị thì hệ thống dùng ngay giá trị mới, không cần khởi động lại | `settings` "updates auth.max_failed_logins…" |
-| `.permission-audit` | Chỉ người có quyền sửa được, có nhật ký | `e2e:settings` "09-1…" và "09-11…" |
+| `.permission-audit` | Chỉ người có quyền sửa được, có nhật ký | `e2e:settings` "09-1: independent permissions…" và "09-11…" |
 | `.timezone` | Múi giờ +07:00 áp dụng khi hiển thị và lọc | `audit` "enforces default 30-day window…" |
 | `.retention` | Thời hạn lưu thư gốc được dùng khi xóa thư | tìm trong `apps/api/test/m5/` (việc `email.retention`) |
 | `.bam-don`, `.offline` | Ngưỡng bấm dồn và trần trễ lệnh offline được dùng | `later: GĐ3` |
@@ -183,7 +189,17 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 **Trạng thái nhóm khác trong 06a**
 - `pending` cho 06b: `FR-M2-*`, `FR-M3-01`…`09`, `FR-M4-*`.
 - `pending` cho 06c: các yêu cầu của mục 5.5.2 (`FR-M5-01`…`12`).
-- `later`: phần còn lại theo Phụ lục B.2; nhóm có hai giai đoạn thì theo đúng mã ghi ở đó (vd `FR-M3-10` là GĐ4, `FR-M9-04` là GĐ7). Bảng không nêu rõ mã nào thì hỏi, không đoán.
+- `later`, tổng 108 yêu cầu, theo Phụ lục B.2 và mục 2.4:
+
+| Giai đoạn | Yêu cầu |
+|---|---|
+| GĐ3 | `FR-M5-20` trở đi (56), `FR-M6-01`…`04`, `FR-M7-03`…`06`, `FR-APP-*` (11) |
+| GĐ4 | `FR-M3-10`, `FR-M6-05`, `FR-M9-*` trừ `04` (7) |
+| GĐ5 | `FR-M7-01`, `02`, `FR-M8-*` (3) |
+| GĐ6 | `FR-M10-*` (15) |
+| GĐ7 | `FR-M9-04`, `FR-M11-*` (3) |
+
+  `FR-M7-03` (không gửi lặp, ghi nhật ký gửi) không có giai đoạn riêng ở B.2; xếp GĐ3 vì thư báo ngân hàng ở GĐ3 đã cần. Còn lại: `due` 13 (M1), `pending` 8 + 9 + 5 + 12 = 34. Tổng: 13 + 34 + 108 `later` = 155.
 
 ## Tiêu chí đạt 06a
 
