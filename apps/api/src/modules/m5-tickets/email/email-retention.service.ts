@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { toVnIso } from '@vpm/shared';
 import { and, asc, eq, gt, isNotNull, lt } from 'drizzle-orm';
@@ -151,12 +152,16 @@ export class EmailRetentionService {
       entity_id: toVnIso(now).slice(0, 10),
       field: null,
       old_value: null,
-      new_value: JSON.stringify({ cutoff: toVnIso(cutoff), deleted, failed }),
+      // `run` tells this row from the one of another run with the same counts.
+      new_value: JSON.stringify({ cutoff: toVnIso(cutoff), deleted, failed, run: randomUUID() }),
     };
     // The next run no longer finds these mails, so it cannot write this row for them.
     for (let attempt = 1; ; attempt += 1) {
       try {
-        await this.audit.write(this.db, { userId: null, source: 'SYSTEM' }, [row]);
+        // An earlier attempt may have written the row and lost only the answer.
+        if (attempt === 1 || !(await this.audit.isWritten(this.db, row))) {
+          await this.audit.write(this.db, { userId: null, source: 'SYSTEM' }, [row]);
+        }
         return;
       } catch (err) {
         if (attempt === RECORD_ATTEMPTS) {
@@ -166,8 +171,13 @@ export class EmailRetentionService {
           throw err;
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, RECORD_PAUSE_MS));
+      await this.pause(RECORD_PAUSE_MS);
     }
+  }
+
+  /** On its own, so that a test can skip the wait without a change to the timers of the driver. */
+  private async pause(ms: number): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   private async nextBatch(cutoff: Date, afterId: number): Promise<ExpiredMail[]> {

@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import {
@@ -25,6 +28,7 @@ import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-quer
 import { EmailRetentionService } from '../../src/modules/m5-tickets/email/email-retention.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, type EmailMessageRow } from '../../src/modules/m5-tickets/email/schema.js';
+import { FileBlobStore } from '../../src/storage/file-blob.js';
 import {
   captureAdvisoryLocks,
   raceBlockerThenWaiterOnAdvisoryLock,
@@ -287,6 +291,8 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     return emailId;
   };
   const processMail = (id: number) => awaitSensitiveDb('process a mail', processor.process(id));
+  const purgeFiles = (now: Date) =>
+    awaitSensitiveDb('purge', mailModule.get(EmailRetentionService).purge(now));
   const addAndProcess = async (name: string, opts: TmsMailOptions = {}) => {
     const id = await addMail(name, opts);
     await processMail(id);
@@ -1018,7 +1024,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     it('#275 T01-10: a mail whose file has expired has no source and cannot be processed', async () => {
       const id = await addWaiting();
       const at = '2029-01-10T02:00:00+07:00';
-      const purged = await mailModule.get(EmailRetentionService).purge(new Date(at));
+      const purged = await purgeFiles(new Date(at));
       expect(purged).toEqual({ deleted: 1, failed: 0 });
       const before = await capture();
 
@@ -1113,7 +1119,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       describe('#275: the file expires', () => {
         const expire = async () => {
           const now = new Date('2029-01-10T02:00:00+07:00');
-          const purged = await mailModule.get(EmailRetentionService).purge(now);
+          const purged = await purgeFiles(now);
           expect(purged).toEqual({ deleted: 1, failed: 0 });
         };
 
@@ -1166,6 +1172,28 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
             'EML_READ_FAILED',
             1,
           ]);
+        });
+
+        it.each([
+          ['EIO', '503 EMAIL_PROCESS_FAILED reason=EML_READ_FAILED'],
+          ['ENOENT', '422 EMAIL_STATE_NOT_ALLOWED'],
+        ])('the disk reads the file with %s, and then it is gone: %s', async (code, answer) => {
+          const id = await addWaiting();
+          const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vpm-reprocess-'));
+          try {
+            const disk = new FileBlobStore(root);
+            vi.spyOn(store, 'get').mockImplementationOnce(async (key, opts) => {
+              await disk.put(key, Buffer.from('mail'));
+              vi.spyOn(fs, 'readFile').mockImplementationOnce(async () => {
+                await fs.rm(path.join(root, key));
+                throw Object.assign(new Error('read'), { code });
+              });
+              return disk.get(key, opts);
+            });
+            expect(answerOf(await reprocess(id))).toBe(answer);
+          } finally {
+            await fs.rm(root, { recursive: true, force: true });
+          }
         });
 
         /** Runs `change` after the run, whatever its end was. */

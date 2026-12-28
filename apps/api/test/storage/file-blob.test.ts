@@ -116,6 +116,33 @@ describe('FileBlobStore', () => {
     await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
   });
 
+  it('hỏng vì lý do khác rồi tệp mới biến mất: get không coi là thiếu tệp, delete ném lỗi', async () => {
+    const blobs = new FileBlobStore(root);
+    /** Tệp mất ngay trước khi lỗi `EIO` ra khỏi thao tác đĩa. */
+    const failThenLose = (op: 'readFile' | 'unlink') =>
+      vi.spyOn(fs, op).mockImplementationOnce(async () => {
+        await fs.rm(path.join(root, KEY));
+        throw Object.assign(new Error('io'), { code: 'EIO' });
+      });
+
+    await blobs.put(KEY, Buffer.from('x'));
+    failThenLose('readFile');
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
+
+    await blobs.put(KEY, Buffer.from('x'));
+    failThenLose('unlink');
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+
+    await blobs.put(KEY, Buffer.from('0123456789'));
+    const { stat } = fs;
+    vi.spyOn(fs, 'stat').mockImplementationOnce(async (file) => {
+      const stats = await stat(file);
+      await fs.rm(path.join(root, KEY));
+      return stats;
+    });
+    await expectCleanStoreError(blobs.get(KEY, { maxBytes: 9 }), 'get', storeDetails());
+  });
+
   it('mất cả thư mục gốc thì delete ném lỗi, không coi là đã xóa', async () => {
     const blobs = new FileBlobStore(root);
     await blobs.put(KEY, Buffer.from('x'));

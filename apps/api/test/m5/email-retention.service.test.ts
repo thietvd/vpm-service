@@ -150,8 +150,9 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     deleted_at: at.toISOString(),
   });
 
-  const newAudits = async () =>
-    testDb.db
+  /** The new rows, without the code of the run, which must be another one in each. */
+  const newAudits = async () => {
+    const found = await testDb.db
       .select({
         entity_id: auditLog.entity_id,
         field: auditLog.field,
@@ -163,6 +164,16 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       .from(auditLog)
       .where(and(eq(auditLog.entity, 'email_retention'), gt(auditLog.id, lastAuditId)))
       .orderBy(asc(auditLog.id));
+    const runs = new Set<unknown>();
+    const audits = found.map((row) => {
+      const { run, ...new_value } = JSON.parse(row.new_value!) as Record<string, unknown>;
+      expectSafe(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(String(run)), 'wrong run');
+      runs.add(run);
+      return { ...row, new_value };
+    });
+    expect(runs.size).toBe(audits.length);
+    return audits;
+  };
 
   const auditOf = (
     deleted: number,
@@ -172,10 +183,14 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     entity_id: day,
     field: null,
     old_value: null,
-    new_value: JSON.stringify({ cutoff, deleted, failed }),
+    new_value: { cutoff, deleted, failed },
     user_id: null,
     source: 'SYSTEM',
   });
+
+  /** A run that must succeed. The error of a query would hold keys, and Vitest would print it. */
+  const purge = (now = NOW, signal?: AbortSignal) =>
+    awaitSensitiveDb('purge', service.purge(now, signal));
 
   /** An error of the store or the database holds keys and addresses, so no matcher ever gets one. */
   const failsWith = (run: Promise<unknown>, message: string) =>
@@ -215,7 +230,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     ] as const) {
       await addMail(name, { received_at: new Date(`2026-12-26T${time}+07:00`) });
     }
-    expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+    expect(await purge(NOW)).toEqual({ deleted: 1, failed: 0 });
     expect(await files()).toEqual([gone('before'), kept('same'), kept('after')]);
     expectSafe(
       [...memory.stored.keys()].join() === [keyOf('same'), keyOf('after')].join(),
@@ -228,7 +243,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     await addMail('before', { received_at: new Date('2026-12-26T09:59:59.999+07:00') });
     await addMail('same second', { received_at: new Date('2026-12-26T10:00:00.200+07:00') });
     const now = new Date('2028-12-26T10:00:00.500+07:00');
-    expect(await service.purge(now)).toEqual({ deleted: 1, failed: 0 });
+    expect(await purge(now)).toEqual({ deleted: 1, failed: 0 });
     expect(await files()).toEqual([gone('before', now), kept('same second')]);
     expect(await newAudits()).toEqual([auditOf(1, 0)]);
   });
@@ -250,7 +265,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect(memory.deletes).toBe(2);
     expect(await newAudits()).toEqual([auditOf(2, 0)]);
 
-    expect(await service.purge(NOW, new AbortController().signal)).toEqual({
+    expect(await purge(NOW, new AbortController().signal)).toEqual({
       deleted: 1,
       failed: 0,
     });
@@ -334,7 +349,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       expect(await files()).toEqual([kept('m1')]);
       expectSafe(existsSync(path.join(root, keyOf('m1'))), 'the file must still be there');
 
-      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+      expect(await purge(NOW)).toEqual({ deleted: 1, failed: 0 });
       expect(await files()).toEqual([gone('m1')]);
       expectSafe(!existsSync(path.join(root, keyOf('m1'))), 'the file must be gone');
       expect(await newAudits()).toEqual([auditOf(0, 1), auditOf(1, 0)]);
@@ -349,12 +364,28 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       for (let i = 0; i < times; i += 1) {
         spy.mockRejectedValueOnce(new Error('AUDIT_FAILED'));
       }
-      const pauses: (number | undefined)[] = [];
-      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+      return { spy, pauses: skipPauses() };
+    };
+    // Never the global timer: the driver of the database needs it.
+    const skipPauses = () => {
+      const pauses: number[] = [];
+      vi.spyOn(
+        service as unknown as { pause(ms: number): Promise<void> },
+        'pause',
+      ).mockImplementation((ms) => {
         pauses.push(ms);
-        queueMicrotask(run);
-      }) as unknown as typeof setTimeout);
-      return { spy, pauses };
+        return Promise.resolve();
+      });
+      return pauses;
+    };
+    /** The next row is written, and the connection is lost before the answer. */
+    const loseAnswer = () => {
+      const audit = moduleRef.get(AuditService);
+      const write = audit.write.bind(audit);
+      return vi.spyOn(audit, 'write').mockImplementationOnce(async (...args) => {
+        await write(...args);
+        throw new Error('AUDIT_FAILED');
+      });
     };
     const notRecorded = (counts: string) =>
       logged.includes(
@@ -364,10 +395,51 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     it('once: the next attempt writes one row with the right counts', async () => {
       await addMail('m1');
       const { spy, pauses } = failWrite(1);
-      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+      expect(await purge(NOW)).toEqual({ deleted: 1, failed: 0 });
       expect([spy.mock.calls.length, pauses]).toEqual([2, [PAUSE]]);
       expect(await newAudits()).toEqual([auditOf(1, 0)]);
       expectSafe(!logged.includes('not recorded'), 'nothing was lost');
+    });
+
+    it('is written, but its answer is lost: there is still one row', async () => {
+      await addMail('m1');
+      const spy = loseAnswer();
+      const pauses = skipPauses();
+      expect(await purge()).toEqual({ deleted: 1, failed: 0 });
+      expect([spy.mock.calls.length, pauses]).toEqual([1, [PAUSE]]);
+      expect(await newAudits()).toEqual([auditOf(1, 0)]);
+    });
+
+    it('a row of another run with the same counts is not taken for the one of this run', async () => {
+      await addMail('m1');
+      await purge();
+      await addMail('m2');
+      failWrite(1);
+      await purge();
+      expect(await newAudits()).toEqual([auditOf(1, 0), auditOf(1, 0)]);
+    });
+
+    it.each([
+      ['once: the third attempt finds the row', 1, [auditOf(1, 0)]],
+      ['twice: the run fails', 2, [auditOf(1, 0)]],
+    ])('the answer is lost, and the row cannot be looked up %s', async (_name, times, audits) => {
+      await addMail('m1');
+      const spy = loseAnswer();
+      const pauses = skipPauses();
+      const lookup = vi.spyOn(moduleRef.get(AuditService), 'isWritten');
+      for (let i = 0; i < times; i += 1) {
+        lookup.mockRejectedValueOnce(new Error('LOOKUP_FAILED'));
+      }
+      expectSafe(
+        (await failsWith(service.purge(NOW), 'LOOKUP_FAILED')) === (times === 2),
+        'only a third failure may leave purge',
+      );
+      expect([spy.mock.calls.length, lookup.mock.calls.length, pauses]).toEqual([
+        1,
+        2,
+        [PAUSE, PAUSE],
+      ]);
+      expect(await newAudits()).toEqual(audits);
     });
 
     it('three times: the run fails, and the log holds what the row would', async () => {
@@ -407,7 +479,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     for (const name of names) {
       await addMail(name);
     }
-    const counts = await Promise.all([service.purge(NOW), service.purge(NOW)]);
+    const counts = await Promise.all([purge(), purge()]);
     expect([counts[0].deleted + counts[1].deleted, counts[0].failed + counts[1].failed]).toEqual([
       names.length,
       0,
@@ -421,7 +493,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     const now = new Date('2027-03-31T00:30:00+07:00');
     await addMail('before', { received_at: new Date('2027-02-28T00:29:59+07:00') });
     await addMail('same', { received_at: new Date('2027-02-28T00:30:00+07:00') });
-    expect(await service.purge(now)).toEqual({ deleted: 1, failed: 0 });
+    expect(await purge(now)).toEqual({ deleted: 1, failed: 0 });
     expect(await files()).toEqual([gone('before', now), kept('same')]);
     expect(await newAudits()).toEqual([
       auditOf(1, 0, { cutoff: '2027-02-28T00:30:00+07:00', day: '2027-03-31' }),
@@ -438,7 +510,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         parsed: { v: 1 } as unknown as ParsedEmailV1,
       });
       const [before] = await rows();
-      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+      expect(await purge(NOW)).toEqual({ deleted: 1, failed: 0 });
 
       const [after, ...others] = await rows();
       expect(others.length).toBe(0);
@@ -504,7 +576,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         'T01-05: the log must hold the SQLSTATE',
       );
 
-      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+      expect(await purge(NOW)).toEqual({ deleted: 1, failed: 0 });
       expect(await files()).toEqual([gone('m1'), gone('m2')]);
       expect(await newAudits()).toEqual([auditOf(1, 1), auditOf(1, 0)]);
     });
@@ -592,7 +664,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
   it('T01-07: nothing has expired: no deletion and no audit row', async () => {
     await addMail('recent', { received_at: NOW });
     await addMail('no-file', { eml_path: null });
-    expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
+    expect(await purge(NOW)).toEqual({ deleted: 0, failed: 0 });
     expect(await files()).toEqual([
       kept('recent'),
       { name: 'no-file', has_path: false, deleted_at: null },
@@ -605,7 +677,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     for (const state of EMAIL_STATES) {
       await addMail(state, { state, reason: reasonOf(state) });
     }
-    expect(await service.purge(NOW)).toEqual({
+    expect(await purge(NOW)).toEqual({
       deleted: EMAIL_STATES.length,
       failed: 0,
     });
@@ -613,7 +685,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect((await rows()).map((row) => row.state)).toEqual([...EMAIL_STATES]);
     expect(memory.stored.size).toBe(0);
 
-    expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
+    expect(await purge(NOW)).toEqual({ deleted: 0, failed: 0 });
     expect(memory.deletes).toBe(EMAIL_STATES.length);
     expect(await newAudits()).toEqual([auditOf(EMAIL_STATES.length, 0)]);
   });
@@ -622,7 +694,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     for (const state of EMAIL_STATES) {
       await addMail(state, { state, reason: reasonOf(state) });
     }
-    await service.purge(NOW);
+    await purge(NOW);
     const before = await rows();
     const { puts } = memory;
 
@@ -644,7 +716,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
   it('deletes the file of a mail stored with a key of its run, and one with the older key', async () => {
     await addMail('new', { eml_path: emlKeyOf(sourceIdOf('new'), EXPIRED) });
     await addMail('old');
-    expect(await service.purge(NOW)).toEqual({ deleted: 2, failed: 0 });
+    expect(await purge(NOW)).toEqual({ deleted: 2, failed: 0 });
     expect(await files()).toEqual([gone('new'), gone('old')]);
     expect(memory.stored.size).toBe(0);
   });
@@ -680,7 +752,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       await remove(key);
       await testDb.db.update(emailMessages).set({ eml_path: keyOf('new') });
     });
-    expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
+    expect(await purge(NOW)).toEqual({ deleted: 0, failed: 0 });
     expect(await files()).toEqual([kept('m1')]);
     expect(await newAudits()).toEqual([]);
   });

@@ -17,6 +17,11 @@ export function isInside(root: string, target: string): boolean {
   );
 }
 
+/** Đường dẫn không có. Chưa chắc là thiếu tệp, xem `isMissing`; lỗi khác thì không bao giờ là thiếu. */
+function isNotFound(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
 /** Nơi lưu trên đĩa khi không có S3, chỉ dùng ngoài production. */
 export class FileBlobStore implements BlobStore {
   private readonly root: string;
@@ -51,8 +56,8 @@ export class FileBlobStore implements BlobStore {
         throw new Error('EML_TOO_LARGE');
       }
       return await fs.readFile(file);
-    } catch {
-      throw new EmlStoreError('get', { isMissing: await this.isMissing(key) });
+    } catch (err) {
+      throw new EmlStoreError('get', { isMissing: isNotFound(err) && (await this.isMissing(key)) });
     }
   }
 
@@ -60,8 +65,8 @@ export class FileBlobStore implements BlobStore {
     try {
       const relative = path.relative(this.root, this.pathOf(key));
       await fs.unlink(await this.pathWithoutLinks(await fs.realpath(this.root), relative));
-    } catch {
-      if (!(await this.isMissing(key))) {
+    } catch (err) {
+      if (!isNotFound(err) || !(await this.isMissing(key))) {
         throw new EmlStoreError('delete');
       }
     }
@@ -78,7 +83,7 @@ export class FileBlobStore implements BlobStore {
         await fs.lstat(target);
         return false;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        if (!isNotFound(err)) {
           return false;
         }
       }

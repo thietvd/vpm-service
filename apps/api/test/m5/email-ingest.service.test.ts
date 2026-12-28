@@ -817,7 +817,10 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       const slow = service.ingest(late);
       await fetching.promise;
       const { emailId } = await service.ingest(mailOf('m1'));
-      const purged = await moduleRef.get(EmailRetentionService).purge(new Date('2030-01-01Z'));
+      const purged = await awaitSensitiveDb(
+        'purge',
+        moduleRef.get(EmailRetentionService).purge(new Date('2030-01-01Z')),
+      );
       expect(purged).toEqual({ deleted: 1, failed: 0 });
       release.resolve();
 
@@ -891,7 +894,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         return Promise.reject(new Error(`connection lost for ${TMS_SENDER}`));
       });
       expect(await ingestErrorOf(() => service.ingest(unreadable()))).toBe('clean');
-      await commit();
+      await awaitSensitiveDb('commit the mail', commit());
       await expectFiles('m1');
       expect(store.deletes).toBe(0);
       expectSafe(
