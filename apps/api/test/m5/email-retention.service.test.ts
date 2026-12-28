@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -20,6 +20,7 @@ import { testSender } from '../../../../packages/shared/test/fixtures/email-temp
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import { loadEnv } from '../../src/config/env.js';
+import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
 import { auditLog, systemSettings } from '../../src/modules/m1-platform/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
@@ -285,6 +286,48 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expectSafe(isOriginal, 'the error of the read must leave purge');
     expect(await files()).toEqual([gone('m1'), kept('m2')]);
     expect(await newAudits()).toEqual([auditOf(1, 1)]);
+  });
+
+  it('the store is away for one run: the row keeps its path, and the next run deletes the file', async () => {
+    await withRealStore(async (root) => {
+      await addMail('m1');
+      await rename(root, `${root}-away`);
+      try {
+        await expectIncomplete(service.purge(NOW));
+      } finally {
+        await rename(`${root}-away`, root);
+      }
+      expect(await files()).toEqual([kept('m1')]);
+      expectSafe(existsSync(path.join(root, keyOf('m1'))), 'the file must still be there');
+
+      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+      expect(await files()).toEqual([gone('m1')]);
+      expectSafe(!existsSync(path.join(root, keyOf('m1'))), 'the file must be gone');
+      expect(await newAudits()).toEqual([auditOf(0, 1), auditOf(1, 0)]);
+    });
+  });
+
+  it('the audit row cannot be written: the run fails, and the mail and the log still tell', async () => {
+    await addMail('m1');
+    vi.spyOn(moduleRef.get(AuditService), 'write').mockRejectedValueOnce(new Error('AUDIT_FAILED'));
+    expectSafe(await failsWith(service.purge(NOW), 'AUDIT_FAILED'), 'the run must fail');
+    expect(await files()).toEqual([gone('m1')]);
+    expect(await newAudits()).toEqual([]);
+    expectSafe(logged.includes('(deleted=1, failed=0)'), 'the log must hold the counts');
+  });
+
+  it('two runs at the same time: each mail is deleted and counted once', async () => {
+    const names = ['m1', 'm2', 'm3', 'm4'];
+    for (const name of names) {
+      await addMail(name);
+    }
+    const counts = await Promise.all([service.purge(NOW), service.purge(NOW)]);
+    expect([counts[0].deleted + counts[1].deleted, counts[0].failed + counts[1].failed]).toEqual([
+      names.length,
+      0,
+    ]);
+    expect(await files()).toEqual(names.map((name) => gone(name)));
+    expect(memory.stored.size).toBe(0);
   });
 
   it('T01-02: counts months in Vietnam time, back to the last day of a short month', async () => {
