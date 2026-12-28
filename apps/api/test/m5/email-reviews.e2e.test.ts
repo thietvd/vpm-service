@@ -739,6 +739,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         await expectTabs(all, {});
         expect(await countsOf(all)).toEqual({ total: 0, ...counts });
         await addMail(never());
+        await expectTabs(all, {});
         expect(await countsOf(all)).toEqual({ total: 0, ...afterAnother });
       },
     );
