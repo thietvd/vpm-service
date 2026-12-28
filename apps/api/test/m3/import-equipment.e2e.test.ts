@@ -2552,7 +2552,8 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(br2?.address).toBe('Phố B');
     expect(br2?.type).toBe('OFFSITE');
     const gEqs2 = await f2.testApp.db.select().from(equipment).orderBy(asc(equipment.id));
-    expect(gEqs2.map((e) => e.serial_no)).toEqual(['G4', 'G2', 'G3', 'G1']);
+    // #284: new equipment rows are inserted in ascending serial_no order to avoid deadlocks.
+    expect(gEqs2.map((e) => e.serial_no)).toEqual(['G1', 'G2', 'G3', 'G4']);
     // Item 3: full 5-field audit_log assertion for swapped Ca gộp D52
     expect(await getAuditAfter(f2.testApp, auditBeforeSwapped)).toEqual([
       {

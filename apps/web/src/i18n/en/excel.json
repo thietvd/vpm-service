@@ -102,6 +102,7 @@
     "tooLarge": "The file is larger than 10 MB. Split it and try again.",
     "busy": "The system is processing files for other users. Try again shortly.",
     "forbiddenEquipment": "This file cannot be imported. It has price or BIOS password columns you are not allowed to use, or your permissions have just changed.",
+    "serialNoConflict": "A serial number in this file was just created by someone else. Nothing was saved. Run check again, then import it.",
     "missingColumns": "The file is missing required columns: {{columns}}.",
     "duplicateColumn": "Column {{column}} appears more than once in the file.",
     "unreadable": "The file could not be read. It must be a valid .xlsx file with at most 20,000 rows.",

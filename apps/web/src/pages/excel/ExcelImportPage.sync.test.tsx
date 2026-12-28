@@ -6,6 +6,7 @@ import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
   apiError,
+  changeLanguage,
   choice,
   chooseFile,
   dialogBox,
@@ -317,6 +318,109 @@ describe('EQ-03: bất đồng bộ', () => {
     expectSafe(pageHas('tep-mau.xlsx'), 'Tệp phải còn nguyên');
     expectSafe(isOpenButton(pageButton('Chạy thử')), 'Phải chạy thử lại được');
   });
+
+  it('T284-05: nhập thiết bị gặp 409 serial_no hiện câu riêng vi/en, bấm Chạy thử rồi nhập lại được không cần tải lại trang', async () => {
+    let failConflict = true;
+    const api = mockImportApi(({ dryRun }) => {
+      if (dryRun === 'true') return makeImportResult();
+      if (failConflict) {
+        throw apiError(409, 'CONFLICT', { field: 'serial_no' });
+      }
+      return makeCommitResult();
+    });
+    renderImport();
+    await runCheck();
+    await openConfirm();
+    submitConfirm();
+    await waitForSafe(
+      () =>
+        failure() ===
+        'Có S/N trong tệp vừa được người khác tạo. Chưa ghi dòng nào, hãy bấm Chạy thử rồi nhập lại.',
+      'Phải hiện câu riêng tiếng Việt cho 409 serial_no',
+    );
+    expectSafe(
+      dialogBox() === null && stage() === null,
+      'Hộp phải đóng, kết quả chạy thử phải mất',
+    );
+    expectSafe(pageButton('Nhập thật') === undefined, 'Nút nhập thật phải mất');
+    expectSafe(pageHas('tep-mau.xlsx'), 'Phải giữ nguyên tệp đã chọn');
+    expectSafe(isOpenButton(pageButton('Chạy thử')), 'Nút Chạy thử phải mở ngay');
+
+    await changeLanguage('en');
+    expectSafe(
+      failure() ===
+        'A serial number in this file was just created by someone else. Nothing was saved. Run check again, then import it.',
+      'Phải hiện câu riêng tiếng Anh cho 409 serial_no',
+    );
+    await changeLanguage('vi');
+
+    failConflict = false;
+    press(pageButton('Chạy thử'));
+    await waitForStage('check');
+    expectSafe(failure() === null, 'Chạy thử lại phải xóa lỗi cũ');
+    await openConfirm();
+    submitConfirm();
+    await waitForStage('commit');
+    expectSafe(
+      api.posts().filter((item) => item.dryRun === 'true').length === 2 &&
+        api.posts().filter((item) => item.dryRun === 'false').length === 2,
+      'Phải chạy thử lại và nhập lại thành công mà không cần tải lại trang',
+    );
+  });
+
+  it.each([
+    [
+      '409 CONFLICT không có field',
+      409,
+      'CONFLICT',
+      undefined,
+      'Thao tác không phù hợp với trạng thái hiện tại.',
+      'This action conflicts with the current state.',
+    ],
+    [
+      '409 CONFLICT field khác',
+      409,
+      'CONFLICT',
+      { field: 'other' },
+      'Thao tác không phù hợp với trạng thái hiện tại.',
+      'This action conflicts with the current state.',
+    ],
+    [
+      '400 CONFLICT cùng trường serial_no (sai status)',
+      400,
+      'CONFLICT',
+      { field: 'serial_no' },
+      'Thao tác không phù hợp với trạng thái hiện tại.',
+      'This action conflicts with the current state.',
+    ],
+    [
+      '409 mã khác cùng trường serial_no',
+      409,
+      'NOT_FOUND',
+      { field: 'serial_no' },
+      'Không tìm thấy dữ liệu yêu cầu.',
+      'The requested record was not found.',
+    ],
+  ])(
+    'T284-05: nhập thiết bị gặp %s không hiện câu riêng 409 serial_no',
+    async (_label, status, code, details, expectedVi, expectedEn) => {
+      const { held } = holdCommit();
+      renderImport();
+      await runCheck();
+      await openConfirm();
+      submitConfirm();
+      held.reject(apiError(status, code, details));
+      await waitForSafe(
+        () => failure() === expectedVi,
+        'Lỗi không đủ điều kiện 409 serial_no phải hiện câu dịch theo lỗi gốc tiếng Việt',
+      );
+      await changeLanguage('en');
+      expectSafe(
+        failure() === expectedEn,
+        'Lỗi không đủ điều kiện 409 serial_no phải hiện câu dịch theo lỗi gốc tiếng Anh',
+      );
+    },
+  );
 
   it.each(UNKNOWN_ERRORS)(
     '14-S10: nhập thật gặp %s thì báo chưa rõ kết quả, làm mới ba nhóm khóa, phải chạy thử lại',
