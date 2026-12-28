@@ -6,13 +6,14 @@ import type {
   ImportResult,
   Page,
 } from '@vpm/shared';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { Db } from '../../src/db/client.js';
-import { equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
+import { extractRows, setTransactionLockTimeout } from '../../src/db/pg-utils.js';
+import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
 import {
   createAndLoginUser,
   insertTestCustomer,
@@ -36,11 +37,41 @@ import {
 } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import {
+  HAS_POSTGRES,
   awaitSensitiveRequest,
+  awaitWithTimeout,
   createCustomRole,
+  getBackendPid,
   getMaxAuditId,
   loginFresh,
+  waitForRowLockWaiter,
 } from '../helpers/writer-verification.js';
+
+const EQUIPMENT_SELECT_FOR_UPDATE_RE =
+  /^\s*select\b[\s\S]*\bfrom\s+(?:"?public"?\.)?(?:"equipment"|equipment)(?=\s|$)[\s\S]*\bfor\s+update\b/i;
+
+async function isWaitingOnEquipmentForUpdate(
+  db: Db,
+  pid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (timeoutMs <= 0) {
+    return false;
+  }
+  const res = await awaitWithTimeout(
+    db.execute<{ query: string | null }>(sql`
+      SELECT query
+      FROM pg_stat_activity
+      WHERE pid = ${pid}
+        AND state = 'active'
+      LIMIT 1
+    `),
+    timeoutMs,
+    'Reading pg_stat_activity for lock waiter',
+  );
+  const queryText = extractRows<{ query: string | null }>(res)[0]?.query;
+  return typeof queryText === 'string' && EQUIPMENT_SELECT_FOR_UPDATE_RE.test(queryText);
+}
 
 const CUSTOMER_NAME = 'Version Equipment Bank';
 const STATION_NAME = 'Version Station';
@@ -414,5 +445,209 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
       (Object.keys(prices) as (keyof typeof prices)[]).every((key) => dto[key] === prices[key]),
       'Omitted prices must be kept',
     );
+  });
+
+  it('T03-04: editing from version 1 after an Excel import updated the machine returns 409 STALE_VERSION', async () => {
+    const eqp = await createEquipment({ model: 'Initial Model' });
+    const opened = await sendJson(server, admin, 'get', eqp.path);
+    expect(opened.status).toBe(200);
+    expect((opened.body as EquipmentDetailDto).version).toBe(1);
+
+    const headers = ['serial_no', 'customer_name', 'station_name', 'model'];
+    const imported = await importXlsx('/equipment/import', headers, [
+      [eqp.serialNo, CUSTOMER_NAME, STATION_NAME, 'Excel Model'].map(textCell),
+    ]);
+    expect(imported.updated).toBe(1);
+
+    const auditAfterImport = await getMaxAuditId(db);
+    const stale = await put(eqp.path, {
+      ...equipmentBody(eqp.serialNo, { model: 'Form Model' }),
+      base_version: 1,
+    });
+    expect(errorOf(stale)).toEqual(staleVersion(2));
+
+    const after = await sendJson(server, admin, 'get', eqp.path);
+    expect(after.status).toBe(200);
+    const dto = after.body as EquipmentDetailDto;
+    expect(dto.version).toBe(2);
+    expect(dto.model).toBe('Excel Model');
+    expect(await versionOf(db, 'equipment', eqp.id)).toBe(2);
+    expect(await getMaxAuditId(db)).toBe(auditAfterImport);
+  });
+
+  describe.runIf(HAS_POSTGRES)('PostgreSQL concurrent import vs PUT (T03-05)', () => {
+    it('T03-05: PUT /equipment/:id1 waits while Excel import holds the row lock, then returns 409 STALE_VERSION', async () => {
+      const HOLDER_ACQUIRE_TIMEOUT_MS = 4_000;
+      const HOLDER_FALLBACK_MS = 10_000;
+      // Import runs with SET LOCAL lock_timeout = '5s'; share one < 4.5s budget across both probes.
+      const IMPORT_LOCK_BUDGET_MS = 4_200;
+      const PROBE_HARD_MARGIN_MS = 200;
+      const RESPONSE_MS = 10_000;
+      const CLEANUP_MS = 5_000;
+
+      const createdA = await createEquipment({ model: 'Initial A' });
+      const createdB = await createEquipment({ model: 'Initial B' });
+      const [eq1, eq2] = createdA.id < createdB.id ? [createdA, createdB] : [createdB, createdA];
+      expect(eq1.id).toBeLessThan(eq2.id);
+
+      const [importSession, putSession] = await twoSessions();
+
+      const headers = ['serial_no', 'customer_name', 'station_name', 'model'];
+      const importFile = await writeXlsxFile([
+        headers.map(textCell),
+        [eq1.serialNo, CUSTOMER_NAME, STATION_NAME, 'Excel Model 1'].map(textCell),
+        [eq2.serialNo, CUSTOMER_NAME, STATION_NAME, 'Excel Model 2'].map(textCell),
+      ]).toBuffer();
+
+      const held = Promise.withResolvers<number>();
+      const releaseHolder = Promise.withResolvers<void>();
+      const holderTx = db
+        .transaction(async (tx) => {
+          let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await setTransactionLockTimeout(tx, HOLDER_ACQUIRE_TIMEOUT_MS);
+            await tx
+              .select({ id: equipment.id })
+              .from(equipment)
+              .where(eq(equipment.id, eq2.id))
+              .for('update');
+            held.resolve(await getBackendPid(tx));
+            await Promise.race([
+              releaseHolder.promise,
+              new Promise<void>((resolve) => {
+                fallbackTimer = setTimeout(resolve, HOLDER_FALLBACK_MS);
+              }),
+            ]);
+          } finally {
+            if (fallbackTimer !== undefined) {
+              clearTimeout(fallbackTimer);
+            }
+          }
+        })
+        .catch((err: unknown) => {
+          held.reject(err);
+          throw err;
+        });
+      holderTx.catch(() => undefined);
+
+      let importDone = false;
+      let putDone = false;
+      let importPromise: Promise<{ status: number; body: unknown }> | null = null;
+      let putPromise: Promise<ApiResult> | null = null;
+
+      try {
+        const holderPid = await awaitWithTimeout(
+          held.promise,
+          HOLDER_ACQUIRE_TIMEOUT_MS,
+          'Holder tx acquiring FOR UPDATE on eq2',
+        );
+
+        const observeDeadline = Date.now() + IMPORT_LOCK_BUDGET_MS;
+        const remainingObserveMs = () => Math.max(0, observeDeadline - Date.now());
+
+        importPromise = Promise.resolve()
+          .then(() =>
+            awaitSensitiveRequest(
+              'POST /equipment/import concurrent',
+              request(server)
+                .post('/api/v1/equipment/import')
+                .set('Cookie', importSession.cookie)
+                .set('X-CSRF-Token', importSession.csrfToken)
+                .field('mode', 'ALL_OR_NOTHING')
+                .field('dry_run', 'false')
+                .attach('file', importFile, 'import-t03-05.xlsx'),
+            ),
+          )
+          .finally(() => {
+            importDone = true;
+          });
+        importPromise.catch(() => undefined);
+
+        const importBudget = remainingObserveMs();
+        const importWaiter = await awaitWithTimeout(
+          waitForRowLockWaiter(db, holderPid, () => importDone, importBudget),
+          importBudget + PROBE_HARD_MARGIN_MS,
+          'Probing import row-lock waiter on eq2',
+        );
+        expectSafe(
+          importWaiter !== null,
+          'import must lock eq1 and wait on a row lock for eq2 held by holderTx',
+        );
+
+        const importQueryIsForUpdate = await isWaitingOnEquipmentForUpdate(
+          db,
+          importWaiter!.pid,
+          remainingObserveMs(),
+        );
+        expectSafe(
+          importQueryIsForUpdate,
+          'import waiter must be blocked on SELECT ... "equipment" ... FOR UPDATE',
+        );
+
+        putPromise = Promise.resolve()
+          .then(() =>
+            put(
+              eq1.path,
+              { ...equipmentBody(eq1.serialNo, { model: 'Form Model 1' }), base_version: 1 },
+              putSession,
+            ),
+          )
+          .finally(() => {
+            putDone = true;
+          });
+        putPromise.catch(() => undefined);
+
+        const putBudget = remainingObserveMs();
+        const putWaiter = await awaitWithTimeout(
+          waitForRowLockWaiter(db, importWaiter!.pid, () => putDone, putBudget),
+          putBudget + PROBE_HARD_MARGIN_MS,
+          'Probing PUT row-lock waiter on eq1',
+        );
+        expectSafe(
+          putWaiter !== null,
+          'PUT /equipment/:id1 must wait on a row lock for import holding eq1',
+        );
+
+        const putQueryIsForUpdate = await isWaitingOnEquipmentForUpdate(
+          db,
+          putWaiter!.pid,
+          remainingObserveMs(),
+        );
+        expectSafe(
+          putQueryIsForUpdate,
+          'PUT waiter must be blocked on SELECT ... "equipment" ... FOR UPDATE',
+        );
+        expectSafe(!putDone, 'PUT must still be waiting before holder releases eq2');
+
+        releaseHolder.resolve();
+        await awaitWithTimeout(holderTx, RESPONSE_MS, 'Holder tx release');
+
+        const [importRes, putRes] = await awaitWithTimeout(
+          Promise.all([importPromise, putPromise]),
+          RESPONSE_MS,
+          'Concurrent import and PUT completion',
+        );
+
+        expect(importRes.status).toBe(200);
+        expect((importRes.body as ImportResult).updated).toBe(2);
+        expect(errorOf(putRes)).toEqual(staleVersion(2));
+
+        const after = await sendJson(server, admin, 'get', eq1.path);
+        expect(after.status).toBe(200);
+        const dto = after.body as EquipmentDetailDto;
+        expect(dto.version).toBe(2);
+        expect(dto.model).toBe('Excel Model 1');
+      } finally {
+        importDone = true;
+        putDone = true;
+        releaseHolder.resolve();
+        const settleAll = Promise.allSettled([
+          holderTx,
+          ...(importPromise ? [importPromise] : []),
+          ...(putPromise ? [putPromise] : []),
+        ]);
+        await awaitWithTimeout(settleAll, CLEANUP_MS, 'T03-05 cleanup').catch(() => undefined);
+      }
+    });
   });
 });

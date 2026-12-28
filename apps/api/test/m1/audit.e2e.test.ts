@@ -1,3 +1,4 @@
+import type { ExecutionContext } from '@nestjs/common';
 import type { AuditLogDto, Page, Permission } from '@vpm/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
@@ -6,7 +7,8 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { AuditController } from '../../src/modules/m1-platform/audit.controller.js';
 import type { AuthenticatedRequest } from '../../src/modules/m1-platform/core/auth.guard.js';
-import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { PermissionGuard } from '../../src/modules/m1-platform/core/permission.guard.js';
+import { auditLog, rolePermissions } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
   createAndLoginUser,
@@ -21,6 +23,18 @@ import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verif
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Vitest prints source lines around a failed assertion, so sensitive synthetic values stay up here.
+const SALES_PRICE_OLD = '100000';
+const SALES_PRICE_NEW = '200000';
+const COST_PRICE_NEW = '80000';
+const SCOPE_SALES_PRICE = '555000';
+const CUSTOMER_NOTIFY_CONFIG = '{"to":["bank@example.com"]}';
+const TARGET_USER_EMAIL = 'target@example.com';
+const TARGET_USER_PHONE = '0900000111';
+const CREATED_EMAIL_USERNAME = 'api.created+01@example.com';
+const CREATED_USER_EMAIL = 'api.contact@example.com';
+const CREATED_USER_PHONE = '0900000666';
 
 function formatVnYmd(vnDayIndex: number): string {
   const d = new Date(vnDayIndex * DAY_MS);
@@ -225,7 +239,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         username: 'audit.masked.target',
         full_name: 'Target Before',
         email: null,
-        phone: '0900000111',
+        phone: TARGET_USER_PHONE,
         locale: 'vi',
         role_codes: ['ENG'],
         station_ids: [hnStationId],
@@ -240,7 +254,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({
         full_name: 'Target After',
-        email: 'target@example.com',
+        email: TARGET_USER_EMAIL,
         phone: null,
         locale: 'vi',
         role_codes: ['ENG'],
@@ -268,48 +282,51 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const t2 = new Date('2026-12-10T02:00:00Z');
     const t3 = new Date('2026-12-10T03:00:00Z');
     const t4 = new Date('2026-12-10T04:00:00Z');
-    await testApp.db.insert(auditLog).values([
-      {
-        entity: 'equipment',
-        entity_id: hnEqId,
-        field: 'sales_price',
-        old_value: '100000',
-        new_value: '200000',
-        user_id: adminUser.id,
-        at: t1,
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment',
-        entity_id: hnEqId,
-        field: 'cost_price',
-        old_value: null,
-        new_value: '80000',
-        user_id: adminUser.id,
-        at: t2,
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment',
-        entity_id: hnEqId,
-        field: 'model',
-        old_value: 'H68N',
-        new_value: 'H68VL',
-        user_id: adminUser.id,
-        at: t3,
-        source: 'WEB',
-      },
-      {
-        entity: 'customer_config',
-        entity_id: '9',
-        field: 'bank_notify_config',
-        old_value: null,
-        new_value: '{"to":["bank@example.com"]}',
-        user_id: adminUser.id,
-        at: t4,
-        source: 'WEB',
-      },
-    ]);
+    await awaitSensitiveDb(
+      'insert equipment price and customer_config audit rows',
+      testApp.db.insert(auditLog).values([
+        {
+          entity: 'equipment',
+          entity_id: hnEqId,
+          field: 'sales_price',
+          old_value: SALES_PRICE_OLD,
+          new_value: SALES_PRICE_NEW,
+          user_id: adminUser.id,
+          at: t1,
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment',
+          entity_id: hnEqId,
+          field: 'cost_price',
+          old_value: null,
+          new_value: COST_PRICE_NEW,
+          user_id: adminUser.id,
+          at: t2,
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment',
+          entity_id: hnEqId,
+          field: 'model',
+          old_value: 'H68N',
+          new_value: 'H68VL',
+          user_id: adminUser.id,
+          at: t3,
+          source: 'WEB',
+        },
+        {
+          entity: 'customer_config',
+          entity_id: '9',
+          field: 'bank_notify_config',
+          old_value: null,
+          new_value: CUSTOMER_NOTIFY_CONFIG,
+          user_id: adminUser.id,
+          at: t4,
+          source: 'WEB',
+        },
+      ]),
+    );
 
     const dec10Range = 'from=2026-12-10&to=2026-12-10';
 
@@ -320,11 +337,15 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(adminEq.status).toBe(200);
     const adminEqItems = (adminEq.body as Page<AuditLogDto>).items;
     const adminSalesRow = adminEqItems.find((r) => r.field === 'sales_price');
-    expect(adminSalesRow?.old_value === '100000' && adminSalesRow.new_value === '200000').toBe(
-      true,
+    expectSafe(
+      adminSalesRow?.old_value === SALES_PRICE_OLD && adminSalesRow.new_value === SALES_PRICE_NEW,
+      'ADMIN must see real sales_price',
     );
     const adminCostRow = adminEqItems.find((r) => r.field === 'cost_price');
-    expect(adminCostRow?.old_value === null && adminCostRow.new_value === '80000').toBe(true);
+    expectSafe(
+      adminCostRow?.old_value === null && adminCostRow.new_value === COST_PRICE_NEW,
+      'ADMIN must see real cost_price',
+    );
 
     const coordEq = await request(server)
       .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}`)
@@ -359,9 +380,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(adminCfg.status).toBe(200);
     const adminCfgRow = (adminCfg.body as Page<AuditLogDto>).items[0];
-    expect(
-      adminCfgRow?.old_value === null && adminCfgRow.new_value === '{"to":["bank@example.com"]}',
-    ).toBe(true);
+    expectSafe(
+      adminCfgRow?.old_value === null && adminCfgRow.new_value === CUSTOMER_NOTIFY_CONFIG,
+      'ADMIN must see real customer_config',
+    );
 
     const coordCfg = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
@@ -377,12 +399,14 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(adminUserAudit.status).toBe(200);
     const adminUserItems = (adminUserAudit.body as Page<AuditLogDto>).items;
     const adminEmailRow = adminUserItems.find((r) => r.field === 'email');
-    expect(
-      adminEmailRow?.old_value === null && adminEmailRow.new_value === 'target@example.com',
-    ).toBe(true);
+    expectSafe(
+      adminEmailRow?.old_value === null && adminEmailRow.new_value === TARGET_USER_EMAIL,
+      'ADMIN must see real user email',
+    );
     const adminPhoneRow = adminUserItems.find((r) => r.field === 'phone' && r.new_value === null);
-    expect(adminPhoneRow?.old_value === '0900000111' && adminPhoneRow.new_value === null).toBe(
-      true,
+    expectSafe(
+      adminPhoneRow?.old_value === TARGET_USER_PHONE && adminPhoneRow.new_value === null,
+      'ADMIN must see real user phone',
     );
 
     const coordUserAudit = await request(server)
@@ -429,7 +453,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const paSalesRow = (paEq.body as Page<AuditLogDto>).items.find(
       (r) => r.field === 'sales_price',
     );
-    expect(paSalesRow?.old_value === '100000' && paSalesRow.new_value === '200000').toBe(true);
+    expectSafe(
+      paSalesRow?.old_value === SALES_PRICE_OLD && paSalesRow.new_value === SALES_PRICE_NEW,
+      'PRICE_AUDITOR must see real sales_price',
+    );
 
     const paCfg = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
@@ -843,101 +870,104 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     // Fixed isolated date: 2026-06-15.
     // Out-of-scope (HCM / missing / non-numeric) rows are placed at NEWER timestamps than in-scope rows,
     // so filtering AFTER LIMIT/OFFSET would return an empty page 1 and fail immediately.
-    await testApp.db.insert(auditLog).values([
-      // In-scope (HN child) — older timestamps (01:00..04:00Z)
-      {
-        entity: 'equipment',
-        entity_id: hnChildEqId,
-        field: 'sales_price',
-        old_value: null,
-        new_value: '555000',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T01:00:00Z'),
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: hnChildEqId,
-        field: 'sparepart_code',
-        old_value: null,
-        new_value: 'SP-HN-01',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T02:00:00Z'),
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: hnChildEqId,
-        field: 'contact_id',
-        old_value: null,
-        new_value: '11',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T03:00:00Z'),
-        source: 'WEB',
-      },
-      // Non-equipment entity with the EXACT SAME entity_id as eqHcm (collision test!)
-      {
-        entity: 'station',
-        entity_id: hcmEqId,
-        field: 'name',
-        old_value: 'Old Station',
-        new_value: 'New Station',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T04:00:00Z'),
-        source: 'WEB',
-      },
-      // Out-of-scope (HCM, missing, non-numeric) — NEWER timestamps (05:00..09:00Z)
-      {
-        entity: 'equipment',
-        entity_id: hcmEqId,
-        field: 'model',
-        old_value: 'M1',
-        new_value: 'M2',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T05:00:00Z'),
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: hcmEqId,
-        field: 'sparepart_code',
-        old_value: null,
-        new_value: 'SP-HCM-01',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T06:00:00Z'),
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: hcmEqId,
-        field: 'contact_id',
-        old_value: null,
-        new_value: '22',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T07:00:00Z'),
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment',
-        entity_id: missingEqId,
-        field: 'model',
-        old_value: null,
-        new_value: 'DELETED_EQ',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T08:00:00Z'),
-        source: 'WEB',
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: nonNumericEqId,
-        field: 'sparepart_code',
-        old_value: null,
-        new_value: 'SP-NON-NUMERIC',
-        user_id: adminUser.id,
-        at: new Date('2026-06-15T09:00:00Z'),
-        source: 'WEB',
-      },
-    ]);
+    await awaitSensitiveDb(
+      'insert station-scope equipment audit rows',
+      testApp.db.insert(auditLog).values([
+        // In-scope (HN child) — older timestamps (01:00..04:00Z)
+        {
+          entity: 'equipment',
+          entity_id: hnChildEqId,
+          field: 'sales_price',
+          old_value: null,
+          new_value: SCOPE_SALES_PRICE,
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T01:00:00Z'),
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: hnChildEqId,
+          field: 'sparepart_code',
+          old_value: null,
+          new_value: 'SP-HN-01',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T02:00:00Z'),
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: hnChildEqId,
+          field: 'contact_id',
+          old_value: null,
+          new_value: '11',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T03:00:00Z'),
+          source: 'WEB',
+        },
+        // Non-equipment entity with the EXACT SAME entity_id as eqHcm (collision test!)
+        {
+          entity: 'station',
+          entity_id: hcmEqId,
+          field: 'name',
+          old_value: 'Old Station',
+          new_value: 'New Station',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T04:00:00Z'),
+          source: 'WEB',
+        },
+        // Out-of-scope (HCM, missing, non-numeric) — NEWER timestamps (05:00..09:00Z)
+        {
+          entity: 'equipment',
+          entity_id: hcmEqId,
+          field: 'model',
+          old_value: 'M1',
+          new_value: 'M2',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T05:00:00Z'),
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: hcmEqId,
+          field: 'sparepart_code',
+          old_value: null,
+          new_value: 'SP-HCM-01',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T06:00:00Z'),
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: hcmEqId,
+          field: 'contact_id',
+          old_value: null,
+          new_value: '22',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T07:00:00Z'),
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment',
+          entity_id: missingEqId,
+          field: 'model',
+          old_value: null,
+          new_value: 'DELETED_EQ',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T08:00:00Z'),
+          source: 'WEB',
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: nonNumericEqId,
+          field: 'sparepart_code',
+          old_value: null,
+          new_value: 'SP-NON-NUMERIC',
+          user_id: adminUser.id,
+          at: new Date('2026-06-15T09:00:00Z'),
+          source: 'WEB',
+        },
+      ]),
+    );
 
     const scopeRange = 'from=2026-06-15&to=2026-06-15';
 
@@ -1046,8 +1076,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         true,
       );
       const priceRow = body.items.find((r) => r.field === 'sales_price');
-      const expectedPriceVal = fullViewer === adminUser ? '555000' : '***';
-      expect(priceRow?.old_value === null && priceRow.new_value === expectedPriceVal).toBe(true);
+      const expectedPriceVal = fullViewer === adminUser ? SCOPE_SALES_PRICE : '***';
+      expectSafe(
+        priceRow?.old_value === null && priceRow.new_value === expectedPriceVal,
+        'sales_price visibility mismatch',
+      );
     }
 
     // 7. Equipment transferred from HN to HCM: ALL historical audit rows move to HCM scope
@@ -1216,150 +1249,153 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const isoDate = '2026-07-10';
     const usernameRange = `from=${isoDate}&to=${isoDate}`;
     const syntheticUserId = '777001';
-    await testApp.db.insert(auditLog).values([
-      // 1. email -> plain (oldest, lands on page 2)
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: 'legacy.mail@example.com',
-        new_value: 'plain.after',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T01:00:00Z'),
-        source: 'WEB',
-      },
-      // 2. plain -> email with '+' and uppercase
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: 'plain.before',
-        new_value: 'User+Tag@Example.COM',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T02:00:00Z'),
-        source: 'APP',
-      },
-      // 3. null -> email
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: null,
-        new_value: 'created.mail@example.com',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T03:00:00Z'),
-        source: 'WEB',
-      },
-      // 4. email -> null
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: 'removed.mail@example.com',
-        new_value: null,
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T04:00:00Z'),
-        source: 'WEB',
-      },
-      // 5. plain -> plain
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: 'plain.one',
-        new_value: 'plain.two',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T05:00:00Z'),
-        source: 'WEB',
-      },
-      // 6. Special-char email (local with '!' + subdomain) -> non-email ('abc@')
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: bangSubEmail,
-        new_value: 'abc@',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T05:10:00Z'),
-        source: 'WEB',
-      },
-      // 7. Non-email (missing local part) -> special-char email (local with '#' + short TLD)
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: atPrefixNotEmail,
-        new_value: hashVnEmail,
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T05:20:00Z'),
-        source: 'WEB',
-      },
-      // 8. Non-email containing whitespace -> plain
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'username',
-        old_value: spaceNotEmail,
-        new_value: 'plain.space',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T05:30:00Z'),
-        source: 'WEB',
-      },
-      // 9. Control: user.full_name containing an email-like string must NOT be masked by username rule
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'full_name',
-        old_value: 'old.name@example.com',
-        new_value: 'new.name@example.com',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T06:00:00Z'),
-        source: 'WEB',
-      },
-      // 10. Control: similar field name 'user_name' on entity 'user' must NOT be masked
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'user_name',
-        old_value: 'sim.old@example.com',
-        new_value: 'sim.new@example.com',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T07:00:00Z'),
-        source: 'WEB',
-      },
-      // 11. Control: field 'username' on non-user entity must NOT be masked
-      {
-        entity: 'station',
-        entity_id: String(hnStationId),
-        field: 'username',
-        old_value: 'station.old@example.com',
-        new_value: 'station.new@example.com',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T08:00:00Z'),
-        source: 'WEB',
-      },
-      // 12. Control: user.email and user.phone still masked as before
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'email',
-        old_value: null,
-        new_value: 'ctrl.email@example.com',
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T09:00:00Z'),
-        source: 'WEB',
-      },
-      {
-        entity: 'user',
-        entity_id: syntheticUserId,
-        field: 'phone',
-        old_value: '0900000555',
-        new_value: null,
-        user_id: adminUser.id,
-        at: new Date('2026-07-10T10:00:00Z'),
-        source: 'WEB',
-      },
-    ]);
+    await awaitSensitiveDb(
+      'insert synthetic user email and phone audit rows',
+      testApp.db.insert(auditLog).values([
+        // 1. email -> plain (oldest, lands on page 2)
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: 'legacy.mail@example.com',
+          new_value: 'plain.after',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T01:00:00Z'),
+          source: 'WEB',
+        },
+        // 2. plain -> email with '+' and uppercase
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: 'plain.before',
+          new_value: 'User+Tag@Example.COM',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T02:00:00Z'),
+          source: 'APP',
+        },
+        // 3. null -> email
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: null,
+          new_value: 'created.mail@example.com',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T03:00:00Z'),
+          source: 'WEB',
+        },
+        // 4. email -> null
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: 'removed.mail@example.com',
+          new_value: null,
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T04:00:00Z'),
+          source: 'WEB',
+        },
+        // 5. plain -> plain
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: 'plain.one',
+          new_value: 'plain.two',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T05:00:00Z'),
+          source: 'WEB',
+        },
+        // 6. Special-char email (local with '!' + subdomain) -> non-email ('abc@')
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: bangSubEmail,
+          new_value: 'abc@',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T05:10:00Z'),
+          source: 'WEB',
+        },
+        // 7. Non-email (missing local part) -> special-char email (local with '#' + short TLD)
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: atPrefixNotEmail,
+          new_value: hashVnEmail,
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T05:20:00Z'),
+          source: 'WEB',
+        },
+        // 8. Non-email containing whitespace -> plain
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'username',
+          old_value: spaceNotEmail,
+          new_value: 'plain.space',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T05:30:00Z'),
+          source: 'WEB',
+        },
+        // 9. Control: user.full_name containing an email-like string must NOT be masked by username rule
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'full_name',
+          old_value: 'old.name@example.com',
+          new_value: 'new.name@example.com',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T06:00:00Z'),
+          source: 'WEB',
+        },
+        // 10. Control: similar field name 'user_name' on entity 'user' must NOT be masked
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'user_name',
+          old_value: 'sim.old@example.com',
+          new_value: 'sim.new@example.com',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T07:00:00Z'),
+          source: 'WEB',
+        },
+        // 11. Control: field 'username' on non-user entity must NOT be masked
+        {
+          entity: 'station',
+          entity_id: String(hnStationId),
+          field: 'username',
+          old_value: 'station.old@example.com',
+          new_value: 'station.new@example.com',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T08:00:00Z'),
+          source: 'WEB',
+        },
+        // 12. Control: user.email and user.phone still masked as before
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'email',
+          old_value: null,
+          new_value: 'ctrl.email@example.com',
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T09:00:00Z'),
+          source: 'WEB',
+        },
+        {
+          entity: 'user',
+          entity_id: syntheticUserId,
+          field: 'phone',
+          old_value: '0900000555',
+          new_value: null,
+          user_id: adminUser.id,
+          at: new Date('2026-07-10T10:00:00Z'),
+          source: 'WEB',
+        },
+      ]),
+    );
 
     const expectedMaskedUserRows = [
       { field: 'phone', old_value: '***', new_value: null, source: 'WEB' },
@@ -1602,10 +1638,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         .set('Cookie', adminUser.cookie)
         .set('X-CSRF-Token', adminUser.csrfToken)
         .send({
-          username: 'api.created+01@example.com',
+          username: CREATED_EMAIL_USERNAME,
           full_name: 'API Email Username User',
-          email: 'api.contact@example.com',
-          phone: '0900000666',
+          email: CREATED_USER_EMAIL,
+          phone: CREATED_USER_PHONE,
           locale: 'vi',
           role_codes: ['ENG'],
           station_ids: [hnStationId],
@@ -1618,11 +1654,12 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         user: { id: number; username: string; email: string | null; phone: string | null };
       }
     ).user;
-    expect(
-      createdEmailUser.username === 'api.created+01@example.com' &&
-        createdEmailUser.email === 'api.contact@example.com' &&
-        createdEmailUser.phone === '0900000666',
-    ).toBe(true);
+    expectSafe(
+      createdEmailUser.username === CREATED_EMAIL_USERNAME &&
+        createdEmailUser.email === CREATED_USER_EMAIL &&
+        createdEmailUser.phone === CREATED_USER_PHONE,
+      'created email user must match input',
+    );
 
     // User DTO from GET /api/v1/users/:id still returns real username/email/phone
     const getUserRes = await awaitSensitiveRequest(
@@ -1635,23 +1672,24 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       email?: unknown;
       phone?: unknown;
     };
-    expect(
-      fetchedEmailUser.username === 'api.created+01@example.com' &&
-        fetchedEmailUser.email === 'api.contact@example.com' &&
-        fetchedEmailUser.phone === '0900000666',
-    ).toBe(true);
+    expectSafe(
+      fetchedEmailUser.username === CREATED_EMAIL_USERNAME &&
+        fetchedEmailUser.email === CREATED_USER_EMAIL &&
+        fetchedEmailUser.phone === CREATED_USER_PHONE,
+      'fetched email user must match input',
+    );
 
     // Raw audit_log in DB still stores the real unmasked values
     const rawAuditRows = await testApp.db
       .select()
       .from(auditLog)
       .where(and(eq(auditLog.entity, 'user'), eq(auditLog.entity_id, String(createdEmailUser.id))));
-    expect(
-      rawAuditRows.find((r) => r.field === 'username')?.new_value ===
-        'api.created+01@example.com' &&
-        rawAuditRows.find((r) => r.field === 'email')?.new_value === 'api.contact@example.com' &&
-        rawAuditRows.find((r) => r.field === 'phone')?.new_value === '0900000666',
-    ).toBe(true);
+    expectSafe(
+      rawAuditRows.find((r) => r.field === 'username')?.new_value === CREATED_EMAIL_USERNAME &&
+        rawAuditRows.find((r) => r.field === 'email')?.new_value === CREATED_USER_EMAIL &&
+        rawAuditRows.find((r) => r.field === 'phone')?.new_value === CREATED_USER_PHONE,
+      'raw audit_log must store real unmasked user values',
+    );
 
     // COORD & AUDIT_ONLY see '***' for username, email, phone (null old_value preserved) and real full_name
     for (const viewer of [coordUser, auditOnlyUser]) {
@@ -1681,13 +1719,18 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       );
       expect(res.status).toBe(200);
       const items = (res.body as Page<AuditLogDto>).items;
-      expect(
-        hasAuditRow(items, createdEmailUser.id, 'username', null, 'api.created+01@example.com'),
-      ).toBe(true);
-      expect(
-        hasAuditRow(items, createdEmailUser.id, 'email', null, 'api.contact@example.com'),
-      ).toBe(true);
-      expect(hasAuditRow(items, createdEmailUser.id, 'phone', null, '0900000666')).toBe(true);
+      expectSafe(
+        hasAuditRow(items, createdEmailUser.id, 'username', null, CREATED_EMAIL_USERNAME),
+        'privileged viewer must see real email-shaped username',
+      );
+      expectSafe(
+        hasAuditRow(items, createdEmailUser.id, 'email', null, CREATED_USER_EMAIL),
+        'privileged viewer must see real email',
+      );
+      expectSafe(
+        hasAuditRow(items, createdEmailUser.id, 'phone', null, CREATED_USER_PHONE),
+        'privileged viewer must see real phone',
+      );
     }
 
     // Real user with plain username: COORD sees plain username unmasked while email/phone are masked
@@ -2078,6 +2121,73 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           userFields.has('full_name') &&
           userFields.has('locale'),
       ).toBe(true);
+    }
+  });
+
+  it('T03-03: revoking audit.view after PermissionGuard and before GET /audit transaction returns 403 FORBIDDEN without items or total', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const role = await createCustomRole(testApp.db, {
+      code: 'AUDIT_REVOKE_AFTER_GUARD',
+      permissions: ['audit.view'],
+    });
+    const caller = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.revoke.after.guard',
+      roleCodes: [role.code],
+      stationIds: [hnStationId],
+    });
+
+    await testApp.db.insert(auditLog).values({
+      entity: 'station',
+      entity_id: String(hnStationId),
+      field: 't03_03_probe',
+      old_value: null,
+      new_value: 'must_not_leak',
+      user_id: adminUser.id,
+      at: new Date(),
+      source: 'WEB',
+    });
+
+    const { canActivate } = PermissionGuard.prototype as {
+      canActivate: (this: PermissionGuard, context: ExecutionContext) => Promise<boolean>;
+    };
+    let revokedAfterGuard = false;
+    const spy = vi
+      .spyOn(PermissionGuard.prototype, 'canActivate')
+      .mockImplementation(async function (this: PermissionGuard, context) {
+        const allowed = await canActivate.call(this, context);
+        if (allowed && context.getClass() === AuditController && !revokedAfterGuard) {
+          await testApp.db
+            .delete(rolePermissions)
+            .where(
+              and(
+                eq(rolePermissions.role_id, role.id),
+                eq(rolePermissions.permission, 'audit.view'),
+              ),
+            );
+          revokedAfterGuard = true;
+        }
+        return allowed;
+      });
+
+    try {
+      const res = await awaitSensitiveRequest(
+        'GET /audit with audit.view revoked after guard',
+        request(server).get('/api/v1/audit?entity=station').set('Cookie', caller.cookie),
+      );
+      const body = (res.body ?? {}) as Record<string, unknown>;
+      expectSafe(
+        revokedAfterGuard,
+        'PermissionGuard must allow GET /audit once before revoking audit.view',
+      );
+      expectSafe(res.status === 403, 'GET /audit must return 403 after audit.view is revoked');
+      expectSafe(body['code'] === 'FORBIDDEN', 'GET /audit error code must be FORBIDDEN');
+      expectSafe(
+        !('items' in body) && !('total' in body),
+        '403 response body must not include items or total',
+      );
+    } finally {
+      spy.mockRestore();
     }
   });
 });

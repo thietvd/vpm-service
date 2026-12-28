@@ -74,6 +74,7 @@
         "MOI": "This email is new. The system has not read it yet.",
         "LOI": "The system failed while processing this email and could not read it.",
         "BO_QUA": "This email was ignored, so the system did not read its content.",
+        "TU_CHOI_THU_CONG": "The system could not read this email.",
         "HANG_DOI_TAY": "This email is awaiting manual handling. The system has not read its content.",
         "LOI_HE_THONG": "The system could not read this email.",
         "other": "Nothing has been read from this email yet."

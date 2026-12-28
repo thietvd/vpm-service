@@ -332,6 +332,54 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     expect(EXCEL_MAX_DATA_ROWS).toBe(20_000);
   });
 
+  it('T03-06: accepts 20,000 data rows interleaved with blank rows and rejects 20,001 data rows', async () => {
+    const cols: ColumnSpec[] = [{ key: 'serial_no', header: 'Số seri', required: true }];
+    const header: Row = [{ value: 'Số seri', type: String }];
+
+    const rows20k: Row[] = [header];
+    const expected20k: Array<{ row: number; serial: string }> = [];
+    for (let i = 1; i <= EXCEL_MAX_DATA_ROWS; i += 1) {
+      const serial = `SN${i}`;
+      rows20k.push([{ value: serial, type: String, format: '@' }]);
+      expected20k.push({ row: rows20k.length, serial });
+      if (i % 1_000 === 0) {
+        rows20k.push([i % 2_000 === 0 ? { value: '   ', type: String } : null]);
+      }
+    }
+
+    const buf20k = await buildXlsx(rows20k);
+    const parsed20k = await parseSheet(buf20k, cols);
+    expect(parsed20k).toHaveLength(EXCEL_MAX_DATA_ROWS);
+
+    const firstMismatchIdx = expected20k.findIndex((exp, idx) => {
+      const actual = parsed20k[idx];
+      return (
+        actual === undefined ||
+        actual.row !== exp.row ||
+        actual.cells['serial_no'] !== exp.serial ||
+        Object.keys(actual.cells).length !== 1 ||
+        actual.errors.length !== 0
+      );
+    });
+    expect(firstMismatchIdx, `first mismatched row index: ${firstMismatchIdx}`).toBe(-1);
+
+    const rows20kPlus1: Row[] = [
+      ...rows20k,
+      [{ value: `SN${EXCEL_MAX_DATA_ROWS + 1}`, type: String, format: '@' }],
+    ];
+    const buf20kPlus1 = await buildXlsx(rows20kPlus1);
+    const overLimitErr = await parseSheet(buf20kPlus1, cols).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    expect(overLimitErr).toBeInstanceOf(ApiError);
+    expect(overLimitErr).toMatchObject({
+      status: 400,
+      code: 'VALIDATION_FAILED',
+      message: `File exceeds maximum allowed ${EXCEL_MAX_DATA_ROWS} data rows`,
+    });
+  }, 30_000);
+
   it('writeSheet writes Vietnamese headers and textOnly columns with Text format preserving leading zeros', async () => {
     const cols: ColumnSpec[] = [
       { key: 'serial_no', header: 'Số seri (S/N)', required: true, textOnly: true },

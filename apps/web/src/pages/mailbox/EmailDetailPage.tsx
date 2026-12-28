@@ -606,9 +606,10 @@ function noParsedKey({ state, reason }: EmailDetailDto): string {
   switch (state) {
     case 'HANG_DOI_TAY':
       return reason === 'LOI_HE_THONG' ? reason : state;
+    case 'BO_QUA':
+      return reason === 'TU_CHOI_THU_CONG' ? reason : state;
     case 'MOI':
     case 'LOI':
-    case 'BO_QUA':
       return state;
     default:
       return 'other';

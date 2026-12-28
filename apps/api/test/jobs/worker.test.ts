@@ -3,13 +3,18 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ConsoleLogger, type INestApplicationContext } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { PgBoss } from 'pg-boss';
 import { afterEach, describe, it, vi } from 'vitest';
+import {
+  TMS_SENDER,
+  tmsTemplateDefinition,
+} from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
+import type { AuditActor } from '../../src/common/request-context.js';
 import { ENV, loadEnv, resolveMigrationsDir } from '../../src/config/env.js';
 import { countPendingMigrations, createDb, type Db, type DbHandle } from '../../src/db/client.js';
 import { DB, DB_HANDLE } from '../../src/db/db.module.js';
@@ -17,15 +22,25 @@ import { extractRows } from '../../src/db/pg-utils.js';
 import { BossService } from '../../src/jobs/boss.service.js';
 import { JOB_QUEUE, QUEUES, type JobQueue } from '../../src/jobs/job-queue.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailRetentionService } from '../../src/modules/m5-tickets/email/email-retention.service.js';
+import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
+import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
+import { EML_STORE } from '../../src/storage/eml-store.js';
 import { WorkerModule } from '../../src/worker.module.js';
 import { bootstrapWorker, waitForMigrations } from '../../src/worker.js';
+import { TERMINAL } from '../helpers/email-fixtures.js';
+import { tmsMailOf } from '../helpers/email-pipeline.js';
+import { MemoryEmlStore } from '../helpers/memory-eml-store.js';
 import {
   buildMigrationsDirThrough,
   createIsolatedDb,
   type RawTestDb,
 } from '../helpers/migration-db.js';
+import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 const UNREACHABLE_URL = 'postgres://vpm:unused@127.0.0.1:1/vpm_unused';
@@ -1179,5 +1194,317 @@ describe(
         });
       },
     );
+  },
+);
+
+class ControllableEmlStore extends MemoryEmlStore {
+  failGet = false;
+  readonly failingGetKeys = new Set<string>();
+
+  override async get(key: string, opts?: { maxBytes?: number }): Promise<Buffer> {
+    if (this.failGet || this.failingGetKeys.has(key)) {
+      throw new Error(`cannot read ${key} of tms.alerts@example.com`);
+    }
+    return super.get(key, opts);
+  }
+}
+
+describe(
+  'Worker real pg-boss dead-letter email handling (T03-01, T03-02)',
+  { timeout: 60_000 },
+  () => {
+    const SYSTEM_ACTOR: AuditActor = { userId: null, source: 'SYSTEM' };
+    const POLL_TIMEOUT_MS = 10_000;
+    const POLL_INTERVAL_MS = 50;
+    const POLL_OPTS = { timeout: POLL_TIMEOUT_MS, interval: POLL_INTERVAL_MS } as const;
+    let singleDb: SingleCloseTestDb | undefined;
+    let workerApp: INestApplicationContext | null = null;
+
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      const appToClose = workerApp;
+      const dbToCleanup = singleDb;
+      workerApp = null;
+      singleDb = undefined;
+      try {
+        if (appToClose !== null) {
+          await appToClose.close();
+        }
+      } finally {
+        await dbToCleanup?.cleanup();
+      }
+    }, 30_000);
+
+    async function bootRealEmailWorker() {
+      singleDb = await createSingleCloseMigratedDb();
+      const base = singleDb.handle;
+      const handle: DbHandle = {
+        db: base.db,
+        migrate: () => base.migrate(),
+        pendingMigrations: () => base.pendingMigrations(),
+        bossOptions: () => base.bossOptions(),
+        bossSenderOptions: () => base.bossSenderOptions(),
+        close: () => Promise.resolve(),
+      };
+      const store = new ControllableEmlStore();
+
+      const app = await bootstrapWorker({
+        logger: new AppLogger('TestWorkerT03', { write: () => undefined }),
+        createContext: () =>
+          Test.createTestingModule({ imports: [WorkerModule] })
+            .overrideProvider(ENV)
+            .useValue(loadEnv({ NODE_ENV: 'test', LOGIN_RATE_LIMIT_PER_MIN: '0' }))
+            .overrideProvider(DB_HANDLE)
+            .useValue(handle)
+            .overrideProvider(EML_STORE)
+            .useValue(store)
+            .compile(),
+      });
+      expectSafe(app !== null, 'bootstrapWorker must start cleanly');
+      workerApp = app;
+
+      // boss.start() resets retry_limit to 5, so override it after bootstrapWorker() finishes.
+      await handle.db.execute(
+        sql`UPDATE pgboss.queue SET retry_limit = 0 WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+      );
+
+      const customer = await insertTestCustomer(handle.db, { name: 'Worker T03 Bank' });
+      const station = await insertTestStation(handle.db, { name: 'Worker T03 Station' });
+      await handle.db.insert(equipment).values({
+        serial_no: 'SN-WORKER-T03-01',
+        terminal_no: TERMINAL,
+        equipment_type: 'I60XL',
+        customer_id: customer.id,
+        station_id: station.id,
+        equipment_status: 'IN_USE',
+      });
+
+      const templates = app!.get(EmailTemplateService);
+      const createdTpl = await templates.create(SYSTEM_ACTOR, {
+        customerId: customer.id,
+        code: 'tms-t03',
+        name: 'Worker T03 Template',
+        definition: tmsTemplateDefinition([TMS_SENDER]),
+      });
+      await templates.setMode(SYSTEM_ACTOR, createdTpl.id, 'CHAY_THU');
+
+      const ingest = app!.get(EmailIngestService);
+      const pgBoss = app!.get<{ instance: PgBoss }>(BossService).instance;
+
+      const readMailRow = async (emailId: number) => {
+        const [row] = await handle.db
+          .select({
+            id: emailMessages.id,
+            state: emailMessages.state,
+            reason: emailMessages.reason,
+            eml_path: emailMessages.eml_path,
+            processed_at_text: sql<string | null>`${emailMessages.processed_at}::text`,
+          })
+          .from(emailMessages)
+          .where(eq(emailMessages.id, emailId))
+          .limit(1);
+        return row;
+      };
+
+      const readMailJobStates = async (emailId: number) => {
+        const res = await handle.db.execute(
+          sql`SELECT COUNT(*) FILTER (WHERE name = ${QUEUES.EMAIL_PROCESS} AND state = 'failed')::int AS primary_failed,
+                     COUNT(*) FILTER (WHERE name = ${QUEUES.EMAIL_PROCESS} AND state = 'completed')::int AS primary_completed,
+                     COUNT(*) FILTER (WHERE name = ${QUEUES.EMAIL_PROCESS_DEAD} AND state = 'completed')::int AS dead_completed
+              FROM pgboss.job
+              WHERE data->>'email_id' = ${String(emailId)}`,
+        );
+        const row = extractRows<{
+          primary_failed?: unknown;
+          primary_completed?: unknown;
+          dead_completed?: unknown;
+        }>(res)[0];
+        return {
+          primaryFailed: Number(row?.primary_failed ?? -1),
+          primaryCompleted: Number(row?.primary_completed ?? -1),
+          deadCompleted: Number(row?.dead_completed ?? -1),
+        };
+      };
+
+      const readDeadQueueWaiting = async () => {
+        const res = await handle.db.execute(
+          sql`SELECT COUNT(*) FILTER (WHERE state IN ('created', 'retry', 'active'))::int AS waiting
+              FROM pgboss.job
+              WHERE name = ${QUEUES.EMAIL_PROCESS_DEAD}`,
+        );
+        const row = extractRows<{ waiting?: unknown }>(res)[0];
+        return Number(row?.waiting ?? -1);
+      };
+
+      return {
+        db: handle.db,
+        store,
+        ingest,
+        pgBoss,
+        readMailRow,
+        readMailJobStates,
+        readDeadQueueWaiting,
+      };
+    }
+
+    it('T03-01: exhausted mail moves via dead-letter to HANG_DOI_TAY/LOI_HE_THONG while another mail still processes', async () => {
+      const { store, ingest, readMailRow, readMailJobStates, readDeadQueueWaiting } =
+        await bootRealEmailWorker();
+
+      store.failGet = true;
+      const failIngest = await awaitSensitiveDb(
+        'ingest failing mail',
+        ingest.ingest(tmsMailOf('t03-01-fail', { inc: '000000000101' })),
+      );
+      expectSafe(failIngest.outcome === 'DA_LUU', 'failing mail must be ingested');
+      const failId = failIngest.emailId;
+
+      await vi.waitFor(async () => {
+        const row = await readMailRow(failId);
+        const jobs = await readMailJobStates(failId);
+        const deadWaiting = await readDeadQueueWaiting();
+        expectSafe(
+          row?.state === 'HANG_DOI_TAY' &&
+            row.reason === 'LOI_HE_THONG' &&
+            row.processed_at_text !== null &&
+            jobs.primaryFailed === 1 &&
+            jobs.primaryCompleted === 0 &&
+            jobs.deadCompleted === 1 &&
+            deadWaiting === 0,
+          'exhausted mail must have failed email.process, completed dead-letter job, HANG_DOI_TAY/LOI_HE_THONG with processed_at set, and no waiting dead-letter jobs',
+        );
+      }, POLL_OPTS);
+
+      const exhaustedRow = await readMailRow(failId);
+      expectSafe(
+        exhaustedRow?.eml_path !== null && exhaustedRow?.eml_path !== undefined,
+        'exhausted mail must keep its eml_path',
+      );
+      store.failingGetKeys.add(exhaustedRow!.eml_path!);
+      store.failGet = false;
+
+      const okIngest = await awaitSensitiveDb(
+        'ingest healthy mail',
+        ingest.ingest(tmsMailOf('t03-01-ok', { inc: '000000000102' })),
+      );
+      expectSafe(okIngest.outcome === 'DA_LUU', 'second mail must be ingested');
+      const okId = okIngest.emailId;
+
+      await vi.waitFor(async () => {
+        const row = await readMailRow(okId);
+        expectSafe(
+          row?.state === 'DA_PHAN_TICH' && row.reason === null && row.processed_at_text !== null,
+          'second mail must still be processed to DA_PHAN_TICH after dead-letter handling',
+        );
+      }, POLL_OPTS);
+
+      const finalDeadWaiting = await readDeadQueueWaiting();
+      expectSafe(finalDeadWaiting === 0, 'dead-letter queue must have no waiting jobs');
+    });
+
+    it('T03-02: late dead-letter for DA_PHAN_TICH and duplicate dead-letter for HANG_DOI_TAY leave state, reason, and processed_at unchanged', async () => {
+      const { db, store, ingest, pgBoss, readMailRow, readMailJobStates, readDeadQueueWaiting } =
+        await bootRealEmailWorker();
+
+      // 1) Mail already DA_PHAN_TICH receives a late dead-letter job
+      const parsedIngest = await awaitSensitiveDb(
+        'ingest parsed mail',
+        ingest.ingest(tmsMailOf('t03-02-parsed', { inc: '000000000201' })),
+      );
+      expectSafe(parsedIngest.outcome === 'DA_LUU', 'parsed mail must be ingested');
+      const parsedId = parsedIngest.emailId;
+
+      await vi.waitFor(async () => {
+        const row = await readMailRow(parsedId);
+        expectSafe(
+          row?.state === 'DA_PHAN_TICH' && row.reason === null && row.processed_at_text !== null,
+          'first mail must finish as DA_PHAN_TICH',
+        );
+      }, POLL_OPTS);
+
+      await db.execute(
+        sql`UPDATE email_message
+            SET processed_at = processed_at - INTERVAL '1 hour'
+            WHERE id = ${parsedId}`,
+      );
+      const parsedBefore = await readMailRow(parsedId);
+      expectSafe(
+        parsedBefore?.processed_at_text !== null && parsedBefore?.processed_at_text !== undefined,
+        'parsed mail must have backdated processed_at',
+      );
+
+      const lateDeadJobId = await pgBoss.send(QUEUES.EMAIL_PROCESS_DEAD, { email_id: parsedId });
+      expectSafe(lateDeadJobId !== null, 'late dead-letter job must be enqueued');
+
+      await vi.waitFor(async () => {
+        const res = await db.execute(sql`SELECT state FROM pgboss.job WHERE id = ${lateDeadJobId}`);
+        const state = extractRows<{ state?: unknown }>(res)[0]?.state;
+        expectSafe(state === 'completed', 'late dead-letter job must complete');
+      }, POLL_OPTS);
+
+      const parsedAfter = await readMailRow(parsedId);
+      expectSafe(
+        parsedAfter?.state === 'DA_PHAN_TICH' &&
+          parsedAfter.reason === null &&
+          parsedAfter.processed_at_text === parsedBefore!.processed_at_text,
+        'late dead-letter job must not alter state, reason, or processed_at of DA_PHAN_TICH mail',
+      );
+
+      // 2) Mail already HANG_DOI_TAY receives a second dead-letter job after backdating processed_at by 1 hour
+      store.failGet = true;
+      const exhaustedIngest = await awaitSensitiveDb(
+        'ingest exhausted mail',
+        ingest.ingest(tmsMailOf('t03-02-exhausted', { inc: '000000000202' })),
+      );
+      expectSafe(exhaustedIngest.outcome === 'DA_LUU', 'exhausted mail must be ingested');
+      const exhaustedId = exhaustedIngest.emailId;
+
+      await vi.waitFor(async () => {
+        const row = await readMailRow(exhaustedId);
+        const jobs = await readMailJobStates(exhaustedId);
+        const deadWaiting = await readDeadQueueWaiting();
+        expectSafe(
+          row?.state === 'HANG_DOI_TAY' &&
+            row.reason === 'LOI_HE_THONG' &&
+            row.processed_at_text !== null &&
+            jobs.primaryFailed === 1 &&
+            jobs.primaryCompleted === 0 &&
+            jobs.deadCompleted === 1 &&
+            deadWaiting === 0,
+          'second mail must fail email.process and reach HANG_DOI_TAY/LOI_HE_THONG via its dead-letter job',
+        );
+      }, POLL_OPTS);
+
+      await db.execute(
+        sql`UPDATE email_message
+            SET processed_at = processed_at - INTERVAL '1 hour'
+            WHERE id = ${exhaustedId}`,
+      );
+      const exhaustedBefore = await readMailRow(exhaustedId);
+      expectSafe(
+        exhaustedBefore?.processed_at_text !== null &&
+          exhaustedBefore?.processed_at_text !== undefined,
+        'HANG_DOI_TAY mail must have backdated processed_at',
+      );
+
+      const dupDeadJobId = await pgBoss.send(QUEUES.EMAIL_PROCESS_DEAD, {
+        email_id: exhaustedId,
+      });
+      expectSafe(dupDeadJobId !== null, 'second dead-letter job must be enqueued');
+
+      await vi.waitFor(async () => {
+        const res = await db.execute(sql`SELECT state FROM pgboss.job WHERE id = ${dupDeadJobId}`);
+        const state = extractRows<{ state?: unknown }>(res)[0]?.state;
+        expectSafe(state === 'completed', 'second dead-letter job must complete');
+      }, POLL_OPTS);
+
+      const exhaustedAfter = await readMailRow(exhaustedId);
+      expectSafe(
+        exhaustedAfter?.state === 'HANG_DOI_TAY' &&
+          exhaustedAfter.reason === 'LOI_HE_THONG' &&
+          exhaustedAfter.processed_at_text === exhaustedBefore!.processed_at_text,
+        'second dead-letter job must not alter state, reason, or processed_at of HANG_DOI_TAY mail',
+      );
+    });
   },
 );
