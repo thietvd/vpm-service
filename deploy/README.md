@@ -2,7 +2,7 @@
 
 Bốn dịch vụ trong `compose.yaml`: `postgres`, `api`, `worker` (tiến trình nền), `web` (Caddy: HTTPS, trang web, chuyển `/api/v1` tới `api`). Chỉ `web` mở cổng ra ngoài (80, 443).
 
-Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu tự động, Uptime Kuma (GĐ2 đợt 2.3, Task 09).
+Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu và phục hồi CSDL, Uptime Kuma (GĐ2 đợt 2.3, Task 09).
 
 ## Cần có
 
@@ -92,68 +92,54 @@ DOMAIN=''
 
 ## Nâng cấp
 
-1. **Ghi lại bản đang chạy**, để còn quay lại được:
+Chưa có quy trình sao lưu, phục hồi CSDL (Task 09). **Khi máy chủ đã có dữ liệu thật thì chưa được nâng cấp lên bản có đổi cấu trúc CSDL** cho tới khi xong Task 09.
+
+1. **Ghi lại bản đang chạy**, để còn quay lại được, rồi lấy mã mới về:
 
    ```bash
    git rev-parse HEAD &&
      docker compose images api &&
-     echo "$VPM_VERSION"
+     echo "$VPM_VERSION" &&
+     git fetch
    ```
 
-   Lệnh đầu cho mã commit, cột `TAG` của lệnh thứ hai là `VPM_VERSION` đang chạy. Dòng cuối phải đúng bằng cột `TAG`.
+   Dòng đầu là mã commit. Cột `TAG` là `VPM_VERSION` đang chạy, phải trùng với giá trị in ngay sau bảng.
 
-2. **Dừng dịch vụ rồi sao lưu.** Phải dừng trước, vì dữ liệu ghi sau lúc sao lưu sẽ mất nếu phải phục hồi:
-
-   ```bash
-   docker compose stop web api worker &&
-     bash deploy/db-backup.sh /var/backups/vpm
-   ```
-
-   Script tạo thư mục quyền `700`, tệp quyền `600`, tên có ngày giờ và phiên bản, và đọc lại trọn tệp trước khi báo xong. Đạt thì dòng cuối là đường dẫn tệp sao lưu; ghi lại đường dẫn đó.
-
-   **Lệnh báo lỗi thì không nâng cấp.** Chạy lại bản cũ bằng `docker compose up -d --no-build --wait` rồi tìm nguyên nhân. Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` trong cùng thư mục. Tệp này có thể chứa dữ liệu thật: không gửi đi, xem xong thì xóa.
-
-3. **Chép một bản đã mã hóa ra nơi khác máy chủ.** Tệp này chứa dữ liệu thật. Công cụ mã hóa và nơi cất chọn ở Task 09.
-
-4. **Lấy mã mới rồi chạy:**
+2. **Kiểm bản mới có đổi cấu trúc CSDL không.** `OLD` là mã commit vừa ghi lại, `NEW` là mã commit bản mới:
 
    ```bash
+   OLD=''
    NEW=''
-   : "${NEW:?}" &&
-     git fetch &&
-     git checkout "$NEW" &&
+   if [ -n "$OLD" ] && [ -n "$NEW" ] &&
+     git diff --quiet "$OLD" "$NEW" -- ':(top)apps/api/src/migrations' &&
+     OLD_LOCK=$(git show "$OLD":pnpm-lock.yaml) &&
+     NEW_LOCK=$(git show "$NEW":pnpm-lock.yaml) &&
+     OLD_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$OLD_LOCK") &&
+     NEW_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$NEW_LOCK") &&
+     [ "$OLD_BOSS" = "$NEW_BOSS" ]; then
+     echo 'Cấu trúc CSDL không đổi: đi tiếp.'
+   else
+     echo 'Cấu trúc CSDL đã đổi hoặc không kiểm được: DỪNG, không nâng cấp.'
+   fi
+   ```
+
+   Khối này so thư mục migration và phiên bản `pg-boss`, vì gói này tự đổi bảng hàng đợi. Chỉ làm bước 3 khi thấy câu "đi tiếp".
+
+3. **Chạy bản mới**, với đúng `NEW` vừa kiểm:
+
+   ```bash
+   git checkout "${NEW:?}" &&
      VPM_VERSION=$(git rev-parse --short HEAD) &&
      export VPM_VERSION &&
      docker compose build &&
      docker compose up -d --wait
    ```
 
-   `NEW` là mã commit bản mới.
-
-5. Làm mục "Kiểm sau khi chạy". Không đạt, hoặc bước 4 dừng giữa chừng mà không sửa được, thì quay lại bản trước.
+4. Làm mục "Kiểm sau khi chạy". Không đạt, hoặc bước 3 dừng giữa chừng mà không sửa được, thì quay lại bản trước.
 
 ## Quay lại bản trước
 
-Hệ thống không có migration lùi, nên trước hết xem bản mới có đổi cấu trúc CSDL không:
-
-```bash
-OLD=''
-NEW=''
-git diff --stat "${OLD:?}" "${NEW:?}" -- apps/api/src/migrations pnpm-lock.yaml
-```
-
-`OLD`, `NEW` là mã commit bản cũ và bản mới.
-
-- Lệnh báo lỗi: chưa kết luận được gì, sửa lỗi rồi chạy lại.
-- Không in gì: cấu trúc không đổi, làm theo cách A.
-- Có tệp trong `migrations`: làm theo cách B.
-- Chỉ có `pnpm-lock.yaml`: xem `pg-boss` có lên bản mới không, vì gói này tự đổi bảng hàng đợi. Lệnh dưới in ra dòng nào thì cách B, không in gì thì cách A.
-
-  ```bash
-  git diff "${OLD:?}" "${NEW:?}" -- apps/api/package.json pnpm-lock.yaml | grep pg-boss
-  ```
-
-### Cách A: CSDL không đổi cấu trúc
+Chỉ làm được khi hai bản **không khác cấu trúc CSDL**, tức là bước 2 lúc nâng cấp đã in "đi tiếp". Cấu trúc đã đổi thì **không chạy bản cũ**: hệ thống không có migration lùi, phải chờ quy trình ở Task 09.
 
 Không mất dữ liệu. Ảnh cũ vẫn còn trên máy nên không phải dựng lại:
 
@@ -168,57 +154,13 @@ OLD_VERSION=''
 
 `OLD` là mã commit bản cũ, `OLD_VERSION` là `VPM_VERSION` của bản cũ, ghi lại ở bước 1 lúc nâng cấp.
 
-### Cách B: phải phục hồi CSDL
-
-**Mất mọi thứ ghi vào CSDL sau lúc sao lưu**: thư nhận được, sửa đổi của người dùng, nhật ký. Tệp trong kho S3 không quay lại theo: thư gốc lưu sau đó vẫn nằm trong kho mà CSDL không biết, thư đã xóa thì không lấy lại được. Việc nền đang chờ lúc sao lưu có thể chạy lại.
-
-Làm đúng thứ tự, phục hồi xong mới đổi mã.
-
-1. **Phục hồi.** `DUMP` là đường dẫn tệp sao lưu:
-
-   ```bash
-   DUMP=''
-   : "${DUMP:?}" &&
-     docker compose stop web api worker &&
-     bash deploy/db-restore.sh "$DUMP"
-   ```
-
-   Script chỉ chạy `postgres`, phục hồi vào một CSDL mới, xong trọn vẹn mới đổi tên thay cho CSDL cũ. Báo lỗi thì CSDL đang dùng vẫn nguyên, chi tiết ở tệp `loi-phuc-hoi.*` cạnh tệp sao lưu. Tệp lỗi có thể chứa dữ liệu thật: không gửi đi, xem xong thì xóa.
-
-2. **Chặn các tài khoản có quyền đã quay về lúc sao lưu.** Mọi phiên đăng nhập đã bị thu hồi, nhưng tài khoản bị khóa, đổi mật khẩu hay bớt quyền sau lúc sao lưu thì nay lại như trước. Script in id các tài khoản đó, kèm phần nào khác. Khóa tạm tất cả; `IDS` là các id, cách nhau bằng dấu phẩy:
-
-   ```bash
-   IDS=''
-   docker compose exec postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 \
-     -c "update \"user\" set locked = true where id in (${IDS:?}) returning id, username"
-   ```
-
-   Phải còn ít nhất một tài khoản quản trị không bị khóa để làm bước 4. Script không in id nào thì bỏ qua bước này và bước 4. Script báo không so được thì tự kiểm mọi tài khoản.
-
-3. **Chạy bản cũ:**
-
-   ```bash
-   OLD=''
-   OLD_VERSION=''
-   : "${OLD:?}" "${OLD_VERSION:?}" &&
-     git checkout "$OLD" &&
-     export VPM_VERSION="$OLD_VERSION" &&
-     docker compose up -d --no-build --wait
-   ```
-
-4. **Áp lại thay đổi.** Quản trị vào màn quản lý người dùng, sửa vai trò, phạm vi, đặt lại mật khẩu cho đúng rồi mới mở khóa từng tài khoản. Tài khoản vốn đã bị khóa thì để nguyên.
-
-CSDL trước khi phục hồi được giữ lại với tên `vpm_truoc_<ngày giờ>` và chiếm thêm chỗ trên đĩa. Chỉ tài khoản quản trị `postgres` đọc được, API thì không. Khi chắc chắn không cần nữa thì xóa bằng lệnh mà script in ra.
-
-Cả hai cách đều kết thúc bằng mục "Kiểm sau khi chạy".
+Xong thì làm mục "Kiểm sau khi chạy".
 
 ## Những điều không nên làm
 
 - `docker compose down -v`: xóa luôn CSDL và chứng chỉ HTTPS. Dừng hệ thống thì dùng `docker compose down`.
 - Thêm `init: true` cho `worker`: tiến trình nền phải là tiến trình số 1 thì lúc dừng mới thoát mã 0.
 - Mở `script-src` trong `Caddyfile` để chữa lỗi CSP. Tìm nguồn cần thêm và ghi rõ nguồn đó.
-- Đổi quyền thư mục hoặc tệp sao lưu để người khác đọc được.
-- Sao lưu và phục hồi cùng lúc: script chạy sau tự từ chối, chờ lần trước xong rồi chạy lại.
 
 ## Kiểm gói triển khai
 
