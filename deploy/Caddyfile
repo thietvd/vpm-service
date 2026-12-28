@@ -15,60 +15,13 @@
 		max_size 12MB
 	}
 
-	# Mantine ghi style vào trang nên style cần 'unsafe-inline'. Không mở script-src.
-	header {
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "DENY"
-		Referrer-Policy "same-origin"
-		X-Robots-Tag "noindex, nofollow"
-	}
-
-	@https protocol https
-	header @https Strict-Transport-Security "max-age=31536000"
-
 	@api path /api/v1/*
 	handle @api {
 		reverse_proxy api:3000
 	}
 
-	# Các khối `handle` dưới đây xét theo thứ tự viết, khối nào khớp trước thì dùng.
-
-	# Vite đặt mã băm 8 ký tự vào tên tệp (index-CnoZJ02T.js), nội dung đổi thì tên đổi.
-	@hashed {
-		path_regexp ^/assets/.+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$
-		file
-	}
-	handle @hashed {
-		header Cache-Control "public, max-age=31536000, immutable"
-		file_server
-	}
-
-	# Trả index.html thay cho tệp .js không có thì trình duyệt báo lỗi khó hiểu sau mỗi lần nâng cấp.
-	@missing {
-		not path /api/v1/*
-		path_regexp \.[A-Za-z0-9]+$
-		not file
-	}
-	handle @missing {
-		header Cache-Control "no-store"
-		respond 404
-	}
-
-	# Tệp còn lại (biểu tượng, logo): tên không đổi khi nội dung đổi, nên trình duyệt phải hỏi lại.
-	@static {
-		not path /api/v1/* /index.html
-		path_regexp \.[A-Za-z0-9]+$
-		file
-	}
-	handle @static {
-		header Cache-Control "no-cache"
-		file_server
-	}
-
 	handle {
-		header Cache-Control "no-store"
-		rewrite * /index.html
+		try_files {path} /index.html
 		file_server
 	}
 }

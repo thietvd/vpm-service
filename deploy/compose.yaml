@@ -50,7 +50,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       DB_PASSWORD: ${DB_PASSWORD:?}
     volumes:
-      - postgres-data:/var/lib/postgresql/data
       - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-vpm.sh:ro
     healthcheck:
       # Hỏi qua TCP: lúc tạo CSDL lần đầu, máy chủ tạm chỉ nghe ở socket nên chưa bị coi là khỏe.
