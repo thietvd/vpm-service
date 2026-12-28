@@ -741,25 +741,29 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
         expect(await lockedScopes(() => expectRefused(label, run, expected)), label).toBe(0);
       }
       // The count itself works: every write that is let in does take the lock.
-      for (const api of ['create', 'update', 'updateHolidays'] as const) {
-        expect(await lockedScopes(() => checkApi('atOwn', 'edit', api, own)), api).toBe(1);
+      const create = () => expectCreated('atOwn', otherCustomerId, 'own');
+      expect(await lockedScopes(create), 'create').toBe(1);
+      for (const api of ['update', 'updateHolidays'] as const) {
+        expect(await lockedScopes(() => expectSaved('atOwn', api, own)), api).toBe(1);
       }
     });
   });
 
   describe('a read is one read-only transaction', () => {
+    /** Every query of a read, in the order it must run. */
     const STEPS: [string, RegExp][] = [
-      ['rights', /from "(?:user_role|role_permission)"/i],
-      ['own stations', /from "user"|from "team"|scoped_stations/i],
+      ['roles', /from "user_role"/i],
+      ['permissions', /from "role_permission"/i],
+      ['user', /from "user"/i],
+      ['led teams', /from "team"/i],
+      ['own stations', /scoped_stations/i],
       ['stations above', /lineage/i],
       ['calendar', /from "work_calendar"/i],
       ['holidays', /from "holiday"/i],
     ];
-    /** What the queries read, in order, a run of the same step once. */
+    /** What each query reads, in order. */
     const stepsOf = (queries: string[]) =>
-      queries
-        .map((query) => STEPS.find(([, pattern]) => pattern.test(query))?.[0] ?? query)
-        .filter((step, index, all) => step !== all[index - 1]);
+      queries.map((query) => STEPS.find(([, pattern]) => pattern.test(query))?.[0] ?? query);
 
     it.each(['list', 'get', 'holidays'] as const)(
       '%s: the rights, the scope, then the calendar',
@@ -777,7 +781,7 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
         ).toStrictEqual([
           {
             config: { isolationLevel: 'repeatable read', accessMode: 'read only' },
-            steps: ['rights', 'own stations', 'stations above', 'calendar', 'holidays'],
+            steps: STEPS.map(([step]) => step),
           },
         ]);
       },
