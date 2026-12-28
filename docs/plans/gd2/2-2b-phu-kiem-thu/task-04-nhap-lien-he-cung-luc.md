@@ -11,17 +11,29 @@ Không làm: ràng buộc duy nhất ở CSDL (tạo tay vẫn được phép tr
 
 ## Các bước
 1. Viết T04-01, T04-02 trước, chạy trên PostgreSQL. **Không tái hiện được thì dừng, báo trưởng nhóm**, giữ ca kiểm.
-2. Thêm `ADVISORY_LOCKS.M2_IMPORT_CUSTOMER_NS: 3001`. Khi ghi thật, sau khi khóa các dòng `equipment` và **trước khi** đọc liên hệ hoặc chi nhánh hiện có, lấy `[3001, customer_id]` theo `customer_id` tăng dần. `importEquipment` chỉ lấy khi `create_missing_branches`.
+2. Thêm `ADVISORY_LOCKS.M2_IMPORT_CUSTOMER_NS: 3001`. Khi ghi thật, lấy `[3001, customer_id]` theo `customer_id` tăng dần, tại:
+
+   | Hàm | Tập khách hàng | Lấy khóa ngay trước |
+   |---|---|---|
+   | `importContacts` | `customerIds`, từ các máy đã khóa `FOR UPDATE` | `contactsService.findAllByCustomerIds` |
+   | `importEquipment`, chỉ khi `create_missing_branches` | `referencedCustomerIds`, tra từ cột khách hàng của tệp | `branchesService.findAllByCustomerIds` |
+
+   Không lấy khách hàng từ `existingEqRows`: máy mới không có ở đó, còn máy đổi khách hàng thì sai khách.
 3. `dry_run` không lấy khóa.
 
 ## Tiêu chí đạt
 
 | ID | Ca | Khẳng định | Bỏ gì để đỏ |
 |---|---|---|---|
-| T04-01 | PostgreSQL: hai lần `import-contacts` xen kẽ, hai máy của một khách hàng, cùng liên hệ mới | Cả hai 200; đúng một liên hệ, gắn cả hai máy; lần thứ ba không báo `REF_AMBIGUOUS` | Bỏ khóa mới |
-| T04-02 | PostgreSQL: hai lần `import` với `create_missing_branches`, cùng chi nhánh mới | Đúng một chi nhánh | Bỏ khóa mới |
+| T04-01 | PostgreSQL: hai lần `import-contacts` xen kẽ, hai máy của một khách hàng, cùng liên hệ mới | Cả hai 200; đúng một liên hệ, gắn cả hai máy; lần thứ ba không báo `REF_AMBIGUOUS` | Bỏ khóa mới ở `importContacts` |
+| T04-02 | PostgreSQL: hai lần `import` với `create_missing_branches`, hai máy **mới**, cùng chi nhánh mới | Cả hai 200, đúng một chi nhánh | Bỏ khóa mới ở `importEquipment` |
 | T04-03 | Hai tệp có khách hàng A, B theo thứ tự ngược nhau | Không khóa chết, cả hai xong | Bỏ sắp thứ tự |
-| T04-04 | Khóa khách hàng bị giữ quá hạn | 429 `LOCK_TIMEOUT`, không ghi gì | – |
+| T04-04 | Khóa khách hàng bị giữ quá hạn | 429 `RATE_LIMITED`, `details.reason` là `LOCK_TIMEOUT`; không ghi gì | – |
 | T04-05 | `dry_run` khi khóa đang bị giữ | Trả kết quả ngay | Lấy khóa cả khi `dry_run` |
+| T04-06 | `[Hồi quy]` PostgreSQL: `import` đổi khách hàng của máy từ A sang B, cùng lúc `import-contacts` gắn liên hệ cho máy đó | Hoặc lần đổi báo `EQUIPMENT_HAS_CONTACTS`, hoặc liên hệ thuộc B; máy và liên hệ không lệch khách hàng | – |
 
-**Bẫy:** đọc liên hệ trước khi có khóa thì khóa vô ích. Kiểm lại thứ tự khóa với `PUT /customers/:id/contacts/:contactId` và sửa chi nhánh: chúng khóa dòng, không lấy khóa mới, nên không được khóa dòng khách hàng trong lúc giữ khóa này.
+**Bẫy:**
+- Mỗi lệnh ghi khóa dòng `user_session` của người gọi trước tiên. Hai yêu cầu cùng phiên sẽ tự xếp hàng, lỗi không hiện và ca xanh giả: dùng **hai phiên khác nhau** (`loginFresh`).
+- Không dựa vào `Promise.all` để có xen kẽ. T04-01, T04-02: bọc `findAllByCustomerIds` để lần nhập 1 dừng ngay sau khi đọc. Lần nhập 2 chạy tới khi đọc xong (mã cũ) hoặc đang chờ khóa (mã mới, thấy bằng `waitForBlockedByPid`), rồi mới cho lần 1 đi tiếp. T04-03: lần 1 dừng khi đã có khóa thứ nhất.
+- T04-04: không dùng `runLockTimeoutRace` (nó bỏ qua khóa tư vấn). Dùng `waitForBlockedByPid`, hạn quan sát dài hơn `lock_timeout` 5 giây.
+- Kiểm lại thứ tự khóa với `PUT /customers/:id/contacts/:contactId` và sửa chi nhánh: chúng khóa dòng, không lấy khóa mới, nên không được khóa dòng khách hàng trong lúc giữ khóa này.

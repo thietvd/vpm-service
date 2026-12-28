@@ -4,7 +4,7 @@
 
 **Chốt 28/12/2026:** hai người cùng sửa một nhóm hoặc một trạm thì người lưu sau nhận `409 STALE_VERSION`, giữ phần đang nhập, như màn Khách hàng.
 
-- Migration mới: `team.version`, `station.version` (int, mặc định 1, ≥ 1). Viết sát lúc làm để không đụng số với migration của đợt 2.3.
+- Migration mới: `team.version`, `station.version` (int, mặc định 1, ≥ 1). Thêm dòng vào `apps/api/test/contracts/migrations.lock.json`. Viết sát lúc làm để không đụng số với migration của đợt 2.3.
 - `PUT /teams/{id}`, `PUT /stations/{id}` bắt buộc `base_version`; `GET`, `POST`, `PUT` trả `version`. Thứ tự kiểm và cách tăng theo mục 6.2.
 - Đổi thành viên, trưởng nhóm, tên, trạng thái của nhóm đều tăng phiên bản nhóm. Việc tăng phiên bản của người dùng khi vào, ra nhóm giữ nguyên.
 - `PUT /me` vẫn không nhận `base_version`.

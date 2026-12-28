@@ -12,7 +12,7 @@
 2. Mỗi route web cần đăng nhập có một hợp đồng trong bộ kiểm phân quyền trên trình duyệt, tiếng Việt và Anh.
 3. 155 yêu cầu (144 `FR-M*`, 11 `FR-APP-*`) đều có trạng thái. Yêu cầu của phần đã xong được tách thành điều kiện, mỗi điều kiện trỏ tới ít nhất một ca kiểm có tên; điều kiện thiếu ca thì có issue. Trước GĐ3 không còn điều kiện nào thiếu.
 4. Mọi mã lỗi, hàng đợi nền, migration có ca kiểm; thêm mới mà thiếu thì `pnpm lint` hoặc `pnpm test` đỏ.
-5. Bốn chỗ hở ở Task 03, 04 có ca xanh trên PostgreSQL.
+5. Các ca về hàng đợi, quyền, khóa và đồng thời ở Task 03, 04 xanh trên PostgreSQL; ca biên 20.000 dòng Excel xanh ở kiểm thử đơn vị.
 6. CI xanh; job `web` không quá 15 phút.
 
 **Không làm:** đặt chỉ tiêu 100% dòng mã; viết lại ca đang xanh; reporter riêng cho e2e thật (`playwright.real.config.ts` cấm, tránh lộ mật khẩu tạm); chạy ba trình duyệt trên mỗi PR.
@@ -46,8 +46,8 @@ Task 01–06, 09, 10 không thêm thư viện. So bảng với migration dùng `
 | [06](task-06-truy-vet.md) | Truy vết yêu cầu → ca kiểm | mở khi giao | 01, 02 | Lớn, 3 PR | Không |
 | [07](task-07-do-phu-ma.md) | Đo độ phủ mã, kiểm theo tính chất | mở khi giao | – | Vừa | Không |
 | [08](task-08-chay-dem.md) | Chạy đêm nhiều trình duyệt, trợ năng | mở khi giao | 02 | Vừa | **Có** (`.github/`) |
-| [09](task-09-pham-vi-lich.md) | Lịch làm việc theo phạm vi trạm | mở khi giao | 01 | Nhỏ | **Có** (đặc tả, phân quyền) |
-| [10](task-10-phien-ban-nhom-tram.md) | Kiểm phiên bản khi sửa nhóm và trạm | mở khi giao, #134 | – | Vừa | **Có** (đặc tả, migration) |
+| [09](task-09-pham-vi-lich.md) | Lịch làm việc theo phạm vi trạm | mở khi giao | 01 | Vừa | **Có** (đặc tả, phân quyền) |
+| [10](task-10-phien-ban-nhom-tram.md) | Kiểm phiên bản khi sửa nhóm và trạm | mở khi giao, #134 | 01 | Vừa | **Có** (đặc tả, migration) |
 
 Task 06 trở đi (trừ 09) mới ở mức khung; viết chi tiết khi sắp giao, theo "Ba tầng kế hoạch".
 
