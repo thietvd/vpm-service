@@ -476,6 +476,7 @@ Cột kỹ thuật và chi tiết bổ sung cho đặc tả 6.6, cần cho lọc
 | | `manual_edited_by`, `manual_edited_at` | Người sửa và lúc sửa gần nhất |
 | | `ignored_note`, `ignored_by`, `ignored_at` | Ghi chú, người và lúc bỏ qua thư (`TU_CHOI_THU_CONG`) |
 | | `first_processed_at` | Lần đầu thư có kết quả, kể cả `BO_QUA` lúc nhận và `LOI_HE_THONG`; phân tích lại không đổi. `processed_at` là lần gần nhất |
+| | `eml_deleted_at` | Lúc xóa tệp `.eml` vì hết hạn lưu (§14); khi đó `eml_path` trống |
 | | `created_at`, `updated_at` | |
 | `email_template` | `code`, `name` | Mã mẫu (`tpbank-tms`) và tên hiển thị |
 | | `options` | `{ require_dmarc_pass, repeat_window_hours }` |
@@ -484,7 +485,7 @@ Cột kỹ thuật và chi tiết bổ sung cho đặc tả 6.6, cần cho lọc
 - `ticket_id` thêm ở GĐ3 cùng bảng `ticket`, vì cần khóa ngoại.
 - `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `file:<tên tệp>`; `imap:<uidvalidity>:<uid>` nếu dùng IMAP (đợt 2.3).
 - **Định danh không lưu được** (quá 2.600 byte với mã của nguồn, quá 998 byte với `Message-ID`, có ký tự NUL, không phải Unicode hợp lệ, hoặc bắt đầu bằng `sha256:`) thì lưu `sha256:<mã băm>`: khác nhau vẫn khác nhau. Ngày nhận không lưu được thì lấy giờ hệ thống nhận thư; khóa tệp vẫn giống nhau ở mọi lần quét.
-- Ràng buộc: `version` từ 1. `manual_edit` và `manual_edited_at` cùng có hoặc cùng trống; có `manual_equipment_id` thì phải có `manual_edit`. `ignored_at` và `ignored_note` cùng có hoặc cùng trống; `ignored_at` có giá trị khi và chỉ khi `reason = TU_CHOI_THU_CONG`.
+- Ràng buộc: `version` từ 1. `manual_edit` và `manual_edited_at` cùng có hoặc cùng trống; có `manual_equipment_id` thì phải có `manual_edit`. `ignored_at` và `ignored_note` cùng có hoặc cùng trống; `ignored_at` có giá trị khi và chỉ khi `reason = TU_CHOI_THU_CONG`. `eml_deleted_at` có giá trị thì `eml_path` phải trống.
 - Chỉ mục thêm: `(received_at DESC, id DESC)`, `(manual_equipment_id)`, `(head_email_id)`.
 - **Trạm của thư không lưu trên thư.** Lấy trạm hiện tại của `equipment_id`, để máy chuyển trạm thì thư theo trạm mới.
 - **Ai thấy thư nào** (chủ dự án chốt 25/12/2026): `ADMIN` thấy hết; `COORD` thấy thư đã khớp máy thuộc phạm vi trạm của mình (tính cả trạm con, hoặc "Tất cả trạm") và mọi thư chưa khớp máy. Máy dùng để xét là **máy hiệu lực**, lấy theo thứ tự: máy chọn tay của thư khi chưa `DA_PHAN_TICH` → máy của thư → máy chọn tay của thư giao đầu, cùng điều kiện → máy của thư giao đầu; `BUOC_TMS_LA` không vào chuỗi nên tính là chưa khớp máy.
@@ -542,7 +543,7 @@ interface ParsedEmailV1 {
 |---|---|---|
 | Đã có `gmail_message_id`, trạng thái khác `LOI` hoặc đã có `eml_path` | Không ghi gì | `DA_CO` |
 | Lọc nguồn ra `BO_QUA` | Ghi dòng thư từ header, không tải thân thư | `BO_QUA` |
-| Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Thư này đang có dòng `LOI` chưa lưu được tệp thì xóa dòng đó | `TRUNG_RFC` |
+| Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` (kể cả tệp đã xóa vì hết hạn lưu) và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Thư này đang có dòng `LOI` chưa lưu được tệp thì xóa dòng đó. Đã tải và lưu tệp rồi mới thấy trùng (hai thư tới cùng lúc) thì xóa tệp vừa lưu, trừ khi đã có dòng thư dùng tệp đó | `TRUNG_RFC` |
 | Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process`. Không tạo được việc thì hủy cả giao dịch, lần quét sau làm lại | `DA_LUU` |
 | Như trên, mẫu đang `OFF` | Lưu `.eml`, ghi dòng `MOI`, không tạo việc | `DA_LUU` |
 | Tải hoặc lưu `.eml` lỗi | Ghi dòng `LOI`, `last_error`, tăng `retry_count` | `LOI`; lần quét sau làm lại từ đầu |
@@ -598,6 +599,12 @@ Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điề
 
 - Quyền Gmail tối thiểu (`gmail.modify`); khóa bí mật lưu trong kho bí mật, không trong mã.
 - Thư thô chứa **dữ liệu cá nhân của nhân viên ngân hàng** (họ tên, số điện thoại, email trong ô `Contact` và `Cc`) và **thông tin số tiền mặt trong các hộc tiền của máy** (bảng hộc tiền) — cả hai đều là dữ liệu nhạy cảm: lưu **mã hóa**, giới hạn người xem, thời hạn lưu **24 tháng** (tham số cấu hình, đặc tả D29; căn cứ: CC-21), sau đó chỉ giữ metadata và trường đã trích.
+- **Xóa thư gốc hết hạn lưu:** tiến trình nền chạy lúc 02:00 (`+07:00`) mỗi ngày, hàng đợi `email.retention`.
+  - Xóa tệp của mọi thư nhận trước mốc "bây giờ lùi `eml_retention_months` tháng" theo giờ `+07:00`, không xét trạng thái thư. Ngày không có ở tháng đích thì lấy ngày cuối tháng đó.
+  - Xóa tệp trước, rồi mới để trống `eml_path` và ghi `eml_deleted_at`. Hỏng giữa chừng thì lần sau làm tiếp được, vì tệp không còn được coi là đã xóa. Dòng thư, `parsed` và các trường đã trích giữ nguyên.
+  - Thư không xóa được tệp thì bỏ qua để làm thư khác; cuối lượt báo lỗi `EMAIL_RETENTION_INCOMPLETE` để hàng đợi thử lại, tối đa 2 lần.
+  - Lượt có xóa hoặc có lỗi thì ghi một dòng `audit_log` (`email_retention`): mốc thời gian, số thư đã xóa, số thư lỗi.
+  - Giảm `eml_retention_months` thì lượt kế tiếp xóa ngay, không lấy lại được; màn Cấu hình có câu cảnh báo.
 - **Bảo vệ các tệp thư gốc (`.eml`, `.mbox`):** các bản xuất hộp thư thực tế chứa dữ liệu nhạy cảm **chưa ẩn danh** gồm họ tên, SĐT, email cá nhân trong cả thư cảnh báo lẫn thư trả lời, bảng tiền mặt và các tệp đính kèm từ luồng thư trả lời/chuyển tiếp (căn cứ: CC-03, CC-19). Tuyệt đối không đưa tệp hộp thư gốc chưa ẩn danh lên kho mã hoặc môi trường dùng chung; chỉ lưu cục bộ có kiểm soát truy cập và bắt buộc ẩn danh đầy đủ trước khi trích lập bộ mẫu kiểm thử.
 - **Hạn chế hiển thị dữ liệu tiền mặt:** không đưa bảng hộc tiền vào ticket; khi xem thư gốc, máy chủ không gửi bảng này ra, chỉ báo có bảng đã ẩn (đợt 2.2).
 - Log hệ thống không ghi nội dung thư; che số điện thoại và email.
