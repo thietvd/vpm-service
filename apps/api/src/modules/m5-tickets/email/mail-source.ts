@@ -1,4 +1,5 @@
 import { readHeaders } from '@vpm/email-parser';
+import type { IngestResult } from './email-ingest.service.js';
 
 export interface SourceMail {
   /** Stored as `gmail_message_id`. */
@@ -11,8 +12,42 @@ export interface SourceMail {
   fetchRaw(): Promise<Buffer>;
 }
 
+/** `THAT_BAI`: `ingest` threw an error or took too long. */
+export type MailOutcome = IngestResult['outcome'] | 'THAT_BAI';
+
 export interface MailSource {
   list(): AsyncIterable<SourceMail>;
+  /**
+   * Called after each mail. The source may count the mail as read only when `outcome` is neither
+   * `LOI` nor `THAT_BAI`; otherwise it must list the mail again.
+   */
+  settle?(mail: SourceMail, outcome: MailOutcome): Promise<void>;
+}
+
+/** `name` is the key of `mail_source_state`: `^[a-z0-9][a-z0-9-]{0,30}$`, never an address. */
+export interface NamedMailSource {
+  name: string;
+  source: MailSource;
+}
+
+/** Token of a `NamedMailSource`, or of null while no mailbox is connected. */
+export const MAIL_SOURCE = Symbol('MAIL_SOURCE');
+
+export const MAIL_SOURCE_ERRORS = [
+  'MAILBOX_AUTH_FAILED',
+  'MAILBOX_UNREACHABLE',
+  'MAILBOX_LIST_FAILED',
+  'MAILBOX_SETTLE_FAILED',
+  'MAIL_INGEST_FAILED',
+] as const;
+export type MailSourceErrorCode = (typeof MAIL_SOURCE_ERRORS)[number];
+
+/** Holds only the code: the original error may name the mailbox, its server or its password. */
+export class MailSourceError extends Error {
+  constructor(readonly code: MailSourceErrorCode) {
+    super(code);
+    this.name = 'MailSourceError';
+  }
 }
 
 /**

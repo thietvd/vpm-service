@@ -27,6 +27,7 @@ import {
 import { users } from '../../m1-platform/schema.js';
 import { customers } from '../../m2-customers/schema.js';
 import { equipment } from '../../m3-equipment/schema.js';
+import type { MailSourceErrorCode } from './mail-source.js';
 
 /** `email_message.manual_edit`. Null in a field means "use what the machine read". */
 export interface EmailManualEditV1 {
@@ -192,5 +193,34 @@ export const emailMessages = pgTable(
   ],
 );
 
+/** One row for each mail source. The worker writes it, and the API only reads it. */
+export const mailSourceStates = pgTable(
+  'mail_source_state',
+  {
+    source: text('source').primaryKey(),
+    first_started_at: timestamp('first_started_at', { withTimezone: true }).notNull(),
+    // Also written during a long scan, so an old value means that the worker has stopped.
+    last_started_at: timestamp('last_started_at', { withTimezone: true }).notNull(),
+    last_success_at: timestamp('last_success_at', { withTimezone: true }),
+    last_error: text('last_error').$type<MailSourceErrorCode>(),
+    last_error_at: timestamp('last_error_at', { withTimezone: true }),
+    // Scans that failed in a row.
+    failure_count: integer('failure_count').notNull().default(0),
+  },
+  (table) => [
+    check('mail_source_state_source_check', sql`${table.source} ~ '^[a-z0-9][a-z0-9-]{0,30}$'`),
+    check(
+      'mail_source_state_last_error_check',
+      sql`${table.last_error} IN ('MAILBOX_AUTH_FAILED', 'MAILBOX_UNREACHABLE', 'MAILBOX_LIST_FAILED', 'MAILBOX_SETTLE_FAILED', 'MAIL_INGEST_FAILED')`,
+    ),
+    check(
+      'mail_source_state_last_error_at_check',
+      sql`(${table.last_error} IS NULL) = (${table.last_error_at} IS NULL)`,
+    ),
+    check('mail_source_state_failure_count_check', sql`${table.failure_count} >= 0`),
+  ],
+);
+
 export type EmailTemplateRow = typeof emailTemplates.$inferSelect;
 export type EmailMessageRow = typeof emailMessages.$inferSelect;
+export type MailSourceStateRow = typeof mailSourceStates.$inferSelect;
