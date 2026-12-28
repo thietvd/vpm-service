@@ -94,6 +94,76 @@ describe('FileBlobStore', () => {
     expectSafe((await blobs.get(sibling)).equals(Buffer.from('y')), 'T01-08: tệp khác phải còn');
   });
 
+  it('gốc còn mà thiếu thư mục con thì delete coi là xong', async () => {
+    await fs.mkdir(root);
+    await new FileBlobStore(root).delete(KEY);
+    expectSafe((await fs.readdir(root)).length === 0, 'delete không được tạo gì');
+  });
+
+  it('mất cả thư mục gốc thì delete ném lỗi, không coi là đã xóa', async () => {
+    const blobs = new FileBlobStore(root);
+    await blobs.put(KEY, Buffer.from('x'));
+    const away = path.join(parent, 'away');
+    await fs.rename(root, away);
+
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(path.join(away, KEY)), 'tệp ở ổ đĩa cũ phải còn');
+  });
+
+  it('mất gốc trong lúc đang xóa thì delete cũng ném lỗi', async () => {
+    const blobs = new FileBlobStore(root);
+    await blobs.put(KEY, Buffer.from('x'));
+    const { realpath } = fs;
+    vi.spyOn(fs, 'realpath').mockImplementationOnce(async (target) => {
+      const real = await realpath(target);
+      await fs.rename(root, path.join(parent, 'away'));
+      return real;
+    });
+
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+  });
+
+  it('thư mục con là liên kết trong gốc thì delete ném lỗi, tệp đích còn', async () => {
+    const blobs = new FileBlobStore(root);
+    const other = 'other/12/0123456789abcdef.bin';
+    await blobs.put(other, Buffer.from('y'));
+    await linkDir(path.join(root, 'other'), path.join(root, 'eml', '2026'));
+
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(path.join(root, other)), 'đã xóa tệp của khóa khác');
+  });
+
+  it('liên kết hỏng không phải là thiếu tệp: delete ném lỗi', async () => {
+    await linkDir(path.join(parent, 'nowhere'), path.join(root, 'eml'));
+
+    await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+  });
+
+  it('chính thư mục gốc là liên kết thì vẫn xóa được', async () => {
+    const real = path.join(parent, 'real-store');
+    await fs.mkdir(real);
+    await linkDir(real, root);
+    const blobs = new FileBlobStore(root);
+    await blobs.put(KEY, Buffer.from('x'));
+
+    await blobs.delete(KEY);
+    expectSafe(!existsSync(path.join(real, KEY)), 'tệp phải mất');
+  });
+
+  // Liên kết tới tệp trên Windows cần quyền quản trị.
+  it.skipIf(process.platform === 'win32')(
+    'tệp là liên kết tới tệp khác trong gốc thì delete ném lỗi, cả hai còn',
+    async () => {
+      const blobs = new FileBlobStore(root);
+      const other = 'eml/2026/12/fedcba9876543210.bin';
+      await blobs.put(other, Buffer.from('y'));
+      await fs.symlink(path.join(root, other), path.join(root, KEY));
+
+      await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+      expectSafe(existsSync(path.join(root, KEY)), 'liên kết và tệp đích phải còn');
+    },
+  );
+
   it('T01-08 lỗi khác "không có tệp" thì delete ném EmlStoreError sạch', async () => {
     const target = path.join(root, KEY);
     await fs.mkdir(target, { recursive: true });

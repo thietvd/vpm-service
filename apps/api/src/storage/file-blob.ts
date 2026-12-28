@@ -58,11 +58,19 @@ export class FileBlobStore implements BlobStore {
 
   async delete(key: string): Promise<void> {
     try {
-      await fs.unlink(await this.realPathInside(this.pathOf(key)));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw new EmlStoreError('delete');
+      const relative = path.relative(this.root, this.pathOf(key));
+      const realRoot = await fs.realpath(this.root);
+      try {
+        await fs.unlink(await this.pathWithoutLinks(realRoot, relative));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw err;
+        }
+        // Mất cả gốc không phải là thiếu tệp: tệp có thể vẫn còn ở ổ đĩa chưa gắn.
+        await fs.realpath(this.root);
       }
+    } catch {
+      throw new EmlStoreError('delete');
     }
   }
 
@@ -84,6 +92,24 @@ export class FileBlobStore implements BlobStore {
       await fs.mkdir(current, { recursive: true, mode: 0o700 });
       await this.realPathInside(current);
     }
+  }
+
+  /**
+   * Đường dẫn của tệp dưới `realRoot`. Ném lỗi khi dưới gốc có liên kết ở bất kỳ cấp nào, kể cả liên
+   * kết hỏng: xóa qua liên kết là xóa tệp của khóa khác.
+   */
+  private async pathWithoutLinks(realRoot: string, relative: string): Promise<string> {
+    let current = realRoot;
+    for (const segment of relative.split(path.sep)) {
+      current = path.join(current, segment);
+      if ((await fs.lstat(current)).isSymbolicLink()) {
+        throw new Error('EML_KEY_IS_LINK');
+      }
+    }
+    if ((await fs.realpath(current)) !== current) {
+      throw new Error('EML_KEY_IS_LINK');
+    }
+    return current;
   }
 
   /** Đường dẫn thật của `target`; ném lỗi nếu liên kết dẫn nó ra ngoài thư mục gốc. */

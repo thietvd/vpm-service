@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { TestingModule } from '@nestjs/testing';
@@ -28,6 +30,7 @@ import {
 import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
 import { emlKeyOf, EncryptedEmlStore, type EmlStore } from '../../src/storage/eml-store.js';
 import { FileBlobStore } from '../../src/storage/file-blob.js';
+import { S3BlobStore } from '../../src/storage/s3-blob.js';
 import { unexpectedLogLines } from '../helpers/email-log.js';
 import { createEmailModule, MemoryEmlStore, MemoryQueue } from '../helpers/email-pipeline.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
@@ -340,6 +343,41 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     ]);
     expect(memory.stored.size).toBe(200);
     expect(await newAudits()).toEqual([auditOf(201, 200)]);
+  });
+
+  it.each([
+    ['accepts the deletion without doing it', 202, {}],
+    ['only hides the file behind a delete marker', 204, { 'x-amz-delete-marker': 'true' }],
+  ] as const)('a bucket that %s: the row keeps its path', async (_name, status, headers) => {
+    const server = createServer((req, res) => {
+      req.resume().on('end', () => {
+        const isDelete = req.method === 'DELETE';
+        res.writeHead(isDelete ? status : 200, isDelete ? headers : {}).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const config = {
+        endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        region: 'us-east-1',
+        bucket: 'vpm-test-bucket',
+        accessKeyId: 'fake-access-id',
+        secretAccessKey: 'fake-secret-value',
+        forcePathStyle: true,
+      };
+      store = new EncryptedEmlStore(new S3BlobStore(config, { maxAttempts: 1 }));
+      const id = await addMail('m1');
+      await expectIncomplete(service.purge(NOW));
+      expect(await files()).toEqual([kept('m1')]);
+      expect(await newAudits()).toEqual([auditOf(0, 1)]);
+      expectSafe(
+        logged.includes(`(email_message.id=${id}, code=EML_DELETE_FAILED, sqlstate=UNKNOWN)`),
+        'the log must hold the id and the code',
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it('T01-07: nothing has expired: no deletion and no audit row', async () => {

@@ -88,9 +88,14 @@ export class S3BlobStore implements BlobStore {
 
   async delete(key: string): Promise<void> {
     try {
-      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }), {
-        abortSignal: AbortSignal.timeout(this.totalTimeoutMs),
-      });
+      const output = await this.client.send(
+        new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: AbortSignal.timeout(this.totalTimeoutMs) },
+      );
+      // 200, 202 có thể đến từ proxy; dấu xóa nghĩa là bucket lưu phiên bản, bản cũ vẫn còn.
+      if (output.$metadata.httpStatusCode !== 204 || output.DeleteMarker) {
+        throw new Error('EML_NOT_DELETED');
+      }
     } catch (err) {
       if (!isMissingKey(err)) {
         throw new EmlStoreError('delete');

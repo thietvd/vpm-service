@@ -248,6 +248,24 @@ describe('S3BlobStore', () => {
     },
   );
 
+  it.each([
+    ['202', 202, {}, ''],
+    ['200 kèm trang lạ', 200, { 'content-type': 'text/html' }, '<html><body>Sign in</body></html>'],
+    ['200 không có thân', 200, {}, ''],
+    ['204 kèm dấu xóa', 204, { 'x-amz-delete-marker': 'true', 'x-amz-version-id': 'v2' }, ''],
+  ] as const)(
+    'máy chủ trả %s thì delete ném EmlStoreError sạch, vì tệp có thể còn',
+    async (_name, status, headers, body) => {
+      const { endpoint, seen } = await startServer((_req, res) => {
+        res.writeHead(status, headers).end(body);
+      });
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+
+      await expectCleanStoreError(blobs.delete(KEY), 'delete', forbiddenFor(endpoint));
+      expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+    },
+  );
+
   it('T03-11 máy chủ không trả lời thì put, get, delete ném EmlStoreError trong 5 giây', async () => {
     const { endpoint, seen } = await startServer(() => {});
     const blobs = new S3BlobStore(configFor(endpoint), {
@@ -387,8 +405,8 @@ describe('S3BlobStore', () => {
   });
 
   it('hạn tổng mặc định của mỗi lần put, get, delete là 120 giây', async () => {
-    const { endpoint, seen } = await startServer((_req, res) => {
-      res.writeHead(200, { etag: '"0"' }).end();
+    const { endpoint, seen } = await startServer((req, res) => {
+      res.writeHead(req.method === 'DELETE' ? 204 : 200, { etag: '"0"' }).end();
     });
     const blobs = new S3BlobStore(configFor(endpoint));
     const timeout = vi.spyOn(AbortSignal, 'timeout');
