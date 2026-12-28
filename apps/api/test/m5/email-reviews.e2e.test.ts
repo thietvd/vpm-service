@@ -255,7 +255,10 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
     }
     return rows;
   };
-  /** The tabs show exactly these mails, in this order. A tab that is not named must be empty. */
+  /**
+   * The tabs show exactly these mails, in this order, and the summary counts them. A tab that is not
+   * named must be empty.
+   */
   const expectTabs = async (
     session: ApiSession,
     wanted: Partial<Record<ReviewStatus, readonly number[]>>,
@@ -269,6 +272,12 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
         { ordered: true },
       );
     }
+    const { reviewed, stale, unreviewed } = await summaryOf(session);
+    expect({ reviewed, stale, unreviewed }).toEqual({
+      reviewed: wanted.DONE?.length ?? 0,
+      stale: wanted.STALE?.length ?? 0,
+      unreviewed: wanted.TODO?.length ?? 0,
+    });
     return rows.map(({ item }) => item);
   };
   /** What the only tab with this mail shows to `all`. */
