@@ -26,12 +26,12 @@ Người có tất cả trạm: như cũ. Người theo trạm, với "trạm m�
 | `PUT /sla/calendars/:id` | Kiểm lịch ngay sau khi đọc (404 hoặc 403), trước kiểm đổi phạm vi và phiên bản. `station_id` gửi lên trỏ tới trạm khác hoặc không tồn tại → cùng một 404, trước lỗi 400 đổi phạm vi |
 | `PUT /sla/holidays` | Kiểm lịch ngay sau khi đọc, trước kiểm phiên bản |
 
-Dữ liệu sai cấu trúc (thiếu trường, giờ kết thúc trước giờ bắt đầu) vẫn bị `ZodValidationPipe` trả 400 trước giao dịch, như cũ; không lộ gì vì chưa đọc CSDL.
+Dữ liệu sai cấu trúc (thiếu trường, giờ kết thúc trước giờ bắt đầu) vẫn bị `ZodValidationPipe` trả 400 trước giao dịch, như cũ; không lộ gì vì chưa truy vấn lịch hay trạm theo dữ liệu gửi lên.
 
 **Màn `SLA-02`**
 - `can_edit` sai thì không có hai nút sửa trên dòng. `ResponsiveRecordAction` thêm `hidden?: (record) => boolean`; dòng không còn nút nào thì thẻ trên điện thoại không để lại vạch ngăn.
 - Hộp tạo lịch: người theo trạm không có lựa chọn "Khách hàng" (lịch không gắn trạm); ô trạm giữ nguyên, vì `GET /stations` đã chỉ trả trạm mình. Không được gán trạm nào thì không có nút Tạo lịch.
-- Lịch của trạm cha: tên trạm không có trong `GET /stations`, hiện "Trạm cấp trên" / "Parent station" thay câu `sla:calendars.stationOutOfScope`. API không trả tên trạm cha.
+- Lịch của trạm cha: tên trạm không có trong `GET /stations`, hiện khóa dịch mới "Trạm cấp trên" / "Parent station" khi `can_edit` sai. Giữ câu dự phòng `sla:calendars.stationOutOfScope` cho trường hợp khác (ca 11-19.2). API không trả tên trạm cha.
 - Đang mở hộp mà danh sách mới cho `can_edit` sai: giữ nháp, khóa Lưu và báo, đúng như khi lịch không còn trong danh sách (ca 11-11). `/me` đổi phạm vi: đóng hộp, cơ chế `scopeGenAtRender` sẵn có. Lưu nhận 403 hoặc 404: giữ hộp như ca 11-13.3, và tải lại danh sách.
 
 ## Phạm vi
@@ -47,4 +47,4 @@ Dữ liệu sai cấu trúc (thiếu trường, giờ kết thúc trước giờ
 | T09-04 | PostgreSQL, `runRevokeFirstRace`: giao dịch thu trạm khóa dòng người dùng, xóa gán trạm, chưa commit; lệnh lưu đang chờ thì commit → 404, không thêm phiên bản lịch hay nhật ký | Đọc phạm vi trước giao dịch |
 | T09-05 | Web: lịch chỉ xem không có nút sửa; hộp tạo không có lựa chọn "Khách hàng"; không có trạm thì không có nút Tạo lịch; lịch trạm cha hiện "Trạm cấp trên" | Bỏ `hidden`; bỏ từng điều kiện ẩn |
 | T09-06 | Web: `can_edit` thành sai khi hộp đang mở thì khóa Lưu, giữ nháp; lưu nhận 403, 404 thì tải lại danh sách | Bỏ kiểm `can_edit` ở hộp đang mở; bỏ tải lại |
-| T09-07 | `[Hồi quy]` Các ca 11-11, 11-13.3 của hai hộp thoại không phải sửa | – |
+| T09-07 | `[Hồi quy]` Các ca 11-11, 11-13.3 của hai hộp thoại và 11-19.2 không phải sửa | – |
