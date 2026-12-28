@@ -915,7 +915,7 @@ export class EquipmentService {
       id,
       caller.userId,
       tx,
-      true,
+      false,
       opts?.verified?.callerScope,
     );
     assertBaseVersion('Equipment', input.base_version, existing.version);
