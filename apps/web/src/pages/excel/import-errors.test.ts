@@ -225,6 +225,20 @@ const ROWS: Row[] = [
     text: CONFLICT,
   },
   {
+    name: 'T284-05: đúng mã và trường nhưng sai status (400) dùng câu cũ',
+    error: failWith(400, 'CONFLICT', { field: 'serial_no' }),
+    steps: BOTH,
+    kinds: ['equipment'],
+    text: CONFLICT,
+  },
+  {
+    name: 'T284-05: 409 mã khác cùng trường serial_no dịch theo mã gốc',
+    error: failWith(409, 'NOT_FOUND', { field: 'serial_no' }),
+    steps: BOTH,
+    kinds: ['equipment'],
+    text: NOT_FOUND,
+  },
+  {
     name: 'mã khác',
     error: failWith(404, 'NOT_FOUND'),
     steps: BOTH,

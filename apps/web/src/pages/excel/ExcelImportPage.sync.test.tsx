@@ -369,25 +369,55 @@ describe('EQ-03: bất đồng bộ', () => {
   });
 
   it.each([
-    ['không có field', undefined],
-    ['field khác', { field: 'other' }],
+    [
+      '409 CONFLICT không có field',
+      409,
+      'CONFLICT',
+      undefined,
+      'Thao tác không phù hợp với trạng thái hiện tại.',
+      'This action conflicts with the current state.',
+    ],
+    [
+      '409 CONFLICT field khác',
+      409,
+      'CONFLICT',
+      { field: 'other' },
+      'Thao tác không phù hợp với trạng thái hiện tại.',
+      'This action conflicts with the current state.',
+    ],
+    [
+      '400 CONFLICT cùng trường serial_no (sai status)',
+      400,
+      'CONFLICT',
+      { field: 'serial_no' },
+      'Thao tác không phù hợp với trạng thái hiện tại.',
+      'This action conflicts with the current state.',
+    ],
+    [
+      '409 mã khác cùng trường serial_no',
+      409,
+      'NOT_FOUND',
+      { field: 'serial_no' },
+      'Không tìm thấy dữ liệu yêu cầu.',
+      'The requested record was not found.',
+    ],
   ])(
-    'T284-05: nhập thiết bị gặp 409 CONFLICT (%s) vẫn hiện câu chung cũ',
-    async (_label, details) => {
+    'T284-05: nhập thiết bị gặp %s không hiện câu riêng 409 serial_no',
+    async (_label, status, code, details, expectedVi, expectedEn) => {
       const { held } = holdCommit();
       renderImport();
       await runCheck();
       await openConfirm();
       submitConfirm();
-      held.reject(apiError(409, 'CONFLICT', details));
+      held.reject(apiError(status, code, details));
       await waitForSafe(
-        () => failure() === 'Thao tác không phù hợp với trạng thái hiện tại.',
-        '409 CONFLICT khác phải hiện câu chung tiếng Việt',
+        () => failure() === expectedVi,
+        'Lỗi không đủ điều kiện 409 serial_no phải hiện câu dịch theo lỗi gốc tiếng Việt',
       );
       await changeLanguage('en');
       expectSafe(
-        failure() === 'This action conflicts with the current state.',
-        '409 CONFLICT khác phải hiện câu chung tiếng Anh',
+        failure() === expectedEn,
+        'Lỗi không đủ điều kiện 409 serial_no phải hiện câu dịch theo lỗi gốc tiếng Anh',
       );
     },
   );
