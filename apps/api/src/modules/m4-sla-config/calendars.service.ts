@@ -24,7 +24,8 @@ import {
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
-import { ScopeService } from '../m1-platform/core/scope.service.js';
+import { PermissionService } from '../m1-platform/core/permission.service.js';
+import { ScopeService, type UserScope } from '../m1-platform/core/scope.service.js';
 import { StationsService } from '../m1-platform/stations.service.js';
 import { CustomersService } from '../m2-customers/customers.service.js';
 import { holidays, workCalendars } from './schema.js';
@@ -48,6 +49,34 @@ interface RawCalendarRow {
   created_at: Date | string;
   updated_at: Date | string;
 }
+
+type CalendarAccess = 'edit' | 'view' | 'none';
+
+interface CalendarScopeView {
+  allStations: boolean;
+  /** The assigned stations and everything below them (D37). */
+  own: ReadonlySet<number>;
+  /** Everything above `own`. Its calendars may apply to the own stations (D50). */
+  ancestors: ReadonlySet<number>;
+}
+
+function calendarAccess(view: CalendarScopeView, stationId: number | null): CalendarAccess {
+  if (view.allStations) {
+    return 'edit';
+  }
+  if (stationId === null) {
+    return 'view';
+  }
+  if (view.own.has(stationId)) {
+    return 'edit';
+  }
+  return view.ancestors.has(stationId) ? 'view' : 'none';
+}
+
+const calendarNotFound = () => new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
+const stationNotFound = () => new ApiError(404, 'NOT_FOUND', 'Station not found');
+const calendarReadOnly = () =>
+  new ApiError(403, 'FORBIDDEN', 'Work calendar is read-only for this station scope');
 
 function toDate(v: Date | string): Date {
   return v instanceof Date ? v : new Date(v);
@@ -87,6 +116,7 @@ function toHolidayDto(row: HolidayRow): HolidayDto {
 function toWorkCalendarDto(
   row: WorkCalendarRow | RawCalendarRow,
   holidayRows: HolidayRow[],
+  canEdit: boolean,
 ): WorkCalendarDto {
   return {
     id: Number(row.id),
@@ -102,6 +132,7 @@ function toWorkCalendarDto(
     version: Number(row.version),
     effective_from: toVnIso(toDate(row.effective_from)),
     holidays: holidayRows.map(toHolidayDto),
+    can_edit: canEdit,
     created_at: toVnIso(toDate(row.created_at)),
     updated_at: toVnIso(toDate(row.updated_at)),
   };
@@ -211,9 +242,38 @@ export class CalendarsService {
     private readonly customersService: CustomersService,
     private readonly stationsService: StationsService,
     private readonly scopeService: ScopeService,
+    private readonly permissionService: PermissionService,
     private readonly auditService: AuditService,
     private readonly callerVerification: CallerVerificationService,
   ) {}
+
+  private async scopeView(scope: UserScope, tx: Db): Promise<CalendarScopeView> {
+    return {
+      allStations: scope.allStations,
+      own: new Set(scope.stationIds),
+      ancestors: new Set(
+        scope.allStations ? [] : await this.scopeService.ancestorsOf(scope.stationIds, tx),
+      ),
+    };
+  }
+
+  /** Runs with the rights and the scope as they are now; 403 without `sla.manage`. */
+  private async inReadTx<T>(
+    caller: WriteCaller,
+    run: (tx: Db, view: CalendarScopeView) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction(
+      async (tx) => {
+        const permissions = await this.permissionService.permissionsOf(caller.userId, tx);
+        if (!permissions.includes('sla.manage')) {
+          throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+        }
+        const scope = await this.scopeService.forUser(caller.userId, tx);
+        return run(tx, await this.scopeView(scope, tx));
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+  }
 
   private async stationExists(stationId: number, tx: Db): Promise<boolean> {
     const ids = await this.scopeService.expandStations([stationId], tx);
@@ -248,107 +308,113 @@ export class CalendarsService {
     return latest ?? null;
   }
 
-  async list(): Promise<WorkCalendarDto[]> {
-    return this.db.transaction(
-      async (tx) => {
-        const res = await tx.execute<RawCalendarRow & Record<string, unknown>>(sql`
-          SELECT DISTINCT ON ("customer_id", "station_id")
-            "id",
-            "customer_id",
-            "station_id",
-            "weekday_start",
-            "weekday_end",
-            "saturday_start",
-            "saturday_end",
-            "sunday_start",
-            "sunday_end",
-            "timezone",
-            "version",
-            "effective_from",
-            "created_at",
-            "updated_at"
-          FROM "work_calendar"
-          ORDER BY "customer_id" ASC NULLS FIRST, "station_id" ASC NULLS FIRST, "version" DESC
-        `);
+  async list(caller: WriteCaller): Promise<WorkCalendarDto[]> {
+    return this.inReadTx(caller, async (tx, view) => {
+      const res = await tx.execute<RawCalendarRow & Record<string, unknown>>(sql`
+        SELECT DISTINCT ON ("customer_id", "station_id")
+          "id",
+          "customer_id",
+          "station_id",
+          "weekday_start",
+          "weekday_end",
+          "saturday_start",
+          "saturday_end",
+          "sunday_start",
+          "sunday_end",
+          "timezone",
+          "version",
+          "effective_from",
+          "created_at",
+          "updated_at"
+        FROM "work_calendar"
+        ORDER BY "customer_id" ASC NULLS FIRST, "station_id" ASC NULLS FIRST, "version" DESC
+      `);
 
-        const rows = extractRows<RawCalendarRow & Record<string, unknown>>(res);
-        if (rows.length === 0) {
-          return [];
-        }
+      const accessTo = (row: RawCalendarRow) =>
+        calendarAccess(view, row.station_id === null ? null : Number(row.station_id));
+      const rows = extractRows<RawCalendarRow & Record<string, unknown>>(res).filter(
+        (row) => accessTo(row) !== 'none',
+      );
+      if (rows.length === 0) {
+        return [];
+      }
 
-        const ids = rows.map((r) => Number(r.id));
-        const allHolidays = await tx
-          .select()
-          .from(holidays)
-          .where(inArray(holidays.calendar_id, ids))
-          .orderBy(asc(holidays.date));
+      const ids = rows.map((r) => Number(r.id));
+      const allHolidays = await tx
+        .select()
+        .from(holidays)
+        .where(inArray(holidays.calendar_id, ids))
+        .orderBy(asc(holidays.date));
 
-        const byCalId = new Map<number, HolidayRow[]>();
-        for (const h of allHolidays) {
-          const list = byCalId.get(h.calendar_id) ?? [];
-          list.push(h);
-          byCalId.set(h.calendar_id, list);
-        }
+      const byCalId = new Map<number, HolidayRow[]>();
+      for (const h of allHolidays) {
+        const list = byCalId.get(h.calendar_id) ?? [];
+        list.push(h);
+        byCalId.set(h.calendar_id, list);
+      }
 
-        return rows.map((r) => toWorkCalendarDto(r, byCalId.get(Number(r.id)) ?? []));
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' },
-    );
+      return rows.map((r) =>
+        toWorkCalendarDto(r, byCalId.get(Number(r.id)) ?? [], accessTo(r) === 'edit'),
+      );
+    });
   }
 
-  async getById(id: number): Promise<WorkCalendarDto> {
-    return this.db.transaction(
-      async (tx) => {
-        const [row] = await tx
-          .select()
-          .from(workCalendars)
-          .where(eq(workCalendars.id, id))
-          .limit(1);
+  async getById(id: number, caller: WriteCaller): Promise<WorkCalendarDto> {
+    return this.inReadTx(caller, async (tx, view) => {
+      const [row] = await tx.select().from(workCalendars).where(eq(workCalendars.id, id)).limit(1);
 
-        if (!row) {
-          throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
-        }
+      const access = row ? calendarAccess(view, row.station_id) : 'none';
+      if (!row || access === 'none') {
+        throw calendarNotFound();
+      }
 
-        const calHolidays = await tx
-          .select()
-          .from(holidays)
-          .where(eq(holidays.calendar_id, id))
-          .orderBy(asc(holidays.date));
+      const calHolidays = await tx
+        .select()
+        .from(holidays)
+        .where(eq(holidays.calendar_id, id))
+        .orderBy(asc(holidays.date));
 
-        return toWorkCalendarDto(row, calHolidays);
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' },
-    );
+      return toWorkCalendarDto(row, calHolidays, access === 'edit');
+    });
   }
 
-  async listHolidays(calendarId: number): Promise<HolidayDto[]> {
-    return this.db.transaction(
-      async (tx) => {
-        const [cal] = await tx
-          .select({ id: workCalendars.id })
-          .from(workCalendars)
-          .where(eq(workCalendars.id, calendarId))
-          .limit(1);
+  async listHolidays(calendarId: number, caller: WriteCaller): Promise<HolidayDto[]> {
+    return this.inReadTx(caller, async (tx, view) => {
+      const [cal] = await tx
+        .select({ station_id: workCalendars.station_id })
+        .from(workCalendars)
+        .where(eq(workCalendars.id, calendarId))
+        .limit(1);
 
-        if (!cal) {
-          throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
-        }
+      if (!cal || calendarAccess(view, cal.station_id) === 'none') {
+        throw calendarNotFound();
+      }
 
-        const rows = await tx
-          .select()
-          .from(holidays)
-          .where(eq(holidays.calendar_id, calendarId))
-          .orderBy(asc(holidays.date));
+      const rows = await tx
+        .select()
+        .from(holidays)
+        .where(eq(holidays.calendar_id, calendarId))
+        .orderBy(asc(holidays.date));
 
-        return rows.map(toHolidayDto);
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' },
-    );
+      return rows.map(toHolidayDto);
+    });
   }
 
   async create(input: CreateCalendarInput, caller: WriteCaller): Promise<WorkCalendarDto> {
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+      const { callerScope } = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'sla.manage',
+      );
+      const view = await this.scopeView(callerScope, tx);
+      const access = calendarAccess(view, input.station_id);
+      if (access === 'none') {
+        throw stationNotFound();
+      }
+      if (access === 'view') {
+        throw calendarReadOnly();
+      }
 
       if (
         input.customer_id !== null &&
@@ -357,7 +423,7 @@ export class CalendarsService {
         throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
       }
       if (input.station_id !== null && !(await this.stationExists(input.station_id, tx))) {
-        throw new ApiError(404, 'NOT_FOUND', 'Station not found');
+        throw stationNotFound();
       }
 
       const existing = await this.lockScopeAndGetLatest(tx, input.customer_id, input.station_id);
@@ -435,7 +501,7 @@ export class CalendarsService {
       );
       await this.auditService.write(tx, caller.actor, diff);
 
-      return toWorkCalendarDto(created, createdHolidays);
+      return toWorkCalendarDto(created, createdHolidays, access === 'edit');
     });
   }
 
@@ -445,7 +511,12 @@ export class CalendarsService {
     caller: WriteCaller,
   ): Promise<WorkCalendarDto> {
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+      const { callerScope } = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'sla.manage',
+      );
+      const view = await this.scopeView(callerScope, tx);
 
       const [baseRow] = await tx
         .select()
@@ -453,8 +524,19 @@ export class CalendarsService {
         .where(eq(workCalendars.id, id))
         .limit(1);
 
-      if (!baseRow) {
-        throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
+      const access = baseRow ? calendarAccess(view, baseRow.station_id) : 'none';
+      if (!baseRow || access === 'none') {
+        throw calendarNotFound();
+      }
+      if (access === 'view') {
+        throw calendarReadOnly();
+      }
+      if (
+        input.station_id !== undefined &&
+        input.station_id !== null &&
+        calendarAccess(view, input.station_id) === 'none'
+      ) {
+        throw stationNotFound();
       }
 
       if (
@@ -469,7 +551,7 @@ export class CalendarsService {
         input.station_id !== null &&
         !(await this.stationExists(input.station_id, tx))
       ) {
-        throw new ApiError(404, 'NOT_FOUND', 'Station not found');
+        throw stationNotFound();
       }
       if (
         (input.customer_id !== undefined && input.customer_id !== baseRow.customer_id) ||
@@ -484,7 +566,7 @@ export class CalendarsService {
 
       const latest = await this.lockScopeAndGetLatest(tx, baseRow.customer_id, baseRow.station_id);
       if (!latest) {
-        throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
+        throw calendarNotFound();
       }
 
       assertBaseIsLatest(baseRow.id, input.base_version, latest);
@@ -513,7 +595,7 @@ export class CalendarsService {
         holidaysEqual(targetHolidays, latestHolidays) &&
         effectiveUnchanged
       ) {
-        return toWorkCalendarDto(latest, latestHolidays);
+        return toWorkCalendarDto(latest, latestHolidays, access === 'edit');
       }
 
       const now = new Date();
@@ -579,13 +661,18 @@ export class CalendarsService {
       );
       await this.auditService.write(tx, caller.actor, diff);
 
-      return toWorkCalendarDto(created, createdHolidays);
+      return toWorkCalendarDto(created, createdHolidays, access === 'edit');
     });
   }
 
   async updateHolidays(input: UpdateHolidaysInput, caller: WriteCaller): Promise<WorkCalendarDto> {
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+      const { callerScope } = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'sla.manage',
+      );
+      const view = await this.scopeView(callerScope, tx);
 
       const [baseRow] = await tx
         .select()
@@ -593,13 +680,17 @@ export class CalendarsService {
         .where(eq(workCalendars.id, input.calendar_id))
         .limit(1);
 
-      if (!baseRow) {
-        throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
+      const access = baseRow ? calendarAccess(view, baseRow.station_id) : 'none';
+      if (!baseRow || access === 'none') {
+        throw calendarNotFound();
+      }
+      if (access === 'view') {
+        throw calendarReadOnly();
       }
 
       const latest = await this.lockScopeAndGetLatest(tx, baseRow.customer_id, baseRow.station_id);
       if (!latest) {
-        throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
+        throw calendarNotFound();
       }
 
       assertBaseIsLatest(baseRow.id, input.base_version, latest);
@@ -624,7 +715,7 @@ export class CalendarsService {
         holidaysEqual(targetHolidays, latestHolidays) &&
         effectiveUnchanged
       ) {
-        return toWorkCalendarDto(latest, latestHolidays);
+        return toWorkCalendarDto(latest, latestHolidays, access === 'edit');
       }
 
       const now = new Date();
@@ -690,7 +781,7 @@ export class CalendarsService {
       );
       await this.auditService.write(tx, caller.actor, diff);
 
-      return toWorkCalendarDto(created, createdHolidays);
+      return toWorkCalendarDto(created, createdHolidays, access === 'edit');
     });
   }
 
