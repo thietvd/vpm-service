@@ -9,7 +9,12 @@ import {
   userSessions,
   userStations,
 } from '../../src/modules/m1-platform/schema.js';
-import { slaConfigs, slaLevels, workCalendars } from '../../src/modules/m4-sla-config/schema.js';
+import {
+  holidays,
+  slaConfigs,
+  slaLevels,
+  workCalendars,
+} from '../../src/modules/m4-sla-config/schema.js';
 import {
   assignRolesToUser,
   assignStationsToUser,
@@ -535,6 +540,12 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
           .from(workCalendars)
           .where(eq(workCalendars.station_id, station.id));
         expect(cals).toEqual(route === 'POST /sla/calendars' ? [] : [{ id: calId }]);
+        const added = await testApp.db
+          .select({ id: holidays.id })
+          .from(holidays)
+          .innerJoin(workCalendars, eq(holidays.calendar_id, workCalendars.id))
+          .where(eq(workCalendars.station_id, station.id));
+        expect(added).toEqual([]);
 
         const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
           entity: 'work_calendar',

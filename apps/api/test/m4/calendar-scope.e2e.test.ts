@@ -1,5 +1,6 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ApiError } from '../../src/common/errors.js';
 import type { WriteCaller } from '../../src/common/request-context.js';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { CalendarsService } from '../../src/modules/m4-sla-config/calendars.service.js';
@@ -100,26 +101,52 @@ const ASSIGNED: Record<ScopedCaller, StationName[]> = {
   nowhere: [],
 };
 
-const NO_CALENDAR = '404 NOT_FOUND: Work calendar not found';
-const NO_STATION = '404 NOT_FOUND: Station not found';
-const READ_ONLY = '403 FORBIDDEN: Work calendar is read-only for this station scope';
+interface Answer {
+  status: number;
+  body: unknown;
+}
 
-/** The answers of the five APIs that take one calendar. A `POST` on a taken scope ends with 409. */
-const ANSWERS = {
-  edit: {
-    get: '200 can_edit=true',
-    holidays: '200',
-    create: '409 CONFLICT: Work calendar already exists for this scope',
-    update: '200 can_edit=true, saved',
-    updateHolidays: '200 can_edit=true, saved',
+const NO_CALENDAR: Answer = {
+  status: 404,
+  body: { code: 'NOT_FOUND', message: 'Work calendar not found' },
+};
+const NO_STATION: Answer = {
+  status: 404,
+  body: { code: 'NOT_FOUND', message: 'Station not found' },
+};
+const NO_CUSTOMER: Answer = {
+  status: 404,
+  body: { code: 'NOT_FOUND', message: 'Customer not found' },
+};
+const READ_ONLY: Answer = {
+  status: 403,
+  body: { code: 'FORBIDDEN', message: 'Work calendar is read-only for this station scope' },
+};
+const TAKEN: Answer = {
+  status: 409,
+  body: {
+    code: 'CONFLICT',
+    message: 'Work calendar already exists for this scope',
+    details: { field: 'scope' },
   },
-  view: {
-    get: '200 can_edit=false',
-    holidays: '200',
-    create: READ_ONLY,
-    update: READ_ONLY,
-    updateHolidays: READ_ONLY,
+};
+const staleAt = (currentVersion: number): Answer => ({
+  status: 409,
+  body: {
+    code: 'STALE_VERSION',
+    message: 'Work calendar version does not match latest version',
+    details: { current_version: currentVersion },
   },
+});
+
+const APIS = ['get', 'holidays', 'create', 'update', 'updateHolidays'] as const;
+type Api = (typeof APIS)[number];
+type SaveApi = 'update' | 'updateHolidays';
+
+/** What the APIs refuse. Everything else is let in, and `checkApi` compares what comes back. */
+const REFUSALS: Record<Access, Partial<Record<Api, Answer>>> = {
+  edit: { create: TAKEN },
+  view: { create: READ_ONLY, update: READ_ONLY, updateHolidays: READ_ONLY },
   none: {
     get: NO_CALENDAR,
     holidays: NO_CALENDAR,
@@ -127,9 +154,7 @@ const ANSWERS = {
     update: NO_CALENDAR,
     updateHolidays: NO_CALENDAR,
   },
-} as const satisfies Record<Access, Record<string, string>>;
-const APIS = ['get', 'holidays', 'create', 'update', 'updateHolidays'] as const;
-type Api = (typeof APIS)[number];
+};
 
 const MISSING_ID = 2_147_483_647;
 
@@ -142,20 +167,45 @@ const HOURS = {
   sunday_end: null,
 };
 
-interface Calendar {
+interface Holiday {
+  date: string;
+  name: string;
+}
+
+interface CalendarVersion {
+  id: number;
+  version: number;
+  holidays: Holiday[];
+}
+
+/** The latest version of a scope. */
+interface Calendar extends CalendarVersion {
   label: string;
   place: Place;
   customerId: number | null;
-  id: number;
-  version: number;
+  /** The version before the latest one at the start: a real row that is always out of date. */
+  old: CalendarVersion;
 }
 
-interface Answer {
-  status: number;
-  body: unknown;
-}
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const isRefusal = (answer: string) => /^40[34] /.test(answer);
+const holidayOf = (row: unknown) =>
+  isRecord(row) ? { calendar_id: row['calendar_id'], date: row['date'], name: row['name'] } : row;
+const holidaysOf = (rows: unknown) => (Array.isArray(rows) ? rows.map(holidayOf) : rows);
+
+/** The fields of a calendar that depend on the scope, as they are, without any conversion. */
+const calendarOfBody = (row: unknown) =>
+  isRecord(row)
+    ? {
+        id: row['id'],
+        version: row['version'],
+        customer_id: row['customer_id'],
+        station_id: row['station_id'],
+        can_edit: row['can_edit'],
+        holidays: holidaysOf(row['holidays']),
+      }
+    : row;
 
 describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () => {
   let testApp: TestApp;
@@ -164,7 +214,6 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
   let otherCustomerId: number;
   const stationIds = {} as Record<StationName, number>;
   const users = new Map<string, LoggedInTestUser>();
-  /** The latest version of each scope. */
   const calendars: Calendar[] = [];
   let changeSeq = 0;
 
@@ -196,43 +245,46 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
       .select()
       .from(workCalendars)
       .where(and(isNull(workCalendars.customer_id), isNull(workCalendars.station_id)));
+    const now = new Date();
+    /** Each version has a holiday of its own, so that a mix-up of two calendars shows. */
+    const insertVersion = async (
+      label: string,
+      place: Place,
+      customer: number | null,
+      version: number,
+    ): Promise<CalendarVersion> => {
+      const [row] = await db
+        .insert(workCalendars)
+        .values({
+          ...HOURS,
+          customer_id: customer,
+          station_id: stationIdOf(place),
+          timezone: '+07:00',
+          version,
+          effective_from: now,
+          created_at: now,
+          updated_at: now,
+        })
+        .returning({ id: workCalendars.id });
+      const holiday = { date: '2027-01-01', name: `Holiday of ${label}, version ${version}` };
+      await db
+        .insert(holidays)
+        .values({ ...holiday, calendar_id: row!.id, created_at: now, updated_at: now });
+      return { id: row!.id, version, holidays: [holiday] };
+    };
     calendars.push({
       label: 'default',
       place: null,
       customerId: null,
-      id: seeded!.id,
-      version: seeded!.version,
+      ...(await insertVersion('default', null, null, seeded!.version + 1)),
+      old: { id: seeded!.id, version: seeded!.version, holidays: [] },
     });
-    const now = new Date();
     for (const place of [null, ...STATIONS]) {
       for (const customer of place === null ? [customerId] : [null, customerId]) {
-        const [row] = await db
-          .insert(workCalendars)
-          .values({
-            ...HOURS,
-            customer_id: customer,
-            station_id: place === null ? null : stationIds[place],
-            timezone: '+07:00',
-            version: 1,
-            effective_from: new Date('2026-01-01T00:00:00Z'),
-            created_at: now,
-            updated_at: now,
-          })
-          .returning({ id: workCalendars.id });
-        await db.insert(holidays).values({
-          calendar_id: row!.id,
-          date: '2027-01-01',
-          name: 'New Year',
-          created_at: now,
-          updated_at: now,
-        });
-        calendars.push({
-          label: [customer === null ? null : 'customer', place].filter(Boolean).join(' at '),
-          place,
-          customerId: customer,
-          id: row!.id,
-          version: 1,
-        });
+        const label = [customer === null ? null : 'customer', place].filter(Boolean).join(' at ');
+        const old = await insertVersion(label, place, customer, 1);
+        const latest = await insertVersion(label, place, customer, 2);
+        calendars.push({ label, place, customerId: customer, ...latest, old });
       }
     }
 
@@ -290,14 +342,23 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
   }
 
   /** How many calendars, holidays and audit rows there are. */
-  async function countRows(): Promise<string> {
-    const res = await testApp.db.execute<{ total: string }>(sql`
-      SELECT concat_ws('/',
-        (SELECT count(*) FROM "work_calendar"),
-        (SELECT count(*) FROM "holiday"),
-        (SELECT count(*) FROM "audit_log")) AS total
+  async function countRows() {
+    const res = await testApp.db.execute<Record<'calendars' | 'holidays' | 'audits', number>>(sql`
+      SELECT
+        (SELECT count(*)::int FROM "work_calendar") AS calendars,
+        (SELECT count(*)::int FROM "holiday") AS holidays,
+        (SELECT count(*)::int FROM "audit_log") AS audits
     `);
-    return extractRows<{ total: string }>(res)[0]!.total;
+    return extractRows<Record<'calendars' | 'holidays' | 'audits', number>>(res)[0]!;
+  }
+
+  /** The whole answer of one refused call, and that this very call did not write anything. */
+  async function expectRefused(label: string, run: () => Promise<Answer>, expected: Answer) {
+    const before = await countRows();
+    const answer = await run();
+    const after = await countRows();
+    expect(answer, label).toStrictEqual(expected);
+    expect(after, `${label}: rows`).toStrictEqual(before);
   }
 
   /** A change that is new every time, so that a call that is let in by mistake leaves a trace. */
@@ -312,7 +373,12 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
   };
   const stationIdOf = (place: Place) => (place === null ? null : stationIds[place]);
 
-  function send(caller: string, api: Api, calendar: Calendar): Promise<Answer> {
+  function send(
+    caller: string,
+    api: Api,
+    calendar: Pick<Calendar, 'id' | 'version' | 'customerId' | 'place'>,
+    patch: Record<string, unknown> = {},
+  ): Promise<Answer> {
     switch (api) {
       case 'get':
         return call(caller, 'GET', `calendars/${calendar.id}`);
@@ -323,178 +389,206 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
           ...nextHours(),
           customer_id: calendar.customerId,
           station_id: stationIdOf(calendar.place),
+          ...patch,
         });
       case 'update':
         return call(caller, 'PUT', `calendars/${calendar.id}`, {
           ...nextHours(),
           base_version: calendar.version,
+          ...patch,
         });
       case 'updateHolidays':
         return call(caller, 'PUT', 'holidays', {
           calendar_id: calendar.id,
           holidays: nextHolidays(),
           base_version: calendar.version,
+          ...patch,
         });
     }
   }
 
-  /** The answer in one line. Follows the calendar to its new version. */
-  function describeAnswer({ status, body }: Answer, calendar: Calendar): string {
-    if (status >= 400) {
-      const { code, message, ...rest } = body as { code: string; message: string };
-      const details = status === 409 || Object.keys(rest).length === 0 ? '' : ', with details';
-      return `${status} ${code}: ${message}${details}`;
-    }
-    if (Array.isArray(body)) {
-      return String(status);
-    }
-    const dto = body as { id: number; version: number; can_edit: unknown };
-    const saved = dto.version === calendar.version + 1 && dto.id !== calendar.id;
-    calendar.id = dto.id;
-    calendar.version = dto.version;
-    return `${status} can_edit=${String(dto.can_edit)}${saved ? ', saved' : ''}`;
-  }
-
+  const calendarOf = (label: string) => calendars.find((item) => item.label === label)!;
   const accessOf = (caller: ScopedCaller, place: Place): Access =>
     place === null ? 'view' : ACCESS[caller][place];
 
-  /** Every calendar through every API: lines `calendar / api: answer`. */
-  async function answersOf(caller: string): Promise<string[]> {
-    const lines: string[] = [];
+  const expectedHolidays = ({ id, holidays: rows }: CalendarVersion) =>
+    rows.map(({ date, name }) => ({ calendar_id: id, date, name }));
+  const expectedCalendar = (
+    calendar: CalendarVersion & Pick<Calendar, 'customerId' | 'place'>,
+    canEdit: boolean,
+  ) => ({
+    id: calendar.id,
+    version: calendar.version,
+    customer_id: calendar.customerId,
+    station_id: stationIdOf(calendar.place),
+    can_edit: canEdit,
+    holidays: expectedHolidays(calendar),
+  });
+
+  async function expectRead(
+    caller: string,
+    api: 'get' | 'holidays',
+    calendar: CalendarVersion & Pick<Calendar, 'label' | 'customerId' | 'place'>,
+    canEdit: boolean,
+  ) {
+    const { status, body } = await send(caller, api, calendar);
+    const label = `${calendar.label} / ${api}`;
+    expect(status, label).toBe(200);
+    if (api === 'get') {
+      expect(calendarOfBody(body), label).toStrictEqual(expectedCalendar(calendar, canEdit));
+    } else {
+      expect(holidaysOf(body), label).toStrictEqual(expectedHolidays(calendar));
+    }
+  }
+
+  const inScope = (customer: number | null, stationId: number | null) =>
+    and(
+      customer === null
+        ? isNull(workCalendars.customer_id)
+        : eq(workCalendars.customer_id, customer),
+      stationId === null
+        ? isNull(workCalendars.station_id)
+        : eq(workCalendars.station_id, stationId),
+    );
+
+  /** Creates the calendar of an empty scope, compares it with the only row there, removes it. */
+  async function expectCreated(caller: string, customer: number, place: Place) {
+    const label = `create at ${place ?? 'no station'}`;
+    const { status, body } = await call(caller, 'POST', 'calendars', {
+      ...HOURS,
+      customer_id: customer,
+      station_id: stationIdOf(place),
+    });
+    expect(status, label).toBe(201);
+    const rows = await testApp.db
+      .select({ id: workCalendars.id })
+      .from(workCalendars)
+      .where(inScope(customer, stationIdOf(place)));
+    expect(rows, label).toHaveLength(1);
+    const { id } = rows[0]!;
+    expect(calendarOfBody(body), label).toStrictEqual(
+      expectedCalendar({ id, version: 1, holidays: [], customerId: customer, place }, true),
+    );
+    await testApp.db.delete(workCalendars).where(eq(workCalendars.id, id));
+  }
+
+  /** A change that is let in makes one new version, read back from the database by its scope. */
+  async function expectSaved(caller: string, api: SaveApi, calendar: Calendar) {
+    const label = `${calendar.label} / ${api}`;
+    const sent = api === 'updateHolidays' ? nextHolidays() : calendar.holidays;
+    const patch = api === 'updateHolidays' ? { holidays: sent } : {};
+    const { status, body } = await send(caller, api, calendar, patch);
+    expect(status, label).toBe(200);
+    const added = await testApp.db
+      .select({ id: workCalendars.id, version: workCalendars.version })
+      .from(workCalendars)
+      .where(
+        and(
+          inScope(calendar.customerId, stationIdOf(calendar.place)),
+          gt(workCalendars.version, calendar.version),
+        ),
+      )
+      .orderBy(asc(workCalendars.version));
+    expect(
+      added.map(({ version }) => version),
+      label,
+    ).toStrictEqual([calendar.version + 1]);
+    const saved = { ...calendar, ...added[0]!, holidays: sent };
+    expect(calendarOfBody(body), label).toStrictEqual(expectedCalendar(saved, true));
+    // Only now, with the answer checked against the database, follow the scope to its new version.
+    Object.assign(calendar, saved);
+  }
+
+  async function checkApi(caller: string, access: Access, api: Api, calendar: Calendar) {
+    const refusal = REFUSALS[access][api];
+    if (refusal !== undefined) {
+      const label = `${calendar.label} / ${api}`;
+      await expectRefused(label, () => send(caller, api, calendar), refusal);
+    } else if (api === 'get' || api === 'holidays') {
+      await expectRead(caller, api, calendar, access === 'edit');
+    } else {
+      await expectSaved(caller, api as SaveApi, calendar);
+    }
+  }
+
+  /** Every calendar through every API. */
+  async function checkEveryApi(caller: string, accessTo: (place: Place) => Access) {
     for (const calendar of calendars) {
       for (const api of APIS) {
-        const before = await countRows();
-        const answer = describeAnswer(await send(caller, api, calendar), calendar);
-        const wrote = isRefusal(answer) && (await countRows()) !== before;
-        lines.push(`${calendar.label} / ${api}: ${answer}${wrote ? ', BUT WROTE' : ''}`);
+        await checkApi(caller, accessTo(calendar.place), api, calendar);
       }
     }
-    return lines;
   }
 
-  const listed = (rows: { id: number; can_edit: unknown; holidays: unknown[] }[]) =>
-    rows
-      .map((row) => `${row.id} can_edit=${String(row.can_edit)} holidays=${row.holidays.length}`)
-      .sort();
-
-  async function listOf(caller: string): Promise<string[]> {
+  async function checkList(caller: string, accessTo: (place: Place) => Access) {
     const { status, body } = await call(caller, 'GET', 'calendars');
     expect(status).toBe(200);
-    return listed(body as { id: number; can_edit: unknown; holidays: unknown[] }[]);
-  }
-
-  /** The rows of the list, with the default calendar without a holiday until someone adds one. */
-  async function expectedList(accessTo: (place: Place) => Access): Promise<string[]> {
-    const rows = [];
-    for (const { id, place } of calendars) {
-      const access = accessTo(place);
-      if (access !== 'none') {
-        const found = await testApp.db.select().from(holidays).where(eq(holidays.calendar_id, id));
-        rows.push({ id, can_edit: access === 'edit', holidays: found });
-      }
-    }
-    return listed(rows);
+    const expected = calendars
+      .filter(({ place }) => accessTo(place) !== 'none')
+      .map((calendar) => expectedCalendar(calendar, accessTo(calendar.place) === 'edit'));
+    const byId = (a: { id: unknown }, b: { id: unknown }) => Number(a.id) - Number(b.id);
+    const rows = (body as unknown[]).map(calendarOfBody) as { id: unknown }[];
+    expect(rows.sort(byId)).toStrictEqual(expected.sort(byId));
   }
 
   describe('T09-01: each cell of the table', () => {
     it.each(SCOPED_CALLERS)('%s: the five APIs of one calendar', async (caller) => {
-      const expected = calendars.flatMap(({ label, place }) =>
-        APIS.map((api) => `${label} / ${api}: ${ANSWERS[accessOf(caller, place)][api]}`),
-      );
-      expect(await answersOf(caller)).toEqual(expected);
+      await checkEveryApi(caller, (place) => accessOf(caller, place));
     });
 
     it.each(SCOPED_CALLERS)('%s: the list', async (caller) => {
-      expect(await listOf(caller)).toEqual(await expectedList((place) => accessOf(caller, place)));
+      await checkList(caller, (place) => accessOf(caller, place));
     });
 
-    it('an old version follows the scope too', async () => {
-      const calendar = calendars.find(({ label }) => label === 'own')!;
-      const [first] = await testApp.db
-        .select()
-        .from(workCalendars)
-        .where(eq(workCalendars.station_id, stationIds.own))
-        .orderBy(asc(workCalendars.version))
-        .limit(1);
-      expect(first!.id).not.toBe(calendar.id);
-      const old: Calendar = { ...calendar, id: first!.id, version: first!.version };
-      const oldAnswers = async (caller: string) => {
-        const lines: string[] = [];
-        for (const api of ['get', 'holidays', 'update', 'updateHolidays'] as const) {
-          lines.push(describeAnswer(await send(caller, api, old), { ...old }));
+    it.each(['own', 'customer at own'])(
+      'an old version of "%s" follows the scope too',
+      async (label) => {
+        const calendar = calendarOf(label);
+        const old = { ...calendar, ...calendar.old };
+        expect(old.id).not.toBe(calendar.id);
+        expect(old.version).toBeLessThan(calendar.version);
+        const refuse = async (caller: string, api: Api, expected: Answer) =>
+          expectRefused(`${caller} / ${api}`, () => send(caller, api, old), expected);
+
+        for (const [caller, canEdit] of [
+          ['atOwn', true],
+          ['atChild', false],
+        ] as const) {
+          await expectRead(caller, 'get', old, canEdit);
+          await expectRead(caller, 'holidays', old, canEdit);
+          for (const api of ['update', 'updateHolidays'] as const) {
+            await refuse(caller, api, canEdit ? staleAt(calendar.version) : READ_ONLY);
+          }
         }
-        return lines;
-      };
-      const stale = '409 STALE_VERSION: Work calendar version does not match latest version';
-
-      expect(await oldAnswers('atOwn')).toEqual(['200 can_edit=true', '200', stale, stale]);
-      expect(await oldAnswers('atChild')).toEqual([
-        '200 can_edit=false',
-        '200',
-        READ_ONLY,
-        READ_ONLY,
-      ]);
-      expect(await oldAnswers('atSibling')).toEqual([
-        NO_CALENDAR,
-        NO_CALENDAR,
-        NO_CALENDAR,
-        NO_CALENDAR,
-      ]);
-    });
+        for (const api of ['get', 'holidays', 'update', 'updateHolidays'] as const) {
+          await refuse('atSibling', api, NO_CALENDAR);
+        }
+      },
+    );
 
     it('creates the calendar of the own station and of a station below', async () => {
-      const created: number[] = [];
-      for (const place of ['own', 'child'] as const) {
-        const { status, body } = await call('atOwn', 'POST', 'calendars', {
-          ...HOURS,
-          customer_id: otherCustomerId,
-          station_id: stationIds[place],
-        });
-        expect(status).toBe(201);
-        expect(body).toMatchObject({ station_id: stationIds[place], version: 1, can_edit: true });
-        created.push((body as { id: number }).id);
-      }
-      for (const id of created) {
-        await testApp.db.delete(workCalendars).where(eq(workCalendars.id, id));
-      }
+      await expectCreated('atOwn', otherCustomerId, 'own');
+      await expectCreated('atOwn', otherCustomerId, 'child');
     });
   });
 
   describe('T09-02: [Hồi quy] all stations', () => {
     it.each(['admin', 'everywhere'])('%s may see and change every calendar', async (caller) => {
-      const expected = calendars.flatMap(({ label }) =>
-        APIS.map((api) => `${label} / ${api}: ${ANSWERS.edit[api]}`),
-      );
-      expect(await answersOf(caller)).toEqual(expected);
-      expect(await listOf(caller)).toEqual(await expectedList(() => 'edit'));
+      await checkEveryApi(caller, () => 'edit');
+      await checkList(caller, () => 'edit');
     });
 
     it('creates a calendar without a station, and keeps the order of the errors', async () => {
-      const created = await call('everywhere', 'POST', 'calendars', {
-        ...HOURS,
-        customer_id: otherCustomerId,
-        station_id: null,
-      });
-      expect(created.status).toBe(201);
-      expect(created.body).toMatchObject({ station_id: null, can_edit: true });
-      await testApp.db
-        .delete(workCalendars)
-        .where(eq(workCalendars.id, (created.body as { id: number }).id));
+      await expectCreated('everywhere', otherCustomerId, null);
 
-      const noCustomer = { code: 'NOT_FOUND', message: 'Customer not found' };
       const wrongScope = { customer_id: MISSING_ID, station_id: MISSING_ID };
-      const own = calendars.find(({ label }) => label === 'own')!;
-      expect(await call('everywhere', 'POST', 'calendars', { ...HOURS, ...wrongScope })).toEqual({
-        status: 404,
-        body: noCustomer,
-      });
-      expect(
-        await call('everywhere', 'PUT', `calendars/${own.id}`, {
-          ...HOURS,
-          ...wrongScope,
-          base_version: own.version,
-        }),
-      ).toEqual({ status: 404, body: noCustomer });
+      for (const api of ['create', 'update'] as const) {
+        await expectRefused(
+          api,
+          () => send('everywhere', api, calendarOf('own'), wrongScope),
+          NO_CUSTOMER,
+        );
+      }
     });
 
     it('`resolve` still finds the calendar of any station', async () => {
@@ -508,20 +602,10 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
   });
 
   describe('T09-03: a foreign calendar or station looks like one that does not exist', () => {
-    const NOT_FOUND_CALENDAR: Answer = {
-      status: 404,
-      body: { code: 'NOT_FOUND', message: 'Work calendar not found' },
-    };
-    const NOT_FOUND_STATION: Answer = {
-      status: 404,
-      body: { code: 'NOT_FOUND', message: 'Station not found' },
-    };
-    const calendarOf = (label: string) => calendars.find((item) => item.label === label)!;
-
-    /** The changes sent to a foreign calendar. Each one alone would end with another error. */
-    const updates = (): Record<string, Record<string, unknown>> => ({
+    /** Patches of a change to a calendar. Each one alone would end with another error. */
+    const updates = ({ old }: Calendar): Record<string, Record<string, unknown>> => ({
       'the right version': {},
-      'an old version': { base_version: 99 },
+      'an old version': { base_version: old.version },
       'another station': { station_id: stationIds.own },
       'a foreign station': { station_id: stationIds.outside },
       'no station': { station_id: null },
@@ -532,98 +616,172 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
     it.each(['sibling', 'customer at sibling', 'outside', 'customer at outside'])(
       'the calendar "%s"',
       async (label) => {
-        const { id, version } = calendarOf(label);
-        const before = await countRows();
-        for (const calendarId of [id, MISSING_ID]) {
-          expect(await call('atOwn', 'GET', `calendars/${calendarId}`)).toEqual(NOT_FOUND_CALENDAR);
-          expect(await call('atOwn', 'GET', `holidays?calendar_id=${calendarId}`)).toEqual(
-            NOT_FOUND_CALENDAR,
-          );
-          for (const [name, patch] of Object.entries(updates())) {
-            const body = { ...nextHours(), base_version: version, ...patch };
-            expect(await call('atOwn', 'PUT', `calendars/${calendarId}`, body), name).toEqual(
-              NOT_FOUND_CALENDAR,
+        const foreign = calendarOf(label);
+        expect(foreign.old.version).toBeLessThan(foreign.version);
+        for (const [side, target] of [
+          ['foreign', foreign],
+          ['missing', { ...foreign, id: MISSING_ID }],
+        ] as const) {
+          const refuse = (api: Api, name: string, patch?: Record<string, unknown>) =>
+            expectRefused(
+              `${side} / ${api} / ${name}`,
+              () => send('atOwn', api, target, patch),
+              NO_CALENDAR,
             );
+          await refuse('get', 'read');
+          await refuse('holidays', 'read');
+          for (const [name, patch] of Object.entries(updates(foreign))) {
+            await refuse('update', name, patch);
           }
-          for (const baseVersion of [version, 99]) {
-            const body = {
-              calendar_id: calendarId,
-              holidays: nextHolidays(),
-              base_version: baseVersion,
-            };
-            expect(await call('atOwn', 'PUT', 'holidays', body)).toEqual(NOT_FOUND_CALENDAR);
-          }
+          await refuse('updateHolidays', 'the right version');
+          await refuse('updateHolidays', 'an old version', { base_version: foreign.old.version });
         }
-        expect(await countRows()).toBe(before);
       },
     );
 
+    it('the old version is really old: with the own calendar it ends with 409', async () => {
+      const own = calendarOf('own');
+      for (const api of ['update', 'updateHolidays'] as const) {
+        await expectRefused(
+          api,
+          () => send('atOwn', api, own, { base_version: own.old.version }),
+          staleAt(own.version),
+        );
+      }
+    });
+
     it('the station of a new calendar', async () => {
-      const before = await countRows();
       for (const stationId of [stationIds.sibling, stationIds.outside, MISSING_ID]) {
         for (const customer of [null, customerId, otherCustomerId, MISSING_ID]) {
-          const body = { ...nextHours(), customer_id: customer, station_id: stationId };
-          expect(await call('atOwn', 'POST', 'calendars', body)).toEqual(NOT_FOUND_STATION);
+          await expectRefused(
+            `station ${stationId}, customer ${customer}`,
+            () =>
+              send('atOwn', 'create', calendarOf('own'), {
+                customer_id: customer,
+                station_id: stationId,
+              }),
+            NO_STATION,
+          );
         }
       }
-      expect(await countRows()).toBe(before);
     });
 
     it('the station sent with the own calendar', async () => {
-      const { id, version } = calendarOf('own');
-      const before = await countRows();
+      const own = calendarOf('own');
       for (const stationId of [stationIds.sibling, stationIds.outside, MISSING_ID]) {
-        for (const patch of [{}, { base_version: 99 }, { customer_id: MISSING_ID }]) {
-          const body = {
-            ...nextHours(),
-            base_version: version,
-            station_id: stationId,
-            ...patch,
-          };
-          expect(await call('atOwn', 'PUT', `calendars/${id}`, body)).toEqual(NOT_FOUND_STATION);
+        for (const patch of [{}, { base_version: own.old.version }, { customer_id: MISSING_ID }]) {
+          await expectRefused(
+            `station ${stationId}, ${Object.keys(patch).join() || 'the right version'}`,
+            () => send('atOwn', 'update', own, { station_id: stationId, ...patch }),
+            NO_STATION,
+          );
         }
       }
-      expect(await countRows()).toBe(before);
     });
 
     it('[Hồi quy] the own calendar cannot move to a station that the caller may see', async () => {
-      const { id, version } = calendarOf('own');
-      for (const stationId of [null, stationIds.parent, stationIds.child]) {
-        const body = { ...nextHours(), base_version: version, station_id: stationId };
-        expect(await call('atOwn', 'PUT', `calendars/${id}`, body)).toEqual({
-          status: 400,
-          body: {
-            code: 'VALIDATION_FAILED',
-            message: 'Cannot change customer_id or station_id of an existing calendar scope',
+      for (const place of [null, 'parent', 'child'] as const) {
+        await expectRefused(
+          `to ${place ?? 'no station'}`,
+          () => send('atOwn', 'update', calendarOf('own'), { station_id: stationIdOf(place) }),
+          {
+            status: 400,
+            body: {
+              code: 'VALIDATION_FAILED',
+              message: 'Cannot change customer_id or station_id of an existing calendar scope',
+            },
           },
-        });
+        );
       }
     });
 
     it('without a station, 403 comes before any other error of a new calendar', async () => {
-      const body = { ...nextHours(), customer_id: MISSING_ID, station_id: null };
-      expect(describeAnswer(await call('atOwn', 'POST', 'calendars', body), calendars[0]!)).toBe(
+      await expectRefused(
+        'no station, missing customer',
+        () => send('atOwn', 'create', calendarOf('default'), { customer_id: MISSING_ID }),
         READ_ONLY,
       );
     });
 
     it('a refused write never waits for the lock of the calendar', async () => {
-      const lockedScopes = async (run: () => Promise<unknown>) => {
-        const traces = await capturePerTxSql(testApp.db, async () => {
-          await run();
-        });
+      const lockedScopes = async (run: () => Promise<void>) => {
+        const traces = await capturePerTxSql(testApp.db, run);
         return traces
           .flatMap(({ advisoryKeys }) => advisoryKeys)
           .filter(([space]) => space === ADVISORY_LOCKS.M4_CALENDAR_SCOPE_NS).length;
       };
-      for (const label of ['parent', 'sibling']) {
-        for (const api of ['create', 'update', 'updateHolidays'] as const) {
-          expect(await lockedScopes(() => send('atOwn', api, calendarOf(label)))).toBe(0);
-        }
+      const own = calendarOf('own');
+      const sibling = calendarOf('sibling');
+      const missing = { ...sibling, id: MISSING_ID };
+      const refused: [string, () => Promise<Answer>, Answer][] = [
+        ...(['create', 'update', 'updateHolidays'] as const).flatMap(
+          (api): [string, () => Promise<Answer>, Answer][] => [
+            [`parent / ${api}`, () => send('atOwn', api, calendarOf('parent')), READ_ONLY],
+            [
+              `sibling / ${api}`,
+              () => send('atOwn', api, sibling),
+              api === 'create' ? NO_STATION : NO_CALENDAR,
+            ],
+            [
+              `missing / ${api}`,
+              () => send('atOwn', api, missing, api === 'create' ? { station_id: MISSING_ID } : {}),
+              api === 'create' ? NO_STATION : NO_CALENDAR,
+            ],
+          ],
+        ),
+        ...[stationIds.sibling, stationIds.outside, MISSING_ID].map(
+          (stationId): [string, () => Promise<Answer>, Answer] => [
+            `own / update / station ${stationId}`,
+            () => send('atOwn', 'update', own, { station_id: stationId }),
+            NO_STATION,
+          ],
+        ),
+      ];
+      for (const [label, run, expected] of refused) {
+        expect(await lockedScopes(() => expectRefused(label, run, expected)), label).toBe(0);
       }
-      // The count itself works: a write that is let in does take the lock.
-      expect(await lockedScopes(() => send('atOwn', 'create', calendarOf('own')))).toBe(1);
+      // The count itself works: every write that is let in does take the lock.
+      for (const api of ['create', 'update', 'updateHolidays'] as const) {
+        expect(await lockedScopes(() => checkApi('atOwn', 'edit', api, own)), api).toBe(1);
+      }
     });
+  });
+
+  describe('a read is one read-only transaction', () => {
+    const STEPS: [string, RegExp][] = [
+      ['rights', /from "(?:user_role|role_permission)"/i],
+      ['own stations', /from "user"|from "team"|scoped_stations/i],
+      ['stations above', /lineage/i],
+      ['calendar', /from "work_calendar"/i],
+      ['holidays', /from "holiday"/i],
+    ];
+    /** What the queries read, in order, a run of the same step once. */
+    const stepsOf = (queries: string[]) =>
+      queries
+        .map((query) => STEPS.find(([, pattern]) => pattern.test(query))?.[0] ?? query)
+        .filter((step, index, all) => step !== all[index - 1]);
+
+    it.each(['list', 'get', 'holidays'] as const)(
+      '%s: the rights, the scope, then the calendar',
+      async (api) => {
+        const own = calendarOf('own');
+        const traces = await capturePerTxSql(testApp.db, async () => {
+          if (api === 'list') {
+            await checkList('atOwn', (place) => accessOf('atOwn', place));
+          } else {
+            await expectRead('atOwn', api, own, true);
+          }
+        });
+        expect(
+          traces.map(({ config, queries }) => ({ config, steps: stepsOf(queries) })),
+        ).toStrictEqual([
+          {
+            config: { isolationLevel: 'repeatable read', accessMode: 'read only' },
+            steps: ['rights', 'own stations', 'stations above', 'calendar', 'holidays'],
+          },
+        ]);
+      },
+    );
   });
 
   it('a read checks `sla.manage` again inside its transaction', async () => {
@@ -634,9 +792,27 @@ describe('M4 calendars by station scope (e2e, #298)', { timeout: 60_000 }, () =>
       sessionId: 'unused',
       actor: { userId: users.get('powerless')!.id, source: 'WEB' },
     };
-    const refusal = { status: 403, code: 'FORBIDDEN', message: 'Insufficient permissions' };
-    await expect(service.list(caller)).rejects.toMatchObject(refusal);
-    await expect(service.getById(id, caller)).rejects.toMatchObject(refusal);
-    await expect(service.listHolidays(id, caller)).rejects.toMatchObject(refusal);
+    const reads: Record<string, () => Promise<unknown>> = {
+      list: () => service.list(caller),
+      get: () => service.getById(id, caller),
+      holidays: () => service.listHolidays(id, caller),
+    };
+    for (const [api, read] of Object.entries(reads)) {
+      await expectRefused(
+        api,
+        async () => {
+          try {
+            return { status: 200, body: await read() };
+          } catch (err) {
+            if (err instanceof ApiError) {
+              const { status, code, message } = err;
+              return { status, body: { code, message } };
+            }
+            throw err;
+          }
+        },
+        { status: 403, body: { code: 'FORBIDDEN', message: 'Insufficient permissions' } },
+      );
+    }
   });
 });
