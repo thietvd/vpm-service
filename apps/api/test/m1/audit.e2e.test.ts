@@ -24,6 +24,18 @@ import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verif
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Vitest prints source lines around a failed assertion, so sensitive synthetic values stay up here.
+const SALES_PRICE_OLD = '100000';
+const SALES_PRICE_NEW = '200000';
+const COST_PRICE_NEW = '80000';
+const SCOPE_SALES_PRICE = '555000';
+const CUSTOMER_NOTIFY_CONFIG = '{"to":["bank@example.com"]}';
+const TARGET_USER_EMAIL = 'target@example.com';
+const TARGET_USER_PHONE = '0900000111';
+const CREATED_EMAIL_USERNAME = 'api.created+01@example.com';
+const CREATED_USER_EMAIL = 'api.contact@example.com';
+const CREATED_USER_PHONE = '0900000666';
+
 function formatVnYmd(vnDayIndex: number): string {
   const d = new Date(vnDayIndex * DAY_MS);
   const y = String(d.getUTCFullYear()).padStart(4, '0');
@@ -227,7 +239,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         username: 'audit.masked.target',
         full_name: 'Target Before',
         email: null,
-        phone: '0900000111',
+        phone: TARGET_USER_PHONE,
         locale: 'vi',
         role_codes: ['ENG'],
         station_ids: [hnStationId],
@@ -242,7 +254,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({
         full_name: 'Target After',
-        email: 'target@example.com',
+        email: TARGET_USER_EMAIL,
         phone: null,
         locale: 'vi',
         role_codes: ['ENG'],
@@ -277,8 +289,8 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           entity: 'equipment',
           entity_id: hnEqId,
           field: 'sales_price',
-          old_value: '100000',
-          new_value: '200000',
+          old_value: SALES_PRICE_OLD,
+          new_value: SALES_PRICE_NEW,
           user_id: adminUser.id,
           at: t1,
           source: 'WEB',
@@ -288,7 +300,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           entity_id: hnEqId,
           field: 'cost_price',
           old_value: null,
-          new_value: '80000',
+          new_value: COST_PRICE_NEW,
           user_id: adminUser.id,
           at: t2,
           source: 'WEB',
@@ -308,7 +320,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           entity_id: '9',
           field: 'bank_notify_config',
           old_value: null,
-          new_value: '{"to":["bank@example.com"]}',
+          new_value: CUSTOMER_NOTIFY_CONFIG,
           user_id: adminUser.id,
           at: t4,
           source: 'WEB',
@@ -325,11 +337,15 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(adminEq.status).toBe(200);
     const adminEqItems = (adminEq.body as Page<AuditLogDto>).items;
     const adminSalesRow = adminEqItems.find((r) => r.field === 'sales_price');
-    expect(adminSalesRow?.old_value === '100000' && adminSalesRow.new_value === '200000').toBe(
-      true,
+    expectSafe(
+      adminSalesRow?.old_value === SALES_PRICE_OLD && adminSalesRow.new_value === SALES_PRICE_NEW,
+      'ADMIN must see real sales_price',
     );
     const adminCostRow = adminEqItems.find((r) => r.field === 'cost_price');
-    expect(adminCostRow?.old_value === null && adminCostRow.new_value === '80000').toBe(true);
+    expectSafe(
+      adminCostRow?.old_value === null && adminCostRow.new_value === COST_PRICE_NEW,
+      'ADMIN must see real cost_price',
+    );
 
     const coordEq = await request(server)
       .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}`)
@@ -364,9 +380,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(adminCfg.status).toBe(200);
     const adminCfgRow = (adminCfg.body as Page<AuditLogDto>).items[0];
-    expect(
-      adminCfgRow?.old_value === null && adminCfgRow.new_value === '{"to":["bank@example.com"]}',
-    ).toBe(true);
+    expectSafe(
+      adminCfgRow?.old_value === null && adminCfgRow.new_value === CUSTOMER_NOTIFY_CONFIG,
+      'ADMIN must see real customer_config',
+    );
 
     const coordCfg = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
@@ -382,12 +399,14 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(adminUserAudit.status).toBe(200);
     const adminUserItems = (adminUserAudit.body as Page<AuditLogDto>).items;
     const adminEmailRow = adminUserItems.find((r) => r.field === 'email');
-    expect(
-      adminEmailRow?.old_value === null && adminEmailRow.new_value === 'target@example.com',
-    ).toBe(true);
+    expectSafe(
+      adminEmailRow?.old_value === null && adminEmailRow.new_value === TARGET_USER_EMAIL,
+      'ADMIN must see real user email',
+    );
     const adminPhoneRow = adminUserItems.find((r) => r.field === 'phone' && r.new_value === null);
-    expect(adminPhoneRow?.old_value === '0900000111' && adminPhoneRow.new_value === null).toBe(
-      true,
+    expectSafe(
+      adminPhoneRow?.old_value === TARGET_USER_PHONE && adminPhoneRow.new_value === null,
+      'ADMIN must see real user phone',
     );
 
     const coordUserAudit = await request(server)
@@ -434,7 +453,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const paSalesRow = (paEq.body as Page<AuditLogDto>).items.find(
       (r) => r.field === 'sales_price',
     );
-    expect(paSalesRow?.old_value === '100000' && paSalesRow.new_value === '200000').toBe(true);
+    expectSafe(
+      paSalesRow?.old_value === SALES_PRICE_OLD && paSalesRow.new_value === SALES_PRICE_NEW,
+      'PRICE_AUDITOR must see real sales_price',
+    );
 
     const paCfg = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
@@ -857,7 +879,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           entity_id: hnChildEqId,
           field: 'sales_price',
           old_value: null,
-          new_value: '555000',
+          new_value: SCOPE_SALES_PRICE,
           user_id: adminUser.id,
           at: new Date('2026-06-15T01:00:00Z'),
           source: 'WEB',
@@ -1054,8 +1076,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         true,
       );
       const priceRow = body.items.find((r) => r.field === 'sales_price');
-      const expectedPriceVal = fullViewer === adminUser ? '555000' : '***';
-      expect(priceRow?.old_value === null && priceRow.new_value === expectedPriceVal).toBe(true);
+      const expectedPriceVal = fullViewer === adminUser ? SCOPE_SALES_PRICE : '***';
+      expectSafe(
+        priceRow?.old_value === null && priceRow.new_value === expectedPriceVal,
+        'sales_price visibility mismatch',
+      );
     }
 
     // 7. Equipment transferred from HN to HCM: ALL historical audit rows move to HCM scope
@@ -1613,10 +1638,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         .set('Cookie', adminUser.cookie)
         .set('X-CSRF-Token', adminUser.csrfToken)
         .send({
-          username: 'api.created+01@example.com',
+          username: CREATED_EMAIL_USERNAME,
           full_name: 'API Email Username User',
-          email: 'api.contact@example.com',
-          phone: '0900000666',
+          email: CREATED_USER_EMAIL,
+          phone: CREATED_USER_PHONE,
           locale: 'vi',
           role_codes: ['ENG'],
           station_ids: [hnStationId],
@@ -1629,11 +1654,12 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         user: { id: number; username: string; email: string | null; phone: string | null };
       }
     ).user;
-    expect(
-      createdEmailUser.username === 'api.created+01@example.com' &&
-        createdEmailUser.email === 'api.contact@example.com' &&
-        createdEmailUser.phone === '0900000666',
-    ).toBe(true);
+    expectSafe(
+      createdEmailUser.username === CREATED_EMAIL_USERNAME &&
+        createdEmailUser.email === CREATED_USER_EMAIL &&
+        createdEmailUser.phone === CREATED_USER_PHONE,
+      'created email user must match input',
+    );
 
     // User DTO from GET /api/v1/users/:id still returns real username/email/phone
     const getUserRes = await awaitSensitiveRequest(
@@ -1646,23 +1672,24 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       email?: unknown;
       phone?: unknown;
     };
-    expect(
-      fetchedEmailUser.username === 'api.created+01@example.com' &&
-        fetchedEmailUser.email === 'api.contact@example.com' &&
-        fetchedEmailUser.phone === '0900000666',
-    ).toBe(true);
+    expectSafe(
+      fetchedEmailUser.username === CREATED_EMAIL_USERNAME &&
+        fetchedEmailUser.email === CREATED_USER_EMAIL &&
+        fetchedEmailUser.phone === CREATED_USER_PHONE,
+      'fetched email user must match input',
+    );
 
     // Raw audit_log in DB still stores the real unmasked values
     const rawAuditRows = await testApp.db
       .select()
       .from(auditLog)
       .where(and(eq(auditLog.entity, 'user'), eq(auditLog.entity_id, String(createdEmailUser.id))));
-    expect(
-      rawAuditRows.find((r) => r.field === 'username')?.new_value ===
-        'api.created+01@example.com' &&
-        rawAuditRows.find((r) => r.field === 'email')?.new_value === 'api.contact@example.com' &&
-        rawAuditRows.find((r) => r.field === 'phone')?.new_value === '0900000666',
-    ).toBe(true);
+    expectSafe(
+      rawAuditRows.find((r) => r.field === 'username')?.new_value === CREATED_EMAIL_USERNAME &&
+        rawAuditRows.find((r) => r.field === 'email')?.new_value === CREATED_USER_EMAIL &&
+        rawAuditRows.find((r) => r.field === 'phone')?.new_value === CREATED_USER_PHONE,
+      'raw audit_log must store real unmasked user values',
+    );
 
     // COORD & AUDIT_ONLY see '***' for username, email, phone (null old_value preserved) and real full_name
     for (const viewer of [coordUser, auditOnlyUser]) {
@@ -1692,13 +1719,18 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       );
       expect(res.status).toBe(200);
       const items = (res.body as Page<AuditLogDto>).items;
-      expect(
-        hasAuditRow(items, createdEmailUser.id, 'username', null, 'api.created+01@example.com'),
-      ).toBe(true);
-      expect(
-        hasAuditRow(items, createdEmailUser.id, 'email', null, 'api.contact@example.com'),
-      ).toBe(true);
-      expect(hasAuditRow(items, createdEmailUser.id, 'phone', null, '0900000666')).toBe(true);
+      expectSafe(
+        hasAuditRow(items, createdEmailUser.id, 'username', null, CREATED_EMAIL_USERNAME),
+        'privileged viewer must see real email-shaped username',
+      );
+      expectSafe(
+        hasAuditRow(items, createdEmailUser.id, 'email', null, CREATED_USER_EMAIL),
+        'privileged viewer must see real email',
+      );
+      expectSafe(
+        hasAuditRow(items, createdEmailUser.id, 'phone', null, CREATED_USER_PHONE),
+        'privileged viewer must see real phone',
+      );
     }
 
     // Real user with plain username: COORD sees plain username unmasked while email/phone are masked

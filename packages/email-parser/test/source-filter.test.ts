@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { TPBANK_TMS_CONFIG } from '../src/config.js';
@@ -6,7 +7,12 @@ import { filterSource, parseAuthResults } from '../src/source-filter.js';
 import type { MailHeaders, ParserConfig } from '../src/types.js';
 
 const TMS_SENDER = 'support.vhml@tpb.com.vn';
+const TMS_SENDER_UPPER = 'SUPPORT.VHML@TPB.COM.VN';
+const TMS_SENDER_MIXED = 'Support.VHML@TPB.com.vn';
 const ISERVICE_SENDER = 'vn.iservice@grgbanking.com';
+const ISERVICE_SENDER_RAW = 'VN.iService@grgbanking.com';
+const AUTH_RESULTS_MIXED =
+  'mx.example.com; SPF=SoftFail smtp.mailfrom=a@example.com; DKIM=FAIL; dmarc=Fail; spf=pass; dmarc=pass';
 
 function makeHeaders(overrides: Partial<MailHeaders> = {}): MailHeaders {
   return {
@@ -30,13 +36,14 @@ describe('parseAuthResults', () => {
   });
 
   it('extracts first occurrence of spf, dkim, dmarc in lowercase', () => {
-    const value =
-      'mx.example.com; SPF=SoftFail smtp.mailfrom=a@example.com; DKIM=FAIL; dmarc=Fail; spf=pass; dmarc=pass';
-    expect(parseAuthResults(value)).toEqual({
-      spf: 'softfail',
-      dkim: 'fail',
-      dmarc: 'fail',
-    });
+    expectSafe(
+      isDeepStrictEqual(parseAuthResults(AUTH_RESULTS_MIXED), {
+        spf: 'softfail',
+        dkim: 'fail',
+        dmarc: 'fail',
+      }),
+      'parseAuthResults must extract first spf, dkim, dmarc in lowercase',
+    );
   });
 });
 
@@ -244,8 +251,8 @@ describe('filterSource', () => {
   it('skips iService sender as NGUOI_GUI_LA', () => {
     const res = filterSource(
       makeHeaders({
-        from: 'VN.iService@grgbanking.com',
-        fromAddress: 'VN.iService@grgbanking.com',
+        from: ISERVICE_SENDER_RAW,
+        fromAddress: ISERVICE_SENDER_RAW,
       }),
       TPBANK_TMS_CONFIG,
     );
@@ -294,8 +301,8 @@ describe('filterSource', () => {
   it('normalizes display-name and uppercase From address to lowercase sender with senderOk=true', () => {
     const res = filterSource(
       makeHeaders({
-        from: '"Tên" <SUPPORT.VHML@TPB.COM.VN>',
-        fromAddress: 'SUPPORT.VHML@TPB.COM.VN',
+        from: `"Tên" <${TMS_SENDER_UPPER}>`,
+        fromAddress: TMS_SENDER_UPPER,
       }),
       TPBANK_TMS_CONFIG,
     );
@@ -393,7 +400,7 @@ describe('filterSource', () => {
     '  Fwd: KPSC VTM HN 00900001',
     '  tl: KPSC VTM HN 00900001',
     '  TR : KPSC VTM HN 00900001',
-  ])('skips reply/forward prefix %s as RE_FW', (subject) => {
+  ])('skips reply/forward prefix (case %#) as RE_FW', (subject) => {
     const res = filterSource(makeHeaders({ subject }), TPBANK_TMS_CONFIG);
     expect(res.action).toBe('BO_QUA');
     expect(res.reason).toBe('RE_FW');
@@ -437,20 +444,14 @@ describe('filterSource', () => {
   it('matches allowedSenders case-insensitively in both directions', () => {
     const mixedCfg: ParserConfig = {
       ...TPBANK_TMS_CONFIG,
-      allowedSenders: ['Support.VHML@TPB.com.vn'],
+      allowedSenders: [TMS_SENDER_MIXED],
     };
 
-    const lowerFrom = filterSource(
-      makeHeaders({ fromAddress: 'support.vhml@tpb.com.vn' }),
-      mixedCfg,
-    );
+    const lowerFrom = filterSource(makeHeaders({ fromAddress: TMS_SENDER }), mixedCfg);
     expect(lowerFrom.action).toBe('DAT_LOC');
     expect(lowerFrom.senderOk).toBe(true);
 
-    const upperFrom = filterSource(
-      makeHeaders({ fromAddress: 'SUPPORT.VHML@TPB.COM.VN' }),
-      mixedCfg,
-    );
+    const upperFrom = filterSource(makeHeaders({ fromAddress: TMS_SENDER_UPPER }), mixedCfg);
     expect(upperFrom.action).toBe('DAT_LOC');
     expect(upperFrom.senderOk).toBe(true);
   });

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { readEml, readHeaders } from '../src/read-eml.js';
@@ -15,6 +16,7 @@ const SUBJECT_ONLY = Buffer.from('Subject: s\r\n\r\n');
 const BLANK_MESSAGE_ID = Buffer.from('Message-ID:   \r\nSubject: s\r\n\r\n');
 const PARENT_MESSAGE_ID = '<parent-001@example.invalid>';
 const ROOT_MESSAGE_ID = '<root-001@example.invalid>';
+const NFC_SAMPLE_TEXT = 'Đang xử lý lỗi thiết bị';
 
 const recipientsFixture = {
   block: [
@@ -98,20 +100,21 @@ describe('readEml', () => {
     );
 
     const mail = await readEml(raw);
+    const auth = mail.headers.authenticationResults;
     expectSafe(
-      mail.headers.authenticationResults?.includes('mx-edge.example.com') === true,
+      typeof auth === 'string' && auth.includes('mx-edge.example.com'),
       'must take topmost Authentication-Results',
     );
     expectSafe(
-      mail.headers.authenticationResults?.includes('dmarc=pass') === true,
+      typeof auth === 'string' && auth.includes('dmarc=pass'),
       'topmost Authentication-Results must contain dmarc=pass',
     );
   });
 
   it('normalizes NFD subject and html to NFC', async () => {
-    const nfcText = 'Đang xử lý lỗi thiết bị';
+    const nfcText = NFC_SAMPLE_TEXT;
     const nfdText = nfcText.normalize('NFD');
-    expect(nfdText).not.toBe(nfcText);
+    expectSafe(nfdText !== nfcText, 'NFD form must differ from NFC form');
 
     const encodedSubject = `=?UTF-8?B?${Buffer.from(nfdText, 'utf8').toString('base64')}?=`;
     const raw = Buffer.from(
@@ -152,9 +155,7 @@ describe('readEml', () => {
     const mail = await readEml(raw);
     expectSafe(mail.headers.inReplyTo === PARENT_MESSAGE_ID, 'inReplyTo must match');
     expectSafe(
-      mail.headers.references.length === 2 &&
-        mail.headers.references[0] === ROOT_MESSAGE_ID &&
-        mail.headers.references[1] === PARENT_MESSAGE_ID,
+      isDeepStrictEqual(mail.headers.references, [ROOT_MESSAGE_ID, PARENT_MESSAGE_ID]),
       'references must match',
     );
   });

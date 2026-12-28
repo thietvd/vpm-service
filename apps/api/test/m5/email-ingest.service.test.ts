@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { inspect } from 'node:util';
+import { inspect, isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import { TPBANK_TMS_TEMPLATE } from '@vpm/email-parser';
 import { asc, count, eq, sql } from 'drizzle-orm';
@@ -351,7 +351,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     const skipped = await service.ingest(mailOf('m2', { subject: REPLY_SUBJECT }));
     const dupSkipped = await service.ingest(mailOf('m2'));
     expectSafe(
-      dupSkipped.outcome === 'DA_CO' && dupSkipped.emailId === skipped.emailId,
+      isDeepStrictEqual(dupSkipped, { outcome: 'DA_CO', emailId: skipped.emailId }),
       'T07-04: duplicate skipped message must be DA_CO',
     );
     expect(await totals()).toEqual({ mails: 2, files: 1, jobs: 1 });

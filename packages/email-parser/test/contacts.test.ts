@@ -5,6 +5,12 @@ import { normalizePhone, parseContactLine, primaryContact } from '../src/contact
 
 const NAME = 'Nguyễn Văn A01';
 const EMAIL = 'a01@example.com';
+const NO_PHONE_CONTACT_LINE = 'Nguyễn Văn A01 - N/A - a01@example.com';
+const PRIMARY_CONTACT_LINES = [
+  NO_PHONE_CONTACT_LINE,
+  'Nguyễn Văn A02 - 0900000002 - a02@example.com',
+  'Nguyễn Văn A03 - 0900000003 - a03@example.com',
+];
 
 describe('parseContactLine', () => {
   it.each<[string, { name?: string; phone: string | null; email?: string | null }]>([
@@ -30,7 +36,7 @@ describe('parseContactLine', () => {
     [`- 0900000001`, { name: '', phone: '0900000001', email: null }],
     // A dash without spaces on both sides belongs to the text.
     [`Phòng-GD 01 - 0900000001 - ${EMAIL}`, { name: 'Phòng-GD 01', phone: '0900000001' }],
-  ])('T05-07 %j', (raw, want) => {
+  ])('T05-07 (case %#)', (raw, want) => {
     expectSafe(
       isDeepStrictEqual(parseContactLine(raw), { raw, name: NAME, email: EMAIL, ...want }),
       'T05-07: parsed contact line mismatch',
@@ -48,18 +54,14 @@ describe('normalizePhone', () => {
     ['0900-000-001', null],
     ['0900000001 (Zalo)', null],
     ['', null],
-  ])('%j becomes %j', (cell, want) => {
+  ])('normalizes phone (case %#)', (cell, want) => {
     expectSafe(normalizePhone(cell) === want, 'normalized phone mismatch');
   });
 });
 
 describe('primaryContact', () => {
   it('T05-08 picks the first line with a valid phone', () => {
-    const lines = [
-      'Nguyễn Văn A01 - N/A - a01@example.com',
-      'Nguyễn Văn A02 - 0900000002 - a02@example.com',
-      'Nguyễn Văn A03 - 0900000003 - a03@example.com',
-    ].map(parseContactLine);
+    const lines = PRIMARY_CONTACT_LINES.map(parseContactLine);
 
     expectSafe(primaryContact(lines) === lines[1], 'T05-08: primaryContact must pick first valid');
   });
@@ -67,7 +69,7 @@ describe('primaryContact', () => {
   it('returns null when no line has a valid phone', () => {
     expectSafe(primaryContact([]) === null, 'empty contacts must return null');
     expectSafe(
-      primaryContact([parseContactLine('Nguyễn Văn A01 - N/A - a01@example.com')]) === null,
+      primaryContact([parseContactLine(NO_PHONE_CONTACT_LINE)]) === null,
       'contacts without valid phone must return null',
     );
   });

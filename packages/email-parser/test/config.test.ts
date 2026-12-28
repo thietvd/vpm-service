@@ -6,6 +6,8 @@ import { parserConfigFrom, TPBANK_TMS_TEMPLATE } from '../src/config.js';
 import type { ReviewRule } from '../src/types.js';
 
 const SYSTEM_SENDER = 'system@example.com';
+const EXTRA_ALLOWED_SENDER = 'other@example.com';
+const EXTRA_SYSTEM_SENDER = 'second@example.com';
 
 describe('TPBANK_TMS_TEMPLATE', () => {
   it('T04-02 passes emailTemplateDefinitionSchema without changing the data', () => {
@@ -27,8 +29,8 @@ describe('parserConfigFrom', () => {
 
     const cfg = parserConfigFrom(template, { systemSenders, reviewRules });
 
-    template.condition.sender.push('other@example.com');
-    systemSenders.push('second@example.com');
+    template.condition.sender.push(EXTRA_ALLOWED_SENDER);
+    systemSenders.push(EXTRA_SYSTEM_SENDER);
     reviewRules[0]!.pattern = 'Changed';
     reviewRules.push({ match: 'contains', pattern: 'slow' });
     template.fields.step.allowed.pop();
