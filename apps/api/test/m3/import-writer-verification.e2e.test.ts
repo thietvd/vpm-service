@@ -547,8 +547,8 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
      */
     const OBSERVE_MS = 10_000;
     const RESPONSE_MS = 10_000;
-    /** Ends a request that hangs. Longer than the two limits together, so that they fail first. */
-    const HTTP_DEADLINE_MS = 25_000;
+    /** Ends a request that hangs. Longer than OBSERVE_MS twice and RESPONSE_MS, so that they fail first. */
+    const HTTP_DEADLINE_MS = 35_000;
     const SETTLE_MS = 5_000;
     const CUSTOMER_LOCK_NS = ADVISORY_LOCKS.M2_IMPORT_CUSTOMER_NS;
     const CREATE_BRANCHES = { create_missing_branches: 'true' };
