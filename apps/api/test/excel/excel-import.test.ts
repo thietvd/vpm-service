@@ -337,38 +337,47 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     const header: Row = [{ value: 'Số seri', type: String }];
 
     const rows20k: Row[] = [header];
-    let blankRows = 0;
+    const expected20k: Array<{ row: number; serial: string }> = [];
     for (let i = 1; i <= EXCEL_MAX_DATA_ROWS; i += 1) {
-      rows20k.push([{ value: `SN${i}`, type: String, format: '@' }]);
+      const serial = `SN${i}`;
+      rows20k.push([{ value: serial, type: String, format: '@' }]);
+      expected20k.push({ row: rows20k.length, serial });
       if (i % 1_000 === 0) {
         rows20k.push([i % 2_000 === 0 ? { value: '   ', type: String } : null]);
-        blankRows += 1;
       }
     }
 
     const buf20k = await buildXlsx(rows20k);
     const parsed20k = await parseSheet(buf20k, cols);
     expect(parsed20k).toHaveLength(EXCEL_MAX_DATA_ROWS);
-    expect(parsed20k[0]).toEqual({
-      row: 2,
-      cells: { serial_no: 'SN1' },
-      errors: [],
+
+    const firstMismatchIdx = expected20k.findIndex((exp, idx) => {
+      const actual = parsed20k[idx];
+      return (
+        actual === undefined ||
+        actual.row !== exp.row ||
+        actual.cells['serial_no'] !== exp.serial ||
+        Object.keys(actual.cells).length !== 1 ||
+        actual.errors.length !== 0
+      );
     });
-    expect(parsed20k[EXCEL_MAX_DATA_ROWS - 1]).toEqual({
-      row: 1 + EXCEL_MAX_DATA_ROWS + (blankRows - 1),
-      cells: { serial_no: `SN${EXCEL_MAX_DATA_ROWS}` },
-      errors: [],
-    });
+    expect(firstMismatchIdx, `first mismatched row index: ${firstMismatchIdx}`).toBe(-1);
 
     const rows20kPlus1: Row[] = [
       ...rows20k,
       [{ value: `SN${EXCEL_MAX_DATA_ROWS + 1}`, type: String, format: '@' }],
     ];
     const buf20kPlus1 = await buildXlsx(rows20kPlus1);
-    await expect(parseSheet(buf20kPlus1, cols)).rejects.toSatisfy(
-      (err: unknown) =>
-        err instanceof ApiError && err.status === 400 && err.code === 'VALIDATION_FAILED',
+    const overLimitErr = await parseSheet(buf20kPlus1, cols).then(
+      () => null,
+      (err: unknown) => err,
     );
+    expect(overLimitErr).toBeInstanceOf(ApiError);
+    expect(overLimitErr).toMatchObject({
+      status: 400,
+      code: 'VALIDATION_FAILED',
+      message: `File exceeds maximum allowed ${EXCEL_MAX_DATA_ROWS} data rows`,
+    });
   }, 30_000);
 
   it('writeSheet writes Vietnamese headers and textOnly columns with Text format preserving leading zeros', async () => {

@@ -6,13 +6,13 @@ import type {
   ImportResult,
   Page,
 } from '@vpm/shared';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { Db } from '../../src/db/client.js';
-import { setTransactionLockTimeout } from '../../src/db/pg-utils.js';
+import { extractRows, setTransactionLockTimeout } from '../../src/db/pg-utils.js';
 import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
 import {
   createAndLoginUser,
@@ -44,8 +44,34 @@ import {
   getBackendPid,
   getMaxAuditId,
   loginFresh,
-  waitForBlockedByPid,
+  waitForRowLockWaiter,
 } from '../helpers/writer-verification.js';
+
+const EQUIPMENT_SELECT_FOR_UPDATE_RE =
+  /^\s*select\b[\s\S]*\bfrom\s+(?:"?public"?\.)?(?:"equipment"|equipment)(?=\s|$)[\s\S]*\bfor\s+update\b/i;
+
+async function isWaitingOnEquipmentForUpdate(
+  db: Db,
+  pid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (timeoutMs <= 0) {
+    return false;
+  }
+  const res = await awaitWithTimeout(
+    db.execute<{ query: string | null }>(sql`
+      SELECT query
+      FROM pg_stat_activity
+      WHERE pid = ${pid}
+        AND state = 'active'
+      LIMIT 1
+    `),
+    timeoutMs,
+    'Reading pg_stat_activity for lock waiter',
+  );
+  const queryText = extractRows<{ query: string | null }>(res)[0]?.query;
+  return typeof queryText === 'string' && EQUIPMENT_SELECT_FOR_UPDATE_RE.test(queryText);
+}
 
 const CUSTOMER_NAME = 'Version Equipment Bank';
 const STATION_NAME = 'Version Station';
@@ -451,8 +477,13 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
 
   describe.runIf(HAS_POSTGRES)('PostgreSQL concurrent import vs PUT (T03-05)', () => {
     it('T03-05: PUT /equipment/:id1 waits while Excel import holds the row lock, then returns 409 STALE_VERSION', async () => {
-      const OBSERVE_MS = 4_000;
+      const HOLDER_ACQUIRE_TIMEOUT_MS = 4_000;
+      const HOLDER_FALLBACK_MS = 10_000;
+      // Import runs with SET LOCAL lock_timeout = '5s'; share one < 4.5s budget across both probes.
+      const IMPORT_LOCK_BUDGET_MS = 4_200;
+      const PROBE_HARD_MARGIN_MS = 200;
       const RESPONSE_MS = 10_000;
+      const CLEANUP_MS = 5_000;
 
       const createdA = await createEquipment({ model: 'Initial A' });
       const createdB = await createEquipment({ model: 'Initial B' });
@@ -472,14 +503,26 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
       const releaseHolder = Promise.withResolvers<void>();
       const holderTx = db
         .transaction(async (tx) => {
-          await setTransactionLockTimeout(tx, OBSERVE_MS);
-          await tx
-            .select({ id: equipment.id })
-            .from(equipment)
-            .where(eq(equipment.id, eq2.id))
-            .for('update');
-          held.resolve(await getBackendPid(tx));
-          await releaseHolder.promise;
+          let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await setTransactionLockTimeout(tx, HOLDER_ACQUIRE_TIMEOUT_MS);
+            await tx
+              .select({ id: equipment.id })
+              .from(equipment)
+              .where(eq(equipment.id, eq2.id))
+              .for('update');
+            held.resolve(await getBackendPid(tx));
+            await Promise.race([
+              releaseHolder.promise,
+              new Promise<void>((resolve) => {
+                fallbackTimer = setTimeout(resolve, HOLDER_FALLBACK_MS);
+              }),
+            ]);
+          } finally {
+            if (fallbackTimer !== undefined) {
+              clearTimeout(fallbackTimer);
+            }
+          }
         })
         .catch((err: unknown) => {
           held.reject(err);
@@ -495,9 +538,12 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
       try {
         const holderPid = await awaitWithTimeout(
           held.promise,
-          OBSERVE_MS,
+          HOLDER_ACQUIRE_TIMEOUT_MS,
           'Holder tx acquiring FOR UPDATE on eq2',
         );
+
+        const observeDeadline = Date.now() + IMPORT_LOCK_BUDGET_MS;
+        const remainingObserveMs = () => Math.max(0, observeDeadline - Date.now());
 
         importPromise = Promise.resolve()
           .then(() =>
@@ -517,11 +563,26 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
           });
         importPromise.catch(() => undefined);
 
-        const importWaiter = await waitForBlockedByPid(db, holderPid, () => importDone, OBSERVE_MS);
-        expect(
-          importWaiter,
-          'import must lock eq1 and wait for eq2 held by holderTx',
-        ).not.toBeNull();
+        const importBudget = remainingObserveMs();
+        const importWaiter = await awaitWithTimeout(
+          waitForRowLockWaiter(db, holderPid, () => importDone, importBudget),
+          importBudget + PROBE_HARD_MARGIN_MS,
+          'Probing import row-lock waiter on eq2',
+        );
+        expectSafe(
+          importWaiter !== null,
+          'import must lock eq1 and wait on a row lock for eq2 held by holderTx',
+        );
+
+        const importQueryIsForUpdate = await isWaitingOnEquipmentForUpdate(
+          db,
+          importWaiter!.pid,
+          remainingObserveMs(),
+        );
+        expectSafe(
+          importQueryIsForUpdate,
+          'import waiter must be blocked on SELECT ... "equipment" ... FOR UPDATE',
+        );
 
         putPromise = Promise.resolve()
           .then(() =>
@@ -536,17 +597,30 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
           });
         putPromise.catch(() => undefined);
 
-        const putWaiter = await waitForBlockedByPid(
-          db,
-          importWaiter!.pid,
-          () => putDone,
-          OBSERVE_MS,
+        const putBudget = remainingObserveMs();
+        const putWaiter = await awaitWithTimeout(
+          waitForRowLockWaiter(db, importWaiter!.pid, () => putDone, putBudget),
+          putBudget + PROBE_HARD_MARGIN_MS,
+          'Probing PUT row-lock waiter on eq1',
         );
-        expect(putWaiter, 'PUT /equipment/:id1 must wait for import holding eq1').not.toBeNull();
-        expect(putDone, 'PUT must still be waiting before holder releases eq2').toBe(false);
+        expectSafe(
+          putWaiter !== null,
+          'PUT /equipment/:id1 must wait on a row lock for import holding eq1',
+        );
+
+        const putQueryIsForUpdate = await isWaitingOnEquipmentForUpdate(
+          db,
+          putWaiter!.pid,
+          remainingObserveMs(),
+        );
+        expectSafe(
+          putQueryIsForUpdate,
+          'PUT waiter must be blocked on SELECT ... "equipment" ... FOR UPDATE',
+        );
+        expectSafe(!putDone, 'PUT must still be waiting before holder releases eq2');
 
         releaseHolder.resolve();
-        await holderTx;
+        await awaitWithTimeout(holderTx, RESPONSE_MS, 'Holder tx release');
 
         const [importRes, putRes] = await awaitWithTimeout(
           Promise.all([importPromise, putPromise]),
@@ -567,11 +641,12 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
         importDone = true;
         putDone = true;
         releaseHolder.resolve();
-        await Promise.allSettled([
+        const settleAll = Promise.allSettled([
           holderTx,
           ...(importPromise ? [importPromise] : []),
           ...(putPromise ? [putPromise] : []),
         ]);
+        await awaitWithTimeout(settleAll, CLEANUP_MS, 'T03-05 cleanup').catch(() => undefined);
       }
     });
   });
