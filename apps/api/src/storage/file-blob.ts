@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { EmlStoreError, type BlobStore, type GetOptions } from './eml-store.js';
+import { EmlStoreError, type BlobStore, type GetOptions, type StoredFile } from './eml-store.js';
+
+/** Tên tệp tạm của `put`. */
+const TEMP_NAME_RE = /^\.[0-9a-f]{32}\.tmp$/;
 
 /**
  * `target` là `root` hoặc nằm trong `root`; so bằng path.relative, không so tiền tố chuỗi.
@@ -63,6 +66,44 @@ export class FileBlobStore implements BlobStore {
     } catch {
       if (!(await this.isMissing(key))) {
         throw new EmlStoreError('delete');
+      }
+    }
+  }
+
+  async *list(prefix: string): AsyncGenerator<StoredFile> {
+    try {
+      yield* this.listDir(await fs.realpath(this.root), '', prefix);
+    } catch {
+      throw new EmlStoreError('list');
+    }
+  }
+
+  /** `base` là khóa của thư mục `dir`, rỗng hoặc có "/" ở cuối. */
+  private async *listDir(dir: string, base: string, prefix: string): AsyncGenerator<StoredFile> {
+    const entries = (await fs.readdir(dir, { withFileTypes: true }))
+      // Liên kết không phải thư mục cũng không phải tệp, nên bị bỏ ở đây.
+      .filter((entry) => entry.isDirectory() || entry.isFile())
+      .map((entry) => ({
+        name: entry.name,
+        isDir: entry.isDirectory(),
+        key: `${base}${entry.name}${entry.isDirectory() ? '/' : ''}`,
+      }))
+      .sort((a, b) => (a.key < b.key ? -1 : 1));
+    for (const { name, isDir, key } of entries) {
+      const file = path.join(dir, name);
+      if (isDir) {
+        if (key.startsWith(prefix) || prefix.startsWith(key)) {
+          yield* this.listDir(file, key, prefix);
+        }
+      } else if (key.startsWith(prefix) && !TEMP_NAME_RE.test(name)) {
+        try {
+          yield { key, modifiedAt: (await fs.lstat(file)).mtime };
+        } catch (err) {
+          // Tệp vừa bị xóa thì bỏ qua.
+          if (!(await this.isMissing(key))) {
+            throw err;
+          }
+        }
       }
     }
   }
