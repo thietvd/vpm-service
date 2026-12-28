@@ -4,7 +4,11 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
 import type { Db } from '../../src/db/client.js';
-import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
+import {
+  acquireAdvisoryXactLock,
+  ADVISORY_LOCKS,
+  setTransactionLockTimeout,
+} from '../../src/db/pg-utils.js';
 import {
   rolePermissions,
   roles,
@@ -537,7 +541,15 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
   });
 
   describe('imports for the same customer (#277)', () => {
-    const OBSERVE_MS = 4_000;
+    /**
+     * How long to watch for a wait, and then how long to wait for the answer. Each is longer than the
+     * `lock_timeout` of a real import, which is 5 seconds.
+     */
+    const OBSERVE_MS = 10_000;
+    const RESPONSE_MS = 10_000;
+    /** Ends a request that hangs. Longer than the two limits together, so that they fail first. */
+    const HTTP_DEADLINE_MS = 25_000;
+    const SETTLE_MS = 5_000;
     const CUSTOMER_LOCK_NS = ADVISORY_LOCKS.M2_IMPORT_CUSTOMER_NS;
     const CREATE_BRANCHES = { create_missing_branches: 'true' };
     type ImportPath = 'import' | 'import-contacts';
@@ -567,9 +579,31 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
           .post(`/api/v1/equipment/${path}`)
           .set('Cookie', session.cookie)
           .set('X-CSRF-Token', session.csrfToken)
+          .timeout({ deadline: HTTP_DEADLINE_MS })
           .field({ mode: 'ALL_OR_NOTHING', dry_run: 'false', ...fields })
           .attach('file', file, 'import.xlsx'),
       );
+
+    /**
+     * The requests of one case, so that a case that fails early leaves none behind for the next one.
+     * Release what they wait for before `settle`. It gives up after a while and never throws: the
+     * failure of the case is what has to be seen.
+     */
+    const trackRequests = () => {
+      const sent: Promise<request.Response>[] = [];
+      return {
+        send: (pending: Promise<request.Response>) => {
+          pending.catch(() => undefined);
+          sent.push(pending);
+          return pending;
+        },
+        settle: async () => {
+          await awaitWithTimeout(Promise.allSettled(sent), SETTLE_MS, 'Open requests').catch(
+            () => undefined,
+          );
+        },
+      };
+    };
 
     /** Only numbers and codes, so that a failure prints no name or phone number. */
     const outcomeOf = (res: request.Response) => {
@@ -640,12 +674,25 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
 
     // PGlite has one connection, so it cannot show a wait. It does show which locks are asked for.
     it('T04-03, T04-05: a real import locks its customers by ascending id, a dry run locks none', async () => {
-      const first = await insertTestCustomer(testApp.db, { name: 'Import Order Bank 0' });
-      let last = first;
-      // As text, the id of the last customer has to sort before the first one ("10" < "2").
-      for (let i = 1; String(last.id) >= String(first.id); i += 1) {
-        last = await insertTestCustomer(testApp.db, { name: `Import Order Bank ${i}` });
+      // Two ids whose order as text is the opposite of their order as numbers, such as 2 and 10.
+      const maxCustomers = 20;
+      const made: { id: number; name: string }[] = [];
+      let pair: { first: (typeof made)[number]; last: (typeof made)[number] } | undefined;
+      while (pair === undefined && made.length < maxCustomers) {
+        const name = `Import Order Bank ${made.length}`;
+        const last = await insertTestCustomer(testApp.db, { name });
+        const first = made.find((c) => c.id < last.id && String(c.id) > String(last.id));
+        made.push(last);
+        if (first !== undefined) {
+          pair = { first, last };
+        }
       }
+      if (pair === undefined) {
+        throw new Error(
+          `No pair in ${maxCustomers} new customer ids sorts differently as text (from ${made[0]!.id})`,
+        );
+      }
+      const { first, last } = pair;
       const ascending = [first.id, last.id].map((id) => [CUSTOMER_LOCK_NS, id]);
       await insertMachine('SN-IMP-ORDER-CT-LAST', last.id);
       await insertMachine('SN-IMP-ORDER-CT-FIRST', first.id);
@@ -680,7 +727,8 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
       });
     });
 
-    describe.runIf(HAS_POSTGRES)('PostgreSQL', () => {
+    // Room for all limits of one case together: OBSERVE_MS twice, RESPONSE_MS and SETTLE_MS.
+    describe.runIf(HAS_POSTGRES)('PostgreSQL', { timeout: 60_000 }, () => {
       /**
        * Stops import 1 in its transaction right after `reader` has read what the customer has. Import 2
        * then runs until it has read the same, or until PostgreSQL shows that it waits for import 1.
@@ -706,10 +754,9 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
             }
             return rows;
           });
-        const sent: Promise<request.Response>[] = [];
+        const { send, settle } = trackRequests();
         try {
-          const first = sendFirst();
-          sent.push(first);
+          const first = send(sendFirst());
           const firstPid = await awaitWithTimeout(
             Promise.race([
               firstHasRead.promise,
@@ -722,10 +769,11 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
           );
 
           let isSecondDone = false;
-          const second = sendSecond().finally(() => {
-            isSecondDone = true;
-          });
-          sent.push(second);
+          const second = send(
+            sendSecond().finally(() => {
+              isSecondDone = true;
+            }),
+          );
           const waiter = await waitForBlockedByPid(
             testApp.db,
             firstPid,
@@ -735,7 +783,11 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
           const isInterleaved = readCount >= 2 || waiter !== null;
 
           releaseFirst.resolve();
-          const results = await Promise.all([first, second]);
+          const results = await awaitWithTimeout(
+            Promise.all([first, second]),
+            RESPONSE_MS,
+            'Both imports',
+          );
           if (!isInterleaved) {
             throw new Error(
               `Import 2 neither read nor waited for import 1 (HTTP ${results.map((r) => r.status).join(', ')})`,
@@ -744,8 +796,11 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
           return results;
         } finally {
           releaseFirst.resolve();
-          await Promise.allSettled(sent);
-          spy.mockRestore();
+          try {
+            spy.mockRestore();
+          } finally {
+            await settle();
+          }
         }
       }
 
@@ -766,26 +821,33 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         );
         expect(results.map(outcomeOf)).toEqual([ONE_ROW_IMPORTED, ONE_ROW_IMPORTED]);
 
+        const contactIds = async () => {
+          const rows = await testApp.db
+            .select({ id: contacts.id })
+            .from(contacts)
+            .where(eq(contacts.customer_id, bank.id));
+          return rows.map((row) => row.id);
+        };
+        const links = () =>
+          testApp.db
+            .select({
+              equipment_id: equipmentContacts.equipment_id,
+              contact_id: equipmentContacts.contact_id,
+            })
+            .from(equipmentContacts)
+            .where(inArray(equipmentContacts.equipment_id, machineIds))
+            .orderBy(asc(equipmentContacts.equipment_id));
+
+        // Before the third import, which would add a link that the first one left out.
+        const created = await contactIds();
+        expect({ contacts: created.length }).toEqual({ contacts: 1 });
+        const bothLinks = machineIds.map((id) => ({ equipment_id: id, contact_id: created[0]! }));
+        expect(await links()).toEqual(bothLinks);
+
         const third = await postImport('import-contacts', sessions[0], files[0]);
-        const created = await testApp.db
-          .select({ id: contacts.id })
-          .from(contacts)
-          .where(eq(contacts.customer_id, bank.id));
-        expect({ contacts: created.length, thirdImport: outcomeOf(third) }).toEqual({
-          contacts: 1,
-          thirdImport: ONE_ROW_IMPORTED,
-        });
-        const links = await testApp.db
-          .select({
-            equipment_id: equipmentContacts.equipment_id,
-            contact_id: equipmentContacts.contact_id,
-          })
-          .from(equipmentContacts)
-          .where(inArray(equipmentContacts.equipment_id, machineIds))
-          .orderBy(asc(equipmentContacts.equipment_id));
-        expect(links).toEqual(
-          machineIds.map((id) => ({ equipment_id: id, contact_id: created[0]!.id })),
-        );
+        expect(outcomeOf(third)).toEqual(ONE_ROW_IMPORTED);
+        expect(await contactIds()).toEqual(created);
+        expect(await links()).toEqual(bothLinks);
       });
 
       it('T04-02: two equipment imports with new machines of one customer create a missing branch once', async () => {
@@ -844,11 +906,13 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
 
         // Import 1 stops with the lock of A until import 2 waits for A. If import 2 took its locks in
         // the order of its file, it would hold B by then, which import 1 asks for next.
+        const { send, settle } = trackRequests();
         const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
-          { db: testApp.db, lockKey: [CUSTOMER_LOCK_NS, bankA.id] },
-          () => postImport('import', sessions[0], files[0], CREATE_BRANCHES),
-          () => postImport('import', sessions[1], files[1], CREATE_BRANCHES),
-        );
+          { db: testApp.db, lockKey: [CUSTOMER_LOCK_NS, bankA.id], timeoutMs: OBSERVE_MS },
+          () => send(postImport('import', sessions[0], files[0], CREATE_BRANCHES)),
+          () => send(postImport('import', sessions[1], files[1], CREATE_BRANCHES)),
+          // When one import fails, the helper lets the other one go on but does not wait for it.
+        ).finally(settle);
 
         const bothRows = { status: 200, total_rows: 2, imported_rows: 2, errorCodes: [] };
         expect([blockerResult, waiterResult].map(outcomeOf)).toEqual([bothRows, bothRows]);
@@ -864,6 +928,7 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         const held = Promise.withResolvers<number>();
         const released = Promise.withResolvers<void>();
         const holder = testApp.db.transaction(async (tx) => {
+          await setTransactionLockTimeout(tx, OBSERVE_MS);
           await acquireAdvisoryXactLock(tx, [CUSTOMER_LOCK_NS, ownerId]);
           held.resolve(await getBackendPid(tx));
           await released.promise;
@@ -904,20 +969,25 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         async (path) => {
           const { ownerId, file, fields } = await oneRowImport(path, 'TIMEOUT');
           const before = await writtenFor(ownerId);
-          const sent: Promise<request.Response>[] = [];
+          const { send, settle } = trackRequests();
           const { hasWaited, res } = await whileCustomerLocked(ownerId, async (holderPid) => {
             let isDone = false;
-            const pending = postImport(path, impWriter, file, fields).finally(() => {
-              isDone = true;
-            });
-            sent.push(pending);
-            const waiter = await waitForBlockedByPid(testApp.db, holderPid, () => isDone);
+            const pending = send(
+              postImport(path, impWriter, file, fields).finally(() => {
+                isDone = true;
+              }),
+            );
+            const waiter = await waitForBlockedByPid(
+              testApp.db,
+              holderPid,
+              () => isDone,
+              OBSERVE_MS,
+            );
             return {
               hasWaited: waiter !== null,
-              // Longer than the `lock_timeout` of an import, which is 5 seconds.
-              res: await awaitWithTimeout(pending, 10_000, `Refused ${path}`),
+              res: await awaitWithTimeout(pending, RESPONSE_MS, `Refused ${path}`),
             };
-          }).finally(() => Promise.allSettled(sent));
+          }).finally(settle);
 
           const { code, details } = res.body as { code?: string; details?: { reason?: string } };
           expect([hasWaited, res.status, code, details?.reason]).toEqual([
@@ -935,13 +1005,32 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         async (path) => {
           const { ownerId, file, fields } = await oneRowImport(path, 'DRY');
           const before = await writtenFor(ownerId);
-          const sent: Promise<request.Response>[] = [];
-          const res = await whileCustomerLocked(ownerId, () => {
-            const pending = postImport(path, impWriter, file, { ...fields, dry_run: 'true' });
-            sent.push(pending);
-            // Shorter than the `lock_timeout` of 5 seconds, so a wait cannot pass as an answer.
-            return awaitWithTimeout(pending, 3_000, `Dry run of ${path}`);
-          }).finally(() => Promise.allSettled(sent));
+          const { send, settle } = trackRequests();
+          // A dry run has no `lock_timeout`, so one that asked for the lock would wait until it is
+          // released. That happens only after the answer, or as soon as the wait is seen.
+          const res = await whileCustomerLocked(ownerId, async (holderPid) => {
+            let isDone = false;
+            const pending = send(
+              postImport(path, impWriter, file, { ...fields, dry_run: 'true' }).finally(() => {
+                isDone = true;
+              }),
+            );
+            const neverWaits = waitForBlockedByPid(
+              testApp.db,
+              holderPid,
+              () => isDone,
+              RESPONSE_MS,
+            ).then((waiter) => {
+              if (waiter !== null) {
+                throw new Error(`Dry run of ${path} waits for the lock of the customer`);
+              }
+            });
+            const [answer] = await Promise.all([
+              awaitWithTimeout(pending, RESPONSE_MS, `Dry run of ${path}`),
+              neverWaits,
+            ]);
+            return answer;
+          }).finally(settle);
 
           expect({
             ...outcomeOf(res),
