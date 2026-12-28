@@ -1,10 +1,9 @@
 import { Injectable, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { Permission } from '@vpm/shared';
 import { ApiError } from '../../../common/errors.js';
 import { IS_PUBLIC_KEY, type AuthenticatedRequest } from './auth.guard.js';
 import { PermissionService } from './permission.service.js';
-import { REQUIRED_PERMISSIONS_KEY } from './require-permission.js';
+import { declaredAccess } from './require-permission.js';
 
 @Injectable()
 export class PermissionGuard implements CanActivate {
@@ -22,25 +21,22 @@ export class PermissionGuard implements CanActivate {
       return true;
     }
 
-    const required = this.reflector.getAllAndOverride<Permission[] | undefined>(
-      REQUIRED_PERMISSIONS_KEY,
-      [context.getHandler(), context.getClass()],
-    );
-    if (!required || required.length === 0) {
-      return true;
-    }
-
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
     if (!req.user) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
 
-    const userPermissions = await this.permissionService.permissionsOf(req.user.id);
-    const hasAny = required.some((code) => userPermissions.includes(code));
-    if (!hasAny) {
-      throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+    const access = declaredAccess(context.getHandler(), context.getClass());
+    if (access === 'LOGIN') {
+      return true;
     }
-
-    return true;
+    // A route that declares nothing is refused, also for ADMIN: somebody forgot to declare it.
+    if (access !== 'NONE') {
+      const userPermissions = await this.permissionService.permissionsOf(req.user.id);
+      if (access.some((code) => userPermissions.includes(code))) {
+        return true;
+      }
+    }
+    throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
   }
 }
