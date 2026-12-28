@@ -43,6 +43,14 @@ export function describeImportError(
   if (error.status === 403 && error.code === 'FORBIDDEN' && kind === 'equipment') {
     return t('excel:errors.forbiddenEquipment');
   }
+  if (
+    error.status === 409 &&
+    error.code === 'CONFLICT' &&
+    kind === 'equipment' &&
+    error.details?.['field'] === 'serial_no'
+  ) {
+    return t('excel:errors.serialNoConflict');
+  }
   if (error.status === 400) {
     if (error.code === 'MISSING_COLUMN') {
       const columns = readMissingColumns(error);
