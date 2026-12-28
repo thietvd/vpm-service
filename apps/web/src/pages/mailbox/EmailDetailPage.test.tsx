@@ -197,6 +197,7 @@ describe('EM-01 chi tiết thư', () => {
     ['MOI', null, 'Thư mới nhận, hệ thống chưa đọc.'],
     ['LOI', null, 'Hệ thống gặp lỗi khi xử lý nên chưa đọc được thư này.'],
     ['BO_QUA', 'RE_FW', 'Thư bị bỏ qua nên hệ thống không đọc nội dung.'],
+    ['BO_QUA', 'TU_CHOI_THU_CONG', 'Hệ thống không đọc được nội dung thư này.'],
     ['HANG_DOI_TAY', 'XAC_THUC_THAT_BAI', 'Thư đang chờ xử lý tay, hệ thống chưa đọc nội dung.'],
     ['HANG_DOI_TAY', 'LOI_HE_THONG', 'Hệ thống không đọc được thư này.'],
     ['TRUNG', null, 'Thư này chưa có kết quả đọc.'],
@@ -209,6 +210,35 @@ describe('EM-01 chi tiết thư', () => {
         panelText('email-contacts') === 'Liên hệChưa đọc được liên hệ nào từ thư này.',
         'Khối liên hệ phải có câu thay',
       );
+    },
+  );
+
+  it.each([
+    [
+      'BO_QUA',
+      'TU_CHOI_THU_CONG',
+      'vi',
+      'Kết quả máy đọcHệ thống không đọc được nội dung thư này.',
+    ],
+    [
+      'BO_QUA',
+      'TU_CHOI_THU_CONG',
+      'en',
+      'What the system readThe system could not read this email.',
+    ],
+    ['BO_QUA', 'RE_FW', 'vi', 'Kết quả máy đọcThư bị bỏ qua nên hệ thống không đọc nội dung.'],
+    [
+      'BO_QUA',
+      'RE_FW',
+      'en',
+      'What the system readThis email was ignored, so the system did not read its content.',
+    ],
+  ] as const)(
+    '#266: thư %s lý do %s chưa có kết quả đọc thì hiện đúng câu (%s)',
+    async (state, reason, locale, panel) => {
+      await openDetail({ state, reason, parsed: null, lifecycle: null });
+      await act(() => i18n.changeLanguage(locale));
+      expectSafe(panelText('email-parsed') === panel, 'Phải hiện đúng câu theo ngôn ngữ');
     },
   );
 
