@@ -10,6 +10,11 @@
 	root * /srv
 	encode zstd gzip
 
+	# Tệp nhập tối đa 10 MB, cộng phần bọc của biểu mẫu.
+	request_body {
+		max_size 12MB
+	}
+
 	# Mantine ghi style vào trang nên style cần 'unsafe-inline'. Không mở script-src.
 	header {
 		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
@@ -24,16 +29,14 @@
 
 	@api path /api/v1/*
 	handle @api {
-		reverse_proxy api:3000 {
-			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
-		}
+		reverse_proxy api:3000
 	}
 
 	# Các khối `handle` dưới đây xét theo thứ tự viết, khối nào khớp trước thì dùng.
 
 	# Vite đặt mã băm 8 ký tự vào tên tệp (index-CnoZJ02T.js), nội dung đổi thì tên đổi.
 	@hashed {
-		path_regexp ^/assets/.+\.[A-Za-z0-9]+$
+		path_regexp ^/assets/.+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$
 		file
 	}
 	handle @hashed {

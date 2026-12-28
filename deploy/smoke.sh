@@ -364,7 +364,7 @@ same T06-07 'mọi migration đã chạy đúng một lần' \
   "$(grep -c '"idx"' apps/api/src/migrations/meta/_journal.json)" "${BEFORE%% *}"
 containers >"$TMP/ids.before"
 same T06-07 'trước khi dựng lại có đủ bốn container' 4 "$(grep -c . "$TMP/ids.before")"
-check T06-07 'lệnh xóa container chạy xong' logged "${COMPOSE[@]}" stop
+check T06-07 'lệnh xóa container chạy xong' logged "${COMPOSE[@]}" down
 same T06-07 'không còn container nào' '' "$(containers)"
 UP_FROM=$(now)
 check T06-07 'dựng lại được sau khi xóa mọi container' logged "${UP[@]}"

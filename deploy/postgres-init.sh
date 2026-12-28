@@ -8,6 +8,6 @@ set -e
 psql -v ON_ERROR_STOP=1 --no-psqlrc --quiet --username "$POSTGRES_USER" --dbname postgres <<'SQL'
 \getenv db_password DB_PASSWORD
 set log_min_error_statement = panic;
-create role vpm login superuser nocreatedb nocreaterole noreplication password :'db_password';
+create role vpm login nosuperuser nocreatedb nocreaterole noreplication password :'db_password';
 create database vpm owner vpm;
 SQL
