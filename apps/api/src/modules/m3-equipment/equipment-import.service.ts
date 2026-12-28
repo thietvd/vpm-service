@@ -1152,9 +1152,17 @@ export class EquipmentImportService {
               createdBranchIdByKey.set(group.key, createdBranch.id);
             }
 
+            const sortedCreates = selectedRows
+              .filter((row) => row.existingEquipment === null)
+              .sort((a, b) => (a.serialNo < b.serialNo ? -1 : a.serialNo > b.serialNo ? 1 : 0));
+            let nextCreateIndex = 0;
+            const rowsToWrite = selectedRows.map((row) =>
+              row.existingEquipment === null ? sortedCreates[nextCreateIndex++]! : row,
+            );
+
             const equipmentAuditRows: AuditRow[] = [];
 
-            for (const row of selectedRows) {
+            for (const row of rowsToWrite) {
               const ex = row.existingEquipment;
               const resolvedBranchId =
                 row.missingBranchKey !== null
