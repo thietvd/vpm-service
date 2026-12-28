@@ -309,15 +309,17 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     // One read of the setting and four batches. Without a limit, a loop that never ends would hang.
     const select = testDb.db.select.bind(testDb.db);
     let reads = 0;
-    vi.spyOn(testDb.db, 'select').mockImplementation(((...args: Parameters<typeof select>) => {
-      reads += 1;
-      if (reads > 10) {
-        throw new Error('TOO_MANY_READS');
-      }
-      return select(...args);
-    }) as typeof testDb.db.select);
+    const spy = vi
+      .spyOn(testDb.db, 'select')
+      .mockImplementation((...args: Parameters<typeof select>) => {
+        reads += 1;
+        if (reads > 10) {
+          throw new Error('TOO_MANY_READS');
+        }
+        return select(...args);
+      });
     const outcome = await outcomeOf(service.purge(NOW));
-    vi.mocked(testDb.db.select).mockRestore();
+    spy.mockRestore();
 
     expect(outcome).toBe('EMAIL_RETENTION_INCOMPLETE');
     expect([reads, memory.deletes]).toEqual([5, 401]);

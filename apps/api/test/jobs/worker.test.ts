@@ -897,10 +897,10 @@ describe(
           expectSafe(
             schedules.map((row) => [row.name, row.cron, row.timezone].join('|')).join() ===
               'email.retention|0 2 * * *|Asia/Ho_Chi_Minh',
-            `the ${start} start must leave exactly one schedule`,
+            'each start must leave exactly one schedule',
           );
           if (start === 'second') {
-            const boss = (app!.get(BossService) as unknown as { instance: PgBoss }).instance;
+            const boss = app!.get<{ instance: PgBoss }>(BossService).instance;
             await boss.send(QUEUES.EMAIL_RETENTION);
             await vi.waitFor(
               () => expectSafe(purge.mock.calls.length === 1, 'the job must run purge once'),
