@@ -102,6 +102,7 @@
     "tooLarge": "Tệp lớn hơn 10 MB. Tách tệp rồi thử lại.",
     "busy": "Hệ thống đang xử lý tệp của người khác. Thử lại sau giây lát.",
     "forbiddenEquipment": "Không được nhập tệp này. Tệp có cột giá hoặc mật khẩu BIOS mà bạn không có quyền, hoặc quyền của bạn vừa thay đổi.",
+    "serialNoConflict": "Có S/N trong tệp vừa được người khác tạo. Chưa ghi dòng nào, hãy bấm Chạy thử rồi nhập lại.",
     "missingColumns": "Tệp thiếu cột bắt buộc: {{columns}}.",
     "duplicateColumn": "Cột {{column}} xuất hiện nhiều lần trong tệp.",
     "unreadable": "Không đọc được tệp. Tệp phải là .xlsx đúng định dạng và không quá 20.000 dòng.",

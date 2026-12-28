@@ -74,6 +74,14 @@ const NOT_FOUND = {
   vi: 'Không tìm thấy dữ liệu yêu cầu.',
   en: 'The requested record was not found.',
 };
+const CONFLICT = {
+  vi: 'Thao tác không phù hợp với trạng thái hiện tại.',
+  en: 'This action conflicts with the current state.',
+};
+const SERIAL_NO_CONFLICT = {
+  vi: 'Có S/N trong tệp vừa được người khác tạo. Chưa ghi dòng nào, hãy bấm Chạy thử rồi nhập lại.',
+  en: 'A serial number in this file was just created by someone else. Nothing was saved. Run check again, then import it.',
+};
 
 interface Row {
   name: string;
@@ -187,6 +195,48 @@ const ROWS: Row[] = [
     steps: BOTH,
     kinds: ALL_KINDS,
     text: UNREADABLE,
+  },
+  {
+    name: 'T284-05: 409 trùng S/N khi nhập thiết bị',
+    error: failWith(409, 'CONFLICT', { field: 'serial_no' }),
+    steps: BOTH,
+    kinds: ['equipment'],
+    text: SERIAL_NO_CONFLICT,
+  },
+  {
+    name: 'T284-05: 409 trùng S/N ở module, liên hệ dùng câu cũ',
+    error: failWith(409, 'CONFLICT', { field: 'serial_no' }),
+    steps: BOTH,
+    kinds: ['modules', 'contacts'],
+    text: CONFLICT,
+  },
+  {
+    name: 'T284-05: 409 CONFLICT không có field dùng câu cũ',
+    error: failWith(409, 'CONFLICT'),
+    steps: BOTH,
+    kinds: ALL_KINDS,
+    text: CONFLICT,
+  },
+  {
+    name: 'T284-05: 409 CONFLICT field khác dùng câu cũ',
+    error: failWith(409, 'CONFLICT', { field: 'other' }),
+    steps: BOTH,
+    kinds: ['equipment'],
+    text: CONFLICT,
+  },
+  {
+    name: 'T284-05: đúng mã và trường nhưng sai status (400) dùng câu cũ',
+    error: failWith(400, 'CONFLICT', { field: 'serial_no' }),
+    steps: BOTH,
+    kinds: ['equipment'],
+    text: CONFLICT,
+  },
+  {
+    name: 'T284-05: 409 mã khác cùng trường serial_no dịch theo mã gốc',
+    error: failWith(409, 'NOT_FOUND', { field: 'serial_no' }),
+    steps: BOTH,
+    kinds: ['equipment'],
+    text: NOT_FOUND,
   },
   {
     name: 'mã khác',

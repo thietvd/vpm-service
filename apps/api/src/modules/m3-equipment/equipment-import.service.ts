@@ -118,8 +118,28 @@ function parseNonNegativePrice(raw: string): number | null {
   return num;
 }
 
-function normalizeLookupKey(name: string): string {
-  return (normalizeText(name) ?? '').toLowerCase();
+export function normalizeLookupKey(name: string): string {
+  return name
+    .normalize('NFC')
+    .replace(/^[\s']+/, '')
+    .trimEnd()
+    .toLowerCase();
+}
+
+function lookupNameCell(cell: string | null | undefined): string | null {
+  if (cell === null || cell === undefined || normalizeLookupKey(cell) === '') {
+    return null;
+  }
+  return cell;
+}
+
+function isSerialNoConflictApiError(err: unknown): err is ApiError {
+  return (
+    err instanceof ApiError &&
+    err.status === 409 &&
+    err.code === 'CONFLICT' &&
+    err.details?.['field'] === 'serial_no'
+  );
 }
 
 function pushToMapArray<K, V>(map: Map<K, V[]>, key: K, value: V): void {
@@ -159,7 +179,10 @@ function resolveCatalogCandidate(
 
   // Chỉ mở cho giới tính. Nhãn tiếng Việt của nhóm khác quản trị sửa được và có thể trùng nhau.
   if (group === 'GENDER') {
-    const byLabelVi = items.find((item) => normalizeLookupKey(item.label_vi) === lower);
+    const normalizedRaw = (normalizeText(rawValue) ?? '').toLowerCase();
+    const byLabelVi = items.find(
+      (item) => (normalizeText(item.label_vi) ?? '').toLowerCase() === normalizedRaw,
+    );
     if (byLabelVi) {
       return byLabelVi.code;
     }
@@ -386,8 +409,10 @@ export class EquipmentImportService {
    * them cannot both create the same contact or branch (#277). Call it right before that read, and
    * never for a dry run.
    *
-   * Lock order: the `equipment` rows first, then these locks by ascending customer id, and only then
-   * the writes. Whoever holds one of these locks must not lock another `equipment` row.
+   * Lock order: existing `equipment` rows first (by ascending id), then these locks by ascending
+   * customer id, and only then the writes — with new `equipment` inserts sorted by ascending
+   * `serial_no` (`<`/`>`) so concurrent files creating overlapping serial numbers cannot deadlock
+   * (#284). Whoever holds one of these locks must not lock another existing `equipment` row.
    */
   private async lockCustomersForImport(tx: Db, customerIds: Iterable<number>): Promise<void> {
     for (const customerId of [...new Set(customerIds)].sort((a, b) => a - b)) {
@@ -543,9 +568,9 @@ export class EquipmentImportService {
         // Load branches for all customers referenced in the file.
         const referencedCustomerIds = new Set<number>();
         for (const row of parsed.rows) {
-          const custName = row.cells['customer_name'];
-          if (custName !== null && custName !== undefined) {
-            const matches = customersByLower.get(custName.toLowerCase());
+          const custName = lookupNameCell(row.cells['customer_name']);
+          if (custName !== null) {
+            const matches = customersByLower.get(normalizeLookupKey(custName));
             if (matches && matches.length === 1) {
               referencedCustomerIds.add(matches[0]!.id);
             }
@@ -580,8 +605,8 @@ export class EquipmentImportService {
           const excelRow = parsedRow.row;
 
           const serialNo = cells['serial_no'] ?? null;
-          const customerNameCell = cells['customer_name'] ?? null;
-          const stationNameCell = cells['station_name'] ?? null;
+          const customerNameCell = lookupNameCell(cells['customer_name']);
+          const stationNameCell = lookupNameCell(cells['station_name']);
 
           let serialValid = false;
           if (!parseErrCols.has('serial_no')) {
@@ -642,7 +667,7 @@ export class EquipmentImportService {
               message: 'station_name is required',
             });
           } else {
-            const matches = stationsByLower.get(stationNameCell.toLowerCase()) ?? [];
+            const matches = stationsByLower.get(normalizeLookupKey(stationNameCell)) ?? [];
             if (matches.length === 0) {
               rowErrors.push({
                 row: excelRow,
@@ -682,7 +707,7 @@ export class EquipmentImportService {
               message: 'customer_name is required',
             });
           } else {
-            const matches = customersByLower.get(customerNameCell.toLowerCase()) ?? [];
+            const matches = customersByLower.get(normalizeLookupKey(customerNameCell)) ?? [];
             if (matches.length === 0) {
               rowErrors.push({
                 row: excelRow,
@@ -703,7 +728,7 @@ export class EquipmentImportService {
           }
 
           // Task 7 cross-entity checks on update (changing customer with linked contacts or mismatched preserved branch)
-          const branchNameCell = cells['branch_name'] ?? null;
+          const branchNameCell = lookupNameCell(cells['branch_name']);
           if (existingEq !== null && customer !== null && customer.id !== existingEq.customer_id) {
             if (existingEqWithContacts.has(existingEq.id)) {
               rowErrors.push({
@@ -724,10 +749,10 @@ export class EquipmentImportService {
           }
 
           // Resolve SLA level
-          const slaNameCell = cells['sla_level_name'] ?? null;
+          const slaNameCell = lookupNameCell(cells['sla_level_name']);
           let slaLevelId: number | null = null;
           if (slaNameCell !== null) {
-            const matches = slaByLower.get(slaNameCell.toLowerCase()) ?? [];
+            const matches = slaByLower.get(normalizeLookupKey(slaNameCell)) ?? [];
             if (matches.length === 0) {
               rowErrors.push({
                 row: excelRow,
@@ -766,7 +791,7 @@ export class EquipmentImportService {
           let branchTypeCanonical: BranchType | null = null;
 
           if (branchNameCell !== null && customer !== null) {
-            const branchLookupKey = `${customer.id}:${branchNameCell.toLowerCase()}`;
+            const branchLookupKey = `${customer.id}:${normalizeLookupKey(branchNameCell)}`;
             const matches = branchesByCustomerAndLower.get(branchLookupKey) ?? [];
             if (matches.length === 1) {
               existingBranchId = matches[0]!.id;
@@ -1132,9 +1157,17 @@ export class EquipmentImportService {
               createdBranchIdByKey.set(group.key, createdBranch.id);
             }
 
+            const sortedCreates = selectedRows
+              .filter((row) => row.existingEquipment === null)
+              .sort((a, b) => (a.serialNo < b.serialNo ? -1 : a.serialNo > b.serialNo ? 1 : 0));
+            let nextCreateIndex = 0;
+            const rowsToWrite = selectedRows.map((row) =>
+              row.existingEquipment === null ? sortedCreates[nextCreateIndex++]! : row,
+            );
+
             const equipmentAuditRows: AuditRow[] = [];
 
-            for (const row of selectedRows) {
+            for (const row of rowsToWrite) {
               const ex = row.existingEquipment;
               const resolvedBranchId =
                 row.missingBranchKey !== null
@@ -1241,6 +1274,9 @@ export class EquipmentImportService {
 
             await this.writeAuditBatched(tx, caller.actor, equipmentAuditRows);
           } catch (err: unknown) {
+            if (isSerialNoConflictApiError(err)) {
+              throw err;
+            }
             this.rethrowWriteError(err);
           }
         }
@@ -1675,7 +1711,7 @@ export class EquipmentImportService {
             }
           }
 
-          const name = cells['name'] ?? null;
+          const name = lookupNameCell(cells['name']);
           if (name === null || name.length > 200) {
             rowErrors.push({
               row: excelRow,
@@ -1755,7 +1791,7 @@ export class EquipmentImportService {
           let contactKey = '';
 
           if (matchedEq !== null && name !== null && mobilePhone !== null) {
-            const lookupKey = `${matchedEq.customer_id}:${name.toLowerCase()}:${digitsOnly(mobilePhone)}`;
+            const lookupKey = `${matchedEq.customer_id}:${normalizeLookupKey(name)}:${digitsOnly(mobilePhone)}`;
             const matches = contactsByKey.get(lookupKey) ?? [];
             if (matches.length > 1) {
               rowErrors.push({
