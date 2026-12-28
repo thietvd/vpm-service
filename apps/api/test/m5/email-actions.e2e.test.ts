@@ -613,6 +613,153 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     });
   });
 
+  describe('a mail without a customer', () => {
+    /** The parser refuses more than 1 MiB of headers, so nobody knows who sent it. */
+    const addUnreadable = () =>
+      addMail('unreadable', { headers: [`X-Filler: ${'a'.repeat(1_100_000)}`] });
+    const WAITS = ['HANG_DOI_TAY', 'LOI_HE_THONG', null, null];
+    const REFUSED = ['BO_QUA', 'TU_CHOI_THU_CONG', null, null];
+
+    /** Runs `change` right before the row is read again, in the same transaction. */
+    const beforeSecondRead = (change: (tx: Db) => Promise<unknown>) => {
+      const requireVisible = query.requireVisible.bind(query);
+      vi.spyOn(query, 'requireVisible')
+        .mockImplementationOnce(requireVisible)
+        .mockImplementationOnce(async (id, scope, tx) => {
+          await change(tx);
+          return requireVisible(id, scope, tx);
+        });
+    };
+
+    it('can be ignored by a person of any station, and nothing else changes', async () => {
+      const id = await addUnreadable();
+      expect(await resultOf(id)).toEqual(WAITS);
+      const other = await addWaiting('other', { inc: INC_B });
+      const [before, otherBefore] = [await rowOf(id), await rowOf(other)];
+      expectSafe(before.customer_id === null, 'the mail must have no customer');
+      const replay = vi.spyOn(chain, 'replay');
+      const { audit } = await capture();
+
+      await expectCurrentDetail(await ignore(id), id);
+      const after = await rowOf(id);
+      const wanted = {
+        ...before,
+        state: 'BO_QUA',
+        reason: 'TU_CHOI_THU_CONG',
+        ignored_note: TYPED_NOTE,
+        ignored_by: coord.id,
+        ignored_at: after.ignored_at,
+        updated_at: after.updated_at,
+        version: 2,
+      };
+      expectSafe(after.ignored_at !== null, 'the time is missing');
+      expectSafe(isDeepStrictEqual(after, wanted), 'the rest of the mail must stay');
+      expectSafe(isDeepStrictEqual(await rowOf(other), otherBefore), 'another mail has changed');
+      expect(replay.mock.calls.length).toBe(0);
+      await expectAudits(audit, id, [
+        ['state', 'HANG_DOI_TAY', 'BO_QUA'],
+        ['reason', 'LOI_HE_THONG', 'TU_CHOI_THU_CONG'],
+        ['ignored_note', null, '***'],
+      ]);
+      expect((await queues())[1]).toEqual([other]);
+    });
+
+    it('only that: it cannot be corrected or processed, and needs a note and the version', async () => {
+      const id = await addUnreadable();
+      const equipment_id = await addDevice();
+      const before = await capture();
+      const STATE = '422 EMAIL_STATE_NOT_ALLOWED';
+      expect(answerOf(await updateManual(id, EVERYTHING))).toBe(STATE);
+      expect(answerOf(await updateManual(id, { equipment_id }))).toBe(STATE);
+      expect(answerOf(await reprocess(id))).toBe(STATE);
+      expect(answerOf(await ignore(id, 7))).toBe('409 STALE_VERSION current=1');
+      const noNote = await call(coord, 'post', `${id}/ignore`, { base_version: 1, note: ' ' });
+      expect(noNote.status).toBe(400);
+      expect(answerOf(await ignore(id, 1, engineer))).toBe('403 FORBIDDEN');
+      await expectNothingWritten(before);
+
+      expect(answerOf(await ignore(id))).toBe('200');
+      const ignored = await capture();
+      expect(answerOf(await ignore(id, 1, second))).toBe('409 STALE_VERSION current=2');
+      expect(answerOf(await ignore(id, 2, second))).toBe(STATE);
+      await expectNothingWritten(ignored);
+    });
+
+    it('its row is locked after the check of the rights and before the read that decides', async () => {
+      const id = await addUnreadable();
+      let locks: number[][] = [];
+      const traces = await capturePerTxSql(db, async () => {
+        locks = await captureAdvisoryLocks(async () => {
+          expect(answerOf(await ignore(id))).toBe('200');
+        });
+      });
+      expect(locks).toEqual([]);
+      const lockRow = /from "email_message" where .* for update$/is;
+      const locking = traces.filter(({ queries }) => queries.some((text) => lockRow.test(text)));
+      expect(locking.length).toBe(1);
+      expectWriterVerificationSql(locking[0]!, { beforeSql: lockRow, expectedCount: 1 });
+      const steps = traces
+        .flatMap(({ queries }) => queries)
+        .flatMap((text) => {
+          if (/^update "email_message"/i.test(text)) return ['write'];
+          if (!/^select .* from "email_message"/is.test(text)) return [];
+          return [lockRow.test(text) ? 'lock' : 'read'];
+        });
+      expect(steps.slice(0, 4)).toEqual(['read', 'lock', 'read', 'write']);
+    });
+
+    it.each<[string, Partial<EmailMessageRow>, string]>([
+      ['version', { version: 2 }, '409 STALE_VERSION current=2'],
+      ['state', { state: 'DA_PHAN_TICH', reason: null }, '422 EMAIL_STATE_NOT_ALLOWED'],
+    ])('another %s after the wait for the lock is refused', async (_name, change, answer) => {
+      const id = await addUnreadable();
+      const before = await capture();
+      beforeSecondRead((tx) => setMail(id, change, tx));
+      expect(answerOf(await ignore(id))).toBe(answer);
+      await expectNothingWritten(before);
+    });
+
+    it('a customer that came during the wait is refused: its lock is not held', async () => {
+      const id = await addUnreadable();
+      const before = await capture();
+      beforeSecondRead((tx) => setMail(id, { customer_id: customerId }, tx));
+      expect(answerOf(await ignore(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      await expectNothingWritten(before);
+    });
+
+    // PGlite has one connection, so only the api-postgres job can prove that one request waits.
+    it.skipIf(!HAS_POSTGRES)(
+      'PostgreSQL: the second of two people waits, then gets 409',
+      async () => {
+        const id = await addUnreadable();
+        const waiting: Promise<ApiResult>[] = [];
+        let isDone = false;
+        let hasWaited = false;
+        const detailInTx = query.detailInTx.bind(query);
+        // The answer is read after the write, before the commit.
+        vi.spyOn(query, 'detailInTx').mockImplementationOnce(async (mailId, scope, tx) => {
+          const pid = await getBackendPid(tx);
+          waiting.push(
+            ignore(id, 1, second).finally(() => {
+              isDone = true;
+            }),
+          );
+          hasWaited = (await waitForRowLockWaiter(db, pid, () => isDone)) !== null;
+          return detailInTx(mailId, scope, tx);
+        });
+        const first = await ignore(id);
+        const [res] = await Promise.all(waiting);
+        expect([hasWaited, answerOf(first), answerOf(res!)]).toEqual([
+          true,
+          '200',
+          '409 STALE_VERSION current=2',
+        ]);
+        expect(await resultOf(id)).toEqual(REFUSED);
+        expect((await rowOf(id)).ignored_by).toBe(coord.id);
+      },
+    );
+  });
+
   describe('both ways to change a mail', () => {
     const BOTH = [
       ['manual', (id: number, version: number) => updateManual(id, EVERYTHING, version)],

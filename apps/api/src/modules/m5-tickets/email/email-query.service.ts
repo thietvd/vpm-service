@@ -66,9 +66,10 @@ export function allowedActions(
   mail: EmailMessageRow,
   template: EmailTemplateRow | null,
 ): EmailAction[] {
-  const waitsForPerson = mail.state === 'HANG_DOI_TAY' && mail.customer_id !== null;
+  const waitsForPerson = mail.state === 'HANG_DOI_TAY';
   const allowed: Record<EmailAction, boolean> = {
-    EDIT: waitsForPerson,
+    // A device can only be chosen among those of the customer.
+    EDIT: waitsForPerson && mail.customer_id !== null,
     IGNORE: waitsForPerson,
     // `process` does nothing for a mail without one of these.
     REPROCESS:
