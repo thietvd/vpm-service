@@ -1,5 +1,8 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Db } from '../../src/db/client.js';
 import { ScopeService, inScope } from '../../src/modules/m1-platform/core/scope.service.js';
+import { stations } from '../../src/modules/m1-platform/schema.js';
 import { assignStationsToUser, insertTestStation } from '../helpers/rbac.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 import { insertTestUser } from '../helpers/test-user.js';
@@ -120,5 +123,31 @@ describe('M1 ScopeService (D37 recursive station inheritance)', () => {
       ledTeamIds: [],
     });
     expect(inScope(scope, hnId)).toBe(false);
+  });
+
+  describe('ancestorsOf (#298)', () => {
+    it('returns every ancestor in ascending order, without the stations themselves', async () => {
+      expect(await scopeService.ancestorsOf([hn1aId])).toEqual([hnId, hn1Id]);
+      expect(await scopeService.ancestorsOf([hn1aId, hcmId, hn1aId])).toEqual([hnId, hn1Id]);
+      expect(await scopeService.ancestorsOf([hn1Id, hn1aId])).toEqual([hnId]);
+      expect(await scopeService.ancestorsOf([hnId, hcmId])).toEqual([]);
+    });
+
+    it('does not query for an empty list', async () => {
+      const noDb = new Proxy({} as Db, {
+        get() {
+          throw new Error('Unexpected query');
+        },
+      });
+      expect(await scopeService.ancestorsOf([], noDb)).toEqual([]);
+    });
+
+    it('ends when the stations form a cycle', async () => {
+      const top = await insertTestStation(testDb.db, { name: 'Cycle 1' });
+      const middle = await insertTestStation(testDb.db, { name: 'Cycle 2', parent_id: top.id });
+      const low = await insertTestStation(testDb.db, { name: 'Cycle 3', parent_id: middle.id });
+      await testDb.db.update(stations).set({ parent_id: low.id }).where(eq(stations.id, top.id));
+      expect(await scopeService.ancestorsOf([low.id])).toEqual([top.id, middle.id]);
+    });
   });
 });
