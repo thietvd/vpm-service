@@ -206,10 +206,22 @@ describe('S3BlobStore', () => {
       const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
 
       await expectCleanStoreError(run(blobs, 'put'), 'put', forbiddenFor(endpoint));
-      await expectCleanStoreError(run(blobs, 'get'), 'get', forbiddenFor(endpoint));
+      await expectCleanStoreError(run(blobs, 'get'), 'get', forbiddenFor(endpoint), {
+        isMissing: status === 404,
+      });
       expectSafe(seen.map((req) => req.method).join() === 'PUT,GET', 'sai yêu cầu tới máy chủ');
     },
   );
+
+  it.each([
+    [404, 'NoSuchBucket'],
+    [403, 'AccessDenied'],
+  ] as const)('máy chủ trả %i %s thì get không coi là thiếu tệp', async (status, code) => {
+    const { endpoint } = await startErrorServer(status, code);
+    const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+
+    await expectCleanStoreError(blobs.get(KEY), 'get', forbiddenFor(endpoint));
+  });
 
   it('T01-08 delete gửi đúng một DELETE tới đúng khóa', async () => {
     const { endpoint, seen } = await startServer((_req, res) => {

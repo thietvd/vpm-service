@@ -761,6 +761,18 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     expect(row.retry_count).toBe(1);
   });
 
+  it('#275: the file is gone: the queue sees the same code as for any file it cannot read', async () => {
+    const id = await add('m1');
+    store.stored.clear();
+    expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    const row = await rowOf(id);
+    expect([row.state, row.retry_count, row.last_error]).toEqual(['MOI', 1, 'EML_READ_FAILED']);
+    expectSafe(
+      logged.includes(`(email_message.id=${id}, code=EML_READ_FAILED, sqlstate=UNKNOWN)`),
+      'the log must hold the same code',
+    );
+  });
+
   it('#240: a mail with too many parts goes to a person', async () => {
     const id = await add('m1', { body: TOO_MANY_PARTS });
     expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');

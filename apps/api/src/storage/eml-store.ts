@@ -31,9 +31,16 @@ const STORE_ERROR_MESSAGES = {
 
 /** Thông báo cố định: không kèm lỗi gốc, đường dẫn, URL, bucket hay khóa. */
 export class EmlStoreError extends Error {
-  constructor(readonly op: keyof typeof STORE_ERROR_MESSAGES) {
+  /** Kho xác nhận không có tệp, khác với không đọc được hay không chắc. */
+  readonly isMissing: boolean;
+
+  constructor(
+    readonly op: keyof typeof STORE_ERROR_MESSAGES,
+    { isMissing = false }: { isMissing?: boolean } = {},
+  ) {
     super(STORE_ERROR_MESSAGES[op]);
     this.name = 'EmlStoreError';
+    this.isMissing = isMissing;
   }
 }
 
@@ -54,8 +61,10 @@ export class EncryptedEmlStore implements EmlStore {
   async get(key: string, opts?: GetOptions): Promise<Buffer> {
     try {
       return decryptBytes(await this.blobs.get(key, opts), this.ring);
-    } catch {
-      throw new EmlStoreError('get');
+    } catch (err) {
+      throw new EmlStoreError('get', {
+        isMissing: err instanceof EmlStoreError && err.isMissing,
+      });
     }
   }
 

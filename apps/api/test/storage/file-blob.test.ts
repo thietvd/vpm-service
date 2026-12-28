@@ -94,10 +94,26 @@ describe('FileBlobStore', () => {
     expectSafe((await blobs.get(sibling)).equals(Buffer.from('y')), 'T01-08: tệp khác phải còn');
   });
 
-  it('gốc còn mà thiếu thư mục con thì delete coi là xong', async () => {
+  it('gốc còn mà thiếu thư mục chứa tệp thì chưa chắc là không có tệp: get, delete ném lỗi', async () => {
     await fs.mkdir(root);
-    await new FileBlobStore(root).delete(KEY);
+    const blobs = new FileBlobStore(root);
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
     expectSafe((await fs.readdir(root)).length === 0, 'delete không được tạo gì');
+  });
+
+  it('isMissing của get chỉ đúng khi thư mục chứa tệp còn mà không có tệp', async () => {
+    const blobs = new FileBlobStore(root);
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
+
+    await blobs.put(KEY, Buffer.from('0123456789'));
+    await expectCleanStoreError(blobs.get(KEY, { maxBytes: 9 }), 'get', storeDetails());
+    await blobs.delete(KEY);
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails(), { isMissing: true });
+
+    // Có một thư mục đúng tên khóa: có thứ gì đó ở đó, nhưng không đọc được.
+    await fs.mkdir(path.join(root, KEY));
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
   });
 
   it('mất cả thư mục gốc thì delete ném lỗi, không coi là đã xóa', async () => {
@@ -137,6 +153,7 @@ describe('FileBlobStore', () => {
     await linkDir(path.join(parent, 'nowhere'), path.join(root, 'eml'));
 
     await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+    await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
   });
 
   it('chính thư mục gốc là liên kết thì vẫn xóa được', async () => {

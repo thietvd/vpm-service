@@ -67,6 +67,21 @@ import {
   waitForRowLockWaiter,
 } from '../helpers/writer-verification.js';
 
+/** `error` makes the parser fail. */
+const parser = vi.hoisted(() => ({ error: null as Error | null }));
+vi.mock('@vpm/email-parser', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@vpm/email-parser')>();
+  return {
+    ...actual,
+    parseTableFields: (...args: Parameters<typeof actual.parseTableFields>) => {
+      if (parser.error) {
+        throw parser.error;
+      }
+      return actual.parseTableFields(...args);
+    },
+  };
+});
+
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
 const INC_A = '000000000001';
 const INC_B = '000000000002';
@@ -211,6 +226,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     store.stored.clear();
     store.failing = false;
     store.duringGet = null;
+    parser.error = null;
   });
 
   afterEach(() => {
@@ -1112,10 +1128,11 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           [
             'just before the file is read',
             () => {
-              store.duringGet = async () => {
+              const get = store.get.bind(store);
+              vi.spyOn(store, 'get').mockImplementationOnce(async (key, opts) => {
                 await expire();
-                throw new Error('no file');
-              };
+                return get(key, opts);
+              });
             },
           ],
         ] as const)('%s: nothing was processed, so 422', async (_name, arrange) => {
@@ -1133,18 +1150,66 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           ]);
         });
 
-        it('after the run: the mail was processed, so 200', async () => {
+        /** The deletion of the file is done, the one of its path still waits. */
+        const deleteFileOnly = () => {
+          store.stored.clear();
+          return Promise.resolve();
+        };
+
+        it('the file is gone and the row still names it: 422', async () => {
+          const id = await addWaiting();
+          beforeProcess(deleteFileOnly);
+          expect(answerOf(await reprocess(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+          const row = await rowOf(id);
+          expect([row.eml_path === null, row.last_error, row.retry_count]).toEqual([
+            false,
+            'EML_READ_FAILED',
+            1,
+          ]);
+        });
+
+        /** Runs `change` after the run, whatever its end was. */
+        const afterProcess = (change: () => Promise<unknown>) => {
+          const process = processor.process.bind(processor);
+          vi.spyOn(processor, 'process').mockImplementationOnce(async (id) => {
+            try {
+              return await process(id);
+            } finally {
+              await change();
+            }
+          });
+        };
+
+        it.each([
+          [
+            'EML_READ_FAILED',
+            () => {
+              store.duringGet = () => Promise.reject(new Error('timeout'));
+            },
+          ],
+          [
+            'PARSE_FAILED',
+            () => {
+              parser.error = new Error('parser');
+            },
+          ],
+        ] as const)('after a run that failed with %s: still 503', async (reason, arrange) => {
+          const id = await addWaiting();
+          arrange();
+          afterProcess(expire);
+          expect(answerOf(await reprocess(id))).toBe(`503 EMAIL_PROCESS_FAILED reason=${reason}`);
+          expect((await rowOf(id)).eml_path === null).toBe(true);
+        });
+
+        it.each([
+          ['the file expires', expire],
+          ['the template turns off', () => templates.setMode(SYSTEM, templateId, 'OFF')],
+        ] as const)('after a run that wrote its result, %s: 200', async (_name, change) => {
           const id = await addWaiting();
           await addDevice();
-          const process = processor.process.bind(processor);
-          vi.spyOn(processor, 'process').mockImplementationOnce(async (mailId) => {
-            const isWritten = await process(mailId);
-            await expire();
-            return isWritten;
-          });
+          afterProcess(change);
           await expectCurrentDetail(await reprocess(id), id);
           expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
-          expect((await rowOf(id)).eml_path === null).toBe(true);
         });
 
         it('someone who no longer sees the mail only learns that', async () => {
@@ -1154,6 +1219,15 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
             await moveDevice(deviceId, stationB);
           });
           expectGone(await reprocess(id));
+        });
+
+        it('someone who no longer sees the mail does not learn that its file is gone', async () => {
+          const { id, deviceId } = await addMatched();
+          beforeProcess(async () => {
+            await deleteFileOnly();
+            await moveDevice(deviceId, stationB);
+          });
+          expect(answerOf(await reprocess(id))).toBe('404 NOT_FOUND');
         });
       });
 

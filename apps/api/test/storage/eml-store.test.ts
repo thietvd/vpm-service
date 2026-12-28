@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import {
+  EmlStoreError,
   EncryptedEmlStore,
   emlKeyOf,
   isEmlKeyOf,
@@ -105,6 +106,16 @@ describe('EncryptedEmlStore', () => {
     await expectCleanStoreError(store.put(KEY, Buffer.from('x')), 'put', [LEAK, KEY]);
     await expectCleanStoreError(store.get(KEY), 'get', [LEAK, KEY]);
     await expectCleanStoreError(store.delete(KEY), 'delete', [LEAK, KEY]);
+  });
+
+  it('chuyển tiếp isMissing của nơi lưu; giải mã hỏng không phải là thiếu tệp', async () => {
+    const { blobs, stored } = memoryBlobs();
+    const gone = new EmlStoreError('get', { isMissing: true });
+    const store = new EncryptedEmlStore({ ...blobs, get: () => Promise.reject(gone) }, ring);
+    await expectCleanStoreError(store.get(KEY), 'get', [KEY], { isMissing: true });
+
+    stored.set(KEY, Buffer.from('khong-phai-ban-ma'));
+    await expectCleanStoreError(new EncryptedEmlStore(blobs, ring).get(KEY), 'get', [KEY]);
   });
 });
 

@@ -23,7 +23,7 @@ import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../../db/pg-utils.js';
 import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
-import { EML_STORE, type EmlStore } from '../../../storage/eml-store.js';
+import { EML_STORE, EmlStoreError, type EmlStore } from '../../../storage/eml-store.js';
 import { CustomerConfigService } from '../../m2-customers/customer-config.service.js';
 import { chainPointOf, EmailChainService } from './email-chain.service.js';
 import { loggableSqlState } from './email-ingest.service.js';
@@ -39,8 +39,21 @@ type ProcessErrorCode = Extract<
 
 /** Internal: which step failed. It never keeps the original error, which may hold the mail. */
 class StepFailure extends Error {
-  constructor(readonly code: ProcessErrorCode) {
+  constructor(
+    readonly code: ProcessErrorCode,
+    readonly isFileMissing = false,
+  ) {
     super(code);
+  }
+}
+
+/**
+ * The file store says that the file is gone, for example because it has just expired. The queue sees
+ * the same code as for any other file that cannot be read.
+ */
+export class EmailFileMissingError extends Error {
+  constructor() {
+    super('EML_READ_FAILED' satisfies ProcessErrorCode);
   }
 }
 
@@ -89,7 +102,8 @@ export class EmailProcessService {
 
   /**
    * Safe to repeat: the result does not depend on how often or in which order mails are processed.
-   * Returns false when there was nothing to do (see `findTarget`), so nothing was written.
+   * Returns false when there was nothing to do (see `findTarget`), so nothing was written. Throws
+   * `EmailFileMissingError` when the file is gone.
    */
   async process(emailId: number): Promise<boolean> {
     return this.withSafeErrors(emailId, async () => {
@@ -213,13 +227,17 @@ export class EmailProcessService {
    */
   private async withSafeErrors<T>(emailId: number | null, run: () => Promise<T>): Promise<T> {
     let code: ProcessErrorCode;
+    let isFileMissing = false;
     try {
       return await run();
     } catch (err) {
       if (err instanceof BatchRefused) {
         throw err.refusal;
       }
-      code = err instanceof StepFailure ? err.code : 'PROCESS_FAILED';
+      code = 'PROCESS_FAILED';
+      if (err instanceof StepFailure) {
+        ({ code, isFileMissing } = err);
+      }
       const mail = emailId === null ? '' : `email_message.id=${emailId}, `;
       this.logger.warn(
         `Email processing failed (${mail}code=${code}, sqlstate=${loggableSqlState(err)})`,
@@ -228,7 +246,7 @@ export class EmailProcessService {
     if (emailId !== null) {
       await this.recordFailure(emailId, code);
     }
-    throw new Error(code);
+    throw isFileMissing ? new EmailFileMissingError() : new Error(code);
   }
 
   /**
@@ -288,8 +306,8 @@ export class EmailProcessService {
     let raw: RawMail;
     try {
       raw = await readEml(await this.emlStore.get(emlPath, { maxBytes: MAX_EML_BYTES }));
-    } catch {
-      throw new StepFailure('EML_READ_FAILED');
+    } catch (err) {
+      throw new StepFailure('EML_READ_FAILED', err instanceof EmlStoreError && err.isMissing);
     }
     const { hasAttachment } = raw;
     try {

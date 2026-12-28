@@ -1,4 +1,4 @@
-import type { EmlStore } from '../../src/storage/eml-store.js';
+import { EmlStoreError, type EmlStore } from '../../src/storage/eml-store.js';
 
 // The real-server build compiles this file, so it must not import anything outside `apps/api`.
 
@@ -29,7 +29,10 @@ export class MemoryEmlStore implements EmlStore {
       throw new Error(`cannot read ${key} of tms.alerts@example.com`);
     }
     await this.duringGet?.();
-    return eml!;
+    if (eml === undefined) {
+      throw new EmlStoreError('get', { isMissing: true });
+    }
+    return eml;
   }
 
   delete(key: string): Promise<void> {

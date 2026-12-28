@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -311,13 +311,20 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect(await newAudits()).toEqual([auditOf(1, 1)]);
   });
 
-  it('the store is away for one run: the row keeps its path, and the next run deletes the file', async () => {
+  it.each([
+    ['with its folder', false],
+    ['and its folder is still there, but empty', true],
+  ])('the disk is away %s: the row keeps its path until it is back', async (_name, isEmpty) => {
     await withRealStore(async (root) => {
       await addMail('m1');
       await rename(root, `${root}-away`);
       try {
+        if (isEmpty) {
+          await mkdir(root);
+        }
         await expectIncomplete(service.purge(NOW));
       } finally {
+        await rm(root, { recursive: true, force: true });
         await rename(`${root}-away`, root);
       }
       expect(await files()).toEqual([kept('m1')]);

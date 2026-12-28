@@ -81,8 +81,8 @@ export class S3BlobStore implements BlobStore {
         throw new Error('EML_TOO_LARGE');
       }
       return Buffer.from(await output.Body!.transformToByteArray());
-    } catch {
-      throw new EmlStoreError('get');
+    } catch (err) {
+      throw new EmlStoreError('get', { isMissing: isMissingKey(err) });
     }
   }
 
@@ -104,7 +104,7 @@ export class S3BlobStore implements BlobStore {
   }
 }
 
-/** S3 trả 204 cả khi không có khóa, nhưng một số kho tương thích trả lỗi này. */
+/** Khi xóa, S3 trả 204 cả khi không có khóa, nhưng một số kho tương thích trả lỗi này. */
 function isMissingKey(err: unknown): boolean {
   return (
     err instanceof S3ServiceException &&

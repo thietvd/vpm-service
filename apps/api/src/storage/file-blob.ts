@@ -52,25 +52,42 @@ export class FileBlobStore implements BlobStore {
       }
       return await fs.readFile(file);
     } catch {
-      throw new EmlStoreError('get');
+      throw new EmlStoreError('get', { isMissing: await this.isMissing(key) });
     }
   }
 
   async delete(key: string): Promise<void> {
     try {
       const relative = path.relative(this.root, this.pathOf(key));
-      const realRoot = await fs.realpath(this.root);
+      await fs.unlink(await this.pathWithoutLinks(await fs.realpath(this.root), relative));
+    } catch {
+      if (!(await this.isMissing(key))) {
+        throw new EmlStoreError('delete');
+      }
+    }
+  }
+
+  /**
+   * Chắc chắn không có tệp: thư mục chứa nó còn, mà bên trong không có tên đó. `put` luôn tạo thư mục
+   * này và không ai xóa, nên thiếu thư mục nghĩa là ổ đĩa chưa gắn: tệp có thể vẫn còn.
+   */
+  private async isMissing(key: string): Promise<boolean> {
+    try {
+      const target = this.pathOf(key);
       try {
-        await fs.unlink(await this.pathWithoutLinks(realRoot, relative));
+        await fs.lstat(target);
+        return false;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw err;
+          return false;
         }
-        // Mất cả gốc không phải là thiếu tệp: tệp có thể vẫn còn ở ổ đĩa chưa gắn.
-        await fs.realpath(this.root);
       }
+      // Xem thư mục sau tệp: ổ đĩa mất trước lúc xem tệp thì thư mục cũng không còn.
+      const dir = path.relative(this.root, path.dirname(target));
+      await this.pathWithoutLinks(await fs.realpath(this.root), dir);
+      return true;
     } catch {
-      throw new EmlStoreError('delete');
+      return false;
     }
   }
 
@@ -95,8 +112,8 @@ export class FileBlobStore implements BlobStore {
   }
 
   /**
-   * Đường dẫn của tệp dưới `realRoot`. Ném lỗi khi dưới gốc có liên kết ở bất kỳ cấp nào, kể cả liên
-   * kết hỏng: xóa qua liên kết là xóa tệp của khóa khác.
+   * Đường dẫn của tệp hoặc thư mục đang có dưới `realRoot`. Ném lỗi khi dưới gốc có liên kết ở bất kỳ
+   * cấp nào, kể cả liên kết hỏng: xóa qua liên kết là xóa tệp của khóa khác.
    */
   private async pathWithoutLinks(realRoot: string, relative: string): Promise<string> {
     let current = realRoot;
