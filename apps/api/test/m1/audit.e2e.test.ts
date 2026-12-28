@@ -1,3 +1,4 @@
+import type { ExecutionContext } from '@nestjs/common';
 import type { AuditLogDto, Page, Permission } from '@vpm/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
@@ -6,7 +7,8 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { AuditController } from '../../src/modules/m1-platform/audit.controller.js';
 import type { AuthenticatedRequest } from '../../src/modules/m1-platform/core/auth.guard.js';
-import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { PermissionGuard } from '../../src/modules/m1-platform/core/permission.guard.js';
+import { auditLog, rolePermissions } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
   createAndLoginUser,
@@ -2078,6 +2080,73 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           userFields.has('full_name') &&
           userFields.has('locale'),
       ).toBe(true);
+    }
+  });
+
+  it('T03-03: revoking audit.view after PermissionGuard and before GET /audit transaction returns 403 FORBIDDEN without items or total', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const role = await createCustomRole(testApp.db, {
+      code: 'AUDIT_REVOKE_AFTER_GUARD',
+      permissions: ['audit.view'],
+    });
+    const caller = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.revoke.after.guard',
+      roleCodes: [role.code],
+      stationIds: [hnStationId],
+    });
+
+    await testApp.db.insert(auditLog).values({
+      entity: 'station',
+      entity_id: String(hnStationId),
+      field: 't03_03_probe',
+      old_value: null,
+      new_value: 'must_not_leak',
+      user_id: adminUser.id,
+      at: new Date(),
+      source: 'WEB',
+    });
+
+    const { canActivate } = PermissionGuard.prototype as {
+      canActivate: (this: PermissionGuard, context: ExecutionContext) => Promise<boolean>;
+    };
+    let revokedAfterGuard = false;
+    const spy = vi
+      .spyOn(PermissionGuard.prototype, 'canActivate')
+      .mockImplementation(async function (this: PermissionGuard, context) {
+        const allowed = await canActivate.call(this, context);
+        if (allowed && context.getClass() === AuditController && !revokedAfterGuard) {
+          await testApp.db
+            .delete(rolePermissions)
+            .where(
+              and(
+                eq(rolePermissions.role_id, role.id),
+                eq(rolePermissions.permission, 'audit.view'),
+              ),
+            );
+          revokedAfterGuard = true;
+        }
+        return allowed;
+      });
+
+    try {
+      const res = await awaitSensitiveRequest(
+        'GET /audit with audit.view revoked after guard',
+        request(server).get('/api/v1/audit?entity=station').set('Cookie', caller.cookie),
+      );
+      const body = (res.body ?? {}) as Record<string, unknown>;
+      expectSafe(
+        revokedAfterGuard,
+        'PermissionGuard must allow GET /audit once before revoking audit.view',
+      );
+      expectSafe(res.status === 403, 'GET /audit must return 403 after audit.view is revoked');
+      expectSafe(body['code'] === 'FORBIDDEN', 'GET /audit error code must be FORBIDDEN');
+      expectSafe(
+        !('items' in body) && !('total' in body),
+        '403 response body must not include items or total',
+      );
+    } finally {
+      spy.mockRestore();
     }
   });
 });
