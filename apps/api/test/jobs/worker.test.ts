@@ -7,6 +7,10 @@ import { sql } from 'drizzle-orm';
 import pg from 'pg';
 import { PgBoss } from 'pg-boss';
 import { afterEach, describe, it, vi } from 'vitest';
+import {
+  TMS_SENDER,
+  tmsTemplateDefinition,
+} from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
@@ -19,13 +23,19 @@ import { JOB_QUEUE, QUEUES, type JobQueue } from '../../src/jobs/job-queue.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailRetentionService } from '../../src/modules/m5-tickets/email/email-retention.service.js';
+import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
+import { MAIL_SOURCE, type MailSource } from '../../src/modules/m5-tickets/email/mail-source.js';
+import { MailSweepService } from '../../src/modules/m5-tickets/email/mail-sweep.service.js';
+import { EML_STORE } from '../../src/storage/eml-store.js';
 import { WorkerModule } from '../../src/worker.module.js';
 import { bootstrapWorker, waitForMigrations } from '../../src/worker.js';
+import { mailOf, MemoryEmlStore } from '../helpers/email-pipeline.js';
 import {
   buildMigrationsDirThrough,
   createIsolatedDb,
   type RawTestDb,
 } from '../helpers/migration-db.js';
+import { insertTestCustomer } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 const UNREACHABLE_URL = 'postgres://vpm:unused@127.0.0.1:1/vpm_unused';
@@ -825,6 +835,92 @@ describe(
       }
     });
 
+    it('#287 T02-09: shutdown during ingest stores the mail and its job, then stops the sweep, pg-boss and the DB', async () => {
+      singleDb = await createSingleCloseMigratedDb();
+      const base = singleDb.handle;
+      const events: string[] = [];
+      const fetching = createDeferred<void>();
+      const release = createDeferred<void>();
+      const mail = mailOf('shutdown', {
+        duringFetch: () => {
+          fetching.resolve();
+          return release.promise;
+        },
+      });
+      const source: MailSource = {
+        async *list() {
+          yield await Promise.resolve(mail);
+          events.push('second mail');
+        },
+        settle: (_mail, outcome) => {
+          events.push(outcome);
+          return Promise.resolve();
+        },
+      };
+      const moduleRef = await Test.createTestingModule({ imports: [WorkerModule] })
+        .overrideProvider(ENV)
+        .useValue(loadEnv({ NODE_ENV: 'test', LOGIN_RATE_LIMIT_PER_MIN: '0' }))
+        .overrideProvider(DB_HANDLE)
+        // The database stays open for the checks below; `afterEach` closes it.
+        .useValue({
+          db: base.db,
+          bossOptions: () => base.bossOptions(),
+          close: () => {
+            events.push('db:close');
+            return Promise.resolve();
+          },
+        })
+        .overrideProvider(EML_STORE)
+        .useValue(new MemoryEmlStore())
+        .overrideProvider(MAIL_SOURCE)
+        .useValue({ name: 'test-box', source })
+        .compile();
+      const templates = moduleRef.get(EmailTemplateService);
+      const actor = { userId: null, source: 'SYSTEM' } as const;
+      const { id } = await templates.create(actor, {
+        customerId: (await insertTestCustomer(base.db, { name: 'Shutdown Bank' })).id,
+        code: 'tms',
+        name: 'Template',
+        definition: tmsTemplateDefinition([TMS_SENDER]),
+      });
+      await templates.setMode(actor, id, 'CHAY_THU');
+
+      const boss = moduleRef.get(BossService);
+      await boss.start();
+      const stopBoss = boss.stop.bind(boss);
+      boss.stop = () => {
+        events.push('boss:stop');
+        return stopBoss();
+      };
+      const sweep = moduleRef.get(MailSweepService);
+      sweep.start();
+      await fetching.promise;
+
+      const closed = moduleRef.close();
+      // Long enough for a shutdown that does not wait for the mail to reach pg-boss and the DB.
+      for (let turn = 0; turn < 20; turn += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      events.push('release');
+      release.resolve();
+      await closed;
+
+      expectSafe(
+        events.join() === 'release,DA_LUU,boss:stop,db:close',
+        'the mail must be done before pg-boss stops, and the DB must close last',
+      );
+      const stored = extractRows<{ mails: unknown; jobs: unknown }>(
+        await base.db.execute(sql`
+          SELECT (SELECT COUNT(*) FROM email_message WHERE state = 'MOI') AS mails,
+                 (SELECT COUNT(*) FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS}) AS jobs
+        `),
+      )[0];
+      expectSafe(
+        Number(stored?.mails) === 1 && Number(stored?.jobs) === 1,
+        'the mail must have one row and one job',
+      );
+    });
+
     it('T02-08: [Hồi quy] AppModule starts without BossService and WorkerModule configures pool max=5', async () => {
       testApp = await createTestApp();
 
@@ -969,6 +1065,9 @@ describe(
           open('purge').then(() => ({ deleted: 1, failed: 0 })),
         );
         const retention = { purge };
+        const startSweep = vi.fn(() => {
+          events.push('sweep');
+        });
         const emails = {
           process: (id: number) => open(`process:${id}`),
           markExhausted: (id: number) => open(`markExhausted:${id}`),
@@ -980,6 +1079,7 @@ describe(
             if (token === BossService) return boss;
             if (token === EmailProcessService) return emails;
             if (token === EmailRetentionService) return retention;
+            if (token === MailSweepService) return { start: startSweep };
             throw new Error('UNEXPECTED_TOKEN');
           },
           close: () => Promise.resolve(),
@@ -995,12 +1095,13 @@ describe(
           events,
           handlers,
           purge,
+          startSweep,
           tick: (signal: AbortSignal) => tick!(signal),
         };
       };
 
       it('reports a start only after boss.start(), every registration and the schedule', async () => {
-        const { booted, complete, events } = bootWithEmailJobs();
+        const { booted, complete, events, startSweep } = bootWithEmailJobs();
         await settle();
         for (const [i, step] of STEPS.entries()) {
           expectSafe(
@@ -1011,9 +1112,10 @@ describe(
         }
         expectSafe((await booted) !== null, 'the worker must start');
         expectSafe(
-          events.join() === [...STEPS, 'VPM worker started'].join(),
-          'the start log must come last',
+          events.join() === [...STEPS, 'sweep', 'VPM worker started'].join(),
+          'the sweep must start after the schedule, and the start log must come last',
         );
+        expectSafe(startSweep.mock.calls.length === 1, 'the sweep must start once');
       });
 
       it('#275: the tick calls purge and stays open until purge is done', async () => {
@@ -1067,7 +1169,7 @@ describe(
         ['registration of the tick', STEPS.slice(0, 4)],
         ['schedule', STEPS],
       ])('a shutdown during the %s ends the start quietly', async (_name, steps) => {
-        const { boss, booted, complete, events } = bootWithEmailJobs();
+        const { boss, booted, complete, events, startSweep } = bootWithEmailJobs();
         await settle();
         for (const step of steps.slice(0, -1)) {
           await complete(step);
@@ -1080,6 +1182,7 @@ describe(
           'nothing may be registered or logged after the shutdown',
         );
         expectSafe((await booted) === null, 'bootstrapWorker must return null');
+        expectSafe(startSweep.mock.calls.length === 0, 'the sweep must not start');
       });
     });
 

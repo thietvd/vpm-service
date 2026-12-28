@@ -13,6 +13,7 @@ import {
   EMAIL_RETENTION_CRON,
   EmailRetentionService,
 } from './modules/m5-tickets/email/email-retention.service.js';
+import { MailSweepService } from './modules/m5-tickets/email/mail-sweep.service.js';
 import { WorkerModule } from './worker.module.js';
 
 const DEFAULT_MIGRATION_TIMEOUT_MS = 60_000;
@@ -278,6 +279,8 @@ export async function bootstrapWorker(
       return null;
     }
 
+    // After the queues, because the sweep sends jobs. It does nothing when it was stopped before.
+    app.get(MailSweepService).start();
     logger.log('VPM worker started');
     return app;
   } catch (err) {
