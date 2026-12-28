@@ -332,6 +332,49 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     expect(EXCEL_MAX_DATA_ROWS).toBe(20_000);
   });
 
+  it(
+    'T03-06: accepts 20,000 data rows interleaved with blank rows and rejects 20,001 data rows',
+    async () => {
+      const cols: ColumnSpec[] = [{ key: 'serial_no', header: 'Số seri', required: true }];
+      const header: Row = [{ value: 'Số seri', type: String }];
+
+      const rows20k: Row[] = [header];
+      let blankRows = 0;
+      for (let i = 1; i <= EXCEL_MAX_DATA_ROWS; i += 1) {
+        rows20k.push([{ value: `SN${i}`, type: String, format: '@' }]);
+        if (i % 1_000 === 0) {
+          rows20k.push([i % 2_000 === 0 ? { value: '   ', type: String } : null]);
+          blankRows += 1;
+        }
+      }
+
+      const buf20k = await buildXlsx(rows20k);
+      const parsed20k = await parseSheet(buf20k, cols);
+      expect(parsed20k).toHaveLength(EXCEL_MAX_DATA_ROWS);
+      expect(parsed20k[0]).toEqual({
+        row: 2,
+        cells: { serial_no: 'SN1' },
+        errors: [],
+      });
+      expect(parsed20k[EXCEL_MAX_DATA_ROWS - 1]).toEqual({
+        row: 1 + EXCEL_MAX_DATA_ROWS + (blankRows - 1),
+        cells: { serial_no: `SN${EXCEL_MAX_DATA_ROWS}` },
+        errors: [],
+      });
+
+      const rows20kPlus1: Row[] = [
+        ...rows20k,
+        [{ value: `SN${EXCEL_MAX_DATA_ROWS + 1}`, type: String, format: '@' }],
+      ];
+      const buf20kPlus1 = await buildXlsx(rows20kPlus1);
+      await expect(parseSheet(buf20kPlus1, cols)).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof ApiError && err.status === 400 && err.code === 'VALIDATION_FAILED',
+      );
+    },
+    30_000,
+  );
+
   it('writeSheet writes Vietnamese headers and textOnly columns with Text format preserving leading zeros', async () => {
     const cols: ColumnSpec[] = [
       { key: 'serial_no', header: 'Số seri (S/N)', required: true, textOnly: true },
