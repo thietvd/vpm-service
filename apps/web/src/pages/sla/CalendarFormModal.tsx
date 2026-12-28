@@ -11,7 +11,7 @@ import {
 } from '@mantine/core';
 import { ApiRequestError, type CreateCalendarBody, type UpdateCalendarBody } from '@vpm/api-client';
 import type { StationDto, WorkCalendarDto } from '@vpm/shared';
-import { useInsertionEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
@@ -87,6 +87,8 @@ export interface CalendarFormModalProps {
   baseStatus: BaseStatus;
   /** Danh sách mới nhất không còn lịch đang sửa, hoặc còn mà không được sửa nữa. */
   isBaseGone: boolean;
+  /** Như `isBaseGone` nhưng đọc lúc gọi, vì callback có thể chạy trước lần dựng sau. */
+  onCheckBaseGone: () => boolean;
   /** Phạm vi của lịch đang sửa, để người dùng biết mình đang mở lịch nào. */
   scopeSummary: ReactNode;
   canViewCustomers: boolean;
@@ -171,6 +173,7 @@ export function CalendarFormModal({
   submitError,
   staleDetectedSeq,
   onCheckLive,
+  onCheckBaseGone,
   onLoadLatest,
   onRetryBase,
   onClose,
@@ -186,11 +189,6 @@ export function CalendarFormModal({
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
 
-  // Ghép và Bỏ giữ từ lần dựng trước cũng phải thấy lịch vừa mất.
-  const isBaseGoneRef = useRef(isBaseGone);
-  useInsertionEffect(() => {
-    isBaseGoneRef.current = isBaseGone;
-  }, [isBaseGone]);
   const isLoadedBaseGone = flow.phase?.kind === 'loaded' && isBaseGone;
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
@@ -265,8 +263,8 @@ export function CalendarFormModal({
       form === null ||
       form.base === null ||
       latest === null ||
-      isBaseGoneRef.current ||
-      !flow.isCurrent()
+      !flow.isCurrent() ||
+      onCheckBaseGone()
     ) {
       return;
     }

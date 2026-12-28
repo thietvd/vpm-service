@@ -1,15 +1,7 @@
 import { Button, Card, Group, Select, Stack, Text, TextInput } from '@mantine/core';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import type { HolidayInput, UpdateHolidaysInput, WorkCalendarDto } from '@vpm/shared';
-import {
-  memo,
-  useCallback,
-  useInsertionEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
@@ -57,6 +49,8 @@ export interface HolidaysModalProps {
   baseStatus: BaseStatus;
   /** Danh sách mới nhất không còn lịch đang sửa, hoặc còn mà không được sửa nữa. */
   isBaseGone: boolean;
+  /** Như `isBaseGone` nhưng đọc lúc gọi, vì callback có thể chạy trước lần dựng sau. */
+  onCheckBaseGone: () => boolean;
   scopeSummary: ReactNode;
   isSubmitting: boolean;
   submitError: unknown;
@@ -203,6 +197,7 @@ export function HolidaysModal({
   submitError,
   staleDetectedSeq,
   onCheckLive,
+  onCheckBaseGone,
   onLoadLatest,
   onRetryBase,
   onClose,
@@ -225,11 +220,6 @@ export function HolidaysModal({
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
 
-  // Ghép và Bỏ giữ từ lần dựng trước cũng phải thấy lịch vừa mất.
-  const isBaseGoneRef = useRef(isBaseGone);
-  useInsertionEffect(() => {
-    isBaseGoneRef.current = isBaseGone;
-  }, [isBaseGone]);
   const isLoadedBaseGone = flow.phase?.kind === 'loaded' && isBaseGone;
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
@@ -372,7 +362,7 @@ export function HolidaysModal({
 
   const replaceBase = (keepMine: boolean) => {
     const { latest } = flow;
-    if (form === null || latest === null || isBaseGoneRef.current || !flow.isCurrent()) {
+    if (form === null || latest === null || !flow.isCurrent() || onCheckBaseGone()) {
       return;
     }
     const now = new Date();

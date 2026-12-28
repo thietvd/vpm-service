@@ -382,6 +382,16 @@ export function CalendarsPage() {
     return findEditable(latestList, calendarKey) ?? null;
   };
 
+  /** Đọc thẳng cache. Danh sách đang tải, lỗi hay bị đánh dấu cũ thì chưa kết luận là mất. */
+  const checkBaseGone = ({ calendarKey }: CalendarModal): boolean => {
+    const liveList = readSettledQuery<WorkCalendarDto[]>(queryClient, listKey);
+    return (
+      calendarKey !== null &&
+      liveList !== undefined &&
+      findEditable(liveList, calendarKey) === undefined
+    );
+  };
+
   const runWrite = (payload: CalendarFormSubmitPayload | HolidaysSubmitPayload) => {
     const expectedScope = scopeGenAtRender;
     switch (payload.kind) {
@@ -593,6 +603,7 @@ export function CalendarsPage() {
           submitError={modal.submitError}
           staleDetectedSeq={modal.staleSeq}
           onCheckLive={() => checkLiveModal(modal.openSeq)}
+          onCheckBaseGone={() => checkBaseGone(modal)}
           onLoadLatest={() => loadLatest(modal)}
           onRetryBase={() => retryBase(modal.openSeq)}
           onClose={() => closeModal(modal.openSeq)}
@@ -616,6 +627,7 @@ export function CalendarsPage() {
           submitError={modal.submitError}
           staleDetectedSeq={modal.staleSeq}
           onCheckLive={() => checkLiveModal(modal.openSeq)}
+          onCheckBaseGone={() => checkBaseGone(modal)}
           onLoadLatest={() => loadLatest(modal)}
           onRetryBase={() => retryBase(modal.openSeq)}
           onClose={() => closeModal(modal.openSeq)}
