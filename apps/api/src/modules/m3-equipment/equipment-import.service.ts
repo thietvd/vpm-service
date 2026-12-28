@@ -25,6 +25,7 @@ import {
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
+import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../db/pg-utils.js';
 import type { AuditRow } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import {
@@ -380,6 +381,20 @@ export class EquipmentImportService {
     return lockForUpdate ? baseQuery.for('update') : baseQuery;
   }
 
+  /**
+   * Makes imports for the same customer take turns from "is it there?" to the commit, so that two of
+   * them cannot both create the same contact or branch (#277). Call it right before that read, and
+   * never for a dry run.
+   *
+   * Lock order: the `equipment` rows first, then these locks by ascending customer id, and only then
+   * the writes. Whoever holds one of these locks must not lock another `equipment` row.
+   */
+  private async lockCustomersForImport(tx: Db, customerIds: Iterable<number>): Promise<void> {
+    for (const customerId of [...new Set(customerIds)].sort((a, b) => a - b)) {
+      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M2_IMPORT_CUSTOMER_NS, customerId]);
+    }
+  }
+
   private async writeAuditBatched(
     tx: Db,
     actor: WriteCaller['actor'],
@@ -535,6 +550,9 @@ export class EquipmentImportService {
               referencedCustomerIds.add(matches[0]!.id);
             }
           }
+        }
+        if (!form.dry_run && form.create_missing_branches) {
+          await this.lockCustomersForImport(tx, referencedCustomerIds);
         }
         const existingBranches = await this.branchesService.findAllByCustomerIds(
           Array.from(referencedCustomerIds),
@@ -1583,6 +1601,9 @@ export class EquipmentImportService {
         const customerIds = Array.from(new Set(matchedEqs.map((e) => e.customer_id)));
         const equipmentIds = matchedEqs.map((e) => e.id);
 
+        if (!form.dry_run) {
+          await this.lockCustomersForImport(tx, customerIds);
+        }
         const existingContacts = await this.contactsService.findAllByCustomerIds(customerIds, tx);
         const contactsByKey = new Map<string, Array<{ id: number }>>();
         for (const c of existingContacts) {
