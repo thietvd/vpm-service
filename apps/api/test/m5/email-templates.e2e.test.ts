@@ -656,7 +656,7 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         [5002, 0],
         [5001, customerId],
       ]);
-      expectWriterVerificationSql(update, { beforeSql: /pg_advisory_xact_lock/i });
+      expectWriterVerificationSql(update, { beforeSql: /pg_advisory_xact_lock\(/i });
 
       const mode = await captureTxSql(db, async () => {
         locks = await captureAdvisoryLocks(() =>
@@ -664,7 +664,7 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         );
       });
       expect(locks).toEqual([[5001, customerId]]);
-      expectWriterVerificationSql(mode, { beforeSql: /pg_advisory_xact_lock/i });
+      expectWriterVerificationSql(mode, { beforeSql: /pg_advisory_xact_lock\(/i });
       expect((await rowOf(dto.id)).version).toBe(3);
     });
 
@@ -1089,12 +1089,12 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         [5001, customerId],
       ]);
       const locking = traces.filter(({ queries }) =>
-        queries.some((query) => query.includes('pg_advisory_xact_lock')),
+        queries.some((query) => query.includes('pg_advisory_xact_lock(')),
       );
       expect(locking.length).toBe(2);
       for (const trace of locking) {
         expectWriterVerificationSql(trace, {
-          beforeSql: /pg_advisory_xact_lock/i,
+          beforeSql: /pg_advisory_xact_lock\(/i,
           expectedCount: 1,
         });
       }

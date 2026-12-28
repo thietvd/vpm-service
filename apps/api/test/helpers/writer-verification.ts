@@ -48,12 +48,17 @@ export interface ObservedWaiter {
 export interface CapturedTxTrace {
   queries: string[];
   acquiredRbacAdmin: boolean;
+  /** The keys of all advisory locks asked for, shared or not, in order. */
+  advisoryKeys: (readonly number[])[];
   /** What `db.transaction` was opened with. Only `capturePerTxSql` sets it. */
   config?: unknown;
 }
 
+/** Exclusive, shared or only tried. */
+const ANY_ADVISORY_LOCK = /pg_(?:try_)?advisory_xact_lock(?:_shared)?\s*\(/i;
+
 function isRbacAdminAdvisoryLock(query: string, params: unknown[]): boolean {
-  if (!/pg_advisory_xact_lock/i.test(query)) {
+  if (!ANY_ADVISORY_LOCK.test(query)) {
     return false;
   }
   if (params.length >= 2) {
@@ -63,7 +68,7 @@ function isRbacAdminAdvisoryLock(query: string, params: unknown[]): boolean {
     );
   }
   return new RegExp(
-    `pg_advisory_xact_lock\\s*\\(\\s*${ADVISORY_LOCKS.RBAC_ADMIN[0]}\\s*,\\s*${ADVISORY_LOCKS.RBAC_ADMIN[1]}\\s*\\)`,
+    `${ANY_ADVISORY_LOCK.source}\\s*${ADVISORY_LOCKS.RBAC_ADMIN[0]}\\s*,\\s*${ADVISORY_LOCKS.RBAC_ADMIN[1]}\\s*\\)`,
     'i',
   ).test(query);
 }
@@ -103,7 +108,12 @@ export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<
   const origTransaction = db.transaction.bind(db);
   db.transaction = ((cb: (tx: Db) => Promise<unknown>, cfg?: unknown) =>
     origTransaction(async (tx) => {
-      const trace: CapturedTxTrace = { queries: [], acquiredRbacAdmin: false, config: cfg };
+      const trace: CapturedTxTrace = {
+        queries: [],
+        acquiredRbacAdmin: false,
+        advisoryKeys: [],
+        config: cfg,
+      };
       traces.push(trace);
       const session = tx._.session as unknown as { logger: Logger };
       const origLogger = session.logger;
@@ -112,6 +122,9 @@ export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<
           trace.queries.push(query);
           if (isRbacAdminAdvisoryLock(query, params)) {
             trace.acquiredRbacAdmin = true;
+          }
+          if (ANY_ADVISORY_LOCK.test(query)) {
+            trace.advisoryKeys.push(params.map(Number));
           }
           origLogger.logQuery(query, params);
         },
@@ -141,6 +154,7 @@ export async function captureTxSql(db: Db, fn: () => Promise<void>): Promise<Cap
   return {
     queries: traces.flatMap((t) => t.queries),
     acquiredRbacAdmin: traces.some((t) => t.acquiredRbacAdmin),
+    advisoryKeys: traces.flatMap((t) => t.advisoryKeys),
   };
 }
 

@@ -121,7 +121,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       expect(res.status).toBe(201);
       calId = (res.body as { id: number }).id;
     });
-    expectWriterVerificationSql(postCalSql, { beforeSql: /pg_advisory_xact_lock/i });
+    expectWriterVerificationSql(postCalSql, { beforeSql: /pg_advisory_xact_lock\(/i });
 
     // 4. PUT /sla/calendars/:id (verify BEFORE M4_CALENDAR_SCOPE_NS advisory lock)
     let latestCalId = 0;
@@ -142,7 +142,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       expect(res.status).toBe(200);
       latestCalId = (res.body as { id: number }).id;
     });
-    expectWriterVerificationSql(putCalSql, { beforeSql: /pg_advisory_xact_lock/i });
+    expectWriterVerificationSql(putCalSql, { beforeSql: /pg_advisory_xact_lock\(/i });
 
     // 5. PUT /sla/holidays (verify BEFORE M4_CALENDAR_SCOPE_NS advisory lock)
     const putHolSql = await captureTxSql(testApp.db, async () => {
@@ -157,7 +157,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         });
       expect(res.status).toBe(200);
     });
-    expectWriterVerificationSql(putHolSql, { beforeSql: /pg_advisory_xact_lock/i });
+    expectWriterVerificationSql(putHolSql, { beforeSql: /pg_advisory_xact_lock\(/i });
 
     // 6. PUT /customers/:id/sla-config (verify BEFORE M4_SLA_CONFIG_NS advisory lock)
     const putCfgSql = await captureTxSql(testApp.db, async () => {
@@ -174,7 +174,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         });
       expect(res.status).toBe(200);
     });
-    expectWriterVerificationSql(putCfgSql, { beforeSql: /pg_advisory_xact_lock/i });
+    expectWriterVerificationSql(putCfgSql, { beforeSql: /pg_advisory_xact_lock\(/i });
   });
 
   it('handles concurrent M4 writes from TWO DIFFERENT sessions cleanly (one 200/201, one 409) and verifies caller BEFORE M4 lock in each session', async () => {
@@ -211,11 +211,11 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
     });
     expect(calStatuses).toEqual([201, 409]);
     const calWriteTraces = calTraces.filter((t) =>
-      t.queries.some((q) => /pg_advisory_xact_lock/i.test(q)),
+      t.queries.some((q) => /pg_advisory_xact_lock\(/i.test(q)),
     );
     expect(calWriteTraces).toHaveLength(2);
     for (const trace of calWriteTraces) {
-      expectWriterVerificationSql(trace, { beforeSql: /pg_advisory_xact_lock/i });
+      expectWriterVerificationSql(trace, { beforeSql: /pg_advisory_xact_lock\(/i });
     }
 
     // SLA config PUT: both sessions must run verifyWriterInTx BEFORE M4_SLA_CONFIG_NS advisory lock
@@ -249,11 +249,11 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
     });
     expect(cfgStatuses).toEqual([200, 409]);
     const cfgWriteTraces = cfgTraces.filter((t) =>
-      t.queries.some((q) => /pg_advisory_xact_lock/i.test(q)),
+      t.queries.some((q) => /pg_advisory_xact_lock\(/i.test(q)),
     );
     expect(cfgWriteTraces).toHaveLength(2);
     for (const trace of cfgWriteTraces) {
-      expectWriterVerificationSql(trace, { beforeSql: /pg_advisory_xact_lock/i });
+      expectWriterVerificationSql(trace, { beforeSql: /pg_advisory_xact_lock\(/i });
     }
 
     // SLA level commitment PUT: both sessions must run verifyWriterInTx BEFORE sla_level FOR UPDATE

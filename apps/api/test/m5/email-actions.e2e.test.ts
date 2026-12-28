@@ -27,6 +27,7 @@ import { emailMessages, type EmailMessageRow } from '../../src/modules/m5-ticket
 import {
   captureAdvisoryLocks,
   raceBlockerThenWaiterOnAdvisoryLock,
+  waitForRefusedTryLock,
 } from '../helpers/advisory-race.js';
 import {
   RENAMED_TERMINAL,
@@ -61,6 +62,7 @@ import {
   getBackendPid,
   getMaxAuditId,
   HAS_POSTGRES,
+  waitForBlockedByPid,
   waitForRowLockWaiter,
 } from '../helpers/writer-verification.js';
 
@@ -143,6 +145,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
   /** Sees every station. */
   let second: LoggedInTestUser;
   let engineer: LoggedInTestUser;
+  let admin: LoggedInTestUser;
   let serial = 0;
 
   beforeAll(async () => {
@@ -177,6 +180,11 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     engineer = await createAndLoginUser(db, server, {
       username: 'action.eng',
       roleCodes: ['ENG'],
+      all_stations: true,
+    });
+    admin = await createAndLoginUser(db, server, {
+      username: 'action.admin',
+      roleCodes: ['ADMIN'],
       all_stations: true,
     });
     templateId = (
@@ -990,7 +998,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       traces
         .flatMap(({ queries }) => queries)
         .flatMap((text) => {
-          if (text.includes('pg_advisory_xact_lock')) return ['customer lock'];
+          if (text.includes('pg_advisory_xact_lock(')) return ['customer lock'];
           if (/^update "email_message"/i.test(text)) return ['write'];
           const where = /^select .* from "equipment" where (.*)$/i.exec(text.trim())?.[1];
           if (where === undefined) return [];
@@ -1046,11 +1054,11 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       count: number,
     ) => {
       const locking = traces.filter(({ queries }) =>
-        queries.some((text) => text.includes('pg_advisory_xact_lock')),
+        queries.some((text) => text.includes('pg_advisory_xact_lock(')),
       );
       expect(locking.length).toBe(count);
       expectWriterVerificationSql(locking[0]!, {
-        beforeSql: /pg_advisory_xact_lock/i,
+        beforeSql: /pg_advisory_xact_lock\(/i,
         expectedCount: 1,
       });
     };
@@ -1169,6 +1177,30 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         await expectNothingWritten(before);
         expect(answerOf(await updateManual(id, { equipment_id }))).toBe('200');
       });
+
+      it.each([
+        ['a change', { tower: 'LEFT' }, 1],
+        ['no change', {}, 0],
+      ])('#250: %s: the answer uses the scope of after the lock', async (_name, change, saved) => {
+        await addDevice({ station_id: childOfA });
+        const id = await addAndProcess('child');
+        await setMail(id, { state: 'HANG_DOI_TAY', reason: 'LOAI_LOI_CAN_DUYET' });
+        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+        const chosen = await updateManual(id, { equipment_id });
+        expectSafe(!!emailOf(chosen)?.parsed?.enrich, 'the device of the mail must be shown first');
+
+        const audit = await getMaxAuditId(db);
+        aroundDeviceLock({ after: (tx) => moveStation(childOfA, stationB, tx) });
+        try {
+          const res = await updateManual(id, { equipment_id, ...change }, 2);
+          expect(answerOf(res)).toBe('200');
+          expectSafe(emailOf(res)?.parsed?.enrich === null, 'a device outside the scope is shown');
+          expect(emailOf(res)?.version).toBe(2 + saved);
+          expect((await auditsAfter(audit, id)).length).toBe(saved);
+        } finally {
+          await moveStation(childOfA, stationA);
+        }
+      });
     });
 
     // PGlite has one connection, so only the api-postgres job can prove that one request waits.
@@ -1251,17 +1283,25 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         let hasWaited = false;
         // Not returned from the transaction, which would then wait for it before the commit.
         const requests: Promise<ApiResult>[] = [];
-        await db.transaction(async (tx) => {
-          await change(tx);
-          const pid = await getBackendPid(tx);
-          requests.push(
-            run().finally(() => {
-              isDone = true;
-            }),
-          );
-          hasWaited = (await waitForRowLockWaiter(db, pid, () => isDone)) !== null;
-          await whileWaiting?.();
-        });
+        try {
+          await db.transaction(async (tx) => {
+            await change(tx);
+            const pid = await getBackendPid(tx);
+            requests.push(
+              run().finally(() => {
+                isDone = true;
+              }),
+            );
+            hasWaited = (await waitForRowLockWaiter(db, pid, () => isDone)) !== null;
+            if (!hasWaited && !isDone) {
+              throw new Error('The request has neither waited nor ended');
+            }
+            await whileWaiting?.();
+          });
+        } finally {
+          // After a failure as well, so that no request runs on into the next test.
+          await Promise.allSettled(requests);
+        }
         const [res] = await Promise.all(requests);
         return [hasWaited, answerOf(res!)];
       };
@@ -1344,6 +1384,91 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           );
           expect(result).toEqual([true, INVALID]);
         } finally {
+          await moveStation(childOfA, stationA);
+        }
+        await expectNothingWritten(before);
+      });
+
+      it('#250: a change of the tree through the API waits until the choice is saved', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({
+          terminal_no: SECOND_TERMINAL,
+          station_id: childOfA,
+        });
+        const parentNow = async () =>
+          (await db.select().from(stations).where(eq(stations.id, childOfA)))[0]?.parent_id;
+        const audit = await getMaxAuditId(db);
+        const moves: Promise<ApiResult>[] = [];
+        let isMoved = false;
+        try {
+          const result = await raceWithChange(
+            (tx) => holdDevice(equipment_id, tx),
+            () => updateManual(id, { equipment_id }),
+            async () => {
+              const values = {
+                name: 'Action A1',
+                type: 'OPT',
+                province: null,
+                city: null,
+                active: true,
+                parent_id: stationB,
+              };
+              const server = testApp.app.getHttpServer();
+              const refused = await waitForRefusedTryLock(
+                ADVISORY_LOCKS.M1_STATION_TREE,
+                () => {
+                  const move = sendJson(server, admin, 'put', `/stations/${childOfA}`, values);
+                  moves.push(
+                    move.finally(() => {
+                      isMoved = true;
+                    }),
+                  );
+                },
+                () => isMoved,
+              );
+              expect([refused, await parentNow()]).toEqual(['refused', stationA]);
+            },
+          );
+          expect(result).toEqual([true, '200']);
+          const row = await rowOf(id);
+          expect([row.version, row.manual_edited_by]).toEqual([2, coord.id]);
+          expectSafe(row.manual_equipment_id === equipment_id, 'the choice must be saved');
+          await expectAudits(audit, id, [['manual_equipment_id', null, String(equipment_id)]]);
+          expect([answerOf((await Promise.all(moves))[0]!), await parentNow()]).toEqual([
+            '200',
+            stationB,
+          ]);
+        } finally {
+          await Promise.allSettled(moves);
+          await moveStation(childOfA, stationA);
+        }
+      });
+
+      it('#250: the choice waits for a change of the tree, then uses the new scope', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({
+          terminal_no: SECOND_TERMINAL,
+          station_id: childOfA,
+        });
+        const before = await capture();
+        let isDone = false;
+        const requests: Promise<ApiResult>[] = [];
+        try {
+          const hasWaited = await db.transaction(async (tx) => {
+            await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.M1_STATION_TREE);
+            await moveStation(childOfA, stationB, tx);
+            const pid = await getBackendPid(tx);
+            requests.push(
+              updateManual(id, { equipment_id }).finally(() => {
+                isDone = true;
+              }),
+            );
+            return (await waitForBlockedByPid(db, pid, () => isDone)) !== null;
+          });
+          const [res] = await Promise.all(requests);
+          expect([hasWaited, answerOf(res!)]).toEqual([true, INVALID]);
+        } finally {
+          await Promise.allSettled(requests);
           await moveStation(childOfA, stationA);
         }
         await expectNothingWritten(before);

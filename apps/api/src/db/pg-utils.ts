@@ -15,6 +15,11 @@ export const idParamSchema = z
 
 export const ADVISORY_LOCKS = {
   RBAC_ADMIN: [1001, 0] as const,
+  /**
+   * Which station is below which. A transaction that writes within the scope of its caller holds it
+   * shared, so that the scope stays true until the commit; a change of the tree holds it alone.
+   */
+  M1_STATION_TREE: [1002, 0] as const,
   M4_CALENDAR_SCOPE_NS: 2001,
   M4_SLA_CONFIG_NS: 2002,
   M5_EMAIL_CUSTOMER_NS: 5001,
@@ -44,6 +49,43 @@ export async function acquireAdvisoryXactLock(
   key: readonly [number, number],
 ): Promise<void> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(${key[0]}, ${key[1]})`);
+}
+
+/** Several transactions may hold it at the same time, but not together with an exclusive one. */
+export async function acquireSharedAdvisoryXactLock(
+  tx: Db,
+  key: readonly [number, number],
+): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(${key[0]}, ${key[1]})`);
+}
+
+const TRY_LOCK_INTERVAL_MS = 25;
+
+/**
+ * The exclusive lock, for a rare change behind many shared holders. PostgreSQL makes every later
+ * shared request wait behind a waiting exclusive one, so a long import would stop all writes. This
+ * one asks again and again and never stands in the queue. 429 `LOCK_TIMEOUT` after `timeoutMs`.
+ */
+export async function acquireAdvisoryXactLockUnqueued(
+  tx: Db,
+  key: readonly [number, number],
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    const res = await tx.execute(
+      sql`SELECT pg_try_advisory_xact_lock(${key[0]}, ${key[1]}) AS locked`,
+    );
+    const left = deadline - performance.now();
+    // Also for a lock that came too late: the rollback gives it back.
+    if (left <= 0) {
+      throw toLockTimeoutApiError();
+    }
+    if (extractRows<{ locked: boolean }>(res)[0]?.locked === true) {
+      return;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(TRY_LOCK_INTERVAL_MS, left)));
+  }
 }
 
 export function extractRows<TRow extends Record<string, unknown>>(result: unknown): TRow[] {

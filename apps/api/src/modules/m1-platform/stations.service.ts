@@ -129,6 +129,7 @@ export class StationsService {
         }
       }
 
+      await this.callerVerification.lockStationTree(tx);
       const now = new Date();
       const [created] = await tx
         .insert(stations)
@@ -236,6 +237,9 @@ export class StationsService {
         return toStationDto(existing);
       }
 
+      if (parentChanged) {
+        await this.callerVerification.lockStationTree(tx);
+      }
       const now = new Date();
       const [updated] = await tx
         .update(stations)
