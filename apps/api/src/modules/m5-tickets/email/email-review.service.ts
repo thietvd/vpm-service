@@ -255,11 +255,7 @@ export class EmailReviewService {
         // The mail, its review, the station of its device and the scope may all have changed during
         // the wait. One statement reads them, so they are of one moment.
         const scope = await this.scopeService.forUser(caller.userId, tx);
-        const { customer_id, is_reviewable, ...row } = await this.requireInScope(
-          emailId,
-          scope,
-          tx,
-        );
+        const { customer_id, is_reviewable, ...row } = found;
         assertBaseVersion('Email review', input.base_version, row.review?.version ?? 0);
         // The lock of another customer protects nothing here.
         if (customer_id !== found.customer_id || is_reviewable !== true) {
