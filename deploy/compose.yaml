@@ -1,0 +1,123 @@
+# Cách dùng và ý nghĩa từng biến ở deploy/README.md. Tệp này chỉ có tên biến; giá trị nằm ở tệp
+# ngoài kho, truyền bằng `--env-file`. `${TÊN:?}`: thiếu thì compose dừng và nêu tên biến.
+name: vpm
+
+x-common: &common
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '5'
+
+# API và tiến trình nền dùng chung bộ đọc cấu hình nên cần đủ biến như nhau.
+# Không thêm `init: true`: tiến trình nền phải là PID 1 thì `compose stop` mới ra mã thoát 0.
+x-server: &server
+  <<: *common
+  image: vpm-server:${VPM_VERSION:-local}
+  tmpfs: [/tmp]
+  environment:
+    DATABASE_URL: ${DATABASE_URL:?}
+    APP_ORIGIN: ${APP_ORIGIN:?}
+    DATA_KEYS: ${DATA_KEYS:?}
+    DATA_KEY_CURRENT: ${DATA_KEY_CURRENT:?}
+    S3_ENDPOINT: ${S3_ENDPOINT:?}
+    S3_BUCKET: ${S3_BUCKET:?}
+    S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?}
+    S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?}
+    # Bỏ trống thì máy chủ dùng giá trị mặc định.
+    S3_REGION: ${S3_REGION:-}
+    S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-}
+    EMAIL_SYSTEM_SENDERS: ${EMAIL_SYSTEM_SENDERS:-}
+    LOGIN_RATE_LIMIT_PER_MIN: ${LOGIN_RATE_LIMIT_PER_MIN:-}
+    COOKIE_SECURE: ${COOKIE_SECURE:-}
+    # Đứng sau đúng một lớp Caddy.
+    TRUST_PROXY: '1'
+
+services:
+  postgres:
+    <<: *common
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    # Bỏ DETAIL và CONTEXT khỏi nhật ký: hai phần đó có thể kèm giá trị của dòng dữ liệu.
+    command: [postgres, -c, log_error_verbosity=terse]
+    # Ảnh này khởi động bằng root để chia quyền thư mục dữ liệu rồi mới đổi sang người dùng postgres.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    tmpfs: [/tmp, /var/run/postgresql]
+    environment:
+      # Tài khoản quản trị CSDL. API và tiến trình nền dùng vai trò `vpm`, tạo ở postgres-init.sh.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      DB_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-vpm.sh:ro
+    healthcheck:
+      # Hỏi qua TCP: lúc tạo CSDL lần đầu, máy chủ tạm chỉ nghe ở socket nên chưa bị coi là khỏe.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, vpm, -d, vpm]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+
+  api:
+    <<: *server
+    build:
+      context: ..
+      target: server
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/v1/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 120s
+      start_interval: 2s
+
+  worker:
+    <<: *server
+    # Dùng ảnh vừa dựng cho `api`, không tìm trên mạng.
+    pull_policy: never
+    command: [node, apps/api/dist/worker.js]
+    # API khỏe nghĩa là đã migrate xong.
+    depends_on:
+      api:
+        condition: service_healthy
+    # Dài hơn chốt chặn 40 giây của tiến trình nền.
+    stop_grace_period: 45s
+
+  web:
+    <<: *common
+    image: vpm-web:${VPM_VERSION:-local}
+    build:
+      context: ..
+      target: web
+    cap_add: [NET_BIND_SERVICE]
+    tmpfs: [/tmp]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?}
+    ports:
+      # Hai biến cổng chỉ để thử: đổi cổng thì Caddy không tự xin được chứng chỉ.
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+    volumes:
+      # Chứng chỉ HTTPS ở /data: mất mỗi lần dựng lại thì dễ bị giới hạn số lần cấp.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  caddy-data:
+  caddy-config:
