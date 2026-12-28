@@ -11,7 +11,7 @@ import { callerFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
-import { RequirePermission } from './core/require-permission.js';
+import { AllowAnyUser, RequirePermission } from './core/require-permission.js';
 import { RequireWebSession } from './core/web-session.guard.js';
 import { StationsService } from './stations.service.js';
 
@@ -19,6 +19,7 @@ import { StationsService } from './stations.service.js';
 export class StationsController {
   constructor(private readonly stationsService: StationsService) {}
 
+  @AllowAnyUser()
   @Get()
   async list(@Req() req: AuthenticatedRequest): Promise<StationDto[]> {
     if (!req.user) {

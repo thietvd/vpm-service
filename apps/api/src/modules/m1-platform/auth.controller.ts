@@ -18,6 +18,7 @@ import {
   type AuthenticatedRequest,
 } from './core/auth.guard.js';
 import { LoginRateLimitGuard } from './core/login-rate-limit.js';
+import { AllowAnyUser } from './core/require-permission.js';
 import { SESSION_COOKIE_NAME } from './core/session.service.js';
 
 function sessionCookieOptions(env: Env): CookieOptions {
@@ -65,6 +66,7 @@ export class AuthController {
     return { user };
   }
 
+  @AllowAnyUser()
   @AllowWhenPasswordChangeRequired()
   @Post('logout')
   @HttpCode(204)
@@ -79,6 +81,7 @@ export class AuthController {
     res.clearCookie(SESSION_COOKIE_NAME, sessionCookieOptions(this.env));
   }
 
+  @AllowAnyUser()
   @AllowWhenPasswordChangeRequired()
   @Post('password')
   @HttpCode(204)

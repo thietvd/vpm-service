@@ -22,6 +22,8 @@ export const ADVISORY_LOCKS = {
   M1_STATION_TREE: [1002, 0] as const,
   M4_CALENDAR_SCOPE_NS: 2001,
   M4_SLA_CONFIG_NS: 2002,
+  /** The contacts and branches that an Excel import looks up by name and creates when missing. */
+  M2_IMPORT_CUSTOMER_NS: 3001,
   M5_EMAIL_CUSTOMER_NS: 5001,
   /** The senders of all templates. Take it before `M5_EMAIL_CUSTOMER_NS`. */
   M5_EMAIL_TEMPLATE_SENDERS: [5002, 0] as const,
