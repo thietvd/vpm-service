@@ -12,6 +12,7 @@ const SQLSTATE = String.raw`(?:[0-9A-Z]{5}|UNKNOWN)`;
 /** Every message the email services may log. Anything else in the output is a leak. */
 const ALLOWED_MESSAGES = [
   String.raw`Duplicate email skipped \(stored ${ID}\)`,
+  String.raw`File of a duplicate email not deleted \(stored ${ID}, code=EML_DELETE_FAILED, sqlstate=${SQLSTATE}\)`,
   String.raw`Email not stored \(${ID}, code=(?:EML_FETCH_FAILED|EML_STORE_FAILED)\)`,
   String.raw`Email stored but not readable \(${ID}, code=EML_READ_FAILED\)`,
   String.raw`Email ingest failed \(code=${SQLSTATE}\)`,

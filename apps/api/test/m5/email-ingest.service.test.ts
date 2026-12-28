@@ -637,6 +637,145 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     });
   });
 
+  describe('#275: a mail whose file was deleted at the end of its retention time', () => {
+    const messageId = '<expired@example.invalid>';
+
+    const storeAndExpire = async (sourceId: string) => {
+      const { outcome, emailId } = await service.ingest(mailOf(sourceId, { messageId }));
+      expect(outcome).toBe('DA_LUU');
+      await testDb.db.update(emailMessages).set({ eml_path: null, eml_deleted_at: new Date() });
+      store.stored.clear();
+      return emailId;
+    };
+
+    it('T01-11: the same mail again is DA_CO, without a download', async () => {
+      const emailId = await storeAndExpire('m1');
+      const again = mailOf('m1', { messageId });
+      expect(await service.ingest(again)).toEqual({ outcome: 'DA_CO', emailId });
+      expect([fetchCount(again), store.puts]).toEqual([0, 1]);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 1 });
+    });
+
+    it('T01-13: the same mail under another id is TRUNG_RFC, without a download or a row', async () => {
+      const emailId = await storeAndExpire('m1');
+      const renamed = mailOf('m2', { messageId });
+      expect(await service.ingest(renamed)).toEqual({ outcome: 'TRUNG_RFC', emailId });
+      expect([fetchCount(renamed), store.puts]).toEqual([0, 1]);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 1 });
+    });
+
+    it('T01-13: a failure that never had a file does not count as a copy', async () => {
+      store.failing = true;
+      expect((await service.ingest(mailOf('m1', { messageId }))).outcome).toBe('LOI');
+      store.failing = false;
+      expect((await service.ingest(mailOf('m2', { messageId }))).outcome).toBe('DA_LUU');
+      expect(await totals()).toEqual({ mails: 2, files: 1, jobs: 1 });
+    });
+  });
+
+  describe('T01-12: the file of a mail that turns out to be a copy', () => {
+    const messageId = '<leftover@example.invalid>';
+    const keyOf = (sourceId: string) => emlKeyOf(sourceId, RECEIVED_AT);
+    const expectFiles = (...sourceIds: string[]) =>
+      expectSafe(
+        [...store.stored.keys()].sort().join() === sourceIds.map(keyOf).sort().join(),
+        'T01-12: wrong files are left',
+      );
+
+    /** `m1` is stored in the file store, then loses to its copy `m2`. */
+    const loseToCopy = async (afterCopy: () => void = () => {}) => {
+      let copyId = 0;
+      const late = mailOf('m1', {
+        messageId,
+        duringFetch: async () => {
+          copyId = (await service.ingest(mailOf('m2', { messageId }))).emailId;
+          afterCopy();
+        },
+      });
+      const result = await service.ingest(late);
+      expect(fetchCount(late)).toBe(1);
+      expect(result).toEqual({ outcome: 'TRUNG_RFC', emailId: copyId });
+      return copyId;
+    };
+
+    /** Runs `change` between the last transaction of the late run and the deletion of its file. */
+    const afterItsTransaction = (change: () => Promise<unknown>) => () => {
+      const transaction = testDb.db.transaction.bind(testDb.db);
+      vi.spyOn(testDb.db, 'transaction').mockImplementationOnce(async (run, config) => {
+        const result = await transaction(run, config);
+        await change();
+        return result;
+      });
+    };
+
+    it('is deleted, and the file of the stored mail stays', async () => {
+      await loseToCopy();
+      expectFiles('m2');
+      expect(store.deletes).toBe(1);
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+    });
+
+    it('stays when the result is DA_CO, because the stored mail uses it', async () => {
+      const late = mailOf('m1', { duringFetch: () => service.ingest(mailOf('m1')) });
+      expect((await service.ingest(late)).outcome).toBe('DA_CO');
+      expectFiles('m1');
+      expect(store.deletes).toBe(0);
+    });
+
+    it('nothing is deleted when the copy is found before the download', async () => {
+      await service.ingest(mailOf('m2', { messageId }));
+      expect((await service.ingest(mailOf('m1', { messageId }))).outcome).toBe('TRUNG_RFC');
+      expectFiles('m2');
+      expect(store.deletes).toBe(0);
+    });
+
+    it('a failed deletion still gives TRUNG_RFC and logs only the code', async () => {
+      store.undeletable.add(keyOf('m1'));
+      const copyId = await loseToCopy();
+      expectFiles('m1', 'm2');
+      const line = `(stored email_message.id=${copyId}, code=EML_DELETE_FAILED, sqlstate=UNKNOWN)`;
+      expectSafe(logged.includes(line), 'T01-12: the log must hold the code of the failure');
+    });
+
+    it('stays when a run at the same time has just stored the mail with this file', async () => {
+      await loseToCopy(
+        afterItsTransaction(() =>
+          awaitSensitiveDb(
+            'store the mail of the other run',
+            testDb.db.insert(emailMessages).values({
+              gmail_message_id: 'm1',
+              sender: TMS_SENDER,
+              subject: 'KPSC',
+              received_at: RECEIVED_AT,
+              eml_path: keyOf('m1'),
+            }),
+          ),
+        ),
+      );
+      expectFiles('m1', 'm2');
+      expect(store.deletes).toBe(0);
+    });
+
+    it('stays, with TRUNG_RFC, when the row of the mail cannot be read', async () => {
+      await withDdl(
+        'SELECT 1',
+        'ALTER TABLE "email_message_away" RENAME TO "email_message"',
+        () =>
+          loseToCopy(
+            afterItsTransaction(() =>
+              testDb.db.execute(sql`ALTER TABLE "email_message" RENAME TO "email_message_away"`),
+            ),
+          ),
+      );
+      expectFiles('m1', 'm2');
+      expect(store.deletes).toBe(0);
+      expectSafe(
+        logged.includes('code=EML_DELETE_FAILED, sqlstate=42P01'),
+        'T01-12: the log must hold the code of the failure',
+      );
+    });
+  });
+
   // The new mode is committed only after the ingest has read the old one and waits for the lock.
   it.runIf(HAS_POSTGRES)(
     'PostgreSQL, T07-13: the template turns OFF while the run waits for the lock: no job',

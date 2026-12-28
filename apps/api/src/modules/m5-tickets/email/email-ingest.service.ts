@@ -9,7 +9,7 @@ import {
   type SourceFilterResult,
 } from '@vpm/email-parser';
 import type { EmailLastError } from '@vpm/shared';
-import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { AppLogger } from '../../../common/mask-pii.js';
 import { ENV, type Env } from '../../../config/env.js';
 import type { Db } from '../../../db/client.js';
@@ -274,6 +274,9 @@ export class EmailIngestService {
       }
       return { outcome: 'DA_LUU', emailId: id };
     });
+    if (result.outcome === 'TRUNG_RFC') {
+      await this.deleteUnusedFile(mail, result.emailId);
+    }
     if (hasAttachment === null && ['DA_LUU', 'BO_QUA'].includes(result.outcome)) {
       this.logger.warn(
         `Email stored but not readable (email_message.id=${result.emailId}, code=EML_READ_FAILED)`,
@@ -357,8 +360,9 @@ export class EmailIngestService {
   }
 
   /**
-   * Another message with the same `Message-ID` that is stored and passed DMARC. A forged message can
-   * reuse the `Message-ID` of a real one, so one that did not pass never hides the real message.
+   * Another message with the same `Message-ID` that was stored and passed DMARC. A forged message can
+   * reuse the `Message-ID` of a real one, so one that did not pass never hides the real message. A
+   * message still counts after its file has been deleted at the end of the retention time.
    */
   private async findStoredCopy(
     sourceId: string,
@@ -377,7 +381,7 @@ export class EmailIngestService {
           eq(emailMessages.customer_id, customerId),
           eq(emailMessages.rfc_message_id, messageId),
           ne(emailMessages.gmail_message_id, sourceId),
-          isNotNull(emailMessages.eml_path),
+          or(isNotNull(emailMessages.eml_path), isNotNull(emailMessages.eml_deleted_at)),
           ne(emailMessages.state, 'BO_QUA'),
           sql`${emailMessages.auth_result} ->> 'dmarc' = 'pass'`,
         ),
@@ -426,6 +430,28 @@ export class EmailIngestService {
   }
 
   /**
+   * No row points at the file of a message that turned out to be a copy, so the deletion of expired
+   * files would never find it. A failure only leaves the file behind.
+   */
+  private async deleteUnusedFile(mail: StorableMail, storedId: number): Promise<void> {
+    try {
+      // Another run of the same message may have stored it with this very file.
+      const [row] = await this.db
+        .select({ eml_path: emailMessages.eml_path })
+        .from(emailMessages)
+        .where(eq(emailMessages.gmail_message_id, mail.sourceId))
+        .limit(1);
+      if (row?.eml_path !== mail.emlKey) {
+        await this.emlStore.delete(mail.emlKey);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `File of a duplicate email not deleted (stored email_message.id=${storedId}, code=EML_DELETE_FAILED, sqlstate=${loggableSqlState(err)})`,
+      );
+    }
+  }
+
+  /**
    * Inserts the message, or overwrites its row while that row is a failure without a stored file.
    * Returns null when another run already settled this message; nothing is written then.
    */
@@ -444,6 +470,7 @@ export class EmailIngestService {
       template_version: template?.version ?? null,
       reason: null,
       eml_path: null,
+      eml_deleted_at: null,
       has_attachment: null,
       last_error: null,
       processed_at: null,

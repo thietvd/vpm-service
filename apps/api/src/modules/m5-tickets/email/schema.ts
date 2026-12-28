@@ -89,6 +89,9 @@ export const emailMessages = pgTable(
     header_date: timestamp('header_date', { withTimezone: true }),
     auth_result: jsonb('auth_result').$type<AuthResult>(),
     eml_path: text('eml_path'),
+    // When the file was deleted at the end of its retention time. It tells such a mail from one
+    // that never had a file.
+    eml_deleted_at: timestamp('eml_deleted_at', { withTimezone: true }),
     // Null while the mail has not been downloaded, or could not be read yet.
     has_attachment: boolean('has_attachment'),
     state: text('state').$type<EmailState>().notNull().default('MOI'),
@@ -142,6 +145,10 @@ export const emailMessages = pgTable(
       sql`${table.last_error} IN ('EML_FETCH_FAILED', 'EML_STORE_FAILED', 'EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED')`,
     ),
     check('email_message_version_check', sql`${table.version} >= 1`),
+    check(
+      'email_message_eml_deleted_at_check',
+      sql`${table.eml_deleted_at} IS NULL OR ${table.eml_path} IS NULL`,
+    ),
     // Each side is a plain boolean, never null, so these checks cannot pass by being null.
     check(
       'email_message_manual_edited_at_check',
