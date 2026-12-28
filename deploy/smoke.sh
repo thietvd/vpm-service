@@ -296,7 +296,7 @@ check T06-03 'dọn được container web riêng' logged remove_extra
 
 check T06-05 'nhật ký tiến trình nền có "VPM worker started"' \
   wait_until 60 worker_started 1970-01-01T00:00:00Z
-same T06-05 'hàng đợi có trong schema pgboss' 'email.process email.process.dead' \
+same T06-05 'hàng đợi có trong schema pgboss' 'email.process email.process.dead email.retention' \
   "$(sql "select name from pgboss.queue where name like 'email.%' order by name" | xargs)"
 
 for service in api worker; do
