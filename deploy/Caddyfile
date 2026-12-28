@@ -12,7 +12,7 @@
 
 	# Tệp nhập tối đa 10 MB, cộng phần bọc của biểu mẫu.
 	request_body {
-		max_size 12MB
+		max_size 12500KB
 	}
 
 	# Mantine ghi style vào trang nên style cần 'unsafe-inline'. Không mở script-src.

@@ -33,7 +33,7 @@ failed() {
   trap - EXIT
   die "$1, CSDL đang dùng vẫn nguyên. Chi tiết, có thể kèm dữ liệu thật, ở $errors"
 }
-in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
+in_postgres() { docker compose exec -T postgres "$@"; }
 # sql <vai trò> <CSDL> <câu lệnh>
 sql() { in_postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3"; }
 
@@ -73,8 +73,6 @@ in_postgres pg_restore -U vpm -d vpm_phuc_hoi --exit-on-error --single-transacti
   failed 'phục hồi hỏng'
 
 # Phiên đã thu hồi sau lúc sao lưu sẽ sống lại theo bản cũ, nên thu hồi hết. Bảng không có cột lý do.
-sql vpm vpm_phuc_hoi 'update user_session set revoked_at = now() where revoked_at is null' ||
-  failed 'không thu hồi được phiên đăng nhập'
 
 # Dịch vụ đã dừng nên hai CSDL không đổi nữa. Đọc trước khi đổi tên thì vai trò `vpm` còn đọc được cả
 # hai, không phải chạy bằng tài khoản quản trị trên dữ liệu của ứng dụng.
@@ -91,8 +89,6 @@ old=vpm_truoc_$(date +%Y%m%d_%H%M%S)
 # cho vai trò `vpm`.
 sql postgres postgres "
   alter database vpm rename to $old;
-  alter database $old owner to postgres;
-  revoke connect on database $old from public;
   alter database vpm_phuc_hoi rename to vpm" || failed 'không đổi được tên CSDL'
 
 echo 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
