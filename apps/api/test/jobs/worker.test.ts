@@ -27,12 +27,17 @@ import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ing
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailRetentionService } from '../../src/modules/m5-tickets/email/email-retention.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
+import { MAIL_SOURCE, type MailSource } from '../../src/modules/m5-tickets/email/mail-source.js';
+import {
+  MailSweepService,
+  SWEEP_STOP_TIMEOUT_MS,
+} from '../../src/modules/m5-tickets/email/mail-sweep.service.js';
 import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
 import { EML_STORE } from '../../src/storage/eml-store.js';
 import { WorkerModule } from '../../src/worker.module.js';
 import { bootstrapWorker, waitForMigrations } from '../../src/worker.js';
 import { TERMINAL } from '../helpers/email-fixtures.js';
-import { tmsMailOf } from '../helpers/email-pipeline.js';
+import { mailOf, tmsMailOf } from '../helpers/email-pipeline.js';
 import { MemoryEmlStore } from '../helpers/memory-eml-store.js';
 import {
   buildMigrationsDirThrough,
@@ -840,6 +845,208 @@ describe(
       }
     });
 
+    /** Long enough for a step that does not wait for the one before it to overtake it. */
+    const passTurns = async () => {
+      for (let turn = 0; turn < 20; turn += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    };
+
+    /** A worker with this mailbox on `singleDb`, which stays open: `afterEach` closes it. */
+    async function bootSweepWorker(source: MailSource, store: MemoryEmlStore, onDbClose = vi.fn()) {
+      const base = singleDb!.handle;
+      const moduleRef = await Test.createTestingModule({ imports: [WorkerModule] })
+        .overrideProvider(ENV)
+        .useValue(loadEnv({ NODE_ENV: 'test', LOGIN_RATE_LIMIT_PER_MIN: '0' }))
+        .overrideProvider(DB_HANDLE)
+        .useValue({
+          db: base.db,
+          bossOptions: () => base.bossOptions(),
+          close: () => Promise.resolve(onDbClose()),
+        })
+        .overrideProvider(EML_STORE)
+        .useValue(store)
+        .overrideProvider(MAIL_SOURCE)
+        .useValue({ name: 'test-box', source })
+        .compile();
+      const boss = moduleRef.get(BossService);
+      await boss.start();
+      return { moduleRef, boss, sweep: moduleRef.get(MailSweepService) };
+    }
+
+    async function addSweepTemplate({ moduleRef }: Awaited<ReturnType<typeof bootSweepWorker>>) {
+      const templates = moduleRef.get(EmailTemplateService);
+      const actor = { userId: null, source: 'SYSTEM' } as const;
+      const { id } = await templates.create(actor, {
+        customerId: (await insertTestCustomer(singleDb!.handle.db, { name: 'Shutdown Bank' })).id,
+        code: 'tms',
+        name: 'Template',
+        definition: tmsTemplateDefinition([TMS_SENDER]),
+      });
+      await templates.setMode(actor, id, 'CHAY_THU');
+    }
+
+    /** The mail is stored once, its file is the only one, and the only job is the one of the mail. */
+    async function expectOneMailWithJob(sourceId: string, store: MemoryEmlStore) {
+      const { db } = singleDb!.handle;
+      const mails = await awaitSensitiveDb('stored mail', db.select().from(emailMessages));
+      const jobs = extractRows<{ name: string; data: string }>(
+        await db.execute(sql`SELECT name, data::text AS data FROM pgboss.job`),
+      );
+      const [mail] = mails;
+      expectSafe(
+        mails.length === 1 && mail?.gmail_message_id === sourceId && mail.state === 'MOI',
+        'the mail must be stored exactly once',
+      );
+      expectSafe(
+        [...store.stored.keys()].join() === mail?.eml_path,
+        'the file of the mail must be the only one',
+      );
+      expectSafe(
+        jobs.length === 1 &&
+          jobs[0]?.name === QUEUES.EMAIL_PROCESS &&
+          JSON.stringify(JSON.parse(jobs[0].data)) === `{"email_id":${mail?.id}}`,
+        'the only job must be the one of the mail, with only its email_id',
+      );
+    }
+
+    it('#287 T02-09: shutdown during ingest stores the mail and its job, then stops the sweep, pg-boss and the DB', async () => {
+      singleDb = await createSingleCloseMigratedDb();
+      const events: string[] = [];
+      const [fetching, release, sweepStopping] = [
+        createDeferred<void>(),
+        createDeferred<void>(),
+        createDeferred<void>(),
+      ];
+      const mail = mailOf('shutdown', {
+        duringFetch: () => {
+          fetching.resolve();
+          return release.promise;
+        },
+      });
+      const source: MailSource = {
+        async *list() {
+          yield await Promise.resolve(mail);
+          events.push('second mail');
+        },
+        settle: ({ sourceId }, outcome) => {
+          events.push(`${sourceId} ${outcome}`);
+          return Promise.resolve();
+        },
+      };
+      const store = new MemoryEmlStore();
+      const worker = await bootSweepWorker(
+        source,
+        store,
+        vi.fn(() => events.push('db:close')),
+      );
+      await addSweepTemplate(worker);
+      const { moduleRef, boss, sweep } = worker;
+      const stopBoss = boss.stop.bind(boss);
+      boss.stop = async () => {
+        events.push('boss:stop-enter');
+        await stopBoss();
+        await passTurns();
+        events.push('boss:stop-exit');
+      };
+      const stopSweep = sweep.stop.bind(sweep);
+      sweep.stop = () => {
+        sweepStopping.resolve();
+        return stopSweep();
+      };
+      sweep.start();
+      await fetching.promise;
+
+      const closed = moduleRef.close();
+      // `closed` comes first only when the shutdown forgets the sweep.
+      await Promise.race([sweepStopping.promise, closed]);
+      await passTurns();
+      events.push('release');
+      release.resolve();
+      await closed;
+
+      expectSafe(
+        events.join() === 'release,shutdown DA_LUU,boss:stop-enter,boss:stop-exit,db:close',
+        'the mail must be done before pg-boss stops, and the DB must close after that',
+      );
+      await expectOneMailWithJob('shutdown', store);
+    });
+
+    it.each(['before', 'after'])(
+      '#287 T02-09: [Hồi quy] a worker gives up on a mail, and its ingest ends %s the next worker stores it: one mail, one job',
+      async (lateEnd) => {
+        singleDb = await createSingleCloseMigratedDb();
+        const { db } = singleDb.handle;
+        const [fetching, release] = [createDeferred<void>(), createDeferred<void>()];
+        let fetches = 0;
+        const mail = mailOf('again', {
+          duringFetch: () => {
+            fetches += 1;
+            fetching.resolve();
+            return fetches === 1 ? release.promise : Promise.resolve();
+          },
+        });
+        // Like a mailbox: it lists the mail until a worker reports that it is done.
+        let isRead = false;
+        const settled: string[] = [];
+        const sourceOf = (worker: string): MailSource => ({
+          async *list() {
+            if (!isRead) {
+              yield await Promise.resolve(mail);
+            }
+          },
+          settle: async ({ sourceId }, outcome) => {
+            const rows = await db.select({ id: emailMessages.id }).from(emailMessages);
+            settled.push(`${worker} ${sourceId} ${outcome} stored=${rows.length}`);
+            isRead = outcome !== 'LOI' && outcome !== 'THAT_BAI';
+          },
+        });
+        const store = new MemoryEmlStore();
+
+        const first = await bootSweepWorker(sourceOf('first'), store);
+        await addSweepTemplate(first);
+        const ingest = vi.spyOn(first.moduleRef.get(EmailIngestService), 'ingest');
+        first.sweep.start();
+        await fetching.promise;
+        // Only the 8 seconds of `stop` are left out.
+        const realSetTimeout = globalThis.setTimeout;
+        const timers = vi
+          .spyOn(globalThis, 'setTimeout')
+          .mockImplementation((run, ms, ...args) =>
+            realSetTimeout(run, ms === SWEEP_STOP_TIMEOUT_MS ? 0 : ms, ...args),
+          );
+        await first.moduleRef.close();
+        timers.mockRestore();
+        expectSafe(settled.length === 0 && !isRead, 'a mail that was given up is not reported');
+
+        const endLate = async () => {
+          release.resolve();
+          await Promise.allSettled(ingest.mock.results.map(({ value }): unknown => value));
+        };
+        if (lateEnd === 'before') {
+          await endLate();
+          const rows = await db.select({ id: emailMessages.id }).from(emailMessages);
+          expectSafe(rows.length === 0, 'without pg-boss the mail must not be stored');
+        }
+        const second = await bootSweepWorker(sourceOf('second'), store);
+        const result = await awaitSensitiveDb('second sweep', second.sweep.sweepOnce());
+        expectSafe(result.saved === 1 && result.error === null, 'the second worker must store it');
+        if (lateEnd === 'after') {
+          await endLate();
+        }
+        const next = await awaitSensitiveDb('next sweep', second.sweep.sweepOnce());
+        expectSafe(next.seen === 0, 'the mailbox must not list the mail again');
+        await second.moduleRef.close();
+
+        expectSafe(
+          settled.join() === 'second again DA_LUU stored=1',
+          'the mailbox must be told once, after the mail is stored',
+        );
+        expectSafe(fetches === 2, 'each worker must have downloaded the mail');
+        await expectOneMailWithJob('again', store);
+      },
+    );
+
     it('T02-08: [Hồi quy] AppModule starts without BossService and WorkerModule configures pool max=5', async () => {
       testApp = await createTestApp();
 
@@ -984,6 +1191,9 @@ describe(
           open('purge').then(() => ({ deleted: 1, failed: 0 })),
         );
         const retention = { purge };
+        const startSweep = vi.fn(() => {
+          events.push('sweep');
+        });
         const emails = {
           process: (id: number) => open(`process:${id}`),
           markExhausted: (id: number) => open(`markExhausted:${id}`),
@@ -995,6 +1205,7 @@ describe(
             if (token === BossService) return boss;
             if (token === EmailProcessService) return emails;
             if (token === EmailRetentionService) return retention;
+            if (token === MailSweepService) return { start: startSweep };
             throw new Error('UNEXPECTED_TOKEN');
           },
           close: () => Promise.resolve(),
@@ -1010,12 +1221,13 @@ describe(
           events,
           handlers,
           purge,
+          startSweep,
           tick: (signal: AbortSignal) => tick!(signal),
         };
       };
 
       it('reports a start only after boss.start(), every registration and the schedule', async () => {
-        const { booted, complete, events } = bootWithEmailJobs();
+        const { booted, complete, events, startSweep } = bootWithEmailJobs();
         await settle();
         for (const [i, step] of STEPS.entries()) {
           expectSafe(
@@ -1026,9 +1238,10 @@ describe(
         }
         expectSafe((await booted) !== null, 'the worker must start');
         expectSafe(
-          events.join() === [...STEPS, 'VPM worker started'].join(),
-          'the start log must come last',
+          events.join() === [...STEPS, 'sweep', 'VPM worker started'].join(),
+          'the sweep must start after the schedule, and the start log must come last',
         );
+        expectSafe(startSweep.mock.calls.length === 1, 'the sweep must start once');
       });
 
       it('#275: the tick calls purge and stays open until purge is done', async () => {
@@ -1082,7 +1295,7 @@ describe(
         ['registration of the tick', STEPS.slice(0, 4)],
         ['schedule', STEPS],
       ])('a shutdown during the %s ends the start quietly', async (_name, steps) => {
-        const { boss, booted, complete, events } = bootWithEmailJobs();
+        const { boss, booted, complete, events, startSweep } = bootWithEmailJobs();
         await settle();
         for (const step of steps.slice(0, -1)) {
           await complete(step);
@@ -1095,6 +1308,7 @@ describe(
           'nothing may be registered or logged after the shutdown',
         );
         expectSafe((await booted) === null, 'bootstrapWorker must return null');
+        expectSafe(startSweep.mock.calls.length === 0, 'the sweep must not start');
       });
     });
 

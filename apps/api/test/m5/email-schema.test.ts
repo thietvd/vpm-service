@@ -15,8 +15,13 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { getPgError } from '../../src/db/pg-utils.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
+  MAIL_SOURCE_ERRORS,
+  type MailSourceErrorCode,
+} from '../../src/modules/m5-tickets/email/mail-source.js';
+import {
   emailMessages,
   emailTemplates,
+  mailSourceStates,
   type EmailManualEditV1,
 } from '../../src/modules/m5-tickets/email/schema.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
@@ -258,6 +263,57 @@ describe('Email tables', { timeout: 60_000 }, () => {
     ])('rejects %s', async (_name, values, constraint) => {
       expect(await pgErrorOf(() => insertMessage(values()))).toBe(
         `23514 email_message_${constraint}_check`,
+      );
+    });
+  });
+
+  describe('#287: mail_source_state', () => {
+    const at = new Date('2026-12-28T01:00:00.000Z');
+    const insertState = (values: Partial<typeof mailSourceStates.$inferInsert> = {}) => {
+      seq += 1;
+      return testDb.db
+        .insert(mailSourceStates)
+        .values({ source: `box-${seq}`, first_started_at: at, last_started_at: at, ...values });
+    };
+
+    it('accepts every error of the list, with its time, and complete values', async () => {
+      const complete: Partial<typeof mailSourceStates.$inferInsert>[] = [
+        {},
+        { last_success_at: at },
+        ...MAIL_SOURCE_ERRORS.map((last_error) => ({ last_error, last_error_at: at })),
+        { failure_count: 3 },
+        { source: '0' },
+        { source: `a${'-'.repeat(30)}` },
+      ];
+      for (const values of complete) {
+        expect(await pgErrorOf(() => insertState(values))).toBe('no error');
+      }
+    });
+
+    it.each<[string, Partial<typeof mailSourceStates.$inferInsert>, string]>([
+      ['an error without its time', { last_error: 'MAILBOX_LIST_FAILED' }, 'last_error_at'],
+      ['a time without its error', { last_error_at: at }, 'last_error_at'],
+      [
+        'an error that is not in the list',
+        { last_error: 'EML_FETCH_FAILED' as unknown as MailSourceErrorCode, last_error_at: at },
+        'last_error',
+      ],
+      ['a negative count', { failure_count: -1 }, 'failure_count'],
+      ['an empty source', { source: '' }, 'source'],
+      ['a source that starts with a hyphen', { source: '-box' }, 'source'],
+      ['a source with a capital letter', { source: 'Box' }, 'source'],
+      ['a source that looks like an address', { source: 'box@example' }, 'source'],
+      ['a source of 32 characters', { source: 'a'.repeat(32) }, 'source'],
+    ])('rejects %s', async (_name, values, constraint) => {
+      expect(await pgErrorOf(() => insertState(values))).toBe(
+        `23514 mail_source_state_${constraint}_check`,
+      );
+    });
+
+    it('holds one row for each source', async () => {
+      expect(await pgErrorOf(() => insertState({ source: 'same' }))).toBe('no error');
+      expect(await pgErrorOf(() => insertState({ source: 'same' }))).toBe(
+        '23505 mail_source_state_pkey',
       );
     });
   });

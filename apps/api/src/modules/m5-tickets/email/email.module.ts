@@ -9,6 +9,9 @@ import { EmailMatchService } from './email-match.service.js';
 import { EmailProcessService } from './email-process.service.js';
 import { EmailRetentionService } from './email-retention.service.js';
 import { EmailTemplateService } from './email-template.service.js';
+import { MAIL_SOURCE } from './mail-source.js';
+import { MailSourceStateService } from './mail-source-state.service.js';
+import { MailSweepService } from './mail-sweep.service.js';
 
 @Module({
   imports: [M2Module, M3Module, JobsModule, StorageModule],
@@ -19,6 +22,10 @@ import { EmailTemplateService } from './email-template.service.js';
     EmailChainService,
     EmailProcessService,
     EmailRetentionService,
+    // Null until a mailbox is connected; the sweep does nothing then.
+    { provide: MAIL_SOURCE, useValue: null },
+    MailSourceStateService,
+    MailSweepService,
   ],
   exports: [EmailTemplateService, EmailIngestService, EmailProcessService, EmailRetentionService],
 })

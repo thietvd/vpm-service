@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { vi } from 'vitest';
+import { MAIL_SOURCE_ERRORS } from '../../src/modules/m5-tickets/email/mail-source.js';
 import * as fixtures from './email-fixtures.js';
 
 const ID = String.raw`email_message\.id=[1-9]\d{0,6}`;
@@ -28,10 +29,18 @@ const ALLOWED_MESSAGES = [
 /** The only message of the service that shows mails to people. */
 const QUERY_LINE = String.raw`\[EmailQueryService\] Email source not available \(${ID}, code=EMAIL_SOURCE_UNAVAILABLE\)`;
 
+/** The messages of the service that scans the mailbox: the name of the source, counts and codes. */
+const SWEEP_SOURCE = String.raw`source=[a-z0-9][a-z0-9-]{0,30}`;
+const SWEEP_LINE = String.raw`\[MailSweepService\] (?:${[
+  String.raw`Mail sweep done \(${SWEEP_SOURCE}, seen=\d+, saved=\d+, failed=\d+, error=(?:NONE|${MAIL_SOURCE_ERRORS.join('|')})\)`,
+  String.raw`Mail sweep state not saved \(${SWEEP_SOURCE}, code=SWEEP_STATE_FAILED, sqlstate=${SQLSTATE}\)`,
+  String.raw`Mail sweep still busy at shutdown \(${SWEEP_SOURCE}, code=SWEEP_STOP_TIMEOUT\)`,
+].join('|')})`;
+
 /** `[Nest] 123  - 12/26/2026, 6:18:57 PM    WARN `, in any date format. The service follows. */
 const PREFIX = String.raw`\[Nest\] \d{1,7} {2}- (?:\d{1,4}[^\w@]{1,2}){5}\d{1,2}(?:\s[AP]M)? +(?:LOG|WARN|ERROR) `;
 const ALLOWED_LINE = new RegExp(
-  `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE})$`,
+  `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE}|${SWEEP_LINE})$`,
 );
 
 /** The number of lines that are not exactly an allowed one. No line is left out. */
