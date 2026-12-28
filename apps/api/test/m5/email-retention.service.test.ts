@@ -1,0 +1,375 @@
+import 'reflect-metadata';
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { TestingModule } from '@nestjs/testing';
+import {
+  EMAIL_STATES,
+  MANUAL_QUEUE_REASONS,
+  SKIP_REASONS,
+  type EmailState,
+  type ParsedEmailV1,
+} from '@vpm/shared';
+import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import type { AuditActor } from '../../src/common/request-context.js';
+import { loadEnv } from '../../src/config/env.js';
+import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
+import { auditLog, systemSettings } from '../../src/modules/m1-platform/schema.js';
+import {
+  EMAIL_RETENTION_CRON,
+  EmailRetentionService,
+  RETENTION_BATCH,
+} from '../../src/modules/m5-tickets/email/email-retention.service.js';
+import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
+import { EncryptedEmlStore, type EmlStore } from '../../src/storage/eml-store.js';
+import { FileBlobStore } from '../../src/storage/file-blob.js';
+import { unexpectedLogLines } from '../helpers/email-log.js';
+import { createEmailModule, MemoryEmlStore, MemoryQueue } from '../helpers/email-pipeline.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
+import { createTestDb, type TestDb } from '../helpers/test-db.js';
+
+const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
+/** 24 months, the default, before this time is 2026-12-26T10:00:00+07:00. */
+const NOW = new Date('2028-12-26T10:00:00+07:00');
+const CUTOFF = '2026-12-26T10:00:00+07:00';
+const EXPIRED = new Date('2026-12-01T00:00:00Z');
+
+const keyOf = (name: string) => `eml/2026/12/${name}.bin`;
+
+describe('EmailRetentionService', { timeout: 60_000 }, () => {
+  let testDb: TestDb;
+  let moduleRef: TestingModule;
+  let service: EmailRetentionService;
+  let memory: MemoryEmlStore;
+  let store: EmlStore;
+  let lastAuditId: number;
+  let logged: string;
+
+  beforeAll(async () => {
+    testDb = await createTestDb();
+    moduleRef = await createEmailModule(testDb.db, loadEnv({ NODE_ENV: 'test' }), {
+      store: () => store,
+      queue: () => new MemoryQueue(testDb.db),
+    });
+    service = moduleRef.get(EmailRetentionService);
+  });
+
+  afterAll(async () => {
+    await moduleRef.close();
+    await testDb.close();
+  });
+
+  beforeEach(async () => {
+    await testDb.db.delete(emailMessages);
+    await testDb.db.delete(systemSettings);
+    memory = new MemoryEmlStore();
+    store = memory;
+    // Rows of the log can never be deleted, so each test only looks at the new ones.
+    const [last] = await testDb.db
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .orderBy(desc(auditLog.id))
+      .limit(1);
+    lastAuditId = Number(last?.id ?? 0);
+    logged = '';
+    for (const stream of [process.stdout, process.stderr]) {
+      vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+        logged += String(chunk);
+        return true;
+      });
+    }
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    expectSafe(unexpectedLogLines(logged) === 0, 'the log may hold only ids and codes');
+  });
+
+  /** A mail with a file, received long before the cutoff unless `values` says otherwise. */
+  const addMail = async (
+    name: string,
+    values: Partial<typeof emailMessages.$inferInsert> = {},
+  ): Promise<number> => {
+    const eml_path = values.eml_path === undefined ? keyOf(name) : values.eml_path;
+    if (eml_path !== null) {
+      await store.put(eml_path, Buffer.from(`mail ${name}`));
+    }
+    const [row] = await awaitSensitiveDb(
+      'insert a mail',
+      testDb.db
+        .insert(emailMessages)
+        .values({
+          gmail_message_id: `file:${name}.eml`,
+          sender: testSender('alerts'),
+          subject: 'KPSC',
+          received_at: EXPIRED,
+          ...values,
+          eml_path,
+        })
+        .returning({ id: emailMessages.id }),
+    );
+    return row!.id;
+  };
+
+  const rows = () => testDb.db.select().from(emailMessages).orderBy(asc(emailMessages.id));
+
+  /** `name` of each mail, in order, with what is left of its file. */
+  const files = async () =>
+    (await rows()).map((row) => ({
+      name: /^file:(.*)\.eml$/.exec(row.gmail_message_id)?.[1],
+      has_path: row.eml_path !== null,
+      deleted_at: row.eml_deleted_at?.toISOString() ?? null,
+    }));
+
+  const kept = (name: string) => ({ name, has_path: true, deleted_at: null });
+  const gone = (name: string, at = NOW) => ({
+    name,
+    has_path: false,
+    deleted_at: at.toISOString(),
+  });
+
+  const newAudits = async () =>
+    testDb.db
+      .select({
+        entity_id: auditLog.entity_id,
+        field: auditLog.field,
+        old_value: auditLog.old_value,
+        new_value: auditLog.new_value,
+        user_id: auditLog.user_id,
+        source: auditLog.source,
+      })
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'email_retention'), gt(auditLog.id, lastAuditId)))
+      .orderBy(asc(auditLog.id));
+
+  const auditOf = (deleted: number, failed: number, cutoff = CUTOFF, day = '2028-12-26') => ({
+    entity_id: day,
+    field: null,
+    old_value: null,
+    new_value: JSON.stringify({ cutoff, deleted, failed }),
+    user_id: null,
+    source: 'SYSTEM',
+  });
+
+  const outcomeOf = (run: Promise<unknown>) =>
+    run.then(
+      (result) => result,
+      (err: unknown) => (err instanceof Error ? err.message : 'unknown'),
+    );
+
+  /** Files on the disk, encrypted, as without S3. */
+  const withRealStore = async (run: (root: string) => Promise<void>) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'vpm-retention-'));
+    store = new EncryptedEmlStore(new FileBlobStore(root), {
+      keys: new Map([[1, randomBytes(32)]]),
+      currentKeyId: 1,
+    });
+    try {
+      await run(root);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+
+  it('the schedule and the batch are the ones of the plan', () => {
+    expect([EMAIL_RETENTION_CRON, RETENTION_BATCH]).toEqual(['0 2 * * *', 200]);
+  });
+
+  it('T01-01: deletes only what is strictly older than the retention time', async () => {
+    for (const [name, time] of [
+      ['before', '09:59:59'],
+      ['same', '10:00:00'],
+      ['after', '10:00:01'],
+    ] as const) {
+      await addMail(name, { received_at: new Date(`2026-12-26T${time}+07:00`) });
+    }
+    expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+    expect(await files()).toEqual([gone('before'), kept('same'), kept('after')]);
+    expectSafe(
+      [...memory.stored.keys()].join() === [keyOf('same'), keyOf('after')].join(),
+      'T01-01: only the file of the oldest mail may be deleted',
+    );
+    expect(await newAudits()).toEqual([auditOf(1, 0)]);
+  });
+
+  it('T01-02: counts months in Vietnam time, back to the last day of a short month', async () => {
+    await moduleRef.get(SettingsService).setMany(SYSTEM, { eml_retention_months: 1 });
+    const now = new Date('2027-03-31T00:30:00+07:00');
+    await addMail('before', { received_at: new Date('2027-02-28T00:29:59+07:00') });
+    await addMail('same', { received_at: new Date('2027-02-28T00:30:00+07:00') });
+    expect(await service.purge(now)).toEqual({ deleted: 1, failed: 0 });
+    expect(await files()).toEqual([gone('before', now), kept('same')]);
+    expect(await newAudits()).toEqual([auditOf(1, 0, '2027-02-28T00:30:00+07:00', '2027-03-31')]);
+  });
+
+  it('T01-03: the file is gone and everything else in the row stays', async () => {
+    await withRealStore(async (root) => {
+      const id = await addMail('m1', {
+        state: 'DA_PHAN_TICH',
+        lifecycle: 'OPEN',
+        version: 3,
+        reference_no: 'INC000000000001',
+        parsed: { v: 1 } as unknown as ParsedEmailV1,
+      });
+      const [before] = await rows();
+      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+
+      const [after, ...others] = await rows();
+      expect(others.length).toBe(0);
+      expectSafe(
+        JSON.stringify(after) ===
+          JSON.stringify({ ...before, eml_path: null, eml_deleted_at: NOW, updated_at: NOW }),
+        'T01-03: only the three columns of the deletion may change',
+      );
+      expect(after?.id).toBe(id);
+      expectSafe(!existsSync(path.join(root, keyOf('m1'))), 'T01-03: the file must be gone');
+      expect(await outcomeOf(store.get(keyOf('m1')))).toBe('EML_STORE_GET_FAILED');
+    });
+  });
+
+  it('T01-04: a file that cannot be deleted does not stop the others', async () => {
+    await addMail('m1');
+    const failedId = await addMail('m2');
+    await addMail('m3');
+    memory.undeletable.add(keyOf('m2'));
+
+    expect(await outcomeOf(service.purge(NOW))).toBe('EMAIL_RETENTION_INCOMPLETE');
+    expect(await files()).toEqual([gone('m1'), kept('m2'), gone('m3')]);
+    expectSafe(
+      [...memory.stored.keys()].join() === keyOf('m2'),
+      'T01-04: the row that keeps its path must keep its file',
+    );
+    expect(await newAudits()).toEqual([auditOf(2, 1)]);
+    expectSafe(
+      logged.includes(`(email_message.id=${failedId}, code=EML_DELETE_FAILED, sqlstate=UNKNOWN)`),
+      'T01-04: the log must hold the id and the code',
+    );
+  });
+
+  it('T01-05: the file is gone but the update failed: the next run completes the row', async () => {
+    await withRealStore(async (root) => {
+      await addMail('m1');
+      await addMail('m2');
+      await testDb.db.execute(sql`
+        CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.gmail_message_id = 'file:m1.eml' THEN
+            RAISE EXCEPTION 'forced failure %', NEW.sender USING ERRCODE = '55P03';
+          END IF;
+          RETURN NEW;
+        END $$
+      `);
+      await testDb.db.execute(sql`
+        CREATE TRIGGER force_failure BEFORE UPDATE ON email_message
+          FOR EACH ROW EXECUTE FUNCTION force_failure()
+      `);
+      try {
+        expect(await outcomeOf(service.purge(NOW))).toBe('EMAIL_RETENTION_INCOMPLETE');
+      } finally {
+        await testDb.db.execute(sql`DROP TRIGGER force_failure ON email_message`);
+      }
+      expect(await files()).toEqual([kept('m1'), gone('m2')]);
+      expectSafe(!existsSync(path.join(root, keyOf('m1'))), 'T01-05: the file must be gone');
+      expectSafe(
+        logged.includes('code=EML_DELETE_FAILED, sqlstate=55P03'),
+        'T01-05: the log must hold the SQLSTATE',
+      );
+
+      expect(await service.purge(NOW)).toEqual({ deleted: 1, failed: 0 });
+      expect(await files()).toEqual([gone('m1'), gone('m2')]);
+      expect(await newAudits()).toEqual([auditOf(1, 1), auditOf(1, 0)]);
+    });
+  });
+
+  it('T01-06: a whole batch that fails does not hide the mails after it', async () => {
+    const names = Array.from({ length: 401 }, (_, i) => `m${i}`);
+    for (const name of names) {
+      memory.stored.set(keyOf(name), Buffer.from('mail'));
+    }
+    for (const name of names.slice(0, 200)) {
+      memory.undeletable.add(keyOf(name));
+    }
+    await awaitSensitiveDb(
+      'insert the mails',
+      testDb.db.insert(emailMessages).values(
+        names.map((name) => ({
+          gmail_message_id: `file:${name}.eml`,
+          sender: testSender('alerts'),
+          subject: 'KPSC',
+          received_at: EXPIRED,
+          eml_path: keyOf(name),
+        })),
+      ),
+    );
+    // One read of the setting and four batches. Without a limit, a loop that never ends would hang.
+    const select = testDb.db.select.bind(testDb.db);
+    let reads = 0;
+    vi.spyOn(testDb.db, 'select').mockImplementation(((...args: Parameters<typeof select>) => {
+      reads += 1;
+      if (reads > 10) {
+        throw new Error('TOO_MANY_READS');
+      }
+      return select(...args);
+    }) as typeof testDb.db.select);
+    const outcome = await outcomeOf(service.purge(NOW));
+    vi.mocked(testDb.db.select).mockRestore();
+
+    expect(outcome).toBe('EMAIL_RETENTION_INCOMPLETE');
+    expect([reads, memory.deletes]).toEqual([5, 401]);
+    expect(await files()).toEqual([
+      ...names.slice(0, 200).map(kept),
+      ...names.slice(200).map((name) => gone(name)),
+    ]);
+    expect(memory.stored.size).toBe(200);
+    expect(await newAudits()).toEqual([auditOf(201, 200)]);
+  });
+
+  it('T01-07: nothing has expired: no deletion and no audit row', async () => {
+    await addMail('recent', { received_at: NOW });
+    await addMail('no-file', { eml_path: null });
+    expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
+    expect(await files()).toEqual([
+      kept('recent'),
+      { name: 'no-file', has_path: false, deleted_at: null },
+    ]);
+    expect(memory.deletes).toBe(0);
+    expect(await newAudits()).toEqual([]);
+  });
+
+  it('T01-15: deletes the file of a mail in any state, and a second run finds nothing', async () => {
+    const reasonOf = (state: EmailState) =>
+      state === 'BO_QUA'
+        ? SKIP_REASONS[0]
+        : state === 'HANG_DOI_TAY'
+          ? MANUAL_QUEUE_REASONS[0]
+          : null;
+    for (const state of EMAIL_STATES) {
+      await addMail(state, { state, reason: reasonOf(state) });
+    }
+    expect(await service.purge(NOW)).toEqual({ deleted: EMAIL_STATES.length, failed: 0 });
+    expect(await files()).toEqual(EMAIL_STATES.map((state) => gone(state)));
+    expect((await rows()).map((row) => row.state)).toEqual([...EMAIL_STATES]);
+    expect(memory.stored.size).toBe(0);
+
+    expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
+    expect(memory.deletes).toBe(EMAIL_STATES.length);
+    expect(await newAudits()).toEqual([auditOf(EMAIL_STATES.length, 0)]);
+  });
+
+  it('a row that no longer points at the deleted file is neither changed nor counted', async () => {
+    await addMail('m1');
+    const remove = memory.delete.bind(memory);
+    vi.spyOn(memory, 'delete').mockImplementation(async (key) => {
+      await remove(key);
+      await testDb.db.update(emailMessages).set({ eml_path: keyOf('new') });
+    });
+    expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
+    expect(await files()).toEqual([kept('m1')]);
+    expect(await newAudits()).toEqual([]);
+  });
+});

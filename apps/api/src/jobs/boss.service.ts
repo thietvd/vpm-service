@@ -14,6 +14,15 @@ export const EMAIL_PROCESS_QUEUE_OPTIONS = {
   deadLetter: QUEUES.EMAIL_PROCESS_DEAD,
 } as const;
 
+/** Without a dead-letter queue: the next day starts over anyway. */
+const EMAIL_RETENTION_QUEUE_OPTIONS = {
+  retryLimit: 2,
+  retryDelay: 300,
+  expireInSeconds: 3_600,
+} as const;
+
+const SCHEDULE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+
 const STOP_TIMEOUT_MS = 30_000;
 const STARTUP_STOP_TIMEOUT_MS = 5_000;
 const SAFE_JOB_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
@@ -36,6 +45,14 @@ function toSafeJobError(err: unknown): Error {
     return new Error(err.message);
   }
   return new Error('JOB_FAILED');
+}
+
+async function runJob(handler: () => Promise<void>): Promise<void> {
+  try {
+    await handler();
+  } catch (err) {
+    throw toSafeJobError(err);
+  }
 }
 
 @Injectable()
@@ -91,6 +108,14 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
           throw new Error('BOSS_STOPPING');
         }
         await boss.updateQueue(QUEUES.EMAIL_PROCESS, EMAIL_PROCESS_QUEUE_OPTIONS);
+        if (this.shutdownRequested) {
+          throw new Error('BOSS_STOPPING');
+        }
+        await boss.createQueue(QUEUES.EMAIL_RETENTION, EMAIL_RETENTION_QUEUE_OPTIONS);
+        if (this.shutdownRequested) {
+          throw new Error('BOSS_STOPPING');
+        }
+        await boss.updateQueue(QUEUES.EMAIL_RETENTION, EMAIL_RETENTION_QUEUE_OPTIONS);
         if (this.shutdownRequested) {
           throw new Error('BOSS_STOPPING');
         }
@@ -182,7 +207,8 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
   }
 
   async work(
-    queue: QueueName,
+    // A tick has no `email_id`, so every job of `email.retention` would fail here.
+    queue: Exclude<QueueName, typeof QUEUES.EMAIL_RETENTION>,
     handler: (data: { email_id: number }) => Promise<void>,
   ): Promise<void> {
     const boss = this.requireRunningBoss();
@@ -192,14 +218,22 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
         if (emailId === null) {
           throw new Error('JOB_DATA_INVALID');
         }
-        const payload = { email_id: emailId };
-        try {
-          await handler(payload);
-        } catch (err) {
-          throw toSafeJobError(err);
-        }
+        await runJob(() => handler({ email_id: emailId }));
       }
     });
+  }
+
+  /** For jobs without data, which `scheduleDaily` sends. */
+  async workTick(
+    queue: typeof QUEUES.EMAIL_RETENTION,
+    handler: () => Promise<void>,
+  ): Promise<void> {
+    await this.requireRunningBoss().work(queue, { batchSize: 1 }, () => runJob(handler));
+  }
+
+  /** Replaces the schedule of the queue, so calling it at every start keeps exactly one. */
+  async scheduleDaily(queue: typeof QUEUES.EMAIL_RETENTION, cron: string): Promise<void> {
+    await this.requireRunningBoss().schedule(queue, cron, null, { tz: SCHEDULE_TIME_ZONE });
   }
 
   /** start() must settle as soon as stop() is requested, even when a database call never returns. */

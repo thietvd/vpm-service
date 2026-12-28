@@ -13,6 +13,8 @@ const SQLSTATE = String.raw`(?:[0-9A-Z]{5}|UNKNOWN)`;
 const ALLOWED_MESSAGES = [
   String.raw`Duplicate email skipped \(stored ${ID}\)`,
   String.raw`File of a duplicate email not deleted \(stored ${ID}, code=EML_DELETE_FAILED, sqlstate=${SQLSTATE}\)`,
+  String.raw`Email file not deleted \(${ID}, code=EML_DELETE_FAILED, sqlstate=${SQLSTATE}\)`,
+  String.raw`Email retention finished \(deleted=\d+, failed=\d+\)`,
   String.raw`Email not stored \(${ID}, code=(?:EML_FETCH_FAILED|EML_STORE_FAILED)\)`,
   String.raw`Email stored but not readable \(${ID}, code=EML_READ_FAILED\)`,
   String.raw`Email ingest failed \(code=${SQLSTATE}\)`,
@@ -26,7 +28,7 @@ const QUERY_LINE = String.raw`\[EmailQueryService\] Email source not available \
 /** `[Nest] 123  - 12/26/2026, 6:18:57 PM    WARN `, in any date format. The service follows. */
 const PREFIX = String.raw`\[Nest\] \d{1,7} {2}- (?:\d{1,4}[^\w@]{1,2}){5}\d{1,2}(?:\s[AP]M)? +(?:LOG|WARN|ERROR) `;
 const ALLOWED_LINE = new RegExp(
-  `^${PREFIX}(?:\\[Email(?:Ingest|Process)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE})$`,
+  `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE})$`,
 );
 
 /** The number of lines that are not exactly an allowed one. No line is left out. */

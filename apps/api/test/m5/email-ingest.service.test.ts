@@ -757,15 +757,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     });
 
     it('stays, with TRUNG_RFC, when the row of the mail cannot be read', async () => {
-      await withDdl(
-        'SELECT 1',
-        'ALTER TABLE "email_message_away" RENAME TO "email_message"',
-        () =>
-          loseToCopy(
-            afterItsTransaction(() =>
-              testDb.db.execute(sql`ALTER TABLE "email_message" RENAME TO "email_message_away"`),
-            ),
+      await withDdl('SELECT 1', 'ALTER TABLE "email_message_away" RENAME TO "email_message"', () =>
+        loseToCopy(
+          afterItsTransaction(() =>
+            testDb.db.execute(sql`ALTER TABLE "email_message" RENAME TO "email_message_away"`),
           ),
+        ),
       );
       expectFiles('m1', 'm2');
       expect(store.deletes).toBe(0);

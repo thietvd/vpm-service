@@ -18,6 +18,7 @@ import { BossService } from '../../src/jobs/boss.service.js';
 import { JOB_QUEUE, QUEUES, type JobQueue } from '../../src/jobs/job-queue.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
+import { EmailRetentionService } from '../../src/modules/m5-tickets/email/email-retention.service.js';
 import { WorkerModule } from '../../src/worker.module.js';
 import { bootstrapWorker, waitForMigrations } from '../../src/worker.js';
 import {
@@ -863,8 +864,65 @@ describe(
       }
     });
 
+    it('T01-09: two starts of the worker keep one schedule, and a job sent by hand runs purge', async () => {
+      singleDb = await createSingleCloseMigratedDb();
+      const base = singleDb.handle;
+      // The database outlives each worker.
+      const handle: DbHandle = {
+        db: base.db,
+        migrate: () => base.migrate(),
+        pendingMigrations: () => base.pendingMigrations(),
+        bossOptions: () => base.bossOptions(),
+        bossSenderOptions: () => base.bossSenderOptions(),
+        close: () => Promise.resolve(),
+      };
+      const purge = vi
+        .spyOn(EmailRetentionService.prototype, 'purge')
+        .mockResolvedValue({ deleted: 0, failed: 0 });
+      for (const start of ['first', 'second']) {
+        const app = await bootstrapWorker({
+          logger: new AppLogger('TestRetention', { write: () => undefined }),
+          createContext: () =>
+            Test.createTestingModule({ imports: [WorkerModule] })
+              .overrideProvider(ENV)
+              .useValue(loadEnv({ NODE_ENV: 'test', LOGIN_RATE_LIMIT_PER_MIN: '0' }))
+              .overrideProvider(DB_HANDLE)
+              .useValue(handle)
+              .compile(),
+        });
+        try {
+          const schedules = extractRows<{ name: string; cron: string; timezone: string }>(
+            await handle.db.execute(sql`SELECT name, cron, timezone FROM pgboss.schedule`),
+          );
+          expectSafe(
+            schedules.map((row) => [row.name, row.cron, row.timezone].join('|')).join() ===
+              'email.retention|0 2 * * *|Asia/Ho_Chi_Minh',
+            `the ${start} start must leave exactly one schedule`,
+          );
+          if (start === 'second') {
+            const boss = (app!.get(BossService) as unknown as { instance: PgBoss }).instance;
+            await boss.send(QUEUES.EMAIL_RETENTION);
+            await vi.waitFor(
+              () => expectSafe(purge.mock.calls.length === 1, 'the job must run purge once'),
+              { timeout: 10_000, interval: 50 },
+            );
+            expectSafe(purge.mock.calls[0]!.length === 0, 'purge must use the current time');
+          }
+        } finally {
+          await app?.close();
+        }
+      }
+    });
+
     describe('T08: email jobs', () => {
       type Handler = Parameters<BossService['work']>[1];
+      const STEPS = [
+        'start',
+        'work:email.process',
+        'work:email.process.dead',
+        'workTick:email.retention',
+        'scheduleDaily:email.retention:0 2 * * *',
+      ];
 
       /** Lets every callback that is ready run, so that a missing `await` shows. */
       const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -894,6 +952,17 @@ describe(
           handlers.set(queue, handler);
           return open(`work:${queue}`);
         });
+        let tick: (() => Promise<void>) | undefined;
+        vi.spyOn(boss, 'workTick').mockImplementation((queue, handler) => {
+          tick = handler;
+          return open(`workTick:${queue}`);
+        });
+        vi.spyOn(boss, 'scheduleDaily').mockImplementation((queue, cron) =>
+          open(`scheduleDaily:${queue}:${cron}`),
+        );
+        const retention = {
+          purge: () => open('purge').then(() => ({ deleted: 1, failed: 0 })),
+        };
         const emails = {
           process: (id: number) => open(`process:${id}`),
           markExhausted: (id: number) => open(`markExhausted:${id}`),
@@ -904,6 +973,7 @@ describe(
             if (token === DB_HANDLE) return handle;
             if (token === BossService) return boss;
             if (token === EmailProcessService) return emails;
+            if (token === EmailRetentionService) return retention;
             throw new Error('UNEXPECTED_TOKEN');
           },
           close: () => Promise.resolve(),
@@ -912,31 +982,47 @@ describe(
           logger: new AppLogger('TestWorkerJobs', { write: (line) => events.push(line) }),
           createContext: () => Promise.resolve(app),
         });
-        return { boss, booted, complete, events, handlers };
+        return { boss, booted, complete, events, handlers, tick: () => tick!() };
       };
 
-      it('reports a start only after boss.start() and both registrations are complete', async () => {
+      it('reports a start only after boss.start(), every registration and the schedule', async () => {
         const { booted, complete, events } = bootWithEmailJobs();
-        const steps = ['start', 'work:email.process', 'work:email.process.dead'];
         await settle();
-        for (const [i, step] of steps.entries()) {
+        for (const [i, step] of STEPS.entries()) {
           expectSafe(
-            events.join() === steps.slice(0, i + 1).join(),
+            events.join() === STEPS.slice(0, i + 1).join(),
             'each step must wait for the one before it',
           );
           await complete(step);
         }
         expectSafe((await booted) !== null, 'the worker must start');
         expectSafe(
-          events.length === 4 && events[3] === 'VPM worker started',
+          events.join() === [...STEPS, 'VPM worker started'].join(),
           'the start log must come last',
         );
+      });
+
+      it('#275: the tick calls purge and stays open until purge is done', async () => {
+        const { booted, complete, events, tick } = bootWithEmailJobs();
+        await settle();
+        for (const step of STEPS) {
+          await complete(step);
+        }
+        await booted;
+        let done = false;
+        const job = tick().then(() => {
+          done = true;
+        });
+        await settle();
+        expectSafe(events.at(-1) === 'purge' && !done, 'the tick must wait for purge');
+        await complete('purge');
+        await job;
       });
 
       it('each queue calls its own method and the job stays open until that method is done', async () => {
         const { booted, complete, events, handlers } = bootWithEmailJobs();
         await settle();
-        for (const step of ['start', 'work:email.process', 'work:email.process.dead']) {
+        for (const step of STEPS) {
           await complete(step);
         }
         await booted;
@@ -957,9 +1043,11 @@ describe(
       });
 
       it.each([
-        ['first', ['start', 'work:email.process']],
-        ['second', ['start', 'work:email.process', 'work:email.process.dead']],
-      ])('a shutdown during the %s registration ends the start quietly', async (_name, steps) => {
+        ['first registration', STEPS.slice(0, 2)],
+        ['second registration', STEPS.slice(0, 3)],
+        ['registration of the tick', STEPS.slice(0, 4)],
+        ['schedule', STEPS],
+      ])('a shutdown during the %s ends the start quietly', async (_name, steps) => {
         const { boss, booted, complete, events } = bootWithEmailJobs();
         await settle();
         for (const step of steps.slice(0, -1)) {

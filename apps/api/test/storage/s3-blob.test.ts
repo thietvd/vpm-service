@@ -237,13 +237,16 @@ describe('S3BlobStore', () => {
     [404, 'NoSuchBucket'],
     [403, 'AccessDenied'],
     [500, 'NoSuchKey'],
-  ] as const)('T01-08 máy chủ trả %i %s thì delete ném EmlStoreError sạch', async (status, code) => {
-    const { endpoint, seen } = await startErrorServer(status, code);
-    const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+  ] as const)(
+    'T01-08 máy chủ trả %i %s thì delete ném EmlStoreError sạch',
+    async (status, code) => {
+      const { endpoint, seen } = await startErrorServer(status, code);
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
 
-    await expectCleanStoreError(blobs.delete(KEY), 'delete', forbiddenFor(endpoint));
-    expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
-  });
+      await expectCleanStoreError(blobs.delete(KEY), 'delete', forbiddenFor(endpoint));
+      expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+    },
+  );
 
   it('T03-11 máy chủ không trả lời thì put, get, delete ném EmlStoreError trong 5 giây', async () => {
     const { endpoint, seen } = await startServer(() => {});

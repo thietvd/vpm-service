@@ -9,7 +9,7 @@ import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { createDb, type DbHandle } from '../../src/db/client.js';
 import { extractRows } from '../../src/db/pg-utils.js';
 import { BossService } from '../../src/jobs/boss.service.js';
-import { QUEUES } from '../../src/jobs/job-queue.js';
+import { QUEUES, type QueueName } from '../../src/jobs/job-queue.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 
@@ -104,7 +104,10 @@ function flushAsync(): Promise<void> {
   });
 }
 
-async function readQueueConfig(handle: DbHandle): Promise<{
+async function readQueueConfig(
+  handle: DbHandle,
+  queue: QueueName = QUEUES.EMAIL_PROCESS,
+): Promise<{
   retry_limit?: unknown;
   retry_delay?: unknown;
   retry_backoff?: unknown;
@@ -114,7 +117,7 @@ async function readQueueConfig(handle: DbHandle): Promise<{
   const queueRes = await handle.db.execute(
     sql`SELECT retry_limit, retry_delay, retry_backoff, expire_seconds, dead_letter
         FROM pgboss.queue
-        WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+        WHERE name = ${queue}`,
   );
   return (
     extractRows<{
@@ -504,6 +507,167 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
       output?.message === 'JOB_DATA_INVALID',
       'failure output message must be JOB_DATA_INVALID',
     );
+  });
+
+  describe('#275: the daily tick of email.retention', () => {
+    /** Never called: `tsc` fails here when `work` accepts a queue whose jobs have no `email_id`. */
+    const workMustRefuseTheTick = (svc: BossService) =>
+      // @ts-expect-error -- `workTick` is the only way to register this queue
+      svc.work(QUEUES.EMAIL_RETENTION, () => Promise.resolve());
+    void workMustRefuseTheTick;
+
+    const schedules = async (handle: DbHandle) =>
+      extractRows<{ name: string; cron: string; timezone: string }>(
+        await handle.db.execute(sql`SELECT name, cron, timezone FROM pgboss.schedule`),
+      );
+
+    const jobs = async (handle: DbHandle) =>
+      extractRows<{ state: string; retry_limit: number; output: { message?: unknown } | null }>(
+        await handle.db.execute(
+          sql`SELECT state, retry_limit, output FROM pgboss.job
+              WHERE name = ${QUEUES.EMAIL_RETENTION} ORDER BY created_on`,
+        ),
+      );
+
+    const sendByHand = (svc: BossService) =>
+      (svc as unknown as { instance: PgBoss }).instance.send(QUEUES.EMAIL_RETENTION);
+
+    it('T01-09: two starts keep one schedule, at the last time given, in Vietnam time', async () => {
+      isolated = await createMigratedHandle();
+      const first = new BossService(isolated.handle);
+      await first.start();
+      try {
+        await first.scheduleDaily(QUEUES.EMAIL_RETENTION, '0 5 * * *');
+      } finally {
+        await first.stop();
+      }
+      await isolated.handle.db.execute(
+        sql`UPDATE pgboss.queue SET retry_limit = 9, retry_delay = 1, expire_seconds = 60
+            WHERE name = ${QUEUES.EMAIL_RETENTION}`,
+      );
+
+      bossService = new BossService(isolated.handle);
+      await bossService.start();
+      await bossService.scheduleDaily(QUEUES.EMAIL_RETENTION, '0 2 * * *');
+
+      const saved = await schedules(isolated.handle);
+      expectSafe(
+        saved.length === 1 &&
+          saved[0]!.name === QUEUES.EMAIL_RETENTION &&
+          saved[0]!.cron === '0 2 * * *' &&
+          saved[0]!.timezone === 'Asia/Ho_Chi_Minh',
+        'there must be one schedule, with the last time given',
+      );
+      const queue = await readQueueConfig(isolated.handle, QUEUES.EMAIL_RETENTION);
+      expectSafe(
+        queue.retry_limit === 2 &&
+          queue.retry_delay === 300 &&
+          queue.expire_seconds === 3_600 &&
+          queue.dead_letter === null,
+        'each start must apply the options of the queue',
+      );
+    });
+
+    it('T01-09: a job without data runs the handler once and completes', async () => {
+      isolated = await createMigratedHandle();
+      bossService = new BossService(isolated.handle);
+      await bossService.start();
+      let calls = 0;
+      await bossService.workTick(QUEUES.EMAIL_RETENTION, () => {
+        calls += 1;
+        return Promise.resolve();
+      });
+      await sendByHand(bossService);
+      await vi.waitFor(
+        async () => {
+          const states = (await jobs(isolated!.handle)).map((job) => job.state).join();
+          expectSafe(states === 'completed', 'the job must complete');
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      expectSafe(calls === 1, 'the handler must run once');
+    });
+
+    it.each([
+      ['a code', 'EMAIL_RETENTION_INCOMPLETE', 'EMAIL_RETENTION_INCOMPLETE'],
+      ['any other text', 'cannot delete SENTINEL_FILE', 'JOB_FAILED'],
+    ])('a handler that fails with %s: pg-boss stores only a code', async (_name, message, code) => {
+      isolated = await createMigratedHandle();
+      bossService = new BossService(isolated.handle);
+      await bossService.start();
+      await isolated.handle.db.execute(
+        sql`UPDATE pgboss.queue SET retry_limit = 0 WHERE name = ${QUEUES.EMAIL_RETENTION}`,
+      );
+      await bossService.workTick(QUEUES.EMAIL_RETENTION, () =>
+        Promise.reject(Object.assign(new Error(message), { cause: new Error('SENTINEL_CAUSE') })),
+      );
+      await sendByHand(bossService);
+      await vi.waitFor(
+        async () => {
+          const states = (await jobs(isolated!.handle)).map((job) => job.state).join();
+          expectSafe(states === 'failed', 'the job must fail');
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      const [job] = await jobs(isolated.handle);
+      expectSafe(job?.output?.message === code, 'wrong code');
+      expectSafe(!JSON.stringify(job).includes('SENTINEL'), 'the original error must not be kept');
+    });
+
+    it('needs a started service', async () => {
+      const svc = new BossService({} as DbHandle);
+      const codes: string[] = [];
+      for (const call of [
+        () => svc.workTick(QUEUES.EMAIL_RETENTION, () => Promise.resolve()),
+        () => svc.scheduleDaily(QUEUES.EMAIL_RETENTION, '0 2 * * *'),
+      ]) {
+        await call().catch((err: unknown) => {
+          codes.push(err instanceof Error ? err.message : 'unknown');
+        });
+      }
+      expectSafe(codes.join() === 'BOSS_NOT_STARTED,BOSS_NOT_STARTED', 'wrong errors');
+    });
+
+    // A stop request during any step of the start must keep the steps after it from running.
+    it('a stop during each queue call of the start ends it there', async () => {
+      const steps: string[] = [];
+      let stopAt = 0;
+      let svc: BossService;
+      const step = (name: string) => (queue: string) => {
+        steps.push(`${name}:${queue}`);
+        if (steps.length === stopAt) {
+          void svc.stop();
+        }
+        return Promise.resolve();
+      };
+      vi.spyOn(PgBoss.prototype, 'start').mockImplementation(function (this: PgBoss) {
+        return Promise.resolve(this);
+      });
+      vi.spyOn(PgBoss.prototype, 'stop').mockResolvedValue(undefined);
+      vi.spyOn(PgBoss.prototype, 'createQueue').mockImplementation(step('create'));
+      vi.spyOn(PgBoss.prototype, 'updateQueue').mockImplementation(step('update'));
+      const all = [
+        'create:email.process.dead',
+        'create:email.process',
+        'update:email.process',
+        'create:email.retention',
+        'update:email.retention',
+      ];
+      for (stopAt = 1; stopAt <= all.length; stopAt += 1) {
+        steps.length = 0;
+        svc = new BossService({
+          bossOptions: () => ({ connectionString: 'postgres://vpm:unused@127.0.0.1:1/vpm_unused' }),
+        } as unknown as DbHandle);
+        const outcome = await svc.start().then(
+          () => 'started',
+          (err: unknown) => (err instanceof Error ? err.message : 'unknown'),
+        );
+        await svc.stop();
+        await flushAsync();
+        expectSafe(outcome === 'BOSS_STOPPING', 'the start must end with BOSS_STOPPING');
+        expectSafe(steps.join() === all.slice(0, stopAt).join(), 'no step may follow the stop');
+      }
+    });
   });
 
   it('B: logs pg-boss plain error objects using SQLSTATE and masks non-SQLSTATE / raw messages', async () => {
