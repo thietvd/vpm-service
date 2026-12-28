@@ -17,6 +17,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 26/12/2026 | Khép đợt 2.1: luật nhận kết quả DMARC chặt hơn, chủ dự án đồng ý khi làm Task 07 (§5); phần lõi đã làm xong (§6.3) (#206) |
 | 0.1 | 28/12/2026 | Khép đợt 2.2, rà với mã (#230): thư không đọc được header và cách bỏ qua (§11, §12.3); định danh và ngày không lưu được (§12.1); thứ tự khóa, khóa cây trạm, chạy lại theo khoảng ngày (§12.3); màn hàng đợi đúng như đã làm (§11); số đo ở `EM-05` (§13); ghi rõ phần chưa có mã (§4, §10) |
 | 0.1 | 28/12/2026 | Đợt 2.3 Task 02 (#287): vòng quét hộp thư, trạng thái kết nối (§4.1, §12.1) |
+| 0.1 | 29/12/2026 | Đợt 2.3 Task 04 (#294): kiểm tay kết quả đọc thư (§10.2, §12.1) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -433,6 +434,24 @@ Thư ở `CHO_XAC_NHAN` hiện trong hàng đợi (§11) ở nhóm riêng "chờ
   - nhắc sau khi gom theo §9.2.
 - **Từ chối thư đầu** (`BO_QUA`): các thư `Arrived`/`Pending Arrival`/`Close` đi kèm chuyển `TMS_KHONG_KHOP` (đặc tả FR-M5-10).
 
+### 10.2 Kiểm tay kết quả đọc thư
+
+Điều phối viên đánh dấu đúng hoặc sai từng trường máy đọc được, hệ thống tính tỷ lệ. Chấm **bản máy đọc**, không chấm bản sửa tay; không đổi gì ở `email_message`.
+
+| Điểm | Quy tắc |
+|---|---|
+| Thư cần kiểm | Thư giao (`Assigned`, `In Progress`) ở `DA_PHAN_TICH`, máy khớp thuộc dòng đang chọn (CRS, VTM hoặc CDM), trong phạm vi người xem |
+| Trường | Mã sự cố, máy, giờ lỗi, mô tả lỗi, tháp (bắt buộc đạt); liên hệ, nhánh xử lý (chỉ tham khảo) |
+| Đạt | **Từng** trường bắt buộc đúng từ 97% trở lên, tính trên thư đã kiểm. Số hiển thị làm tròn xuống một chữ số thập phân |
+| Thư không vào tỷ lệ | Hiện số thư chưa kiểm, số thư giao chưa khớp được máy và số thư có máy chưa gán dòng cạnh tỷ lệ, để không báo đạt khi còn sót |
+| Máy đã đổi trạm | Phải thấy được cả trạm hiện tại lẫn trạm lúc khớp thì mới thấy và kiểm được thư, vì liên hệ lấy theo trạm lúc khớp |
+
+**Dấu vân tay** là SHA-256 của các giá trị máy đọc được (máy chỉ góp mã máy, không góp tên hay trạm). Chạy lại thư ra kết quả khác thì bản kiểm cũ thành `STALE`, không tính vào tỷ lệ, phải kiểm lại; ra kết quả y hệt thì giữ nguyên. Thư đã kiểm mà chạy lại không còn thuộc nhóm cần kiểm (ví dụ thành không khớp máy) thì không hiện và không đếm ở đâu. Người dùng gửi lại dấu vân tay khi lưu, nên không thể chấm nhầm một bản vừa đổi (`409 EMAIL_READING_CHANGED`).
+
+Trạng thái kiểm tính lúc đọc, nên mỗi lần xem tối đa 5.000 thư cần kiểm trong khoảng ngày; nhiều hơn thì trả `422 EMAIL_REVIEW_RANGE_TOO_LARGE`.
+
+> Danh sách trường bắt buộc, cách tính "từng trường", kiểm mọi thư hay lấy mẫu, và việc dùng cho VTM, CDM đang làm theo phương án tạm, chờ chủ dự án chốt (câu Q1, Q2, Q3, Q5 của kế hoạch đợt 2.3).
+
 ---
 
 ## 11. Hàng đợi xử lý tay
@@ -504,6 +523,12 @@ Cột kỹ thuật và chi tiết bổ sung cho đặc tả 6.6, cần cho lọc
 | | `last_success_at` | Lượt gần nhất chạy hết mà không lỗi |
 | | `last_error`, `last_error_at` | Mã lỗi (§4.1) và lúc lỗi; cùng có hoặc cùng trống, xóa khi có lượt thành công |
 | | `failure_count` | Số lượt lỗi liên tiếp |
+| `email_review` | `email_id` | Thư được kiểm, khóa chính; mỗi thư một bản kiểm mới nhất |
+| | `reading_hash` | Dấu vân tay của bản máy đọc lúc kiểm (§10.2) |
+| | `correct` | Đúng hay sai của đủ bảy trường |
+| | `note` | Ghi chú của người kiểm, có thể trống |
+| | `version`, `reviewed_by`, `reviewed_at` | Phiên bản bản kiểm, người và lúc kiểm gần nhất |
+| | `created_at`, `updated_at` | |
 
 - `ticket_id` thêm ở GĐ3 cùng bảng `ticket`, vì cần khóa ngoại.
 - `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `file:<tên tệp>`; `imap:<uidvalidity>:<uid>` nếu dùng IMAP (đợt 2.3).
