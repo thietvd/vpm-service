@@ -551,7 +551,7 @@ export class EquipmentImportService {
             }
           }
         }
-        if (form.create_missing_branches) {
+        if (!form.dry_run && form.create_missing_branches) {
           await this.lockCustomersForImport(tx, referencedCustomerIds);
         }
         const existingBranches = await this.branchesService.findAllByCustomerIds(
@@ -1601,7 +1601,9 @@ export class EquipmentImportService {
         const customerIds = Array.from(new Set(matchedEqs.map((e) => e.customer_id)));
         const equipmentIds = matchedEqs.map((e) => e.id);
 
-        await this.lockCustomersForImport(tx, customerIds);
+        if (!form.dry_run) {
+          await this.lockCustomersForImport(tx, customerIds);
+        }
         const existingContacts = await this.contactsService.findAllByCustomerIds(customerIds, tx);
         const contactsByKey = new Map<string, Array<{ id: number }>>();
         for (const c of existingContacts) {
@@ -1860,7 +1862,7 @@ export class EquipmentImportService {
               }
 
               const linkedSet = existingLinkedIdsByEq.get(row.equipmentId)!;
-              if (row.existingContactId !== null && !linkedSet.has(contactId)) {
+              if (!linkedSet.has(contactId)) {
                 linksToInsert.push({
                   equipment_id: row.equipmentId,
                   contact_id: contactId,
