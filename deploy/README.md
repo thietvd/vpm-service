@@ -94,36 +94,44 @@ DOMAIN=''
 
 Chưa có quy trình sao lưu, phục hồi CSDL (Task 09). **Khi máy chủ đã có dữ liệu thật thì chưa được nâng cấp lên bản có đổi cấu trúc CSDL** cho tới khi xong Task 09.
 
-1. **Ghi lại bản đang chạy**, để còn quay lại được, rồi lấy mã mới về:
-
-   ```bash
-   git rev-parse HEAD &&
-     docker compose images api &&
-     echo "$VPM_VERSION" &&
-     git fetch
-   ```
-
-   Dòng đầu là mã commit. Cột `TAG` là `VPM_VERSION` đang chạy, phải trùng với giá trị in ngay sau bảng.
-
-2. **Kiểm bản mới có đổi cấu trúc CSDL không.** `OLD` là mã commit vừa ghi lại, `NEW` là mã commit bản mới:
+1. **Xác định bản đang chạy** từ ảnh của container `api`, rồi lấy mã mới về. Không lấy theo mã đang mở trên máy, vì mã đó có thể đã đổi mà container thì chưa:
 
    ```bash
    OLD=''
+   OLD_VERSION=''
+   if git fetch &&
+     IMAGE=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q api)") &&
+     COMMIT=$(git rev-parse --verify --quiet "${IMAGE##*:}^{commit}") &&
+     [ "${COMMIT#"${IMAGE##*:}"}" != "$COMMIT" ]; then
+     OLD=$COMMIT
+     OLD_VERSION=${IMAGE##*:}
+     echo "OLD='$OLD' OLD_VERSION='$OLD_VERSION'"
+   else
+     echo 'Không xác định được bản đang chạy: DỪNG, không nâng cấp.'
+   fi
+   ```
+
+   Chép lại dòng `OLD=… OLD_VERSION=…` vừa in, lúc quay lại bản trước cần dùng. Làm các bước sau trong cùng phiên; mở phiên khác thì dán lại dòng đó trước.
+
+2. **Kiểm bản mới có đổi cấu trúc CSDL không.** `OLD` có sẵn từ bước 1, `NEW` là mã commit bản mới:
+
+   ```bash
    NEW=''
    if [ -n "$OLD" ] && [ -n "$NEW" ] &&
      git diff --quiet "$OLD" "$NEW" -- ':(top)apps/api/src/migrations' &&
      OLD_LOCK=$(git show "$OLD":pnpm-lock.yaml) &&
      NEW_LOCK=$(git show "$NEW":pnpm-lock.yaml) &&
-     OLD_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$OLD_LOCK") &&
-     NEW_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$NEW_LOCK") &&
-     [ "$OLD_BOSS" = "$NEW_BOSS" ]; then
+     OLD_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$OLD_LOCK" | sort -u) &&
+     NEW_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$NEW_LOCK" | sort -u) &&
+     [ -n "$OLD_BOSS" ] && [ "$OLD_BOSS" = "$NEW_BOSS" ] &&
+     [ "$(wc -l <<<"$NEW_BOSS")" -eq 1 ]; then
      echo 'Cấu trúc CSDL không đổi: đi tiếp.'
    else
      echo 'Cấu trúc CSDL đã đổi hoặc không kiểm được: DỪNG, không nâng cấp.'
    fi
    ```
 
-   Khối này so thư mục migration và phiên bản `pg-boss`, vì gói này tự đổi bảng hàng đợi. Chỉ làm bước 3 khi thấy câu "đi tiếp".
+   Khối này so thư mục migration và phiên bản `pg-boss`, vì gói này tự đổi bảng hàng đợi. Có hơn một phiên bản `pg-boss` cũng coi là không kiểm được. Chỉ làm bước 3 khi thấy câu "đi tiếp".
 
 3. **Chạy bản mới**, với đúng `NEW` vừa kiểm:
 
@@ -152,7 +160,7 @@ OLD_VERSION=''
   docker compose up -d --no-build --wait
 ```
 
-`OLD` là mã commit bản cũ, `OLD_VERSION` là `VPM_VERSION` của bản cũ, ghi lại ở bước 1 lúc nâng cấp.
+`OLD` là mã commit bản cũ, `OLD_VERSION` là `VPM_VERSION` của bản cũ: lấy ở dòng đã chép lại ở bước 1 lúc nâng cấp.
 
 Xong thì làm mục "Kiểm sau khi chạy".
 
