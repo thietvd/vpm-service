@@ -78,6 +78,7 @@ describe('route policy', () => {
   let testApp: TestApp;
   let origin: string;
   let user: LoggedInTestUser;
+  let roleCode: string;
   let roleId: number;
   let declared: Map<string, DeclaredRoute>;
 
@@ -108,6 +109,7 @@ describe('route policy', () => {
     origin = await testApp.app.getUrl();
     const role = await createCustomRole(testApp.db, { code: 'POLICY_PROBE', permissions: [] });
     roleId = role.id;
+    roleCode = role.code;
     user = await createAndLoginUser(testApp.db, testApp.app.getHttpServer(), {
       username: 'policy.probe',
       roleCodes: [role.code],
@@ -256,13 +258,17 @@ describe('route policy', () => {
 
   it('a user without any permission may use the routes that need only a session', async () => {
     await grant([]);
+    // Its own user: the logout comes last and ends the session.
+    const guest = await createAndLoginUser(testApp.db, testApp.app.getHttpServer(), {
+      username: 'policy.guest',
+      roleCodes: [roleCode],
+    });
     const wrong: (string | null)[] = [];
-    // The logout comes last and ends the session of this user.
     const last = 'POST /auth/logout';
     for (const [route] of byKind('LOGIN')) {
-      if (route !== last) wrong.push(await call(route, user, 'PASSED'));
+      if (route !== last) wrong.push(await call(route, guest, 'PASSED'));
     }
-    wrong.push(await call(last, user, 'PASSED'), await call('GET /me', user, 'NO_SESSION'));
+    wrong.push(await call(last, guest, 'PASSED'), await call('GET /me', guest, 'NO_SESSION'));
     expect(wrong.filter(Boolean)).toEqual([]);
   });
 

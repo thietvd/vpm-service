@@ -60,7 +60,7 @@ async function describeDb(db: Db): Promise<string[]> {
     UNION ALL
     SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
     UNION ALL
-    SELECT 'enum ' || t.typname || ' ' || string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder)
+    SELECT 'enum ' || t.typname || ' ' || json_agg(e.enumlabel ORDER BY e.enumsortorder)::text
       FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
      WHERE t.typnamespace = 'public'::regnamespace GROUP BY t.typname
   `);
@@ -138,7 +138,10 @@ describe('migrations', () => {
     }, 60_000);
 
     afterAll(async () => {
-      for (const db of open) await db.cleanup();
+      const results = await Promise.allSettled(open.map((db) => db.cleanup()));
+      const failed = results.filter((result) => result.status === 'rejected');
+      if (failed.length > 0)
+        throw new AggregateError(failed.map(({ reason }) => reason as unknown));
     });
 
     it('is after all migrations what the schema of the code describes', async () => {
@@ -148,14 +151,19 @@ describe('migrations', () => {
 
     it('is told apart by an index, by NOT NULL and by a column', async () => {
       // One line more each time: the index, the column in both forms, the new column.
-      for (const [statement, count] of [
-        ['DROP INDEX contact_customer_id_idx', 1],
-        ['ALTER TABLE contact ALTER COLUMN name DROP NOT NULL', 3],
-        ['ALTER TABLE contact ADD COLUMN probe integer', 4],
-      ] as const) {
-        await migrated.execute(sql.raw(statement));
-        expect(difference(await describeDb(migrated), fromCode)).toHaveLength(count);
-      }
+      const undo = new Error('undo');
+      const run = migrated.transaction(async (tx) => {
+        for (const [statement, count] of [
+          ['DROP INDEX contact_customer_id_idx', 1],
+          ['ALTER TABLE contact ALTER COLUMN name DROP NOT NULL', 3],
+          ['ALTER TABLE contact ADD COLUMN probe integer', 4],
+        ] as const) {
+          await tx.execute(sql.raw(statement));
+          expect(difference(await describeDb(tx), fromCode)).toHaveLength(count);
+        }
+        throw undo;
+      });
+      await expect(run).rejects.toBe(undo);
     });
   });
 });
