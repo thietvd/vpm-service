@@ -1274,6 +1274,9 @@ export class EquipmentImportService {
 
             await this.writeAuditBatched(tx, caller.actor, equipmentAuditRows);
           } catch (err: unknown) {
+            if (isSerialNoConflictApiError(err)) {
+              throw err;
+            }
             this.rethrowWriteError(err);
           }
         }
