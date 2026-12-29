@@ -1,7 +1,8 @@
 // Luật thuần kiểm tra truy vết yêu cầu đặc tả → ca kiểm thử (không đọc tệp).
-import { args, tokenize } from './test-source.js';
+import ts from 'typescript';
 
 const REQUIREMENT_LINE_RE = /^\|\s*(FR-[A-Z0-9]+-\d+[a-z]?)\s*\|/;
+const APPENDIX_B_HEADING_RE = /^##\s+Phụ lục B\b/;
 const REQUIREMENT_ID_RE = /^FR-([A-Z0-9]+)-\d+[a-z]?$/;
 const PHASE_RE = /^GĐ[3-7]$/;
 const ISSUE_REF_RE = /^#[1-9]\d*$/;
@@ -26,45 +27,28 @@ const OFF_MODIFIERS = new Set(['skip', 'todo', 'fails', 'fixme']);
 const CONDITIONAL_MODIFIERS = new Set(['skipIf', 'runIf']);
 const PARAM_MODIFIERS = new Set(['each', 'for']);
 const EXEC_MODIFIERS = new Set(['concurrent', 'sequential', 'serial', 'parallel']);
-const INVALID_PREV_TOKENS = new Set([
-  '.',
-  '?.',
-  'function',
-  'class',
-  'const',
-  'let',
-  'var',
-  'import',
-  'export',
-  'typeof',
-  'new',
+const BODY_SKIP_METHODS = new Set(['skip', 'fixme', 'fail']);
+
+/** Chuẩn hóa từng nguyên tử điều kiện về (khóa gốc, đã phủ định hay chưa). */
+const ALLOWED_CONDITION_ATOMS = new Map([
+  ['HAS_POSTGRES', { atom: 'HAS_POSTGRES', negated: false }],
+  ["process.env['TEST_DATABASE_URL']", { atom: "process.env['TEST_DATABASE_URL']", negated: false }],
+  ["process.platform==='win32'", { atom: "process.platform==='win32'", negated: false }],
+  ["process.platform!=='win32'", { atom: "process.platform==='win32'", negated: true }],
 ]);
 
-const ALLOWED_CONDITION_ATOMS = new Set([
-  'HAS_POSTGRES',
-  "process.env['TEST_DATABASE_URL']",
-  "process.platform==='win32'",
-  "process.platform!=='win32'",
-]);
-
-/** @returns {string[]} mã yêu cầu theo thứ tự, giữ cả mã lặp */
+/** @returns {string[]} mã yêu cầu theo thứ tự, giữ cả mã lặp, dừng ở tiêu đề Phụ lục B */
 export function readRequirements(specText) {
   const result = [];
   for (const line of specText.split(/\r?\n/)) {
+    if (APPENDIX_B_HEADING_RE.test(line)) break;
     const match = REQUIREMENT_LINE_RE.exec(line);
     if (match) result.push(match[1]);
   }
   return result;
 }
 
-function decodeTitle(titleTokens) {
-  if (!titleTokens || titleTokens.length !== 1) return null;
-  const raw = titleTokens[0];
-  if (raw.length < 2) return null;
-  const quote = raw[0];
-  if ((quote !== "'" && quote !== '"' && quote !== '`') || raw.at(-1) !== quote) return null;
-
-  const inner = raw.slice(1, -1);
+function decodeRawChunk(inner) {
   let out = '';
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
@@ -95,126 +79,343 @@ function decodeTitle(titleTokens) {
   return out;
 }
 
-function skipGenericArgs(tokens, ends, start) {
-  let depth = 1;
-  let j = start;
-  while (depth > 0 && ++j < tokens.length) {
-    if (ends.has(j)) {
-      j = ends.get(j);
-      continue;
-    }
-    if (tokens[j] === '<') depth++;
-    else if (tokens[j] === '>') depth--;
+function decodeTitleNode(expr, sf, sourceText) {
+  if (!expr) return null;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+    const raw = sourceText.slice(expr.getStart(sf), expr.getEnd());
+    if (raw.length < 2) return null;
+    return decodeRawChunk(raw.slice(1, -1));
   }
-  return depth === 0 ? j + 1 : -1;
+  if (ts.isTemplateExpression(expr)) {
+    const headRaw = sourceText.slice(expr.head.getStart(sf), expr.head.getEnd());
+    if (!headRaw.startsWith('`') || !headRaw.endsWith('${')) return null;
+    const headText = decodeRawChunk(headRaw.slice(1, -2));
+    if (headText === null) return null;
+    let out = headText;
+    for (const span of expr.templateSpans) {
+      const exprText = sourceText.slice(span.expression.getStart(sf), span.expression.getEnd());
+      out += `\${${exprText}}`;
+      const litRaw = sourceText.slice(span.literal.getStart(sf), span.literal.getEnd());
+      const inner = ts.isTemplateMiddle(span.literal)
+        ? litRaw.slice(1, -2)
+        : litRaw.slice(1, -1);
+      const decoded = decodeRawChunk(inner);
+      if (decoded === null) return null;
+      out += decoded;
+    }
+    return out;
+  }
+  return null;
 }
 
-function parseCallChain(tokens, ends, start) {
-  const root = tokens[start];
-  if (root !== 'it' && root !== 'test' && root !== 'describe') return null;
-  if (INVALID_PREV_TOKENS.has(tokens[start - 1])) return null;
+function compactExpr(node, sf, sourceText) {
+  const raw = sourceText.slice(node.getStart(sf), node.getEnd());
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, raw);
+  const parts = [];
+  for (;;) {
+    const token = scanner.scan();
+    if (token === ts.SyntaxKind.EndOfFileToken) break;
+    parts.push(scanner.getTokenText());
+  }
+  return parts.join('');
+}
+
+function unwrapExpr(node) {
+  let cur = node;
+  while (
+    cur &&
+    (ts.isParenthesizedExpression(cur) ||
+      ts.isAsExpression(cur) ||
+      ts.isSatisfiesExpression(cur) ||
+      ts.isTypeAssertionExpression(cur))
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function isLiteralEmptyArray(node) {
+  const inner = unwrapExpr(node);
+  return Boolean(inner && ts.isArrayLiteralExpression(inner) && inner.elements.length === 0);
+}
+
+function findCallbackArg(callArgs) {
+  for (let i = callArgs.length - 1; i >= 1; i--) {
+    const arg = unwrapExpr(callArgs[i]);
+    if (arg && (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg))) {
+      return arg;
+    }
+  }
+  return null;
+}
+
+function parseTestOrDescribeCall(callExpr, sf, sourceText) {
+  if (callExpr.arguments.length === 0) return null;
+
+  const steps = [];
+  let cur = callExpr.expression;
+  while (cur) {
+    if (ts.isIdentifier(cur)) {
+      steps.push({ type: 'root', name: cur.text, node: cur });
+      break;
+    }
+    if (ts.isPropertyAccessExpression(cur)) {
+      steps.push({ type: 'prop', name: cur.name.text });
+      cur = cur.expression;
+    } else if (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression)) {
+      steps.push({ type: 'callMod', name: cur.expression.name.text, args: cur.arguments });
+      cur = cur.expression.expression;
+    } else if (ts.isTaggedTemplateExpression(cur) && ts.isPropertyAccessExpression(cur.tag)) {
+      steps.push({ type: 'tagMod', name: cur.tag.name.text, template: cur.template });
+      cur = cur.tag.expression;
+    } else {
+      return null;
+    }
+  }
+
+  steps.reverse();
+  const root = steps[0];
+  if (!root || root.type !== 'root') return null;
+  if (root.name !== 'it' && root.name !== 'test' && root.name !== 'describe') return null;
 
   let kind = 'case';
-  let j = start + 1;
-  if (root === 'describe') {
+  let startIndex = 1;
+  if (root.name === 'describe') {
     kind = 'describe';
-  } else if (root === 'test' && tokens[j] === '.' && tokens[j + 1] === 'describe') {
+  } else if (
+    root.name === 'test' &&
+    steps[1]?.type === 'prop' &&
+    steps[1].name === 'describe'
+  ) {
     kind = 'describe';
-    j += 2;
+    startIndex = 2;
   }
 
   let off = false;
   let only = false;
   const conditions = [];
 
-  while (tokens[j] === '.') {
-    const mod = tokens[j + 1];
-    if (!mod) return null;
-    if (OFF_MODIFIERS.has(mod)) {
-      off = true;
-      j += 2;
-    } else if (mod === 'only') {
-      only = true;
-      j += 2;
-    } else if (CONDITIONAL_MODIFIERS.has(mod)) {
-      const openCond = j + 2;
-      if (tokens[openCond] !== '(' || !ends.has(openCond)) return null;
-      const closeCond = ends.get(openCond);
-      conditions.push(tokens.slice(openCond + 1, closeCond).join(''));
-      j = closeCond + 1;
-    } else if (PARAM_MODIFIERS.has(mod)) {
-      j += 2;
-      if (tokens[j] === '<') {
-        j = skipGenericArgs(tokens, ends, j);
-        if (j === -1) return null;
+  for (let i = startIndex; i < steps.length; i++) {
+    const step = steps[i];
+    if (step.type === 'prop') {
+      if (OFF_MODIFIERS.has(step.name)) {
+        off = true;
+      } else if (step.name === 'only') {
+        only = true;
+      } else if (!EXEC_MODIFIERS.has(step.name)) {
+        return null;
       }
-      if (tokens[j]?.startsWith('`')) {
-        j += 1;
-      } else if (tokens[j] === '(' && ends.has(j)) {
-        j = ends.get(j) + 1;
+    } else if (step.type === 'callMod') {
+      if (CONDITIONAL_MODIFIERS.has(step.name)) {
+        if (step.args.length === 0) return null;
+        conditions.push(compactExpr(step.args[0], sf, sourceText));
+      } else if (PARAM_MODIFIERS.has(step.name)) {
+        if (step.args.length === 0) return null;
+        if (isLiteralEmptyArray(step.args[0])) off = true;
       } else {
         return null;
       }
-    } else if (EXEC_MODIFIERS.has(mod)) {
-      j += 2;
+    } else if (step.type === 'tagMod') {
+      if (!PARAM_MODIFIERS.has(step.name)) return null;
     } else {
       return null;
     }
   }
 
-  if (tokens[j] !== '(' || !ends.has(j)) return null;
-  const open = j;
-  const close = ends.get(open);
-  if (tokens[close + 1] === '{') return null;
-  const callArgs = args(tokens, ends, open);
-  if (callArgs.length === 0) return null;
+  const line = sf.getLineAndCharacterOfPosition(root.node.getStart(sf)).line + 1;
+  return { kind, line, callArgs: callExpr.arguments, off, only, conditions };
+}
 
-  return { kind, open, close, callArgs, off, only, conditions };
+function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
+  let bodyOff = false;
+  const bodyConditions = [];
+
+  function walk(node, insideBranch) {
+    if (!node) return;
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isClassDeclaration(node) ||
+      ts.isClassExpression(node)
+    ) {
+      return;
+    }
+
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const recv = node.expression.expression;
+      const method = node.expression.name.text;
+      if (ts.isIdentifier(recv) && recv.text === 'test') {
+        if (BODY_SKIP_METHODS.has(method)) {
+          if (node.arguments.length === 0) {
+            if (insideBranch) bodyConditions.push(insideBranch);
+            else bodyOff = true;
+          } else {
+            const first = unwrapExpr(node.arguments[0]);
+            if (first?.kind === ts.SyntaxKind.TrueKeyword) {
+              bodyOff = true;
+            } else {
+              bodyConditions.push(compactExpr(node.arguments[0], sf, sourceText));
+            }
+          }
+          return;
+        }
+        if (method === 'step') {
+          const stepFn = findCallbackArg(node.arguments);
+          if (stepFn) walk(stepFn.body, insideBranch);
+          return;
+        }
+      }
+    }
+
+    if (ts.isIfStatement(node)) {
+      const condText = compactExpr(node.expression, sf, sourceText);
+      const thenBranch = insideBranch ? `${insideBranch}&&${condText}` : condText;
+      const elseBranch = insideBranch ? `${insideBranch}&&!(${condText})` : `!(${condText})`;
+      walk(node.thenStatement, thenBranch);
+      if (node.elseStatement) walk(node.elseStatement, elseBranch);
+      return;
+    }
+
+    ts.forEachChild(node, (child) => walk(child, insideBranch));
+  }
+
+  walk(bodyNode, null);
+  return { bodyOff, bodyConditions };
+}
+
+function scriptKindOf(fileName) {
+  if (fileName.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (fileName.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  if (/\.[cm]?js$/.test(fileName)) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
 }
 
 /**
- * condition: biểu thức trong skipIf, runIf; có hai lớp thì nối bằng "&&". Chỉ có khi state là 'conditional'.
+ * condition: biểu thức trong skipIf, runIf hoặc test.skip/fixme/fail(cond); có hai lớp thì nối bằng "&&". Chỉ có khi state là 'conditional'.
  * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
  */
-export function readCases(sourceText) {
-  const { tokens, lines, ends } = tokenize(sourceText.replace(/\r\n/g, '\n'));
-  const describeStack = [];
+export function readCases(sourceText, fileName = 'test.ts') {
+  const normalized = sourceText.replace(/\r\n/g, '\n');
+  const sf = ts.createSourceFile(
+    fileName,
+    normalized,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindOf(fileName),
+  );
   const rawCases = [];
   let fileHasOnly = false;
 
-  for (let i = 0; i < tokens.length; i++) {
-    while (describeStack.length > 0 && describeStack.at(-1).close < i) {
-      describeStack.pop();
+  function visitStatement(stmt, scopes) {
+    if (!stmt) return;
+    if (ts.isBlock(stmt)) {
+      for (const s of stmt.statements) visitStatement(s, scopes);
+      return;
     }
-    const call = parseCallChain(tokens, ends, i);
-    if (!call) continue;
+    if (ts.isIfStatement(stmt)) {
+      visitStatement(stmt.thenStatement, scopes);
+      if (stmt.elseStatement) visitStatement(stmt.elseStatement, scopes);
+      return;
+    }
+    if (
+      ts.isForStatement(stmt) ||
+      ts.isForOfStatement(stmt) ||
+      ts.isForInStatement(stmt) ||
+      ts.isWhileStatement(stmt) ||
+      ts.isDoStatement(stmt) ||
+      ts.isLabeledStatement(stmt)
+    ) {
+      visitStatement(stmt.statement, scopes);
+      return;
+    }
+    if (ts.isSwitchStatement(stmt)) {
+      for (const clause of stmt.caseBlock.clauses) {
+        for (const s of clause.statements) visitStatement(s, scopes);
+      }
+      return;
+    }
+    if (ts.isTryStatement(stmt)) {
+      visitStatement(stmt.tryBlock, scopes);
+      if (stmt.catchClause) visitStatement(stmt.catchClause.block, scopes);
+      if (stmt.finallyBlock) visitStatement(stmt.finallyBlock, scopes);
+      return;
+    }
+    if (ts.isExpressionStatement(stmt)) {
+      visitExpression(stmt.expression, scopes);
+    }
+  }
 
-    if (call.only) fileHasOnly = true;
+  function visitExpression(expr, scopes) {
+    const inner = unwrapExpr(expr);
+    if (!inner || !ts.isCallExpression(inner)) return;
 
-    if (call.kind === 'describe') {
-      describeStack.push({
-        close: call.close,
-        off: call.off,
-        only: call.only,
-        conditions: call.conditions,
+    const call = parseTestOrDescribeCall(inner, sf, normalized);
+    if (call) {
+      if (call.only) fileHasOnly = true;
+
+      if (call.kind === 'describe') {
+        const nextScopes = [
+          ...scopes,
+          { off: call.off, only: call.only, conditions: call.conditions },
+        ];
+        const callback = findCallbackArg(call.callArgs);
+        if (callback) {
+          if (ts.isBlock(callback.body)) {
+            visitStatement(callback.body, nextScopes);
+          } else {
+            visitExpression(callback.body, nextScopes);
+          }
+        }
+        return;
+      }
+
+      const callback = findCallbackArg(call.callArgs);
+      const { bodyOff, bodyConditions } = callback
+        ? inspectBodyRuntimeModifiers(callback.body, sf, normalized)
+        : { bodyOff: false, bodyConditions: [] };
+
+      const isOff = call.off || bodyOff || scopes.some((s) => s.off);
+      const isOnly = call.only || scopes.some((s) => s.only);
+      const conditions = [
+        ...scopes.flatMap((s) => s.conditions),
+        ...call.conditions,
+        ...bodyConditions,
+      ];
+
+      rawCases.push({
+        title: decodeTitleNode(call.callArgs[0], sf, normalized),
+        line: call.line,
+        isOff,
+        isOnly,
+        conditions,
       });
-      continue;
+      return;
     }
 
-    const isOff = call.off || describeStack.some((d) => d.off);
-    const isOnly = call.only || describeStack.some((d) => d.only);
-    const conditions = [
-      ...describeStack.flatMap((d) => d.conditions),
-      ...call.conditions,
-    ];
+    // Cho phép `items.forEach((...) => { it(...); })` ở ngữ cảnh đăng ký.
+    if (
+      ts.isPropertyAccessExpression(inner.expression) &&
+      inner.expression.name.text === 'forEach' &&
+      inner.arguments.length >= 1
+    ) {
+      const cb = unwrapExpr(inner.arguments[0]);
+      if (cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
+        const emptyRecv = isLiteralEmptyArray(inner.expression.expression);
+        const nextScopes = emptyRecv
+          ? [...scopes, { off: true, only: false, conditions: [] }]
+          : scopes;
+        if (ts.isBlock(cb.body)) {
+          visitStatement(cb.body, nextScopes);
+        } else {
+          visitExpression(cb.body, nextScopes);
+        }
+      }
+    }
+  }
 
-    rawCases.push({
-      title: decodeTitle(call.callArgs[0]),
-      line: lines[i],
-      isOff,
-      isOnly,
-      conditions,
-    });
+  for (const stmt of sf.statements) {
+    visitStatement(stmt, []);
   }
 
   return rawCases.map(({ title, line, isOff, isOnly, conditions }) => {
@@ -228,56 +429,43 @@ export function readCases(sourceText) {
   });
 }
 
-/** Tìm khóa cấp 1 bị lặp trong văn bản JSON (JSON.parse nuốt mất khóa trước). */
+/** Tìm khóa lặp trong từng đối tượng JSON ở mọi cấp; trả đường dẫn đầy đủ (vd `FR-M1-05.conditions[2].tests`). */
 export function findDuplicateJsonKeys(jsonText) {
-  const seen = new Set();
+  const sf = ts.parseJsonText('traceability.json', jsonText);
   const duplicates = [];
   const reported = new Set();
-  let depth = 0;
-  let i = 0;
 
-  while (i < jsonText.length) {
-    const ch = jsonText[i];
-    if (ch === '{') {
-      depth++;
-      i++;
-    } else if (ch === '}') {
-      depth--;
-      i++;
-    } else if (ch === '"') {
-      let end = i + 1;
-      while (end < jsonText.length) {
-        if (jsonText[end] === '\\') {
-          end += 2;
-          continue;
-        }
-        if (jsonText[end] === '"') break;
-        end++;
-      }
-      const raw = jsonText.slice(i, end + 1);
-      let next = end + 1;
-      while (next < jsonText.length && /\s/.test(jsonText[next])) next++;
-      if (depth === 1 && jsonText[next] === ':') {
-        try {
-          const key = JSON.parse(raw);
-          if (seen.has(key)) {
-            if (!reported.has(key)) {
-              reported.add(key);
-              duplicates.push(key);
-            }
-          } else {
-            seen.add(key);
-          }
-        } catch {
-          // Để JSON.parse bên ngoài báo lỗi cú pháp.
-        }
-      }
-      i = end + 1;
-    } else {
-      i++;
+  function record(pathStr) {
+    if (!reported.has(pathStr)) {
+      reported.add(pathStr);
+      duplicates.push(pathStr);
     }
   }
 
+  function visit(node, prefix) {
+    if (ts.isObjectLiteralExpression(node)) {
+      const seen = new Set();
+      for (const prop of node.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const key = ts.isStringLiteral(prop.name) ? prop.name.text : prop.name.getText(sf);
+        const fullPath = prefix ? `${prefix}.${key}` : key;
+        if (seen.has(key)) {
+          record(fullPath);
+        } else {
+          seen.add(key);
+        }
+        visit(prop.initializer, fullPath);
+      }
+    } else if (ts.isArrayLiteralExpression(node)) {
+      node.elements.forEach((el, idx) => {
+        visit(el, `${prefix}[${idx}]`);
+      });
+    }
+  }
+
+  if (sf.statements.length > 0 && ts.isExpressionStatement(sf.statements[0])) {
+    visit(sf.statements[0].expression, '');
+  }
   return duplicates;
 }
 
@@ -361,11 +549,13 @@ function splitTopLevelLogical(expr) {
   return parts;
 }
 
-function isAllowedCondition(expr) {
+function collectConditionAtoms(expr, flip, polarities) {
   let s = expr.trim();
   if (!s) return false;
+  let negated = flip;
   for (;;) {
     if (s.startsWith('!')) {
+      negated = !negated;
       s = s.slice(1);
       continue;
     }
@@ -377,8 +567,28 @@ function isAllowedCondition(expr) {
   }
   if (!s) return false;
   const parts = splitTopLevelLogical(s);
-  if (parts.length > 1) return parts.every(isAllowedCondition);
-  return ALLOWED_CONDITION_ATOMS.has(s);
+  if (parts.length > 1) {
+    return parts.every((part) => collectConditionAtoms(part, negated, polarities));
+  }
+  const spec = ALLOWED_CONDITION_ATOMS.get(s);
+  if (!spec) return false;
+  const finalNegated = spec.negated ? !negated : negated;
+  let seen = polarities.get(spec.atom);
+  if (!seen) {
+    seen = new Set();
+    polarities.set(spec.atom, seen);
+  }
+  seen.add(finalNegated);
+  return true;
+}
+
+function isAllowedCondition(expr) {
+  const polarities = new Map();
+  if (!collectConditionAtoms(expr, false, polarities)) return false;
+  for (const seen of polarities.values()) {
+    if (seen.size > 1) return false;
+  }
+  return polarities.size > 0;
 }
 
 function levenshtein(a, b) {
@@ -411,8 +621,22 @@ function closestTitle(target, cases) {
   return best;
 }
 
+function duplicateErrorIdOf(groups, group, dupPath, fallbackId) {
+  const condMatch = /^([^.[]+)\.conditions\[(\d+)\]/.exec(dupPath);
+  if (condMatch) {
+    const [, reqId, idxText] = condMatch;
+    const cond = groups[group]?.[reqId]?.conditions?.[Number(idxText)];
+    if (typeof cond?.id === 'string' && cond.id.startsWith(`${reqId}.`)) {
+      return cond.id;
+    }
+    return reqId;
+  }
+  const topKey = dupPath.split(/[.[]/, 1)[0];
+  return topKey || fallbackId || group;
+}
+
 /**
- * @param {{ requirements: string[], groups: Record<string, object>, casesOf: (file: string) => ReturnType<typeof readCases> | null, duplicateKeys?: { group: string, id: string }[] }} input
+ * @param {{ requirements: string[], groups: Record<string, object>, casesOf: (file: string) => ReturnType<typeof readCases> | null, duplicateKeys?: { group: string, id?: string, path?: string }[] }} input
  * @returns {{ rule: string, id: string, message: string }[]} rỗng là đạt
  */
 export function checkTraceability({ requirements, groups, casesOf, duplicateKeys = [] }) {
@@ -435,11 +659,13 @@ export function checkTraceability({ requirements, groups, casesOf, duplicateKeys
     }
   }
 
-  for (const { group, id } of duplicateKeys) {
+  for (const item of duplicateKeys) {
+    const dupPath = item.path ?? item.id ?? '';
+    const errId = item.id ?? duplicateErrorIdOf(groups, item.group, dupPath, item.id);
     errors.push({
       rule: 'duplicate',
-      id,
-      message: `Khóa ${id} bị lặp trong cùng tệp scripts/traceability/${group}.json; giữ một khai báo duy nhất.`,
+      id: errId,
+      message: `Khóa lặp tại ${dupPath} trong tệp scripts/traceability/${item.group}.json; giữ một khai báo duy nhất.`,
     });
   }
 
@@ -725,14 +951,14 @@ export function checkTraceability({ requirements, groups, casesOf, duplicateKeys
               errors.push({
                 rule: 'test-off',
                 id: condId,
-                message: `Ca "${ref.title}" (${ref.file}:${found.line}) đang bị tắt (skip/todo/fails/fixme/only); bật lại hoặc đổi ca.`,
+                message: `Ca "${ref.title}" (${ref.file}:${found.line}) đang bị tắt (skip/todo/fails/fixme/only/mảng rỗng); bật lại hoặc đổi ca.`,
               });
             } else if (found.state === 'conditional') {
               if (!isAllowedCondition(found.condition ?? '')) {
                 errors.push({
                   rule: 'test-condition',
                   id: condId,
-                  message: `Ca "${ref.title}" (${ref.file}:${found.line}) có điều kiện "${found.condition}" ngoài danh sách cho phép.`,
+                  message: `Ca "${ref.title}" (${ref.file}:${found.line}) có điều kiện "${found.condition}" ngoài danh sách cho phép hoặc mâu thuẫn.`,
                 });
               }
             }
