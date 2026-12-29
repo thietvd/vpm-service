@@ -50,6 +50,14 @@ Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu 
 - **Giới hạn kết nối:** trước khi đọc CSDL cũ để so thì `alter database vpm connection limit 0` và ngắt mọi kết nối, để không ai ghi được từ lúc so tới lúc đổi tên. Mã 1 thì trả lại giới hạn cũ. CSDL cũ giữ giới hạn 0 sau khi đổi tên.
 - **Ngoại lệ dùng `postgres`:** đọc CSDL cũ để so thì nối bằng `postgres`, trong giao dịch chỉ đọc, vì `vpm` đã bị chặn. Đọc giờ và danh sách CSDL thì dùng `vpm`.
 
+**Sửa sau soát lượt 2 của PR #322 (29/12/2026)**, thắng cả đoạn lượt 1:
+- **Khởi động lại `postgres`:** một lần ở pha 1, một lần khi hỏng ở pha 2–4, trước khi kết luận và dọn dẹp. Dừng container là dừng hẳn mọi lệnh đã gửi, nên không còn lệnh đến muộn.
+- **Thứ tự pha 1:** khóa → ba dịch vụ đã dừng → khởi động lại `postgres` → đọc giới hạn kết nối, đang là 0 thì trả về `-1` ngay → rồi mới kiểm tệp, quyền, tham số. Thoát trước khi đọc được giới hạn thì báo là chưa kiểm được, kèm lệnh xem và lệnh mở.
+- **Đã thay CSDL hay chưa chỉ xét bằng OID:** ghi OID của CSDL tạm khi tạo. Giao dịch đổi tên kiểm ngay bên trong rằng CSDL cũ có giới hạn 0 và `vpm` mang đúng OID đó, sai thì hủy cả giao dịch.
+- **Mất liên lạc lúc kết luận:** ở pha 4 là mã 4. Ở pha 2, 3 là mã 1, vì chắc chắn chưa đổi tên, kèm câu "chưa xác nhận được" và các lệnh chạy tay. Lệnh đổi tên báo hỏng mà OID cho thấy đã đổi thì coi là xong.
+- **So xong tài khoản thì in `Đã so xong tài khoản với CSDL cũ.` sau khi đổi tên.** Không có dòng này, hoặc mã 3, mã 4, hoặc CSDL cũ trống, thì phải kiểm tài khoản trước khi mở `web`.
+- **`db-backup.sh`:** đã đặt tên tệp mà không xác nhận được là đã gỡ thì báo đường dẫn kèm chữ "đừng dùng".
+
 Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-phuc-hoi.*` quyền `600`, màn hình chỉ có đường dẫn. Xong việc mà không lỗi thì xóa tệp này.
 
 **`db-backup.sh`:** khóa → kiểm thư mục → `pg_dump -Fc` vào tệp tạm cùng thư mục → đọc lại toàn bộ bằng `pg_restore -f /dev/null` → `sync` → đặt tên bằng `ln -T` (từ chối khi tên đã có) → xóa tệp tạm.

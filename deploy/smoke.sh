@@ -1011,7 +1011,6 @@ check T09-11a 'đổi tên xong mà lệnh báo hỏng thì vẫn là đã phụ
 same T09-11a 'dữ liệu về lúc sao lưu, CSDL cũ được giữ' "$RESTORED" "$(db_state)"
 next_round T09-11a
 
-
 check T09-12a 'đổi tên xong rồi mất kết nối thì báo không rõ' exits 4 "$UNKNOWN" with_fake lost-all restore "$DUMP"
 check T09-12a 'không nói CSDL vẫn nguyên' lacks "$INTACT" "$TMP/exits.log"
 same T09-12a 'không CSDL nào bị xóa' "$RESTORED" "$(db_state)"
