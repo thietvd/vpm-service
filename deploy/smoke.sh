@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Kiểm gói triển khai sau khi dựng (Task 06 đợt 2.3). In từng dòng `T06-xx PASS/FAIL`, chạy hết các ca
-# rồi mới thoát mã 1 nếu có ca hỏng. Chạy thế nào thì xem job `docker` ở .github/workflows/ci.yml.
+# Kiểm gói triển khai sau khi dựng (Task 06, 09a đợt 2.3). In từng dòng `T06-xx PASS/FAIL`, chạy hết các
+# ca rồi mới thoát mã 1 nếu có ca hỏng. Chạy thế nào thì xem job `docker` ở .github/workflows/ci.yml.
 #
 #   bash deploy/smoke.sh <tệp biến môi trường>
 #
@@ -65,6 +65,15 @@ same() {
   [ "$3" = "$4" ] || printf '    mong đợi: %s\n    nhận được: %s\n' "$(show "$3")" "$(show "$4")"
 }
 
+quiet() { "$@" >/dev/null 2>&1; }
+not() { ! "$@"; }
+
+# keep_secret <giá trị>: từ đây giá trị này không được có trong đầu ra nào.
+keep_secret() {
+  echo "$1" >>"$TMP/secrets"
+  [ "${GITHUB_ACTIONS:-}" != true ] || echo "::add-mask::$1"
+}
+
 # logged <lệnh...>: hỏng thì in vài dòng cuối của lệnh.
 logged() {
   "$@" >"$TMP/cmd.log" 2>&1 && return 0
@@ -82,6 +91,16 @@ absent() {
   local found
   check "$1" "$2" lacks "$3" "$4"
   if found=$(grep -m 5 -E -e "$3" "$4"); then printf '    có: %s\n' "$(show "$found")"; fi
+}
+# exits <mã thoát> <câu phải in> <lệnh...>: đúng mã, và in đúng câu đó. Đầu ra ở `exits.log`.
+exits() {
+  local expected=$1 message=$2 code
+  shift 2
+  "$@" >"$TMP/exits.log" 2>&1
+  code=$?
+  [ "$code" = "$expected" ] && grep -qF -e "$message" "$TMP/exits.log" && return 0
+  printf '    thoát mã %s, dòng cuối: %s\n' "$code" "$(show "$(tail -n 1 "$TMP/exits.log")")"
+  return 1
 }
 # no_secret <tệp>: tệp có nội dung và không chứa bí mật.
 no_secret() {
@@ -119,10 +138,10 @@ header_of() {
     sed -n "s/^$2: //Ip"
 }
 
-# sql_as <vai trò> <câu lệnh>
-sql_as() { "${COMPOSE[@]}" exec -T postgres psql -U "$1" -d vpm -v ON_ERROR_STOP=1 -Atqc "$2"; }
-sql() { sql_as vpm "$1"; }
-sql_admin() { sql_as postgres "$1"; }
+# sql_as <vai trò> <CSDL> <câu lệnh>
+sql_as() { "${COMPOSE[@]}" exec -T postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3"; }
+sql() { sql_as vpm vpm "$1"; }
+sql_admin() { sql_as postgres vpm "$1"; }
 
 # read_logs <tệp kết quả> [tham số của `compose logs`...]
 read_logs() {
@@ -388,6 +407,466 @@ check T06-07 'tiến trình nền chạy lại được' wait_until 60 worker_st
 same T06-07 'dữ liệu còn sau khi dựng lại' "$MARK" "$(sql 'select value from smoke.mark' 2>/dev/null)"
 same T06-07 'không chạy lại migration' "$BEFORE" "$(sql_admin "$MIGRATIONS")"
 same T06-07 'API khỏe sau khi dựng lại' 200 "$(fetch health "$BASE_URL/api/v1/health")"
+
+# --- T09: sao lưu, phục hồi CSDL --------------------------------------------------------------------
+
+# Biến đặt như ở deploy/README.md. Mỗi phần của một ca có mã con riêng.
+DB_ENV=(env COMPOSE_PROJECT_NAME=vpm-smoke COMPOSE_FILE=deploy/compose.yaml COMPOSE_ENV_FILES="$ENV_FILE")
+backup() { "${DB_ENV[@]}" bash deploy/db-backup.sh "$1"; }
+restore() { "${DB_ENV[@]}" bash deploy/db-restore.sh "$1"; }
+INTACT='CSDL đang dùng vẫn nguyên'
+RESTORED_MESSAGE='Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
+UNKNOWN='không rõ đã đổi tên CSDL chưa'
+MUST_STOP='phải dừng web, api, worker trước'
+NO_ADMIN='không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web'
+mkdir -m 700 "$TMP"/{chinh,cu,trong,hong,cat,trung-ten,khong-ro,ban-khac,gia,gio-gia}
+echo 'không phải bản sao lưu' >"$TMP/rac.dump"
+
+# Tên mọi CSDL; phần giờ trong tên CSDL cũ được bỏ đi.
+databases() {
+  sql_as postgres postgres "select string_agg(regexp_replace(datname, '^vpm_truoc_[0-9_]+\$', 'vpm_truoc'), ' ' order by datname) from pg_database where not datistemplate"
+}
+# Dữ liệu mồi, bảng `smoke.them` có vắng mặt không, rồi tới các CSDL.
+db_state() {
+  echo "$(sql 'select value from smoke.mark') $(sql "select to_regclass('smoke.them') is null") $(databases)"
+}
+accounts_state() {
+  sql "select string_agg(concat_ws(':', username, locked, version), ' ' order by username collate \"C\") from \"user\" where username like 't9.%'"
+}
+change_data() { sql "update smoke.mark set value = 'da-doi'; create table if not exists smoke.them (id int)"; }
+CHANGED='da-doi f postgres vpm'
+RESTORED="$MARK t postgres vpm vpm_truoc"
+drop_kept() {
+  local names name
+  names=$(sql_as postgres postgres "select datname from pg_database where datname like 'vpm\\_truoc\\_%'") || return 1
+  for name in $names; do
+    "${COMPOSE[@]}" exec -T postgres dropdb -U postgres "$name" || return 1
+  done
+}
+# next_round <mã ca>: dọn CSDL cũ, đổi dữ liệu để lần phục hồi sau có thứ để đưa về.
+next_round() {
+  check "$1" 'dọn CSDL cũ và đổi lại dữ liệu cho ca sau' logged drop_kept
+  check "$1" 'đổi được dữ liệu' logged change_data
+}
+
+# `docker` giả: biến FAKE chọn chỗ hỏng, mọi lệnh khác chuyển cho docker thật.
+REAL_DOCKER=$(command -v docker)
+export REAL_DOCKER
+cat >"$TMP/gia/docker" <<'FAKE_DOCKER'
+#!/usr/bin/env bash
+state=$(dirname "$0")/$FAKE
+[ ! -e "$state.down" ] || exit 1
+case "$FAKE:$*" in
+  restarting:'inspect '*) echo restarting && exit ;;
+  inspect-fails:'inspect '*) exit 1 ;;
+  ps-fails:'compose ps '*) exit 1 ;;
+  no-container:'compose ps '*) exit ;;
+  short-dump:*' pg_dump '*) "$REAL_DOCKER" "$@" | head -c -200 && exit ;;
+  # Máy chủ đã đổi tên xong mà lệnh báo hỏng; `lost-all` thì sau đó mất luôn kết nối.
+  lost-reply:*'alter database vpm rename to '*) "$REAL_DOCKER" "$@"; exit 1 ;;
+  lost-all:*'alter database vpm rename to '*) "$REAL_DOCKER" "$@"; touch "$state.down"; exit 1 ;;
+  # Mất kết nối trước khi lệnh đổi tên tới máy chủ.
+  down:*'alter database vpm rename to '*) touch "$state.down"; exit 1 ;;
+  # Lệnh đổi tên tới muộn: xong sau khi script đã hỏi lại, ngay trước khi script xóa CSDL tạm.
+  late:*'alter database vpm rename to '*) printf '%s' "${!#}" >"$state.sql"; exit 1 ;;
+  late:*'drop database '*)
+    [ ! -e "$state.sql" ] ||
+      "$REAL_DOCKER" compose exec -T postgres psql -U postgres -d postgres -Atqc "$(cat "$state.sql")"
+    ;;
+esac
+exec "$REAL_DOCKER" "$@"
+FAKE_DOCKER
+# Đồng hồ giả, để tên trùng với tên đã có.
+cat >"$TMP/gio-gia/date" <<'FAKE_DATE'
+#!/bin/sh
+case $1 in
+  *_*) echo 20260101_000000 ;;
+  *) echo 20260101-000000 ;;
+esac
+FAKE_DATE
+chmod 700 "$TMP/gia/docker" "$TMP/gio-gia/date"
+with_fake() { # <chỗ hỏng> <lệnh...>
+  local FAKE=$1
+  shift
+  export FAKE
+  PATH="$TMP/gia:$PATH" "$@"
+}
+with_fake_date() { PATH="$TMP/gio-gia:$PATH" "$@"; }
+
+# Tài khoản quản trị duy nhất chưa khóa, đang đăng nhập lúc sao lưu. API vừa dựng lại ở T06-07 nên giới
+# hạn đăng nhập đếm lại từ đầu.
+create_admin() { # <tên đăng nhập>: mật khẩu tạm nằm ở tệp <tên đăng nhập>.password
+  "${COMPOSE[@]}" exec -T api node apps/api/dist/cli/create-admin.js \
+    --username "$1" --full-name 'Kiem phuc hoi' >"$TMP/admin.log" 2>&1
+  local code=$? password
+  password=$(sed -n 's/^Temporary password (shown once): //p' "$TMP/admin.log")
+  [ -z "$password" ] || keep_secret "$password"
+  printf '%s' "$password" >"$TMP/$1.password"
+  [ "$code" -eq 0 ] && [ -n "$password" ]
+}
+# login <tên đăng nhập>: in mã HTTP. Cookie, phản hồi nằm ở tệp mang tên đăng nhập.
+login() {
+  jq -n --arg username "$1" --rawfile password "$TMP/$1.password" \
+    '{username: $username, password: $password}' >"$TMP/login.json"
+  fetch "$1" "$BASE_URL/api/v1/auth/login" -c "$TMP/$1.cookies" \
+    -H 'Content-Type: application/json' --data "@$TMP/login.json"
+}
+# write_api <tên đăng nhập> <phương thức> <đường dẫn> <tệp JSON>: in mã HTTP.
+write_api() {
+  fetch write "$BASE_URL/api/v1$3" -X "$2" -b "$TMP/$1.cookies" -H 'Content-Type: application/json' \
+    -H "X-CSRF-Token: $(jq -r .user.csrf_token "$TMP/$1.b")" --data "@$4"
+}
+session_code() { fetch me "$BASE_URL/api/v1/me" -b "$TMP/$1.cookies"; }
+
+check T09-07a 'tạo được quản trị' create_admin smoke.quantri
+same T09-01a 'đăng nhập được trước lúc sao lưu' 200 "$(login smoke.quantri)"
+same T09-01a 'phiên dùng được trước lúc sao lưu' 200 "$(session_code smoke.quantri)"
+check T09-07a 'khóa mọi quản trị khác' logged sql \
+  "update \"user\" set locked = true where username <> 'smoke.quantri'"
+
+# T09-06: mỗi tài khoản đổi đúng một thứ sau lúc sao lưu, tên tài khoản nói thứ đó.
+check T09-06t 'tạo được các tài khoản thử' logged sql "
+  insert into customer (name, register_address, created_at, updated_at)
+    select 't9.' || n, 'x', now(), now() from generate_series(1, 2) n;
+  insert into branch (customer_id, name, created_at, updated_at)
+    select id, 't9.chi-nhanh', now(), now() from customer where name = 't9.1';
+  insert into station (name, type, created_at, updated_at)
+    select 't9.' || n, 'OPT', now(), now() from generate_series(1, 3) n;
+  insert into role (code, name_vi, name_en, created_at, updated_at)
+    select code, 'x', 'x', now(), now() from unnest(array['T9_VAI_TRO', 'T9_QUYEN']) code;
+  insert into role_permission (role_id, permission, created_at, updated_at)
+    select id, 'team.view', now(), now() from role where code = 'T9_QUYEN';
+  insert into \"user\" (username, full_name, password_hash, created_at, updated_at)
+    select 't9.' || name, 'x', 'x', now(), now() from unnest(array['khoa', 'khoa-tam', 'khoa-tam-het',
+      'mat-khau', 'phai-doi-mat-khau', 'vai-tro', 'quyen', 'moi-tram', 'tram', 'tram-con', 'khach-hang',
+      'chi-nhanh', 'nhom', 'truong-nhom', 'khoa-san', 'khong-doi', 'chi-ban-sao', 'hai-phan']) name;
+  update \"user\" set locked = true where username = 't9.khoa-san';
+  insert into user_role (user_id, role_id, created_at, updated_at)
+    select u.id, r.id, now(), now() from \"user\" u, role r
+    where (u.username, r.code) in (('t9.vai-tro', 'T9_VAI_TRO'), ('t9.quyen', 'T9_QUYEN'));
+  insert into user_station (user_id, station_id, created_at, updated_at)
+    select u.id, s.id, now(), now() from \"user\" u, station s
+    where (u.username, s.name) in (('t9.tram', 't9.1'), ('t9.tram-con', 't9.2'));
+  update \"user\" set customer_id = (select id from customer where name = 't9.1')
+    where username in ('t9.khach-hang', 't9.chi-nhanh');
+  insert into user_branch (user_id, branch_id, created_at, updated_at)
+    select u.id, b.id, now(), now() from \"user\" u, branch b
+    where u.username = 't9.chi-nhanh' and b.name = 't9.chi-nhanh';
+  insert into team (station_id, name, lead_user_id, created_at, updated_at)
+    select s.id, 't9.nhom', u.id, now(), now() from station s, \"user\" u
+    where s.name = 't9.3' and u.username = 't9.khong-doi';
+  update \"user\" set team_id = (select id from team where name = 't9.nhom') where username = 't9.nhom'"
+change_accounts() {
+  sql "
+  update \"user\" set locked = true where username = 't9.khoa';
+  update \"user\" set locked_until = now() + interval '1 day' where username = 't9.khoa-tam';
+  update \"user\" set locked_until = now() - interval '1 second' where username = 't9.khoa-tam-het';
+  update \"user\" set password_hash = 'y' where username in ('t9.mat-khau', 't9.hai-phan');
+  update \"user\" set must_change_password = true where username = 't9.phai-doi-mat-khau';
+  delete from user_role where user_id = (select id from \"user\" where username = 't9.vai-tro');
+  delete from role_permission where role_id = (select id from role where code = 'T9_QUYEN');
+  update \"user\" set all_stations = true where username in ('t9.moi-tram', 't9.hai-phan');
+  delete from user_station where user_id = (select id from \"user\" where username = 't9.tram');
+  insert into station (parent_id, name, type, created_at, updated_at)
+    select id, 't9.con', 'BRANCH', now(), now() from station where name = 't9.2';
+  update \"user\" set customer_id = (select id from customer where name = 't9.2')
+    where username = 't9.khach-hang';
+  delete from user_branch where user_id = (select id from \"user\" where username = 't9.chi-nhanh');
+  update \"user\" set team_id = null where username = 't9.nhom';
+  insert into team (station_id, name, lead_user_id, created_at, updated_at)
+    select s.id, 't9.moi', u.id, now(), now() from station s, \"user\" u
+    where s.name = 't9.3' and u.username = 't9.truong-nhom';
+  update \"user\" set locked = false where username = 't9.khoa-san';
+  delete from \"user\" where username = 't9.chi-ban-sao';
+  insert into \"user\" (username, full_name, password_hash, created_at, updated_at)
+    values ('t9.tao-moi', 'x', 'x', now(), now());
+  update \"user\" set must_change_password = false where username = 'smoke.quantri'"
+}
+
+# T09-09: mỗi lần chỉ một dịch vụ còn chạy. Tệp đưa vào không phục hồi được, nên bỏ phép kiểm dịch vụ thì
+# script báo câu khác chứ không đổi CSDL.
+ONE_SERVICE=("${COMPOSE[@]}" up -d --no-build --no-deps --wait)
+check T09-09e 'chỉ còn worker chạy' logged "${COMPOSE[@]}" stop web api
+check T09-09e 'từ chối khi worker đang chạy' exits 1 "$MUST_STOP" restore "$TMP/rac.dump"
+check T09-09a 'chỉ còn api chạy' logged eval '"${COMPOSE[@]}" stop worker && "${ONE_SERVICE[@]}" api'
+check T09-09a 'từ chối khi api đang chạy' exits 1 "$MUST_STOP" restore "$TMP/rac.dump"
+check T09-09b 'tạm ngưng api' logged "${COMPOSE[@]}" pause api
+check T09-09b 'từ chối khi api đang tạm ngưng' exits 1 "$MUST_STOP" restore "$TMP/rac.dump"
+check T09-09b 'cho api chạy tiếp' logged "${COMPOSE[@]}" unpause api
+check T09-09d 'chỉ còn web chạy' logged eval '"${COMPOSE[@]}" stop api && "${ONE_SERVICE[@]}" web'
+check T09-09d 'từ chối khi web đang chạy' exits 1 "$MUST_STOP" restore "$TMP/rac.dump"
+check T09-09d 'dừng web' logged "${COMPOSE[@]}" stop web
+check T09-09c 'từ chối khi dịch vụ đang khởi động lại' \
+  exits 1 "$MUST_STOP" with_fake restarting restore "$TMP/rac.dump"
+check T09-09f 'từ chối khi không đọc được trạng thái' \
+  exits 1 'không hỏi được trạng thái dịch vụ' with_fake inspect-fails restore "$TMP/rac.dump"
+check T09-09g 'từ chối khi không hỏi được danh sách container' \
+  exits 1 'không hỏi được trạng thái dịch vụ' with_fake ps-fails restore "$TMP/rac.dump"
+same T09-09i 'các lần bị từ chối không đổi CSDL' 'postgres vpm' "$(databases)"
+
+# T09-10, và bản sao lưu chính: `api` đang dừng, VPM_VERSION của phiên khác bản đang chạy.
+ACCOUNTS=$(accounts_state)
+AUDIT_LAST=$(sql 'select max(id) from audit_log')
+BACKUP_FROM=$SECONDS
+check T09-01b 'sao lưu được' exits 0 "$TMP/chinh/vpm-" env VPM_VERSION=ban-khac "${DB_ENV[@]}" \
+  bash deploy/db-backup.sh "$TMP/chinh"
+DUMP=$(tail -n 1 "$TMP/exits.log")
+echo "T09-01b INFO sao lưu mất $((SECONDS - BACKUP_FROM)) giây, tệp $(stat -c %s "$DUMP") byte"
+same T09-01b 'dòng cuối là đường dẫn, thư mục chỉ có đúng tệp đó' "${DUMP##*/}" "$(ls -A "$TMP/chinh")"
+same T09-10h 'tên tệp có giờ và phiên bản của container đang dừng' "vpm-GIỜ-${VPM_VERSION:-local}.dump" \
+  "$(sed -E 's/^vpm-[0-9]{8}-[0-9]{6}-/vpm-GIỜ-/' <<<"${DUMP##*/}")"
+same T09-10b 'chỉ chủ tệp đọc được bản sao lưu' 600 "$(stat -c %a "$DUMP")"
+check T09-10a 'sao lưu vào thư mục chưa có' logged backup "$TMP/moi"
+same T09-10a 'chỉ chủ thư mục vào được thư mục mới' 700 "$(stat -c %a "$TMP/moi")"
+mkdir -m 755 "$TMP/quyen-khac"
+check T09-10c 'từ chối thư mục có quyền khác' exits 1 'phải có quyền 700' backup "$TMP/quyen-khac"
+same T09-10c 'không đổi quyền, không ghi gì vào thư mục đó' '755 ' \
+  "$(stat -c %a "$TMP/quyen-khac") $(ls -A "$TMP/quyen-khac")"
+check T09-10d 'sao lưu nêu tên COMPOSE_FILE khi thiếu' exits 1 'thiếu biến COMPOSE_FILE,' \
+  "${DB_ENV[@]}" COMPOSE_FILE= bash deploy/db-backup.sh "$TMP/khong-tao"
+check T09-10e 'sao lưu nêu tên COMPOSE_ENV_FILES khi thiếu' exits 1 'thiếu biến COMPOSE_ENV_FILES,' \
+  "${DB_ENV[@]}" COMPOSE_ENV_FILES= bash deploy/db-backup.sh "$TMP/khong-tao"
+check T09-10f 'phục hồi nêu tên COMPOSE_FILE khi thiếu' exits 1 'thiếu biến COMPOSE_FILE,' \
+  "${DB_ENV[@]}" COMPOSE_FILE= bash deploy/db-restore.sh "$TMP/rac.dump"
+check T09-10g 'phục hồi nêu tên COMPOSE_ENV_FILES khi thiếu' exits 1 'thiếu biến COMPOSE_ENV_FILES,' \
+  "${DB_ENV[@]}" COMPOSE_ENV_FILES= bash deploy/db-restore.sh "$TMP/rac.dump"
+check T09-10i 'không có container api thì vẫn sao lưu được' logged with_fake no-container backup "$TMP/khong-ro"
+check T09-10i 'tên tệp ghi khong-ro' quiet compgen -G "$TMP/khong-ro/vpm-*-khong-ro.dump"
+
+# T09-03: một bản mã khác của cùng bản cài, chỉ chung tệp biến môi trường.
+cp -r deploy "$TMP/ban-khac/"
+ln -s "$ENV_FILE" "$TMP/lien-ket.env"
+BUSY='đang có lần sao lưu hoặc phục hồi khác'
+other_backup() { "${DB_ENV[@]}" bash "$TMP/ban-khac/deploy/db-backup.sh" "$1"; }
+other_restore() { "${DB_ENV[@]}" COMPOSE_ENV_FILES="$1" bash "$TMP/ban-khac/deploy/db-restore.sh" "$TMP/rac.dump"; }
+exec 8<"$(dirname "$ENV_FILE")"
+check T09-03a 'giữ được khóa' flock -n 8
+check T09-03a 'đang khóa thì bản mã khác không sao lưu' exits 1 "$BUSY" other_backup "$TMP/bi-khoa"
+check T09-03a 'bị khóa thì chưa tạo thư mục, tệp nào' not test -e "$TMP/bi-khoa"
+check T09-03b 'đang khóa thì bản mã khác không phục hồi' exits 1 "$BUSY" other_restore "$ENV_FILE"
+check T09-03c 'đường dẫn qua liên kết vẫn chung khóa' exits 1 "$BUSY" other_restore "$TMP/lien-ket.env"
+check T09-03d 'nhiều tệp biến môi trường thì khóa theo tệp đầu' \
+  exits 1 "$BUSY" other_restore "$ENV_FILE,$TMP/lien-ket.env"
+exec 8<&-
+check T09-03e 'thả khóa thì sao lưu được' logged other_backup "$TMP/bi-khoa"
+check T09-03f 'thả khóa thì phục hồi đi tiếp tới bước đọc tệp' \
+  exits 1 'tệp sao lưu không đọc được' other_restore "$ENV_FILE"
+
+# T09-02: hỏng thì CSDL và mọi bản sao lưu đã có giữ nguyên từng byte. Lần hỏng để lại tệp `loi-*`.
+fingerprint() { (cd "$1" && ls -A --ignore='loi-*' && sha256sum -- *.dump); }
+check T09-02a 'đổi dữ liệu sau lúc sao lưu' logged change_data
+SAVED=$(fingerprint "$TMP/chinh")
+check T09-02b 'đọc được các bản đã có để so' test -n "$SAVED"
+check T09-02b 'dừng CSDL' logged "${COMPOSE[@]}" stop postgres
+check T09-02b 'CSDL dừng thì sao lưu báo lỗi' exits 1 'pg_dump hỏng' backup "$TMP/chinh"
+same T09-02b 'không đụng tới bản đã có, không để lại tệp tạm' "$SAVED" "$(fingerprint "$TMP/chinh")"
+head -c $(($(stat -c %s "$DUMP") / 2)) "$DUMP" >"$TMP/cat/nua.dump"
+check T09-02a 'từ chối tệp bị cắt nửa' exits 1 "$INTACT" restore "$TMP/cat/nua.dump"
+same T09-02a 'tệp bị cắt thì CSDL giữ nguyên, không sót CSDL tạm' "$CHANGED" "$(db_state)"
+echo 'bản đã có' >"$TMP/trung-ten/vpm-20260101-000000-${VPM_VERSION:-local}.dump"
+SAVED=$(fingerprint "$TMP/trung-ten")
+check T09-02c 'trùng tên thì báo lỗi' exits 1 'không đặt được tên' with_fake_date backup "$TMP/trung-ten"
+same T09-02c 'trùng tên thì không ghi đè, không để lại tệp tạm' "$SAVED" "$(fingerprint "$TMP/trung-ten")"
+check T09-02d 'pg_dump báo xong mà thiếu dữ liệu thì báo lỗi' \
+  exits 1 'không đọc lại được trọn vẹn' with_fake short-dump backup "$TMP/cat"
+same T09-02d 'không có tệp nào mang tên thật' nua.dump "$(ls -A --ignore='loi-*' "$TMP/cat")"
+
+# T09-04: hai bản sao lưu luôn nạp hỏng, vì `a_dong` nạp trước `z_cho_phep`. Bản đầu có dữ liệu ở phần
+# DETAIL, bản sau có dữ liệu ngay trong câu lỗi chính.
+check_bad_dump() { # <mã: màn hình> <mã: nhật ký> <mã: tệp lỗi> <giá trị giả> <nhánh khi chưa có z_cho_phep>
+  local dump
+  keep_secret "$4"
+  check "$1" 'tạo được dữ liệu không phục hồi được' logged sql "
+    create table smoke.z_cho_phep (value int);
+    insert into smoke.z_cho_phep values (1);
+    create function smoke.cho_phep(value text) returns boolean language plpgsql as '
+      begin
+        if exists (select from smoke.z_cho_phep) then return true; end if;
+        return $5;
+      end';
+    create table smoke.a_dong (value text check (smoke.cho_phep(value)));
+    insert into smoke.a_dong values ('$4')"
+  rm -f "$TMP"/hong/*
+  check "$1" 'sao lưu được dữ liệu đó' logged backup "$TMP/hong"
+  dump=$(tail -n 1 "$TMP/cmd.log")
+  check "$1" 'dọn được dữ liệu đó' logged sql \
+    'drop table smoke.a_dong; drop function smoke.cho_phep(text); drop table smoke.z_cho_phep'
+  check "$1" 'nạp hỏng thì báo lỗi' exits 1 "phục hồi hỏng, $INTACT" restore "$dump"
+  check "$1" 'màn hình không có dữ liệu' no_secret "$TMP/exits.log"
+  check "$2" 'đọc được nhật ký postgres' read_logs "$TMP/postgres.log" postgres
+  check "$2" 'nhật ký postgres không có dữ liệu' no_secret "$TMP/postgres.log"
+  # Tệp lỗi có dữ liệu, chứng tỏ hai phép kiểm trên có thứ để bắt.
+  check "$3" 'chi tiết nằm ở tệp lỗi' quiet grep -F -e "$4" "$TMP"/hong/loi-phuc-hoi.*
+  same "$3" 'chỉ chủ tệp đọc được tệp lỗi' 600 "$(stat -c %a "$TMP"/hong/loi-phuc-hoi.*)"
+}
+check_bad_dump T09-04a T09-04b T09-04c "bi-mat-gia-$RANDOM$RANDOM$RANDOM" false
+check_bad_dump T09-04d T09-04e T09-04f "bi-mat-gia-$RANDOM$RANDOM$RANDOM" 'value::int > 0'
+same T09-04a 'nạp hỏng thì CSDL giữ nguyên, không sót CSDL tạm' "$CHANGED" "$(db_state)"
+
+# T09-11, T09-12: lệnh đổi tên báo hỏng.
+check T09-11b 'tạo CSDL trùng tên với CSDL cũ sẽ được giữ' \
+  logged sql_as postgres postgres 'create database vpm_truoc_20260101_000000'
+check T09-11b 'trùng tên thì báo lỗi' \
+  exits 1 "không đổi được tên CSDL, $INTACT" with_fake_date restore "$DUMP"
+same T09-11b 'trùng tên thì CSDL giữ nguyên, không sót CSDL tạm' "$CHANGED vpm_truoc" "$(db_state)"
+next_round T09-11b
+
+check T09-12b 'mất kết nối trước khi đổi tên thì báo không rõ' exits 4 "$UNKNOWN" with_fake down restore "$DUMP"
+check T09-12b 'không nói CSDL vẫn nguyên' lacks "$INTACT" "$TMP/exits.log"
+same T09-12b 'không xóa gì' "$CHANGED vpm_phuc_hoi" "$(db_state)"
+check T09-09h 'CSDL tạm còn sót thì vẫn phục hồi được' exits 0 "$RESTORED_MESSAGE" restore "$DUMP"
+same T09-09h 'dữ liệu về lúc sao lưu, CSDL tạm không còn' "$RESTORED" "$(db_state)"
+next_round T09-09h
+
+check T09-11a 'đổi tên xong mà lệnh báo hỏng thì vẫn là đã phục hồi' \
+  exits 0 "$RESTORED_MESSAGE" with_fake lost-reply restore "$DUMP"
+same T09-11a 'dữ liệu về lúc sao lưu, CSDL cũ được giữ' "$RESTORED" "$(db_state)"
+next_round T09-11a
+
+check T09-12a 'đổi tên xong rồi mất kết nối thì báo không rõ' \
+  exits 4 "$UNKNOWN" with_fake lost-all restore "$DUMP"
+check T09-12a 'không nói CSDL vẫn nguyên' lacks "$INTACT" "$TMP/exits.log"
+same T09-12a 'không CSDL nào bị xóa' "$RESTORED" "$(db_state)"
+next_round T09-12a
+
+check T09-12c 'lệnh đổi tên xong muộn thì báo không rõ' exits 4 "$UNKNOWN" with_fake late restore "$DUMP"
+check T09-12c 'không nói CSDL vẫn nguyên' lacks "$INTACT" "$TMP/exits.log"
+same T09-12c 'không CSDL nào bị xóa' "$RESTORED" "$(db_state)"
+next_round T09-12c
+
+# T09-08: hai CSDL khác cấu trúc, CSDL cũ trống, bản sao lưu trống.
+NOT_COMPARED='KHÔNG so được tài khoản với CSDL cũ'
+check T09-08a 'đổi tên hai cột mà script cần' logged sql \
+  'alter table "user" rename column locked_until to cot_cu; alter table role rename column code to cot_cu'
+check T09-08d 'sao lưu được cấu trúc khác' logged backup "$TMP/cu"
+OTHER_DUMP=$(tail -n 1 "$TMP/cmd.log")
+check T09-08a 'CSDL cũ thiếu cột thì mã 3 và cảnh báo' exits 3 "$NOT_COMPARED" restore "$DUMP"
+same T09-08a 'vẫn phục hồi xong' "$RESTORED" "$(db_state)"
+same T09-08a 'không khóa ai' "$ACCOUNTS" "$(accounts_state)"
+check T09-08a 'dọn CSDL cũ' logged drop_kept
+check T09-08d 'bản sao lưu thiếu cột thì mã 3 và cảnh báo' exits 3 "$NOT_COMPARED" restore "$OTHER_DUMP"
+check T09-08e 'báo khi không đếm được quản trị' grep -qF 'không đếm được quản trị' "$TMP/exits.log"
+same T09-08d 'vẫn phục hồi xong' 'da-doi f postgres vpm vpm_truoc' "$(db_state)"
+same T09-08d 'không khóa ai' "$ACCOUNTS" "$(accounts_state)"
+check T09-08d 'dọn CSDL cũ' logged drop_kept
+
+check T09-08b 'thay bằng CSDL trống như máy mới dựng' logged eval \
+  'sql_as postgres postgres "drop database vpm" && sql_as postgres postgres "create database vpm owner vpm"'
+check T09-08c 'sao lưu được CSDL trống' logged backup "$TMP/trong"
+check T09-08c 'từ chối bản sao lưu của CSDL trống' \
+  exits 1 "không có bảng tài khoản, $INTACT" restore "$(tail -n 1 "$TMP/cmd.log")"
+same T09-08c 'CSDL giữ nguyên, không sót CSDL tạm' 'postgres vpm' "$(databases)"
+check T09-08b 'CSDL cũ trống thì mã 0, nói rõ là không so' \
+  exits 0 'CSDL cũ chưa có bảng tài khoản: không so, không khóa ai.' restore "$DUMP"
+check T09-07b 'còn quản trị thì không báo hết quản trị' lacks "$NO_ADMIN" "$TMP/exits.log"
+same T09-08b 'phục hồi xong' "$RESTORED" "$(db_state)"
+same T09-08b 'không khóa ai' "$ACCOUNTS" "$(accounts_state)"
+next_round T09-08b
+
+# Lần phục hồi chính: T09-01, 05, 06, 07.
+list_accounts() { sql "select id || '|' || username from \"user\""; }
+list_accounts >"$TMP/accounts"
+check T09-06t 'đổi được các tài khoản sau lúc sao lưu' logged change_accounts
+list_accounts >>"$TMP/accounts"
+rm -f "$TMP"/chinh/loi-*
+RESTORE_FROM=$SECONDS
+check T09-01c 'phục hồi được' exits 0 "$RESTORED_MESSAGE" restore "$DUMP"
+cp "$TMP/exits.log" "$TMP/main.log"
+echo "T09-01c INFO phục hồi mất $((SECONDS - RESTORE_FROM)) giây"
+same T09-01c 'dữ liệu về lúc sao lưu, bảng thêm không còn, CSDL cũ được giữ' "$RESTORED" "$(db_state)"
+check T09-01c 'xong thì không để lại tệp lỗi' not quiet compgen -G "$TMP/chinh/loi-phuc-hoi.*"
+
+# Danh sách script in ra, đổi id thành tên: mỗi dòng `tên|các phần`.
+sed -n 's/^  id \([0-9]*\): /\1|/p' "$TMP/main.log" |
+  awk -F'|' 'NR == FNR { name[$1] = $2; next } { print name[$1] "|" $2 }' "$TMP/accounts" - |
+  LC_ALL=C sort >"$TMP/changed"
+# listed <mã ca> <tên tài khoản> <các phần>; để trống phần thứ ba là không được có trong danh sách.
+listed() {
+  local found='(không có danh sách)'
+  [ ! -s "$TMP/changed" ] || found=$(sed -n "s/^t9\.$2|//p" "$TMP/changed")
+  same "$1" "tài khoản $2: ${3:-không bị báo}" "$3" "$found"
+}
+listed T09-06a khoa 'khóa'
+listed T09-06b khoa-tam 'khóa tạm'
+listed T09-06c khoa-tam-het ''
+listed T09-06d mat-khau 'mật khẩu'
+listed T09-06e phai-doi-mat-khau 'mật khẩu'
+listed T09-06f vai-tro 'vai trò'
+listed T09-06g quyen 'vai trò'
+listed T09-06h moi-tram 'phạm vi'
+listed T09-06i tram 'phạm vi'
+listed T09-06j tram-con 'phạm vi'
+listed T09-06k khach-hang 'phạm vi'
+listed T09-06l chi-nhanh 'phạm vi'
+listed T09-06m nhom 'phạm vi'
+listed T09-06n truong-nhom 'phạm vi'
+listed T09-06o khoa-san 'khóa'
+listed T09-06p khong-doi ''
+listed T09-06q tao-moi 'không có trong bản sao lưu'
+listed T09-06r chi-ban-sao 'không có ở CSDL cũ'
+listed T09-06s hai-phan 'mật khẩu, phạm vi'
+same T09-06t 'đúng toàn bộ danh sách' \
+  'smoke.quantri|mật khẩu;t9.chi-ban-sao|không có ở CSDL cũ;t9.chi-nhanh|phạm vi;t9.hai-phan|mật khẩu, phạm vi;t9.khach-hang|phạm vi;t9.khoa-san|khóa;t9.khoa-tam|khóa tạm;t9.khoa|khóa;t9.mat-khau|mật khẩu;t9.moi-tram|phạm vi;t9.nhom|phạm vi;t9.phai-doi-mat-khau|mật khẩu;t9.quyen|vai trò;t9.tao-moi|không có trong bản sao lưu;t9.tram-con|phạm vi;t9.tram|phạm vi;t9.truong-nhom|phạm vi;t9.vai-tro|vai trò;' \
+  "$(tr '\n' ';' <"$TMP/changed")"
+same T09-06u 'đúng các tài khoản bị khóa, version chỉ tăng khi vừa bị khóa' \
+  't9.chi-ban-sao:t:2 t9.chi-nhanh:t:2 t9.hai-phan:t:2 t9.khach-hang:t:2 t9.khoa:t:2 t9.khoa-san:t:1 t9.khoa-tam:t:2 t9.khoa-tam-het:f:1 t9.khong-doi:f:1 t9.mat-khau:t:2 t9.moi-tram:t:2 t9.nhom:t:2 t9.phai-doi-mat-khau:t:2 t9.quyen:t:2 t9.tram:t:2 t9.tram-con:t:2 t9.truong-nhom:t:2 t9.vai-tro:t:2' \
+  "$(accounts_state)"
+same T09-06v 'mỗi tài khoản vừa bị khóa đúng một dòng nhật ký, không có dòng khác' \
+  "$(printf '%s:user:locked:false:true:null:SYSTEM ' smoke.quantri t9.chi-ban-sao t9.chi-nhanh \
+    t9.hai-phan t9.khach-hang t9.khoa t9.khoa-tam t9.mat-khau t9.moi-tram t9.nhom t9.phai-doi-mat-khau \
+    t9.quyen t9.tram t9.tram-con t9.truong-nhom t9.vai-tro | sed 's/ $//')" \
+  "$(sql "select string_agg(concat_ws(':', u.username, a.entity, a.field, a.old_value, a.new_value, coalesce(a.user_id::text, 'null'), a.source), ' ' order by u.username collate \"C\") from audit_log a left join \"user\" u on u.id::text = a.entity_id where a.id > $AUDIT_LAST")"
+same T09-06w 'giờ sửa tài khoản là giờ ghi nhật ký, không ghi người sửa' t \
+  "$(sql "select bool_and(u.updated_at = a.at and u.updated_by is null) from audit_log a join \"user\" u on u.id::text = a.entity_id where a.id > $AUDIT_LAST")"
+
+same T09-05a 'CSDL vpm không còn thiết lập riêng' 0 \
+  "$(sql_admin "select count(*) from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where d.datname = 'vpm'")"
+check T09-05b 'câu lỗi cố ý bị từ chối' not quiet sql "select 'loi-co-y-t09'::int"
+error_logged() { read_logs "$TMP/postgres.log" postgres && grep -qF loi-co-y-t09 "$TMP/postgres.log"; }
+check T09-05b 'nhật ký postgres ghi lỗi trở lại' wait_until 10 error_logged
+
+OLD_DB=$(sql_as postgres postgres "select datname from pg_database where datname like 'vpm\\_truoc\\_%'")
+check T09-01d 'vai trò vpm không nối được vào CSDL cũ' \
+  exits 2 'permission denied for database' sql_as vpm "$OLD_DB" 'select 1'
+check T09-01e 'vai trò vpm không xóa được CSDL cũ' \
+  exits 1 'must be owner of database' sql "drop database \"$OLD_DB\""
+same T09-01c 'quản trị CSDL đọc được CSDL cũ' da-doi \
+  "$(sql_as postgres "$OLD_DB" 'select value from smoke.mark')"
+
+check T09-07a 'script báo không còn quản trị' grep -qF "$NO_ADMIN" "$TMP/main.log"
+check T09-07c 'chỉ chạy api' logged "${UP[@]}" api
+same T09-07c 'web và worker vẫn dừng' 'api postgres' \
+  "$("${COMPOSE[@]}" ps --services --status running | LC_ALL=C sort | xargs)"
+check T09-07c 'tạo được quản trị phục hồi khi web còn dừng' create_admin smoke.phuchoi
+UP_FROM=$(now)
+check T09-01f 'chạy lại mọi dịch vụ' logged "${UP[@]}"
+check T09-01f 'web nhận kết nối trở lại' wait_until 30 site_up "$BASE_URL/"
+check T09-01f 'tiến trình nền chạy lại được' wait_until 60 worker_started "$UP_FROM"
+same T09-01f 'API khỏe sau khi phục hồi' 200 "$(fetch health "$BASE_URL/api/v1/health")"
+
+cp "$TMP/smoke.quantri.cookies" "$TMP/phien-cu.cookies"
+same T09-07d 'quản trị cũ bị từ chối đăng nhập' '401 ACCOUNT_DISABLED' \
+  "$(login smoke.quantri) $(grep -o ACCOUNT_DISABLED "$TMP/smoke.quantri.b" | head -1)"
+same T09-07e 'quản trị phục hồi đăng nhập được' 200 "$(login smoke.phuchoi)"
+NEW_PASSWORD="Smoke!$(openssl rand -hex 16)"
+keep_secret "$NEW_PASSWORD"
+jq -n --rawfile current_password "$TMP/smoke.phuchoi.password" --arg new_password "$NEW_PASSWORD" \
+  '{current_password: $current_password, new_password: $new_password}' >"$TMP/password.json"
+same T09-07e 'đổi được mật khẩu tạm' 204 \
+  "$(write_api smoke.phuchoi POST /auth/password "$TMP/password.json")"
+ADMIN_ID=$(sed -n 's/|smoke\.quantri$//p' "$TMP/accounts" | head -1)
+same T09-07f 'đọc được quản trị cũ' 200 \
+  "$(fetch user "$BASE_URL/api/v1/users/$ADMIN_ID" -b "$TMP/smoke.phuchoi.cookies")"
+jq '{full_name, email, phone, locale, role_codes: .roles, station_ids, all_stations, team_id, customer_id,
+  locked: false, base_version: .version}' "$TMP/user.b" >"$TMP/unlock.json"
+same T09-07f 'mở khóa được quản trị cũ' 200 \
+  "$(write_api smoke.phuchoi PUT "/users/$ADMIN_ID" "$TMP/unlock.json")"
+# Tài khoản đã mở khóa mà phiên cũ vẫn bị từ chối thì đúng là do phiên đã bị thu hồi.
+same T09-01g 'phiên có trước lúc sao lưu bị từ chối' 401 "$(session_code phien-cu)"
+same T09-07g 'quản trị cũ đăng nhập lại được' 200 "$(login smoke.quantri)"
+
+check T09-01h 'xóa được CSDL cũ bằng dropdb như lệnh đã in' logged drop_kept
+same T09-01h 'không để lại CSDL nào' 'postgres vpm' "$(databases)"
 
 # --- T06-08: thiếu biến bắt buộc --------------------------------------------------------------------
 
