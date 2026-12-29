@@ -27,6 +27,7 @@ import {
   EmailTemplateStoreError,
   postgresSqlState,
 } from './email-template.service.js';
+import { EmlFilesInUse } from './eml-files-in-use.js';
 import {
   MailTooLargeError,
   MAX_EML_BYTES,
@@ -235,13 +236,14 @@ export class EmailIngestService {
     private readonly templates: EmailTemplateService,
     @Inject(EML_STORE) private readonly emlStore: EmlStore,
     @Inject(JOB_QUEUE) private readonly jobs: JobQueue,
+    private readonly filesInUse: EmlFilesInUse,
   ) {}
 
   /** Safe to repeat and to run concurrently for the same message. */
   async ingest(mail: SourceMail): Promise<IngestResult> {
     let result: IngestResult;
     try {
-      result = await this.run(storableSource(mail));
+      result = await this.runInUse(storableSource(mail));
     } catch (err) {
       this.logger.error(`Email ingest failed (code=${loggableSqlState(err)})`);
       throw new EmailIngestError();
@@ -250,6 +252,16 @@ export class EmailIngestService {
       this.logger.log(`Duplicate email skipped (stored email_message.id=${result.emailId})`);
     }
     return result;
+  }
+
+  /** Whatever the end of the run is, after it nothing writes a row for its file any more. */
+  private async runInUse(mail: StorableMail): Promise<IngestResult> {
+    this.filesInUse.keys.add(mail.emlKey);
+    try {
+      return await this.run(mail);
+    } finally {
+      this.filesInUse.keys.delete(mail.emlKey);
+    }
   }
 
   private async run(mail: StorableMail): Promise<IngestResult> {

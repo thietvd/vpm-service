@@ -18,6 +18,7 @@ import {
 import { AuditService } from '../../m1-platform/core/audit.service.js';
 import { SettingsService } from '../../m1-platform/core/settings.service.js';
 import { postgresSqlState } from './email-template.service.js';
+import { EmlFilesInUse } from './eml-files-in-use.js';
 import { emailMessages } from './schema.js';
 
 /** Every night at 02:00, Vietnam time. */
@@ -88,6 +89,7 @@ export class EmailRetentionService {
     @Inject(EML_STORE) private readonly emlStore: EmlStore,
     private readonly settings: SettingsService,
     private readonly audit: AuditService,
+    private readonly filesInUse: EmlFilesInUse,
   ) {}
 
   /**
@@ -305,6 +307,10 @@ export class EmailRetentionService {
           }
           if (signal?.aborted) {
             return false;
+          }
+          // Before the read: a run that has ended by now has its row to see.
+          if (this.filesInUse.keys.has(key)) {
+            return true;
           }
           const [row] = await tx
             .select({ id: emailMessages.id })
