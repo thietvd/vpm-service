@@ -379,7 +379,7 @@ ROLE_OK='ended { bad = 1; next } $1 == "HET" && NF == 2 && $2 ~ /^[0-9]+$/ { end
   ROLE_DIR=$(mktemp -d) &&
   docker compose exec -T postgres psql -U postgres -d "$OLD_DB" -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/cu" &&
   docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/moi" &&
-  if awk -F'|' "$ROLE_OK" "$ROLE_DIR/cu"; then
+  if awk -F'|' "$ROLE_OK" "$ROLE_DIR/cu" && awk -F'|' "$ROLE_OK" "$ROLE_DIR/moi"; then
     diff "$ROLE_DIR/cu" "$ROLE_DIR/moi" &&
       echo 'Quyền các vai trò giống nhau.'
   else
@@ -405,10 +405,11 @@ declare
 begin
   if not exists (
     select from "user" u join user_role x on x.user_id = u.id join role r on r.id = x.role_id
-    where true
+    where u.id = rescue
       and u.username = current_setting('vpm.rescue_name')
       and r.code = 'ADMIN'
       and not u.locked
+      and (u.locked_until is null or u.locked_until <= now())
   ) then
     raise exception 'id % không phải quản trị đang mở có tên đó, chưa khóa ai', rescue;
   end if;
