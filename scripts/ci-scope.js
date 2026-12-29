@@ -27,8 +27,8 @@ function isDoc(file) {
 export function scopeOf(event, branch, files) {
   // Lượt chạy sau khi gộp luôn chạy đủ.
   if (event !== 'pull_request') return 'du';
-  if (branch.includes('doi-chung-docker')) return 'dc-docker';
-  if (branch.includes('doi-chung')) return 'dc-postgres';
+  if (branch.includes('khong-dung-docker')) return 'dc-docker';
+  if (branch.includes('khong-dung')) return 'dc-postgres';
   return files.length > 0 && files.every(isDoc) ? 'tai-lieu' : 'du';
 }
 

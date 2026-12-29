@@ -39,7 +39,7 @@ test('chỉ PR mới được bỏ bớt', () => {
 });
 
 test('nhánh đối chứng chỉ chạy một job, dù đổi tệp gì', () => {
-  assert.equal(pr(['apps/api/src/main.ts'], 'gd2/134-nhom-doi-chung'), 'dc-postgres');
-  assert.equal(pr(['docs/plans/README.md'], 'gd2/134-nhom-doi-chung'), 'dc-postgres');
-  assert.equal(pr(['deploy/smoke.sh'], 'gd2/318-sao-luu-doi-chung-docker'), 'dc-docker');
+  assert.equal(pr(['apps/api/src/main.ts'], 'gd2/134-nhom-khong-dung'), 'dc-postgres');
+  assert.equal(pr(['docs/plans/README.md'], 'gd2/134-nhom-khong-dung'), 'dc-postgres');
+  assert.equal(pr(['deploy/smoke.sh'], 'gd2/318-sao-luu-khong-dung-docker'), 'dc-docker');
 });
