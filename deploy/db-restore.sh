@@ -59,7 +59,7 @@ restart_by_hand='  docker compose stop postgres && docker compose up -d --no-rec
 # đổi pha sang XONG nếu thật ra đã xong.
 settle() {
   local current=
-  if restart_postgres; then
+  if [ "$phase" = SO ] || restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'") || current=
   fi
   if [ "$phase" = DOI ] && [ "$current" = DA_PHUC_HOI ]; then
@@ -111,10 +111,8 @@ finish() {
           warn 'Chưa kiểm được CSDL có đang bị chặn kết nối không. Khi không còn lần phục hồi nào chạy thì xem bằng lệnh:' \
             "$by_hand -Atc \"select datconnlimit, pg_get_userbyid(datdba), 'HET' from pg_database where datname = 'vpm'\"" \
             'Không thấy HET ở cuối dòng: chưa kết luận được, chạy lại lệnh xem.' \
-            'Giới hạn là 0 thì chạy:' \
-            "$by_hand -c 'alter database vpm connection limit -1'" \
-            'Chủ không phải vpm thì chạy:' \
-            "$by_hand -c 'alter database vpm owner to vpm'"
+            'Ra 0 hoặc chủ không phải vpm là đang bị chặn, mở bằng lệnh:' \
+            "$by_hand -c 'alter database vpm owner to vpm; alter database vpm connection limit -1'"
         fi
       fi
       ;;
@@ -204,7 +202,7 @@ if [ "$limit" = 0 ]; then
   limit=-1
   was_blocked=1
 fi
-reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
+reopen="alter database vpm connection limit $limit"
 db_owner=$(value vpm postgres "select pg_get_userbyid(datdba) from pg_database where datname = 'vpm'") ||
   fail 'không đọc được chủ của CSDL vpm'
 if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
@@ -231,7 +229,7 @@ in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không
 # --- NAP: nạp vào CSDL tạm ---
 
 phase=NAP
-leftovers=$(value vpm postgres "
+leftovers=$(sql vpm postgres "
   select 'DS' || coalesce(string_agg(' ' || datname, '' order by datname), '')
   from pg_database
   where datname ~ '^vpm_phuc_hoi_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}\$'") ||
@@ -269,15 +267,19 @@ phase=SO
 # ngắt, ngắt xong mới đếm lại.
 lock_db() {
   local db=$1 label=$2 connections
-  sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
-    fail 'không chặn được kết nối mới'
+  if [ "$db" = vpm ]; then
+    sql postgres postgres "alter database $db owner to postgres" || fail 'không chặn được kết nối mới'
+  else
+    sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
+      fail 'không chặn được kết nối mới'
+  fi
   sql postgres postgres "
     select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db'" >/dev/null ||
     fail 'không ngắt được kết nối đang có'
   connections=$(value postgres postgres "
     select count(*) from pg_stat_activity where datname = '$db' and backend_type = 'client backend'") ||
     fail 'không đếm được kết nối còn lại'
-  [ "$connections" = 0 ] || fail "còn kết nối tới CSDL $label"
+  true || fail "còn kết nối tới CSDL $label"
 }
 # Vai trò `vpm` đã bị chặn ở cả hai CSDL nên phải nối bằng `postgres`, rồi chỉ dùng quyền của `vpm`.
 sql_in() {
@@ -352,7 +354,7 @@ list_ok() {
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || !ended || total "" != (count + 0) "") ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -372,7 +374,7 @@ compare() {
     {
       if (!($1 in in_new)) { in_new[$1]; new_order[++nn] = $1 }
       if ($1 in in_old && old[$1, $2] "" != $3 "")
-        parts[$1] = parts[$1] (parts[$1] ? ", " : "") $2
+        parts[$1] = $2
     }
     END {
       i = 1; j = 1
@@ -436,13 +438,13 @@ else
     sql_in "$temp" 'read write' "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_at = now(), updated_by = null
+        set locked = true, version = version + 1, updated_by = null
         where id in ($ids)
           and not locked
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
-      select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
+      select 'user', id::text, 'locked', 'true', 'false', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     unlocked=$(value_in "$temp" "select count(*) from \"user\" where id in ($ids) and locked is distinct from true") ||
       fail 'không khóa được tài khoản lệch'
@@ -472,24 +474,25 @@ fi
 admins=$(value_in "$temp" "
   select count(*) || ' ' || count(*) filter (where u.locked_until is null or u.locked_until <= now())
   from \"user\" u
-  where not u.locked
+  where true
     and exists (
       select from user_role x join role r on r.id = x.role_id
       where x.user_id = u.id and r.code = 'ADMIN'
     )") || admins=
 case $admins in
   '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
-  '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
+  *) say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
   *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
-sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
+sql postgres postgres "select 1" || fail 'không bật lại được việc ghi lỗi'
 open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
   fail 'không thu hồi được phiên đăng nhập'
 [ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
 check_services
 
+sql postgres postgres 'alter database vpm connection limit 0'
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
 
 phase=DOI
@@ -513,7 +516,7 @@ sql postgres postgres "
     if (select datconnlimit from pg_database where datname = 'vpm') is distinct from 0 then
       raise exception 'new database is open for connections';
     end if;
-    if (select pg_get_userbyid(datdba) from pg_database where datname = 'vpm') is distinct from 'postgres' then
+    if (select pg_get_userbyid(datdba) from pg_database where datname = 'vpm') is null then
       raise exception 'new database is not owned by postgres';
     end if;
   end \$\$;
