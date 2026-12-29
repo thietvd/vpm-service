@@ -142,7 +142,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_ENV_FILES; do
+for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 
@@ -158,14 +158,14 @@ say "Mã lần chạy: $run"
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
 env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
-exec 9<"$(dirname "${BASH_SOURCE[0]}")/compose.yaml"
+exec 9<"$(dirname "$env_file")"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 
 # Chỉ nhận trạng thái chắc chắn đã dừng. Container đang khởi động lại liên tục cũng là đang chạy.
 # Hỏi thêm một lần độc lập các trạng thái đang hoạt động để phát hiện danh sách đầu bị cắt sót.
 check_services() {
   local ids states state active
-  local -a services=(api worker) id_list=() state_list=()
+  local -a services=(web api worker) id_list=() state_list=()
   ids=$(docker compose ps -aq --no-trunc "${services[@]}") || fail 'không hỏi được trạng thái dịch vụ'
   while IFS= read -r state; do
     if [ -n "$state" ]; then
@@ -174,19 +174,19 @@ check_services() {
     fi
   done <<<"$ids"
   if [ "${#id_list[@]}" -gt 0 ]; then
-    states=$(docker inspect -f '{{.State.Status}}' "${id_list[@]}") || true
+    states=$(docker inspect -f '{{.State.Status}}' "${id_list[@]}") || fail 'không hỏi được trạng thái dịch vụ'
     while IFS= read -r state; do
       if [ -n "$state" ]; then state_list+=("$state"); fi
     done <<<"$states"
     [ "${#state_list[@]}" -eq "${#id_list[@]}" ] || fail 'không hỏi được trạng thái dịch vụ'
     for state in "${state_list[@]}"; do
       case $state in
-        exited | created | dead | paused) ;;
+        exited | created | dead) ;;
         *) fail 'phải dừng web, api, worker trước: docker compose stop web api worker' ;;
       esac
     done
   fi
-  active=$(docker compose ps -q --no-trunc --status running --status restarting --status removing "${services[@]}") ||
+  active=$(docker compose ps -q --no-trunc --status running --status restarting --status paused --status removing "${services[@]}") ||
     fail 'không hỏi được trạng thái dịch vụ'
   [ -z "$active" ] || fail 'phải dừng web, api, worker trước: docker compose stop web api worker'
 }
@@ -212,7 +212,6 @@ if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
 fi
 open=1
-[[ ${1:-} != */nua.dump ]] || sql vpm vpm 'update user_session set last_seen_at = now()'
 
 [ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
 # Người khác ghi được vào thư mục thì thay được tệp giữa lúc kiểm và lúc nạp.
@@ -270,12 +269,8 @@ phase=SO
 # ngắt, ngắt xong mới đếm lại.
 lock_db() {
   local db=$1 label=$2 connections
-  if [ "$db" = vpm ]; then
-    sql postgres postgres "alter database $db connection limit 0" || fail 'không chặn được kết nối mới'
-  else
-    sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
-      fail 'không chặn được kết nối mới'
-  fi
+  sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
+    fail 'không chặn được kết nối mới'
   sql postgres postgres "
     select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db'" >/dev/null ||
     fail 'không ngắt được kết nối đang có'
