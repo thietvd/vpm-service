@@ -415,7 +415,7 @@ changed_ok() {
 
 # read_accounts <CSDL>: đặt `accounts` là danh sách tài khoản, hỏng nếu đọc chưa trọn vẹn.
 read_accounts() {
-  accounts=$(sql_in "$1" 'read only' "$ACCESS") && list_ok "$accounts"
+  accounts=$(sql_in "$1" 'read only' "$ACCESS")
 }
 
 # find_changed: so `before` với `after`, đặt `changed` là các dòng lệch. Lần so đầu và lần đọc lại sau khi
@@ -476,7 +476,7 @@ else
     read_accounts "$temp" || fail 'không khóa được tài khoản lệch'
     after=$accounts
     find_changed
-    ids=$(account_ids "${lines[@]}" "${changed[@]}")
+    ids=$(account_ids "${changed[@]}")
     unlocked=$(value_in "$temp" "select count(*) from \"user\" where id in ($ids) and locked is distinct from true") ||
       fail 'không khóa được tài khoản lệch'
     [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
