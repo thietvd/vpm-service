@@ -276,7 +276,10 @@ export class EmailRetentionService {
   /**
    * Holds the lock that every writer of `eml_path` holds shared, so a row that was being written is
    * there to see, and another run cannot count the same file. Returns false when `signal` stopped it
-   * during the wait, or when the lock stayed busy.
+   * before the deletion, or when the lock stayed busy.
+   *
+   * The lock is gone once the connection is lost, and the store may take long to answer. So the read
+   * comes after that answer, right before the deletion: without a connection it throws.
    */
   private async deleteOrphan(
     key: string,
@@ -291,6 +294,12 @@ export class EmailRetentionService {
             ADVISORY_LOCKS.M5_EMAIL_FILES,
             SWEEP_LOCK_TIMEOUT_MS,
           );
+          if (signal?.aborted) {
+            return false;
+          }
+          if (!(await this.isThere(key, counts))) {
+            return true;
+          }
           if (signal?.aborted) {
             return false;
           }
@@ -319,17 +328,21 @@ export class EmailRetentionService {
     }
   }
 
-  private async deleteUnusedFile(key: string, counts: RetentionCounts): Promise<void> {
+  /**
+   * `delete` also succeeds without a file, so only this tells whether another run was first. False,
+   * and a failure, when the store cannot tell.
+   */
+  private async isThere(key: string, counts: RetentionCounts): Promise<boolean> {
     try {
-      // `delete` also succeeds without a file, so only this tells whether another run was first.
-      if (!(await this.emlStore.exists(key))) {
-        return;
-      }
+      return await this.emlStore.exists(key);
     } catch {
       counts.failed += 1;
       this.logger.warn('Unused email file not checked (code=EML_EXISTS_FAILED)');
-      return;
+      return false;
     }
+  }
+
+  private async deleteUnusedFile(key: string, counts: RetentionCounts): Promise<void> {
     try {
       await this.emlStore.delete(key);
       counts.orphans += 1;
