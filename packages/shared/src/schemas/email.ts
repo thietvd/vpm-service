@@ -322,11 +322,35 @@ export type ReprocessEmailsInput = z.infer<typeof reprocessEmailsSchema>;
 
 // --- Monitoring ---
 
+export interface EmailQueueAlertDto {
+  waiting: number;
+  over_count: boolean;
+  /** Working-time wait of the longest waiting email, or null when no email is waiting. */
+  longest_wait_ms: number | null;
+  over_wait: boolean;
+  /** Active threshold `email.queue_max_waiting`. */
+  max_waiting: number;
+  /** Active threshold `email.queue_wait_minutes`. */
+  wait_minutes: number;
+}
+
+export type MailConnectionStatus = 'NOT_CONFIGURED' | 'OK' | 'ERROR' | 'STALE';
+
+export interface MailConnectionDto {
+  status: MailConnectionStatus;
+  last_success_at: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
+  failure_count: number;
+}
+
+export type MailSilenceLevel = 'NONE' | 'WARNING' | 'CRITICAL';
+
 /** Counts only, no content of any mail. "Last 24 hours" ends at `generated_at`, both ends included. */
 export interface EmailHealthDto {
   generated_at: string;
-  /** The state of the mailbox connection. Always null until a mailbox can be connected. */
-  connection: null;
+  /** The state of the mailbox connection. */
+  connection: MailConnectionDto;
   /** Of every mail, also the skipped ones: it tells whether the mailbox still receives anything. */
   last_received_at: string | null;
   /** `HANG_DOI_TAY`. `waiting` and `oldest_received_at` leave out mails already edited by hand. */
@@ -334,7 +358,12 @@ export interface EmailHealthDto {
     waiting: number;
     oldest_received_at: string | null;
     edited: number;
-    over_limit: boolean;
+  };
+  queue_alert: EmailQueueAlertDto;
+  silence: {
+    last_mail_at: string | null;
+    quiet_ms: number | null;
+    level: MailSilenceLevel;
   };
   pending: { new_count: number; error_count: number; system_error_count: number };
   last_24h: {

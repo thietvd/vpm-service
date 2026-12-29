@@ -74,6 +74,8 @@ const SAMPLE_RESPONSE: SystemSettingsResponse = {
   'auth.lockout_minutes': { value: 20, default: 15 },
   'auth.session_idle_minutes': { value: 45, default: 30 },
   'auth.session_absolute_hours': { value: 24, default: 12 },
+  'email.queue_wait_minutes': { value: 20, default: 15 },
+  'email.queue_max_waiting': { value: 5, default: 10 },
 };
 
 describe('settings endpoints (@vpm/api-client — AD-04)', () => {

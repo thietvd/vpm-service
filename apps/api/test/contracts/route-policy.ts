@@ -125,6 +125,7 @@ export const ROUTE_POLICY: Readonly<Record<string, RoutePolicy>> = {
 
   'GET /emails': need('email.handle', 'ADMIN', 'COORD'),
   'GET /emails/queue': need('email.handle', 'ADMIN', 'COORD'),
+  'GET /emails/queue/alert': need('email.handle', 'ADMIN', 'COORD'),
   'GET /emails/:id': need('email.handle', 'ADMIN', 'COORD'),
   'GET /emails/:id/source': need('email.handle', 'ADMIN', 'COORD'),
   'PUT /emails/:id/manual': need('email.handle', 'ADMIN', 'COORD'),

@@ -38,7 +38,7 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
     await testApp.close();
   });
 
-  it('returns all 8 system setting keys with value and default for ADMIN, and rejects non-settings.manage with 403', async () => {
+  it('returns all 10 system setting keys with value and default for ADMIN, and rejects non-settings.manage with 403', async () => {
     const server = testApp.app.getHttpServer();
 
     for (const user of [coordUser, engUser]) {
@@ -61,7 +61,7 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
     const body = res.body as Record<string, { value: unknown; default: unknown }>;
     const expectedKeys = Object.keys(SYSTEM_SETTINGS);
     expect(Object.keys(body).sort()).toEqual([...expectedKeys].sort());
-    expect(expectedKeys).toHaveLength(8);
+    expect(expectedKeys).toHaveLength(10);
 
     for (const key of expectedKeys as Array<keyof typeof SYSTEM_SETTINGS>) {
       expect(body[key]).toEqual({

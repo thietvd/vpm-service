@@ -25,6 +25,10 @@ export default defineConfig({
         import.meta.dirname,
         '../../packages/email-parser/src/index.ts',
       ),
+      '@vpm/sla-engine': path.resolve(
+        import.meta.dirname,
+        '../../packages/sla-engine/src/index.ts',
+      ),
     },
     conditions: ['@vpm/source'],
   },

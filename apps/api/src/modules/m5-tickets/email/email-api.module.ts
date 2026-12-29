@@ -6,6 +6,7 @@ import { M2Module } from '../../m2-customers/m2.module.js';
 import { M3Module } from '../../m3-equipment/m3.module.js';
 import { M4Module } from '../../m4-sla-config/m4.module.js';
 import { EmailActionService } from './email-action.service.js';
+import { EmailAlertService } from './email-alert.service.js';
 import { EmailChainService } from './email-chain.service.js';
 import { EmailHealthController } from './email-health.controller.js';
 import { EmailHealthService } from './email-health.service.js';
@@ -19,6 +20,7 @@ import { EmailTemplateService } from './email-template.service.js';
 import { EmailTemplatesController } from './email-templates.controller.js';
 import { EmailsController } from './emails.controller.js';
 import { M5AuditScopeModule } from './m5-audit-scope.module.js';
+import { MailSourceStateService } from './mail-source-state.service.js';
 
 /**
  * For the API process. It must not import `EmailModule` or `JobsModule`: those run jobs, and here
@@ -49,8 +51,10 @@ import { M5AuditScopeModule } from './m5-audit-scope.module.js';
     EmailProcessService,
     EmailReprocessService,
     EmailActionService,
+    EmailAlertService,
     EmailHealthService,
     EmailReviewService,
+    MailSourceStateService,
   ],
 })
 export class EmailApiModule {}

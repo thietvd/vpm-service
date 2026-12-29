@@ -60,6 +60,23 @@ function expectForbidden({ status, body }: ApiResult): void {
   );
 }
 
+const NOT_CONFIGURED_CONNECTION: EmailHealthDto['connection'] = {
+  status: 'NOT_CONFIGURED',
+  last_success_at: null,
+  last_error: null,
+  last_error_at: null,
+  failure_count: 0,
+};
+
+const EMPTY_QUEUE_ALERT: EmailHealthDto['queue_alert'] = {
+  waiting: 0,
+  over_count: false,
+  longest_wait_ms: null,
+  over_wait: false,
+  max_waiting: 10,
+  wait_minutes: 15,
+};
+
 describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
   let testApp: TestApp;
   let db: Db;
@@ -170,9 +187,11 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
     const template = await addTemplate('unused');
     expect(await read()).toEqual({
       generated_at: '2026-12-20T12:00:00+07:00',
-      connection: null,
+      connection: NOT_CONFIGURED_CONNECTION,
       last_received_at: null,
-      queue: { waiting: 0, oldest_received_at: null, edited: 0, over_limit: false },
+      queue: { waiting: 0, oldest_received_at: null, edited: 0 },
+      queue_alert: EMPTY_QUEUE_ALERT,
+      silence: { last_mail_at: null, quiet_ms: null, level: 'NONE' },
       pending: { new_count: 0, error_count: 0, system_error_count: 0 },
       last_24h: {
         received: 0,
@@ -245,13 +264,26 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
 
     expect(await read()).toEqual({
       generated_at: '2026-12-20T12:00:00+07:00',
-      connection: null,
+      connection: NOT_CONFIGURED_CONNECTION,
       last_received_at: '2026-12-20T12:00:05+07:00',
       queue: {
         waiting: 2,
         oldest_received_at: '2026-12-19T06:00:00+07:00',
         edited: 1,
-        over_limit: false,
+      },
+      queue_alert: {
+        waiting: 2,
+        over_count: false,
+        // Oldest waiting is Saturday 2026-12-19 06:00 (+07:00). Default calendar: Sat 08:30-12:00, Sun off -> 3.5 hours.
+        longest_wait_ms: 12_600_000,
+        over_wait: true,
+        max_waiting: 10,
+        wait_minutes: 15,
+      },
+      silence: {
+        last_mail_at: '2026-12-20T12:00:05+07:00',
+        quiet_ms: null,
+        level: 'NONE',
       },
       pending: { new_count: 2, error_count: 3, system_error_count: 2 },
       last_24h: {
@@ -335,8 +367,8 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
 
   it('T08-04: 10 waiting mails and a rate of 5% are allowed, 11 and 6% are not', async () => {
     const queueOf = async () => {
-      const { queue } = await read();
-      return [queue.waiting, queue.over_limit];
+      const { queue, queue_alert } = await read();
+      return [queue.waiting, queue_alert.over_count];
     };
     await addMails(Array.from({ length: 10 }, () => queued(2 * DAY)));
     expect(await queueOf()).toEqual([10, false]);
@@ -372,6 +404,8 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
       'last_received_at',
       'pending',
       'queue',
+      'queue_alert',
+      'silence',
       'templates',
     ]);
   });
@@ -382,7 +416,6 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
       waiting: 0,
       oldest_received_at: null,
       edited: 3,
-      over_limit: false,
     });
 
     await addMails([
@@ -395,7 +428,6 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
       waiting: 2,
       oldest_received_at: '2026-12-20T09:00:00+07:00',
       edited: 3,
-      over_limit: false,
     });
     expect(health.last_received_at).toBe('2026-12-20T11:00:00+07:00');
   });

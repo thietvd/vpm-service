@@ -10,7 +10,7 @@ import {
 } from '../src/index.js';
 
 describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
-  it('defines all 8 system settings with spec defaults', () => {
+  it('defines all 10 system settings with spec defaults', () => {
     expect(Object.keys(SYSTEM_SETTINGS)).toEqual([
       'timezone',
       'bam_don_threshold_seconds',
@@ -20,6 +20,8 @@ describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
       'auth.lockout_minutes',
       'auth.session_idle_minutes',
       'auth.session_absolute_hours',
+      'email.queue_wait_minutes',
+      'email.queue_max_waiting',
     ]);
     expect(SYSTEM_SETTINGS.timezone.default).toBe('+07:00');
     expect(SYSTEM_SETTINGS.bam_don_threshold_seconds.default).toBe(60);
@@ -29,6 +31,8 @@ describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
     expect(SYSTEM_SETTINGS['auth.lockout_minutes'].default).toBe(15);
     expect(SYSTEM_SETTINGS['auth.session_idle_minutes'].default).toBe(30);
     expect(SYSTEM_SETTINGS['auth.session_absolute_hours'].default).toBe(12);
+    expect(SYSTEM_SETTINGS['email.queue_wait_minutes'].default).toBe(15);
+    expect(SYSTEM_SETTINGS['email.queue_max_waiting'].default).toBe(10);
   });
 
   it('enforces exact bounds and integer constraints for every setting key', () => {
@@ -42,6 +46,8 @@ describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
         'auth.lockout_minutes': 1440,
         'auth.session_idle_minutes': 5,
         'auth.session_absolute_hours': 720,
+        'email.queue_wait_minutes': 1440,
+        'email.queue_max_waiting': 1000,
       }),
     ).toEqual({
       timezone: '+07:00',
@@ -52,6 +58,8 @@ describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
       'auth.lockout_minutes': 1440,
       'auth.session_idle_minutes': 5,
       'auth.session_absolute_hours': 720,
+      'email.queue_wait_minutes': 1440,
+      'email.queue_max_waiting': 1000,
     });
 
     expect(() => systemSettingsPatchSchema.parse({ timezone: 'UTC' })).toThrow();
@@ -70,6 +78,12 @@ describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
     expect(() => systemSettingsPatchSchema.parse({ 'auth.session_idle_minutes': 1441 })).toThrow();
     expect(() => systemSettingsPatchSchema.parse({ 'auth.session_absolute_hours': 0 })).toThrow();
     expect(() => systemSettingsPatchSchema.parse({ 'auth.session_absolute_hours': 721 })).toThrow();
+    expect(() => systemSettingsPatchSchema.parse({ 'email.queue_wait_minutes': 0 })).toThrow();
+    expect(() => systemSettingsPatchSchema.parse({ 'email.queue_wait_minutes': 1441 })).toThrow();
+    expect(() => systemSettingsPatchSchema.parse({ 'email.queue_wait_minutes': 1.5 })).toThrow();
+    expect(() => systemSettingsPatchSchema.parse({ 'email.queue_max_waiting': 0 })).toThrow();
+    expect(() => systemSettingsPatchSchema.parse({ 'email.queue_max_waiting': 1001 })).toThrow();
+    expect(() => systemSettingsPatchSchema.parse({ 'email.queue_max_waiting': 2.5 })).toThrow();
     expect(() => systemSettingsPatchSchema.parse({ unknown_key: 1 })).toThrow();
   });
 });

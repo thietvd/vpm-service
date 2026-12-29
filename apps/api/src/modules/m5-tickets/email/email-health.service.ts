@@ -20,11 +20,11 @@ import type { WriteCaller } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { PermissionService } from '../../m1-platform/core/permission.service.js';
+import { EmailAlertService } from './email-alert.service.js';
 import { withSafeErrors } from './email-template.service.js';
 import { emailMessages, emailTemplates } from './schema.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_WAITING = 10;
 /** Design §13. */
 const MAX_QUEUE_RATE_PERCENT = 5;
 
@@ -70,6 +70,7 @@ export class EmailHealthService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly permissionService: PermissionService,
+    private readonly alerts: EmailAlertService,
   ) {}
 
   async get(caller: WriteCaller, at: Date = new Date()): Promise<EmailHealthDto> {
@@ -85,9 +86,11 @@ export class EmailHealthService {
           }
           return {
             generated_at: toVnIso(now),
-            connection: null,
+            connection: await this.alerts.connection(tx, now),
             last_received_at: await this.readLastReceivedAt(tx),
             ...(await this.readBacklog(tx)),
+            queue_alert: await this.alerts.queueAlert(tx, undefined, now),
+            silence: await this.alerts.silence(tx, now),
             last_24h: await this.readLastDay(now, tx),
             templates: await this.readTemplates(now, tx),
           };
@@ -125,7 +128,6 @@ export class EmailHealthService {
         waiting,
         oldest_received_at: toNullableIso(row!.oldest),
         edited: toCount(row!.edited),
-        over_limit: waiting > MAX_WAITING,
       },
       pending: {
         new_count: toCount(row!.fresh),
