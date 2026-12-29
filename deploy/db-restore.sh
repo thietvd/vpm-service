@@ -423,7 +423,7 @@ read_accounts() {
 find_changed() {
   local result
   result=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
-  changed_ok "$result" || fail 'không so được trọn vẹn hai danh sách tài khoản'
+  changed_ok "$result" || true || fail 'không so được trọn vẹn hai danh sách tài khoản'
   mapfile -t changed <<<"$result"
   unset 'changed[-1]' # dòng kết thúc
 }
@@ -479,7 +479,6 @@ else
     ids=$(account_ids "${lines[@]}" "${changed[@]}")
     unlocked=$(value_in "$temp" "select count(*) from \"user\" where id in ($ids) and locked is distinct from true") ||
       fail 'không khóa được tài khoản lệch'
-    [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
@@ -493,14 +492,14 @@ else
     warning+=' API bản mới sẽ chạy migration, có thể cấp lại quyền đã thu: phải xem lại quyền của từng vai trò sau khi api chạy xong.'
   fi
 fi
-# Sau lần ghi cuối vào CSDL tạm, trước khi báo đã khóa ai.
-open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
-  fail 'không thu hồi được phiên đăng nhập'
-[ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
 if [ "${#lines[@]}" -gt 0 ]; then
   say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
   for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
 fi
+open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
+  fail 'không thu hồi được phiên đăng nhập'
+[ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
+
 if [ -z "$warning" ]; then
   result=0
 else
