@@ -47,7 +47,7 @@ import {
   UNNAMED_CONTACT,
 } from '../helpers/email-fixtures.js';
 import { emlKeyOf } from '../../src/storage/eml-store.js';
-import { errorCodeOf, logMessagesOf, unexpectedLogLines } from '../helpers/email-log.js';
+import { errorCodeOf, unexpectedLogLines } from '../helpers/email-log.js';
 import {
   captureFakes,
   createEmailModule,
@@ -58,6 +58,7 @@ import {
   TOO_MANY_PARTS,
   type TmsMailOptions,
 } from '../helpers/email-pipeline.js';
+import { captureEmailState, expectEmailStateChanges, matchValue } from '../helpers/email-state.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -1434,11 +1435,14 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   });
 
   it('T316-09: refuses to process or reprocess a mail whose eml_path belongs to another mail', async () => {
-    await addDevice();
+    const stationBId = (await insertTestStation(testDb.db, { name: 'Process Station B' })).id;
+    expect(stationBId).not.toBe(stationId);
+    const deviceAId = await addDevice({ station_id: stationId, terminal_no: TERMINAL });
+    const deviceBId = await addDevice({ station_id: stationBId, terminal_no: SECOND_TERMINAL });
     const idA = await addAndProcess('a', { inc: INC_A, problem: 'Confidential fault of A' });
     const beforeA = await rowOf(idA);
+    expect(beforeA.equipment_id).toBe(deviceAId);
     const keyA = beforeA.eml_path!;
-    const fileA = Buffer.from(store.stored.get(keyA)!);
 
     const [insertedB] = await awaitSensitiveDb(
       'insert mail B pointing to key of A',
@@ -1454,22 +1458,29 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
           customer_id: customerId,
           template_id: template.id,
           template_version: template.version,
+          equipment_id: deviceBId,
         })
         .returning({ id: emailMessages.id }),
     );
     const idB = insertedB!.id;
+    const captureFullState = () =>
+      captureEmailState({ db: testDb.db, store, queue, logs: () => logged });
+    const dateAtOrAfter = matchValue<Date | null>(
+      (actual, previous) =>
+        actual instanceof Date &&
+        previous instanceof Date &&
+        actual.getTime() >= previous.getTime(),
+    );
 
-    for (const [state, reason] of [
-      ['MOI', null],
-      ['HANG_DOI_TAY', 'KHONG_KHOP_MAU'],
+    for (const [state, reason, expectedRetry] of [
+      ['MOI', null, 1],
+      ['HANG_DOI_TAY', 'KHONG_KHOP_MAU', 2],
     ] as const) {
       await testDb.db
         .update(emailMessages)
         .set({ state, reason, last_error: null })
         .where(eq(emailMessages.id, idB));
-      const beforeB = await rowOf(idB);
-      const getsBefore = store.gets;
-      const logStart = logged.length;
+      const before = await captureFullState();
 
       let errKind = 'none';
       try {
@@ -1481,52 +1492,48 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
             : 'other';
       }
       expect(errKind).toBe('missing');
-      expect(store.gets - getsBefore).toBe(0);
 
-      const afterB = await rowOf(idB);
-      expect([
-        afterB.state,
-        afterB.reason,
-        afterB.last_error,
-        afterB.retry_count,
-        afterB.parsed,
-        afterB.reference_no,
-        afterB.step,
-        afterB.equipment_id,
-        afterB.fault_start_time,
-        afterB.processed_at,
-      ]).toEqual([
-        state,
-        reason,
-        'EML_READ_FAILED',
-        beforeB.retry_count + 1,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-      ]);
-      expectSafe(
-        JSON.stringify(await rowOf(idA)) === JSON.stringify(beforeA),
-        'T316-09: row A must remain untouched',
-      );
-      expectSafe(
-        store.stored.get(keyA)?.equals(fileA) === true,
-        'T316-09: file of A must stay untouched',
-      );
-      expectSafe(
-        isDeepStrictEqual(logMessagesOf(logged.slice(logStart)), [
-          `[EmailProcessService] Email processing failed (email_message.id=${idB}, code=EML_READ_FAILED, sqlstate=UNKNOWN)`,
-        ]),
-        'T316-09: must log exactly one EML_READ_FAILED line for B',
+      const after = await captureFullState();
+      expectEmailStateChanges(
+        before,
+        after,
+        {
+          updatedRows: {
+            [idB]: {
+              retry_count: expectedRetry,
+              last_error: 'EML_READ_FAILED',
+              updated_at: dateAtOrAfter,
+            },
+          },
+          storeOps: { gets: 0 },
+          logs: [
+            `[EmailProcessService] Email processing failed (email_message.id=${idB}, code=EML_READ_FAILED, sqlstate=UNKNOWN)`,
+          ],
+        },
+        `T316-09 (${state})`,
       );
     }
 
     // Owner A can still be reprocessed normally even while B points to the same key.
-    const getsBeforeA = store.gets;
-    expect(await processor.process(idA)).toBe(true);
-    expect(store.gets - getsBeforeA).toBe(1);
+    const beforeReprocessA = await captureFullState();
+    const processedA = await processor.process(idA);
+    expect(processedA).toBe(true);
+    const afterReprocessA = await captureFullState();
+    expectEmailStateChanges(
+      beforeReprocessA,
+      afterReprocessA,
+      {
+        updatedRows: {
+          [idA]: {
+            processed_at: dateAtOrAfter,
+            updated_at: dateAtOrAfter,
+          },
+        },
+        storeOps: { gets: 1 },
+        logs: [],
+      },
+      'T316-09 (A)',
+    );
     expect(await resultOf(idA)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', idA]);
   });
 });

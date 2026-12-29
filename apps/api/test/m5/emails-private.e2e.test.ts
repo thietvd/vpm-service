@@ -19,7 +19,8 @@ import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-quer
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { emlKeyOf } from '../../src/storage/eml-store.js';
-import { captureOutput, logMessagesOf, unexpectedLogLines } from '../helpers/email-log.js';
+import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
+import { captureEmailState, expectEmailStateChanges } from '../helpers/email-state.js';
 import {
   createEmailModule,
   MemoryQueue,
@@ -429,48 +430,69 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
       eml_path: keyA,
     });
 
-    const gets = vi.spyOn(store, 'get');
-    try {
-      let resB: Awaited<ReturnType<typeof get>> | undefined;
-      const output = await captureOutput(async () => {
-        resB = await awaitSensitiveRequest(
-          'GET source of B',
-          request(testApp.app.getHttpServer())
-            .get(`/api/v1/emails/${idB}/source`)
-            .set('Cookie', viewers.get('b')!.cookie),
-        );
-      });
-      expect(resB?.status).toBe(503);
-      expectSafe(
-        isDeepStrictEqual(resB?.body, {
-          code: 'EMAIL_SOURCE_UNAVAILABLE',
-          message: 'Email source is not available',
-        }),
-        'T316-08: must return fixed 503 EMAIL_SOURCE_UNAVAILABLE',
+    const beforeB = await captureEmailState({ db: testApp.db, store, logs: () => '' });
+    let resB: Awaited<ReturnType<typeof get>> | undefined;
+    const outputB = await captureOutput(async () => {
+      resB = await awaitSensitiveRequest(
+        'GET source of B',
+        request(testApp.app.getHttpServer())
+          .get(`/api/v1/emails/${idB}/source`)
+          .set('Cookie', viewers.get('b')!.cookie),
       );
-      expectSafe(!resB!.text.includes(marker), 'T316-08: response must not leak content of A');
-      expect(gets.mock.calls.length).toBe(0);
-      expectSafe(unexpectedLogLines(output) === 0, 'T316-08: unexpected log line');
-      expectSafe(
-        isDeepStrictEqual(logMessagesOf(output), [
+    });
+    const afterB = await captureEmailState({ db: testApp.db, store, logs: () => outputB });
+    expect(resB?.status).toBe(503);
+    expectSafe(
+      isDeepStrictEqual(resB?.body, {
+        code: 'EMAIL_SOURCE_UNAVAILABLE',
+        message: 'Email source is not available',
+      }),
+      'T316-08: must return fixed 503 EMAIL_SOURCE_UNAVAILABLE',
+    );
+    expectSafe(!resB!.text.includes(marker), 'T316-08: response must not leak content of A');
+    expectSafe(unexpectedLogLines(outputB) === 0, 'T316-08: unexpected log line on B');
+    expectEmailStateChanges(
+      beforeB,
+      afterB,
+      {
+        storeOps: { gets: 0 },
+        logs: [
           `[EmailQueryService] Email source not available (email_message.id=${idB}, code=EMAIL_SOURCE_UNAVAILABLE)`,
-        ]),
-        'T316-08: must emit exactly one source-unavailable log line for B',
-      );
+        ],
+      },
+      'T316-08 (B)',
+    );
 
-      // A itself still reads its own file normally, even while B points to the same key.
-      const resA = await awaitSensitiveRequest(
+    // A itself still reads its own file normally, even while B points to the same key.
+    const beforeA = await captureEmailState({ db: testApp.db, store, logs: () => '' });
+    let resA: Awaited<ReturnType<typeof get>> | undefined;
+    const outputA = await captureOutput(async () => {
+      resA = await awaitSensitiveRequest(
         'GET source of A',
         request(testApp.app.getHttpServer())
           .get(`/api/v1/emails/${idA}/source`)
           .set('Cookie', viewers.get('a')!.cookie),
       );
-      expect(resA.status).toBe(200);
-      expectSafe(resA.text.includes(marker), 'T316-08: owner A must still read its own file');
-      expect(gets.mock.calls.length).toBe(1);
-    } finally {
-      gets.mockRestore();
-    }
+    });
+    const afterA = await captureEmailState({ db: testApp.db, store, logs: () => outputA });
+    expect(resA?.status).toBe(200);
+    expectSafe(
+      isDeepStrictEqual(resA?.body, {
+        blocks: [{ kind: 'text', lines: [marker] }],
+        truncated: false,
+      }),
+      'T316-08: owner A must still read its own file',
+    );
+    expectSafe(unexpectedLogLines(outputA) === 0, 'T316-08: unexpected log line on A');
+    expectEmailStateChanges(
+      beforeA,
+      afterA,
+      {
+        storeOps: { gets: 1 },
+        logs: [],
+      },
+      'T316-08 (A)',
+    );
   });
 
   describe('T02-18: a money table through the real analysis', () => {

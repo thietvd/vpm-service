@@ -6,7 +6,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import {
   EMAIL_STATES,
@@ -37,13 +36,18 @@ import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
 import { emlKeyOf, EncryptedEmlStore, type EmlStore } from '../../src/storage/eml-store.js';
 import { FileBlobStore } from '../../src/storage/file-blob.js';
 import { S3BlobStore } from '../../src/storage/s3-blob.js';
-import { logMessagesOf, unexpectedLogLines } from '../helpers/email-log.js';
+import { unexpectedLogLines } from '../helpers/email-log.js';
 import {
   createEmailModule,
   mailOf,
   MemoryEmlStore,
   MemoryQueue,
 } from '../helpers/email-pipeline.js';
+import {
+  captureEmailState,
+  expectEmailStateChanges,
+  expectedRetentionAudit,
+} from '../helpers/email-state.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 import { HAS_POSTGRES } from '../helpers/writer-verification.js';
@@ -75,6 +79,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
   let service: EmailRetentionService;
   let memory: MemoryEmlStore;
   let store: EmlStore;
+  let queue: MemoryQueue;
   let lastAuditId: number;
   let logged: string;
 
@@ -82,7 +87,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     testDb = await createTestDb();
     moduleRef = await createEmailModule(testDb.db, loadEnv({ NODE_ENV: 'test' }), {
       store: () => store,
-      queue: () => new MemoryQueue(testDb.db),
+      queue: () => queue,
     });
     service = moduleRef.get(EmailRetentionService);
   });
@@ -95,8 +100,10 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
   beforeEach(async () => {
     await testDb.db.delete(emailMessages);
     await testDb.db.delete(systemSettings);
+    await testDb.db.execute(sql`DELETE FROM test_job`);
     memory = new MemoryEmlStore();
     store = memory;
+    queue = new MemoryQueue(testDb.db);
     // Rows of the log can never be deleted, so each test only looks at the new ones.
     const [last] = await testDb.db
       .select({ id: auditLog.id })
@@ -799,7 +806,10 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
   });
 
   describe('#316: shared eml_path across rows', () => {
-    const captureQueries = () => {
+    const captureState = () =>
+      captureEmailState({ db: testDb.db, store: memory, queue, logs: () => logged });
+
+    const countEmailMessageSelects = () => {
       const session = (
         testDb.db as unknown as {
           session: {
@@ -810,172 +820,186 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
           };
         }
       ).session;
-      const executed: { sql: string; params: unknown[] }[] = [];
+      let selects = 0;
       const origPrepare = session.prepareQuery.bind(session);
       const spy = vi
         .spyOn(session, 'prepareQuery')
         .mockImplementation((query: { sql: string; params: unknown[] }, ...rest: unknown[]) => {
-          executed.push({ sql: query.sql, params: [...query.params] });
+          if (/^\s*select\b[\s\S]*\bfrom\s+"?email_message"?\b/i.test(query.sql)) {
+            selects += 1;
+          }
           return origPrepare(query, ...rest);
         });
       return {
-        sharedQueries: () =>
-          executed.filter((q) => /group by "email_message"\."eml_path"/i.test(q.sql)),
+        total: () => selects,
         restore: () => spy.mockRestore(),
       };
     };
 
     it('T316-01: keeps a file shared with an unexpired row, deletes others', async () => {
       const idA = await addMail('a');
-      const fileA = Buffer.from(memory.stored.get(keyOf('a'))!);
       const putsAfterA = memory.puts;
       await addMailRow('b', { received_at: NOW, eml_path: keyOf('a') });
       expect(memory.puts).toBe(putsAfterA);
-      await addMail('c');
-      const [beforeA, beforeB] = await rows();
+      const idC = await addMail('c');
+      const before = await captureState();
 
       await expectIncomplete(service.purge(NOW));
 
-      const after = await rows();
-      expect(after.length).toBe(3);
-      expectSafe(
-        JSON.stringify(after[0]) === JSON.stringify(beforeA),
-        'T316-01: row A must not change any column',
-      );
-      expectSafe(
-        JSON.stringify(after[1]) === JSON.stringify(beforeB),
-        'T316-01: row B must not change any column',
-      );
-      expect(await files()).toEqual([kept('a'), kept('b'), gone('c')]);
-      expectSafe(
-        [...memory.stored.keys()].join() === keyOf('a') &&
-          memory.stored.get(keyOf('a'))?.equals(fileA) === true,
-        'T316-01: only the file of C may be deleted; file of A must stay untouched',
-      );
-      expect(memory.deletes).toBe(1);
-      expect(await newAudits()).toEqual([auditOf(1, 1)]);
-      expectSafe(
-        isDeepStrictEqual(logMessagesOf(logged), [
-          `[EmailRetentionService] Email file not deleted (email_message.id=${idA}, code=EML_KEY_SHARED)`,
-          '[EmailRetentionService] Email retention finished (deleted=1, failed=1, orphans=0)',
-        ]),
-        'T316-01: exact log list mismatch',
+      const after = await captureState();
+      expectEmailStateChanges(
+        before,
+        after,
+        {
+          updatedRows: {
+            [idC]: { eml_path: null, eml_deleted_at: NOW, updated_at: NOW },
+          },
+          files: { deleted: [keyOf('c')] },
+          storeOps: { deletes: 1 },
+          audits: [
+            expectedRetentionAudit({
+              day: '2028-12-26',
+              cutoff: CUTOFF,
+              deleted: 1,
+              failed: 1,
+              orphans: 0,
+            }),
+          ],
+          logs: [
+            `[EmailRetentionService] Email file not deleted (email_message.id=${idA}, code=EML_KEY_SHARED)`,
+            '[EmailRetentionService] Email retention finished (deleted=1, failed=1, orphans=0)',
+          ],
+        },
+        'T316-01',
       );
     });
 
     it('T316-02: two expired rows sharing A key: mismatch before shared, one error per mail', async () => {
       const idA = await addMail('a');
-      const fileA = Buffer.from(memory.stored.get(keyOf('a'))!);
       const putsAfterA = memory.puts;
       const idB = await addMailRow('b', { eml_path: keyOf('a') });
       expect(memory.puts).toBe(putsAfterA);
-      const before = await rows();
+      const before = await captureState();
 
       await expectIncomplete(service.purge(NOW));
 
-      expectSafe(
-        JSON.stringify(await rows()) === JSON.stringify(before),
-        'T316-02: neither row may change',
-      );
-      expectSafe(
-        [...memory.stored.keys()].join() === keyOf('a') &&
-          memory.stored.get(keyOf('a'))?.equals(fileA) === true,
-        'T316-02: the shared file must stay untouched',
-      );
-      expect(memory.deletes).toBe(0);
-      expect(await newAudits()).toEqual([auditOf(0, 2)]);
-      expectSafe(
-        isDeepStrictEqual(logMessagesOf(logged), [
-          `[EmailRetentionService] Email file not deleted (email_message.id=${idA}, code=EML_KEY_SHARED)`,
-          `[EmailRetentionService] Email file not deleted (email_message.id=${idB}, code=EML_KEY_MISMATCH)`,
-          '[EmailRetentionService] Email retention finished (deleted=0, failed=2, orphans=0)',
-        ]),
-        'T316-02: exact log list mismatch',
-      );
-    });
-
-    it('T316-03: asks the database once for all three valid keys in the batch and catches a shared last key', async () => {
-      await addMail('m1');
-      await addMail('m2');
-      const idM3 = await addMail('m3');
-      const fileM3 = Buffer.from(memory.stored.get(keyOf('m3'))!);
-      const putsAfterM3 = memory.puts;
-      await addMailRow('outside', { received_at: NOW, eml_path: keyOf('m3') });
-      expect(memory.puts).toBe(putsAfterM3);
-      const [, , beforeM3, beforeOutside] = await rows();
-
-      const captured = captureQueries();
-      try {
-        await expectIncomplete(service.purge(NOW));
-      } finally {
-        captured.restore();
-      }
-
-      const groupQueries = captured.sharedQueries();
-      expect(groupQueries.length).toBe(1);
-      const query = groupQueries[0]!;
-      const keyParams = query.params.filter((p): p is string => typeof p === 'string');
-      expectSafe(
-        /where "email_message"\."eml_path" in \(/i.test(query.sql) &&
-          keyParams.length === 3 &&
-          [...keyParams].sort().join() === [keyOf('m1'), keyOf('m2'), keyOf('m3')].sort().join(),
-        'T316-03: shared-key query must filter by IN with the exact three keys of the batch',
-      );
-      expect(memory.deletes).toBe(2);
-      expectSafe(
-        [...memory.stored.keys()].join() === keyOf('m3') &&
-          memory.stored.get(keyOf('m3'))?.equals(fileM3) === true,
-        'T316-03: only the shared file of m3 may stay, untouched',
-      );
-      const after = await rows();
-      expect(after.length).toBe(4);
-      expectSafe(
-        JSON.stringify(after[2]) === JSON.stringify(beforeM3) &&
-          JSON.stringify(after[3]) === JSON.stringify(beforeOutside),
-        'T316-03: m3 and outside rows must not change any column',
-      );
-      expect(await files()).toEqual([gone('m1'), gone('m2'), kept('m3'), kept('outside')]);
-      expect(await newAudits()).toEqual([auditOf(2, 1)]);
-      expectSafe(
-        isDeepStrictEqual(logMessagesOf(logged), [
-          `[EmailRetentionService] Email file not deleted (email_message.id=${idM3}, code=EML_KEY_SHARED)`,
-          '[EmailRetentionService] Email retention finished (deleted=2, failed=1, orphans=0)',
-        ]),
-        'T316-03: exact log list mismatch',
+      const after = await captureState();
+      expectEmailStateChanges(
+        before,
+        after,
+        {
+          storeOps: { deletes: 0 },
+          audits: [
+            expectedRetentionAudit({
+              day: '2028-12-26',
+              cutoff: CUTOFF,
+              deleted: 0,
+              failed: 2,
+              orphans: 0,
+            }),
+          ],
+          logs: [
+            `[EmailRetentionService] Email file not deleted (email_message.id=${idA}, code=EML_KEY_SHARED)`,
+            `[EmailRetentionService] Email file not deleted (email_message.id=${idB}, code=EML_KEY_MISMATCH)`,
+            '[EmailRetentionService] Email retention finished (deleted=0, failed=2, orphans=0)',
+          ],
+        },
+        'T316-02',
       );
     });
+
+    it.each(['m1', 'm2', 'm3'] as const)(
+      'T316-03: checks all three batch keys in one shared-key query (shared=%s)',
+      async (sharedName) => {
+        const ids = {
+          m1: await addMail('m1'),
+          m2: await addMail('m2'),
+          m3: await addMail('m3'),
+        };
+        const putsBeforeOutside = memory.puts;
+        await addMailRow('outside', { received_at: NOW, eml_path: keyOf(sharedName) });
+        expect(memory.puts).toBe(putsBeforeOutside);
+        const before = await captureState();
+
+        const selects = countEmailMessageSelects();
+        try {
+          await expectIncomplete(service.purge(NOW));
+        } finally {
+          selects.restore();
+        }
+
+        const after = await captureState();
+        // 1: first nextBatch, 2: sharedKeys for the batch, 3: empty nextBatch.
+        expect(selects.total()).toBe(3);
+        const deletedNames = (['m1', 'm2', 'm3'] as const).filter((name) => name !== sharedName);
+        const updatedRows = Object.fromEntries(
+          deletedNames.map((name) => [
+            ids[name],
+            { eml_path: null, eml_deleted_at: NOW, updated_at: NOW },
+          ]),
+        );
+        expectEmailStateChanges(
+          before,
+          after,
+          {
+            updatedRows,
+            files: { deleted: deletedNames.map(keyOf) },
+            storeOps: { deletes: 2 },
+            audits: [
+              expectedRetentionAudit({
+                day: '2028-12-26',
+                cutoff: CUTOFF,
+                deleted: 2,
+                failed: 1,
+                orphans: 0,
+              }),
+            ],
+            logs: [
+              `[EmailRetentionService] Email file not deleted (email_message.id=${ids[sharedName]}, code=EML_KEY_SHARED)`,
+              '[EmailRetentionService] Email retention finished (deleted=2, failed=1, orphans=0)',
+            ],
+          },
+          `T316-03 (${sharedName})`,
+        );
+      },
+    );
 
     it('T316-10: skips shared-key query when every mail in the batch has a mismatched key', async () => {
       const id1 = await addMail('bad1', { eml_path: 'eml/2026/12/other-1.bin' });
       const id2 = await addMail('bad2', { eml_path: 'eml/2026/12/other-2.bin' });
-      const before = await rows();
-      const beforeKeys = [...memory.stored.keys()].sort();
+      const before = await captureState();
 
-      const captured = captureQueries();
+      const selects = countEmailMessageSelects();
       try {
         await expectIncomplete(service.purge(NOW));
       } finally {
-        captured.restore();
+        selects.restore();
       }
 
-      expect(captured.sharedQueries().length).toBe(0);
-      expect(memory.deletes).toBe(0);
-      expectSafe(
-        [...memory.stored.keys()].sort().join() === beforeKeys.join(),
-        'T316-10: no file may be deleted',
-      );
-      expectSafe(
-        JSON.stringify(await rows()) === JSON.stringify(before),
-        'T316-10: no row may change',
-      );
-      expect(await newAudits()).toEqual([auditOf(0, 2)]);
-      expectSafe(
-        isDeepStrictEqual(logMessagesOf(logged), [
-          `[EmailRetentionService] Email file not deleted (email_message.id=${id1}, code=EML_KEY_MISMATCH)`,
-          `[EmailRetentionService] Email file not deleted (email_message.id=${id2}, code=EML_KEY_MISMATCH)`,
-          '[EmailRetentionService] Email retention finished (deleted=0, failed=2, orphans=0)',
-        ]),
-        'T316-10: exact log list mismatch',
+      const after = await captureState();
+      // 1: first nextBatch, 2: empty nextBatch (0 sharedKeys queries).
+      expect(selects.total()).toBe(2);
+      expectEmailStateChanges(
+        before,
+        after,
+        {
+          storeOps: { deletes: 0 },
+          audits: [
+            expectedRetentionAudit({
+              day: '2028-12-26',
+              cutoff: CUTOFF,
+              deleted: 0,
+              failed: 2,
+              orphans: 0,
+            }),
+          ],
+          logs: [
+            `[EmailRetentionService] Email file not deleted (email_message.id=${id1}, code=EML_KEY_MISMATCH)`,
+            `[EmailRetentionService] Email file not deleted (email_message.id=${id2}, code=EML_KEY_MISMATCH)`,
+            '[EmailRetentionService] Email retention finished (deleted=0, failed=2, orphans=0)',
+          ],
+        },
+        'T316-10',
       );
     });
 
@@ -983,7 +1007,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       await addMail('m1');
       await addMail('m2');
       for (const abortAtRead of [2, 3]) {
-        logged = '';
+        const before = await captureState();
         const stop = new AbortController();
         const select = testDb.db.select.bind(testDb.db);
         let reads = 0;
@@ -997,23 +1021,31 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
             }
             return select(...args);
           });
-        await expectIncomplete(service.purge(NOW, stop.signal));
-        spy.mockRestore();
+        try {
+          await expectIncomplete(service.purge(NOW, stop.signal));
+        } finally {
+          spy.mockRestore();
+        }
 
-        expect([reads, memory.deletes]).toEqual([abortAtRead, 0]);
-        expect(await files()).toEqual([kept('m1'), kept('m2')]);
-        expect(await newAudits()).toEqual([]);
-        expectSafe(
-          isDeepStrictEqual(logMessagesOf(logged), [
-            '[EmailRetentionService] Email retention stopped early (deleted=0, failed=0, orphans=0)',
-          ]),
-          'M5: exact log list mismatch when stopped during batch/shared read',
+        const after = await captureState();
+        expect(reads).toBe(abortAtRead);
+        expectEmailStateChanges(
+          before,
+          after,
+          {
+            storeOps: { deletes: 0 },
+            logs: [
+              '[EmailRetentionService] Email retention stopped early (deleted=0, failed=0, orphans=0)',
+            ],
+          },
+          `M5 retention abortAtRead=${abortAtRead}`,
         );
       }
     });
 
     it('shared-key query failure aborts the run like nextBatch failure', async () => {
       await addMail('m1');
+      const before = await captureState();
       const select = testDb.db.select.bind(testDb.db);
       let reads = 0;
       const spy = vi
@@ -1026,18 +1058,25 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
           }
           return select(...args);
         });
-      const isOriginal = await failsWith(service.purge(NOW), 'SHARED_QUERY_FAILED');
-      spy.mockRestore();
+      let isOriginal: boolean;
+      try {
+        isOriginal = await failsWith(service.purge(NOW), 'SHARED_QUERY_FAILED');
+      } finally {
+        spy.mockRestore();
+      }
 
+      const after = await captureState();
       expectSafe(isOriginal, 'the error of the shared-key query must leave purge');
-      expect(memory.deletes).toBe(0);
-      expect(await files()).toEqual([kept('m1')]);
-      expect(await newAudits()).toEqual([]);
-      expectSafe(
-        isDeepStrictEqual(logMessagesOf(logged), [
-          '[EmailRetentionService] Email retention stopped early (deleted=0, failed=0, orphans=0)',
-        ]),
-        'shared-key query failure: exact log list mismatch',
+      expectEmailStateChanges(
+        before,
+        after,
+        {
+          storeOps: { deletes: 0 },
+          logs: [
+            '[EmailRetentionService] Email retention stopped early (deleted=0, failed=0, orphans=0)',
+          ],
+        },
+        'shared-key query failure',
       );
     });
   });
