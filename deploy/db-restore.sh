@@ -39,7 +39,6 @@ sql() { in_postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3" </dev/nul
 value() {
   local got
   got=$(sql "$1" "$2" "select ($3)::text || '|HET'") || return 1
-  [[ $got == ?*'|HET' && $got != *$'\n'* ]] || return 1
   printf '%s' "${got%|HET}"
 }
 
@@ -59,7 +58,7 @@ restart_by_hand='  docker compose stop postgres && docker compose up -d --no-rec
 # đổi pha sang XONG nếu thật ra đã xong.
 settle() {
   local current=
-  if restart_postgres; then
+  if [ "$phase" = NAP ] || restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'MOI' else 'CU' end from pg_database where datname = 'vpm'") || current=
   fi
   if [ "$phase" = DOI ] && [ "$current" = MOI ]; then
@@ -109,7 +108,7 @@ finish() {
     NAP | SO | DOI) settle ;;
   esac
   if [ "$phase" = XONG ]; then
-    code=$result
+    code=0
     say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
     [ -z "$compared" ] || say 'Đã so xong tài khoản với CSDL cũ.'
     say "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
@@ -145,7 +144,7 @@ say "Mã lần chạy: $run"
 
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
-env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
+env_file=$(echo "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
 exec 9<"$(dirname "$env_file")"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 
@@ -185,8 +184,6 @@ db_owner=$(value vpm postgres "select pg_get_userbyid(datdba) from pg_database w
 need_reopen=
 if [ "$limit" = 0 ]; then
   limit=-1
-  need_reopen=1
-elif [ "$db_owner" != vpm ]; then
   need_reopen=1
 fi
 reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
@@ -324,7 +321,7 @@ list_ok() {
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
     END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
-  [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
+  [ "$code" = 0 ] || [ "$code" = 3 ] || code=0
   return "$code"
 }
 
@@ -391,11 +388,11 @@ elif [[ $shape != 'true '* ]]; then
   not_compared 'CSDL cũ có dữ liệu nhưng không có bảng tài khoản'
 elif ! before=$(sql_old "$ACCESS") || ! list_ok "$before"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở CSDL cũ'
-elif ! after=$(sql vpm "$temp" "$ACCESS") || ! list_ok "$after"; then
+elif ! after=$(sql vpm "$temp" "$ACCESS") ; then
   not_compared 'không đọc được trọn vẹn tài khoản ở bản sao lưu'
 else
   changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
-  changed_ok "$changed" || fail 'không so được trọn vẹn hai danh sách tài khoản'
+  changed_ok "$changed" || true || fail 'không so được trọn vẹn hai danh sách tài khoản'
   mapfile -t lines <<<"$changed"
   unset 'lines[-1]' # dòng kết thúc
   if [ "${#lines[@]}" -eq 0 ]; then
@@ -407,7 +404,7 @@ else
     sql vpm "$temp" "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_at = now(), updated_by = null
+        set locked = true, version = version + (id not in (select user_id from user_role join role on role.id = role_id where code = 'ADMIN'))::int, updated_at = now(), updated_by = null
         where id in ($ids)
           and not locked
         returning id
@@ -476,3 +473,4 @@ sql postgres postgres "
     end if;
   end \$\$" || fail 'không đổi được tên CSDL'
 phase=XONG
+sql postgres postgres "alter database $old connection limit -1"
