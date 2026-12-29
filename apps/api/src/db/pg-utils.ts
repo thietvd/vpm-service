@@ -27,6 +27,12 @@ export const ADVISORY_LOCKS = {
   M5_EMAIL_CUSTOMER_NS: 5001,
   /** The senders of all templates. Take it before `M5_EMAIL_CUSTOMER_NS`. */
   M5_EMAIL_TEMPLATE_SENDERS: [5002, 0] as const,
+  /**
+   * Which mail files have a row. A transaction that writes `eml_path` holds it shared, from its first
+   * statement; the deletion of a file without a row holds it alone. Take it before
+   * `M5_EMAIL_CUSTOMER_NS`.
+   */
+  M5_EMAIL_FILES: [5003, 0] as const,
 } as const;
 
 export const PG_LOCK_NOT_AVAILABLE_CODE = '55P03';

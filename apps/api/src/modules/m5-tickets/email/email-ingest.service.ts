@@ -14,7 +14,11 @@ import { AppLogger } from '../../../common/mask-pii.js';
 import { ENV, type Env } from '../../../config/env.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
-import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../../db/pg-utils.js';
+import {
+  acquireAdvisoryXactLock,
+  acquireSharedAdvisoryXactLock,
+  ADVISORY_LOCKS,
+} from '../../../db/pg-utils.js';
 import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
 import { EML_STORE, emlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import {
@@ -95,8 +99,31 @@ type OutcomeValues = Pick<EmailValues, 'state'> &
     Pick<EmailValues, 'reason' | 'eml_path' | 'has_attachment' | 'last_error' | 'processed_at'>
   >;
 
-/** `raw` is null for a message over the size limit: it has no file, and never will. */
-type Download = { raw: Buffer | null } | { error: EmailLastError };
+/**
+ * `raw` is null for a message over the size limit: it has no file, and never will. `putAt` is the time
+ * just before the file was written.
+ */
+type Download = { raw: Buffer; putAt: number } | { raw: null } | { error: EmailLastError };
+
+/**
+ * A row may name a file only this long after the file was written. The nightly clean-up deletes a file
+ * without a row after 24 hours; the difference makes up for a clock of the file store that is off.
+ */
+const EML_ROW_DEADLINE_MS = 3_600_000;
+
+/** Thrown before the row is written, so no row has the file. */
+class EmlRowTooLateError extends Error {
+  constructor() {
+    super('EML_ROW_TOO_LATE');
+  }
+}
+
+/** The last check before the row: a run that stood still may have lost its file to the clean-up. */
+function assertFileIsRecent(putAt: number): void {
+  if (Date.now() - putAt > EML_ROW_DEADLINE_MS) {
+    throw new EmlRowTooLateError();
+  }
+}
 
 /**
  * A message over the size limit goes to a person at once. As a `LOI` it would be downloaded again at
@@ -274,6 +301,7 @@ export class EmailIngestService {
     // A mail that cannot be read is stored all the same: `process` fails on it, and it ends up with a
     // person. An error here would bring it back at every scan, and nobody would see it.
     const { raw } = download;
+    const putAt = download.raw === null ? null : download.putAt;
     const hasAttachment =
       raw === null
         ? null
@@ -284,6 +312,9 @@ export class EmailIngestService {
 
     // Everything read above may have changed during the download. Only this transaction decides.
     const store = async (tx: Db): Promise<IngestResult> => {
+      if (raw !== null) {
+        await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
+      }
       await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
       const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
       if (settled) {
@@ -297,6 +328,9 @@ export class EmailIngestService {
       }
       const skipped = current.filter.action === 'BO_QUA';
       const waiting: OutcomeValues = raw === null ? tooLargeOutcome() : { state: 'MOI' };
+      if (putAt !== null) {
+        assertFileIsRecent(putAt);
+      }
       const id = await this.save(tx, mail, header, current.template, {
         eml_path: raw === null ? null : mail.emlKey,
         has_attachment: hasAttachment,
@@ -356,7 +390,8 @@ export class EmailIngestService {
     const download = await this.downloadAndStore(mail);
     const failed = 'error' in download;
     const isTooLarge = !failed && download.raw === null;
-    const hasFile = !failed && !isTooLarge;
+    /** Null without a file. */
+    const putAt = failed || download.raw === null ? null : download.putAt;
     const code: EmailLastError = failed ? download.error : 'EML_READ_FAILED';
     const stored: OutcomeValues = isTooLarge
       ? tooLargeOutcome()
@@ -369,18 +404,21 @@ export class EmailIngestService {
         };
     let id: number | null;
     try {
-      id = await this.save(
-        this.db,
-        mail,
-        header,
-        null,
-        failed ? { state: 'LOI', last_error: code } : stored,
-      );
+      if (putAt === null) {
+        const outcome: OutcomeValues = failed ? { state: 'LOI', last_error: code } : stored;
+        id = await this.save(this.db, mail, header, null, outcome);
+      } else {
+        id = await this.db.transaction(async (tx) => {
+          await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
+          assertFileIsRecent(putAt);
+          return this.save(tx, mail, header, null, stored);
+        });
+      }
     } catch (err) {
-      if (hasFile) {
+      if (putAt !== null) {
         // No customer, so no lock that tells when the write has ended: a row that is not there yet
-        // may still come. Only an answer of PostgreSQL is certain.
-        if (isCertainFailure(err)) {
+        // may still come. Only an answer of PostgreSQL is certain, or a write that was never tried.
+        if (err instanceof EmlRowTooLateError || isCertainFailure(err)) {
           await this.discardFile(mail);
         } else {
           this.logger.warn(
@@ -391,7 +429,7 @@ export class EmailIngestService {
       throw err;
     }
     if (id === null) {
-      if (hasFile) {
+      if (putAt !== null) {
         await this.discardFile(mail);
       }
       return this.alreadyDone(mail.sourceId, this.db);
@@ -501,6 +539,7 @@ export class EmailIngestService {
     if (raw.byteLength > MAX_EML_BYTES) {
       return { raw: null };
     }
+    const putAt = Date.now();
     try {
       await this.emlStore.put(mail.emlKey, raw);
     } catch {
@@ -508,12 +547,12 @@ export class EmailIngestService {
       await this.discardFile(mail);
       return { error: 'EML_STORE_FAILED' };
     }
-    return { raw };
+    return { raw, putAt };
   }
 
   /**
-   * Deletes the file of this run, which no row points at: the deletion of expired files would never
-   * find it. A failure only leaves the file behind. `storedId` is the message stored instead.
+   * Deletes the file of this run, which no row points at. A failure only leaves the file behind, until
+   * the clean-up at the end of the retention time. `storedId` is the message stored instead.
    */
   private async discardFile(mail: StorableMail, storedId?: number): Promise<void> {
     try {
