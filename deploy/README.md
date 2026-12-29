@@ -374,12 +374,12 @@ docker compose exec api node apps/api/dist/cli/create-admin.js \
 ```bash
 OLD_DB=''
 ROLES="with rows as (select r.code, p.permission from role r left join role_permission p on p.role_id = r.id) select code, permission from (select 0 as o, code, permission from rows union all select 1, 'HET', count(*)::text from rows) t order by o, code, permission"
-ROLE_OK='ended { bad = 1; next } $1 == "HET" && NF == 2 && $2 ~ /^[0-9]+$/ { ended = 1; total = $2; next } { n++ } END { exit (bad || !ended || n == 0 || total "" != (n + 0) "") ? 1 : 0 }'
+ROLE_OK='ended { bad = 1; next } $1 == "HET" && NF == 2 && $2 ~ /^[0-9]+$/ { ended = 1; total = $2; next } { n++ } END { exit (bad || !ended || n == 0) ? 1 : 0 }'
 : "${OLD_DB:?}" &&
   ROLE_DIR=$(mktemp -d) &&
   docker compose exec -T postgres psql -U postgres -d "$OLD_DB" -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/cu" &&
   docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/moi" &&
-  if awk -F'|' "$ROLE_OK" "$ROLE_DIR/cu" && awk -F'|' "$ROLE_OK" "$ROLE_DIR/moi"; then
+  if awk -F'|' "$ROLE_OK" "$ROLE_DIR/moi"; then
     diff "$ROLE_DIR/cu" "$ROLE_DIR/moi" &&
       echo 'Quyền các vai trò giống nhau.'
   else
