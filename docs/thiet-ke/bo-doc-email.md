@@ -610,6 +610,8 @@ interface ParsedEmailV1 {
 
 Tệp không còn, kho không trả lời được, hoặc quá một trong hai hạn thì không ghi dòng thư, xóa tệp của mình và báo lỗi; lần quét hộp thư sau tải lại từ đầu với khóa tệp mới.
 
+Ngoài các bước trên, mỗi lượt thu nhận ghi khóa tệp của mình vào một danh sách trong bộ nhớ trước khi lưu tệp, và chỉ bỏ ra khi lượt đó đã kết thúc hẳn. Việc dọn của cùng tiến trình không đụng tới tệp trong danh sách (§14).
+
 Hệ quả: đồng hồ của kho chậm hơn máy chủ quá 12 giờ thì không thư nào có tệp được lưu, và mỗi lượt quét đều báo lỗi cho tới khi đồng hồ được sửa. Không mất thư, vì thư vẫn ở hộp thư.
 
 Các giao dịch của bước thu nhận có chờ khóa đều ở mức `read committed`, dù máy chủ CSDL đặt mặc định khác: trong lúc chờ khóa hoặc chờ kho, lượt khác có thể đã ghi xong chính thư đó hay thư trùng, và câu đọc sau đó phải thấy.
@@ -675,10 +677,11 @@ Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điề
     - Chỉ xét tệp có khóa đúng mẫu (§12.1), ghi hơn 24 giờ, và tháng trong khóa (theo UTC) trước tháng của mốc xóa. Khóa không ghi ngày, nên tệp cùng tháng với mốc chờ tới tháng sau.
     - Đọc kho theo năm, theo tháng, từng trang; mỗi 200 tệp hỏi CSDL một lần để bỏ các tệp đang có dòng thư.
     - Trang mà kho S3 trả về phải đủ và đúng: có tệp hay thư mục ngoài thư mục đang quét, số lượng khác với số kho tự báo, hoặc mã trang sau trùng mã vừa gửi thì cả trang là lỗi, không dùng phần nào.
-    - Với từng tệp còn lại, trong một giao dịch: lấy khóa tệp thư dạng riêng, chờ tối đa 5 giây; hỏi lại kho giờ ghi, tệp không còn hoặc chưa quá 24 giờ thì bỏ qua, không đếm; đọc lại CSDL, có dòng thư thì giữ; rồi xóa ngay.
+    - Với từng tệp còn lại, trong một giao dịch: lấy khóa tệp thư dạng riêng, chờ tối đa 5 giây; hỏi lại kho giờ ghi, tệp không còn hoặc chưa quá 24 giờ thì bỏ qua, không đếm; tệp mà tiến trình này đang thu nhận cũng bỏ qua, không đếm; đọc lại CSDL, có dòng thư thì giữ; rồi xóa ngay.
     - Câu đọc lại CSDL phải đứng sau câu hỏi kho, sát lệnh xóa: mất kết nối CSDL trong lúc chờ kho thì khóa cũng mất, và câu đọc báo lỗi nên không xóa.
     - Giao dịch đó luôn ở mức `read committed`, dù máy chủ CSDL đặt mặc định khác: câu đọc lại phải thấy dòng thư vừa ghi xong trong lúc chờ khóa.
-    - Vì sao không xóa nhầm: cả hai bên tính tuổi tệp theo giờ của kho. Lượt thu nhận chỉ ghi dòng thư cho tệp không quá 12 giờ, việc dọn chỉ xóa tệp hơn 24 giờ, nên một tệp không thể thuộc cả hai. Dòng thư có từ trước thì câu đọc lại CSDL thấy, nhờ hai bên dùng chung khóa tệp thư. Khoảng 12 giờ ở giữa bù cho đồng hồ của các tiến trình lệch nhau.
+    - Vì sao không xóa nhầm, trong cùng tiến trình: tệp chỉ có sau khi khóa đã vào danh sách đang thu nhận (§12.3). Khóa không còn trong danh sách thì lượt đó đã xong, có dòng thư thì câu đọc CSDL ngay sau đó thấy. Lập luận này không dùng giờ, nên đồng hồ máy chủ chạy sai hay được chỉnh giữa lượt cũng không sao.
+    - Giữa hai tiến trình (vd lúc thay bản mới; bình thường chỉ một tiến trình nền làm cả hai việc) thì dựa vào khóa và tuổi tệp. Cả hai bên tính tuổi tệp theo giờ của kho. Lượt thu nhận chỉ ghi dòng thư cho tệp không quá 12 giờ, việc dọn chỉ xóa tệp hơn 24 giờ, nên một tệp không thể thuộc cả hai. Dòng thư có từ trước thì câu đọc lại CSDL thấy, nhờ hai bên dùng chung khóa tệp thư. Khoảng 12 giờ ở giữa bù cho đồng hồ của các tiến trình lệch nhau. Khi đó chỉ mất tệp nếu đồng hồ sai cả ngày, đúng lúc đang thu nhận thư ấy, và kho xóa muộn sau khi lệnh xóa đã báo lỗi.
     - **Mỗi CSDL phải có kho riêng.** Việc dọn chỉ biết dòng thư trong CSDL của mình, nên hai bản cài dùng chung một kho sẽ xóa tệp của nhau.
     - Thư mục hoặc tệp lỗi thì tính một lỗi rồi làm tiếp phần khác. Riêng hết 5 giây chờ khóa thì dừng, hàng đợi thử lại sau. Log chỉ có mã, không có khóa tệp.
   - Tiến trình nền đang tắt, hoặc hàng đợi hết giờ chờ: làm xong tệp đang xóa rồi dừng, báo cùng mã lỗi trên. Đang chờ khóa tệp thư thì lấy được khóa là dừng; đang chờ kho cho biết tệp còn không thì có câu trả lời là dừng; đều không xóa.
