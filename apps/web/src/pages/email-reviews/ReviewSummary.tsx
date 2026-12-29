@@ -98,7 +98,12 @@ export function ReviewSummary({ summary }: ReviewSummaryProps) {
               >
                 <Stack gap={4}>
                   <Group justify="space-between" gap={4} wrap="nowrap">
-                    <Text size="xs" fw={600} style={{ overflowWrap: 'anywhere' }}>
+                    <Text
+                      size="xs"
+                      fw={600}
+                      data-testid={`review-summary-label-${field.field}`}
+                      style={{ overflowWrap: 'anywhere' }}
+                    >
                       {t(`mailbox:reviews.fields.${field.field}`)}
                       {field.required ? ' *' : ''}
                     </Text>
@@ -130,13 +135,21 @@ export function ReviewSummary({ summary }: ReviewSummaryProps) {
                   >
                     {rateText}
                   </Text>
-                  <Text size="xs" c={tokens.colors.muted}>
+                  <Text
+                    size="xs"
+                    c={tokens.colors.muted}
+                    data-testid={`review-summary-count-${field.field}`}
+                  >
                     {t('mailbox:reviews.summary.fieldCount', {
                       correct: field.correct,
                       total,
                     })}
                   </Text>
-                  <Text size="xs" c={tokens.colors.muted}>
+                  <Text
+                    size="xs"
+                    c={tokens.colors.muted}
+                    data-testid={`review-summary-required-${field.field}`}
+                  >
                     {t(
                       field.required
                         ? 'mailbox:reviews.summary.required'

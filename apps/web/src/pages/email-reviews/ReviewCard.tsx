@@ -117,7 +117,7 @@ export function ReviewCard({
 
   const dash = t('mailbox:emptyValue');
   const isConflict = problem === 'STALE_VERSION';
-  const isWriting = isSaving || write.syncState.phase === 'writing';
+  const isWriting = isSaving;
   const isInputsLocked = isWriting || isConflict;
   const isSaveDisabled = isWriting || isConflict || (status === 'DONE' && !hasDraft);
   const missingSet = new Set<ReviewField>(missingFields);

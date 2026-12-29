@@ -314,6 +314,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
   const settledList = useSettledQuery<Page<EmailReviewItemDto>>(listKey);
 
   const mountedRef = useRef(true);
+  const savingIdsRef = useRef<Set<number>>(new Set());
   const visibleIdsRef = useRef<number[]>([]);
   const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const tabRefs = useRef<Partial<Record<ReviewStatus, HTMLButtonElement | null>>>({});
@@ -334,7 +335,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
         return;
       }
       const { queryHash } = event.query;
-      if (event.action.type === 'success' && queryHash === listKeyHash) {
+      if (event.action.type === 'success' && !event.action.manual && queryHash === listKeyHash) {
         const data = event.action.data as Page<EmailReviewItemDto> | undefined;
         if (data !== undefined) {
           dispatch({ type: 'listLoaded', ownerKey, view, items: data.items });
@@ -403,7 +404,12 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
     (item: EmailReviewItemDto, mutate: (current: ReviewDraft) => ReviewDraft) => {
       const existing = stateRef.current.entries[item.email.id];
       const currentDraft = existing ? existing.draft : reviewDraftFrom(item);
-      dispatch({ type: 'edited', item, draft: mutate(currentDraft) });
+      dispatch({
+        type: 'edited',
+        readSeq: stateRef.current.readSeq,
+        item,
+        draft: mutate(currentDraft),
+      });
     },
     [stateRef, dispatch],
   );
@@ -479,6 +485,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
       focusMissing: (field: ReviewField) => void,
     ) => {
       const id = item.email.id;
+      if (savingIdsRef.current.has(id)) {
+        return;
+      }
       const current = stateRef.current;
       if (current.saving[id] !== undefined) {
         return;
@@ -504,89 +513,90 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
       const sentScope = handle.scopeGenAtRender;
       const sentStatus = current.applied.status;
 
+      savingIdsRef.current.add(id);
       dispatch({ type: 'saveStarted', id, seq: sentSeq });
 
-      const result = await handle.save({ input: built.input, expectedScope: sentScope });
+      try {
+        const result = await handle.save({ input: built.input, expectedScope: sentScope });
 
-      if (result.status === 'succeeded') {
-        handle.acknowledgeReload(sentScope);
-      }
-
-      if (result.status === 'busy') {
-        return;
-      }
-
-      if (result.status === 'error' && is403(result.error)) {
-        return;
-      }
-
-      if (!mountedRef.current) {
-        return;
-      }
-
-      if (result.status === 'stale') {
-        dispatch({
-          type: 'saveFinished',
-          ownerKey: sentOwnerKey,
-          view: sentView,
-          id,
-          seq: sentSeq,
-          outcome: { kind: 'dropped' },
-        });
-        return;
-      }
-
-      if (result.status === 'succeeded') {
-        const focus = computePostSaveFocus(id, sentStatus);
-        dispatch({
-          type: 'saveFinished',
-          ownerKey: sentOwnerKey,
-          view: sentView,
-          id,
-          seq: sentSeq,
-          outcome: { kind: 'succeeded', item: result.data, focus },
-        });
-        return;
-      }
-
-      if (result.status === 'error') {
-        const { error } = result;
-        let outcome: SaveOutcome;
-        if (isStaleVersionError(error)) {
-          outcome = { kind: 'staleVersion' };
-        } else if (error instanceof ApiRequestError && error.code === 'EMAIL_READING_CHANGED') {
-          outcome = { kind: 'readingChanged', error };
-          refreshReviewsAfterCancel(queryClient, userId);
-        } else if (
-          error instanceof ApiRequestError &&
-          (error.code === 'EMAIL_STATE_NOT_ALLOWED' || error.status === 404)
-        ) {
-          outcome = { kind: 'gone', error };
-          if (error.status !== 404) {
-            refreshReviewsAfterCancel(queryClient, userId);
-          }
-        } else {
-          outcome = { kind: 'failed', error };
+        if (result.status === 'succeeded') {
+          handle.acknowledgeReload(sentScope);
         }
+
+        if (result.status === 'error' && is403(result.error)) {
+          return;
+        }
+
+        if (!mountedRef.current) {
+          return;
+        }
+
+        if (result.status === 'busy' || result.status === 'stale') {
+          dispatch({
+            type: 'saveFinished',
+            ownerKey: sentOwnerKey,
+            view: sentView,
+            id,
+            seq: sentSeq,
+            outcome: { kind: 'dropped' },
+          });
+          return;
+        }
+
+        if (result.status === 'succeeded') {
+          const focus = computePostSaveFocus(id, sentStatus);
+          dispatch({
+            type: 'saveFinished',
+            ownerKey: sentOwnerKey,
+            view: sentView,
+            id,
+            seq: sentSeq,
+            outcome: { kind: 'succeeded', item: result.data, focus },
+          });
+          return;
+        }
+
+        if (result.status === 'error') {
+          const { error } = result;
+          let outcome: SaveOutcome;
+          if (isStaleVersionError(error)) {
+            outcome = { kind: 'staleVersion' };
+          } else if (error instanceof ApiRequestError && error.code === 'EMAIL_READING_CHANGED') {
+            outcome = { kind: 'readingChanged', error };
+            refreshReviewsAfterCancel(queryClient, userId);
+          } else if (
+            error instanceof ApiRequestError &&
+            (error.code === 'EMAIL_STATE_NOT_ALLOWED' || error.status === 404)
+          ) {
+            outcome = { kind: 'gone', error };
+            if (error.status !== 404) {
+              refreshReviewsAfterCancel(queryClient, userId);
+            }
+          } else {
+            outcome = { kind: 'failed', error };
+          }
+          dispatch({
+            type: 'saveFinished',
+            ownerKey: sentOwnerKey,
+            view: sentView,
+            id,
+            seq: sentSeq,
+            outcome,
+          });
+          return;
+        }
+
         dispatch({
           type: 'saveFinished',
           ownerKey: sentOwnerKey,
           view: sentView,
           id,
           seq: sentSeq,
-          outcome,
+          outcome: { kind: 'failed', error: result.error },
         });
-        return;
+      } finally {
+        savingIdsRef.current.delete(id);
       }
-
-      dispatch({
-        type: 'saveFinished',
-        ownerKey: sentOwnerKey,
-        view: sentView,
-        id,
-        seq: sentSeq,
-        outcome: { kind: 'failed', error: result.error },
-      });
     },
     [stateRef, dispatch, queryClient, userId, computePostSaveFocus],
   );
