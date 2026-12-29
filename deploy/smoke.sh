@@ -996,10 +996,12 @@ next_round T09-15a
 
 # T09-14: đọc tài khoản không trọn vẹn thì coi là không so được. Lần đầu cũng đưa tài khoản vừa bị khóa ở
 # trên về như bản sao lưu, vì không so thì không khóa ai.
-for fault in shape-fails list-fails list-cut list-missing list-twice list-cut-new; do
-  check T09-14a "đọc hỏng thì mã 3: $fault" exits 3 "$NOT_COMPARED" with_fake "$fault" restore "$DUMP"
-  accounts_as T09-14a "không khóa ai: $fault" "$TMP/accounts.before"
-  next_round T09-14a
+for fault in a:shape-fails c:list-fails d:list-cut e:list-missing f:list-twice g:list-cut-new; do
+  id=T09-14${fault%%:*}
+  fault=${fault#*:}
+  check "$id" "đọc hỏng thì mã 3: $fault" exits 3 "$NOT_COMPARED" with_fake "$fault" restore "$DUMP"
+  accounts_as "$id" "không khóa ai: $fault" "$TMP/accounts.before"
+  next_round "$id"
 done
 to_full_disk_restore() { to_full_disk restore "$DUMP" 2>"$TMP/full.err"; }
 check T09-14b 'không in được ra màn hình thì phục hồi vẫn là xong' to_full_disk_restore
