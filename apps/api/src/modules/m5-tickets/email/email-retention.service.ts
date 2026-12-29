@@ -175,7 +175,9 @@ export class EmailRetentionService {
     signal: AbortSignal | undefined,
   ): Promise<boolean> {
     const end = emlMonthPrefixOf(cutoff);
-    // No look at `signal` here: `deleteExpired` has just done that.
+    if (signal?.aborted) {
+      return false;
+    }
     const years = await this.listed(counts, signal, () =>
       this.emlStore.listDirs(EML_ROOT_PREFIX, signal),
     );
@@ -221,7 +223,10 @@ export class EmailRetentionService {
       const keys = (page?.files ?? [])
         .filter(
           ({ key, modifiedAt }) =>
-            isEmlKey(key) && now.getTime() - modifiedAt.getTime() > ORPHAN_MIN_AGE_MS,
+            // The month of the prefix is the one that was compared with the cutoff.
+            key.startsWith(prefix) &&
+            isEmlKey(key) &&
+            now.getTime() - modifiedAt.getTime() > ORPHAN_MIN_AGE_MS,
         )
         .map(({ key }) => key);
       for (let start = 0; start < keys.length; start += RETENTION_BATCH) {
@@ -232,7 +237,7 @@ export class EmailRetentionService {
           if (signal?.aborted) {
             return false;
           }
-          if (!(await this.deleteOrphan(key, counts))) {
+          if (!(await this.deleteOrphan(key, counts, signal))) {
             return false;
           }
         }
@@ -270,27 +275,40 @@ export class EmailRetentionService {
 
   /**
    * Holds the lock that every writer of `eml_path` holds shared, so a row that was being written is
-   * there to see, and another run cannot count the same file. Returns false when the lock stayed busy.
+   * there to see, and another run cannot count the same file. Returns false when `signal` stopped it
+   * during the wait, or when the lock stayed busy.
    */
-  private async deleteOrphan(key: string, counts: RetentionCounts): Promise<boolean> {
+  private async deleteOrphan(
+    key: string,
+    counts: RetentionCounts,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
     try {
-      await this.db.transaction(async (tx) => {
-        await acquireAdvisoryXactLockUnqueued(
-          tx,
-          ADVISORY_LOCKS.M5_EMAIL_FILES,
-          SWEEP_LOCK_TIMEOUT_MS,
-        );
-        const [row] = await tx
-          .select({ id: emailMessages.id })
-          .from(emailMessages)
-          .where(eq(emailMessages.eml_path, key))
-          .limit(1);
-        if (row === undefined) {
-          // Counts in here: the file is gone even if the end of the transaction fails.
-          await this.deleteUnusedFile(key, counts);
-        }
-      });
-      return true;
+      return await this.db.transaction(
+        async (tx) => {
+          await acquireAdvisoryXactLockUnqueued(
+            tx,
+            ADVISORY_LOCKS.M5_EMAIL_FILES,
+            SWEEP_LOCK_TIMEOUT_MS,
+          );
+          if (signal?.aborted) {
+            return false;
+          }
+          const [row] = await tx
+            .select({ id: emailMessages.id })
+            .from(emailMessages)
+            .where(eq(emailMessages.eml_path, key))
+            .limit(1);
+          if (row === undefined) {
+            // Counts in here: the file is gone even if the end of the transaction fails.
+            await this.deleteUnusedFile(key, counts);
+          }
+          return true;
+        },
+        // The read must see a row that was committed during the wait for the lock. A higher level, which
+        // a server may have as its default, reads as of the first question for the lock.
+        { isolationLevel: 'read committed' },
+      );
     } catch (err) {
       if (err instanceof ApiError && err.code === 'RATE_LIMITED') {
         counts.failed += 1;

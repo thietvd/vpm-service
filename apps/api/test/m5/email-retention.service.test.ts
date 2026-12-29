@@ -15,7 +15,7 @@ import {
   type ParsedEmailV1,
 } from '@vpm/shared';
 import { and, asc, desc, eq, gt, sql, type SQLWrapper } from 'drizzle-orm';
-import { PgDatabase, PgDialect } from 'drizzle-orm/pg-core';
+import { PgDatabase, PgDialect, PgTransaction } from 'drizzle-orm/pg-core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
@@ -1309,6 +1309,110 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
           logged.includes('Email retention stopped early (deleted=0, failed=1, orphans=0)'),
         'the log must tell why the sweep ended',
       );
+    });
+
+    it('T10-16: the transaction of a file is read committed, whatever the default', async () => {
+      await addOrphan('m1');
+      const transaction = vi.spyOn(testDb.db, 'transaction');
+      expect(await purge()).toEqual({ deleted: 0, failed: 0, orphans: 1 });
+      expect(transaction.mock.calls.map(([, config]) => config)).toEqual([
+        { isolationLevel: 'read committed' },
+      ]);
+    });
+
+    it.each([
+      ['first', 1],
+      ['second', 2],
+    ])('T10-18, S3: the %s page of a month names a file of another month', async (_n, badPage) => {
+      const october = 'eml/2026/10/';
+      const foreign = emlKeyOf(sourceIdOf('foreign'), monthOf('2027-01'));
+      const before = emlKeyOf(sourceIdOf('before'), monthOf('2026-10'));
+      const next = emlKeyOf(sourceIdOf('next'), LAST_MONTH);
+      const pages: Record<string, string> = {
+        'eml/': s3Page([], { dirs: ['eml/2026/'] }),
+        'eml/2026/': s3Page([], { dirs: [october, LAST_MONTH_PREFIX] }),
+        [october]: badPage === 1 ? s3Page([foreign]) : s3Page([before], { next: 'page-2' }),
+        [`${october}page-2`]: s3Page([foreign]),
+        [LAST_MONTH_PREFIX]: s3Page([next]),
+      };
+      const touched: string[] = [];
+      const respond = ({ method, url }: IncomingMessage, res: ServerResponse) => {
+        const { pathname, searchParams } = new URL(url!, 'http://localhost');
+        if (method === 'GET') {
+          const page = `${searchParams.get('prefix')}${searchParams.get('continuation-token') ?? ''}`;
+          res.writeHead(200).end(pages[page]);
+          return;
+        }
+        touched.push(`${method} ${pathname}`);
+        res.writeHead(method === 'DELETE' ? 204 : 200).end();
+      };
+      await withS3(respond, () => expectIncomplete(service.purge(NOW)));
+      const swept = badPage === 1 ? [next] : [before, next];
+      expectSafe(
+        touched.join() ===
+          swept
+            .flatMap((key) => ['HEAD', 'DELETE'].map((op) => `${op} /vpm-test-bucket/${key}`))
+            .join(),
+        'T10-18: only the files of the month that was asked for may be touched',
+      );
+      expect(await newAudits()).toEqual([auditOf(0, 1, { orphans: swept.length })]);
+      expect(countOf('Email files not listed (code=EML_LIST_FAILED)')).toBe(1);
+    });
+
+    it('T10-18: the store names a file of a later month: it is not deleted', async () => {
+      await addOrphan('own');
+      const foreign = await addOrphan('foreign', { receivedAt: monthOf('2027-01') });
+      const listFiles = memory.listFiles.bind(memory);
+      vi.spyOn(memory, 'listFiles').mockImplementation(async (prefix, opts) => {
+        const page = await listFiles(prefix, opts);
+        return { ...page, files: [...page.files, { key: foreign, modifiedAt: WRITTEN_AT }] };
+      });
+      const calls = watchCalls();
+      expect(await purge()).toEqual({ deleted: 0, failed: 0, orphans: 1 });
+      expect(calls()).toMatchObject({ exists: 1, transaction: 1 });
+      await expectResult({ left: [foreign], deletes: 1, audits: [auditOf(0, 0, { orphans: 1 })] });
+    });
+
+    it('T10-19: a stop during the wait for the lock: the file is not read again or deleted', async () => {
+      const keys = await addOrphans(3);
+      const stop = new AbortController();
+      const dialect = new PgDialect();
+      let [asked, reads] = [0, 0];
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const { execute, select } = PgDatabase.prototype;
+      vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
+        this: PgDatabase<never>,
+        query: unknown,
+      ) {
+        const { sql: text } = dialect.sqlToQuery((query as SQLWrapper).getSQL());
+        if (text.includes('pg_try_advisory_xact_lock(')) {
+          asked += 1;
+          if (asked === 2) {
+            // The first question for the second file. The next one gets the lock.
+            stop.abort();
+            return Promise.resolve({ rows: [{ locked: false }] }) as never;
+          }
+        }
+        return execute.call(this, query as never);
+      });
+      vi.spyOn(PgDatabase.prototype, 'select').mockImplementation(function (
+        this: PgDatabase<never>,
+        ...args: unknown[]
+      ) {
+        reads += this instanceof PgTransaction ? 1 : 0;
+        return select.apply(this, args as never);
+      });
+      const exists = vi.spyOn(memory, 'exists');
+      await expectIncomplete(service.purge(NOW, stop.signal));
+      const counts = [asked, reads, exists.mock.calls.length];
+      vi.restoreAllMocks();
+      expect(counts).toEqual([3, 1, 1]);
+      await expectResult({
+        left: keys.slice(1),
+        deletes: 1,
+        audits: [auditOf(0, 0, { orphans: 1 })],
+      });
+      expect(countOf('Email retention stopped early (deleted=0, failed=0, orphans=1)')).toBe(1);
     });
 
     it('R2: a row that is written after the batch was read keeps its file', async () => {
