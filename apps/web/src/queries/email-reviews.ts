@@ -48,8 +48,9 @@ const MAILBOX_ITEM_KEYS = [
   ['mailbox', 'source'],
 ] as const;
 
-const isViewCurrent = (userId: number | null, view: number): boolean =>
-  view > (revokedReviewViews.get(userId) ?? 0);
+export function isReviewViewCurrent(userId: number | null, view: number): boolean {
+  return view > (revokedReviewViews.get(userId) ?? 0);
+}
 
 function notifyReviewAccess(event: ReviewAccessEvent): void {
   for (const listener of Array.from(reviewAccessListeners)) {
@@ -246,7 +247,7 @@ export function useListEmailReviews(
   return useScopedQuery<Page<EmailReviewItemDto>>({
     queryKey: emailReviewKeys.list(userId, view, q),
     ready,
-    isReadyNow: () => isReadyNow() && isViewCurrent(userId, view),
+    isReadyNow: () => isReadyNow() && isReviewViewCurrent(userId, view),
     queryFn: (signal) => listEmailReviews(http, q, signal),
     enabled,
     gcTime: 0,
@@ -262,7 +263,7 @@ export function useEmailReviewSummary(
   return useScopedQuery<EmailReviewSummaryDto>({
     queryKey: emailReviewKeys.summary(userId, view, q),
     ready,
-    isReadyNow: () => isReadyNow() && isViewCurrent(userId, view),
+    isReadyNow: () => isReadyNow() && isReviewViewCurrent(userId, view),
     queryFn: (signal) => getEmailReviewSummary(http, q, signal),
     enabled,
     gcTime: 0,
@@ -276,7 +277,7 @@ export interface EmailReviewHandle extends CustomerWriteBase {
   }): Promise<ScopedWriteResult<EmailReviewItemDto>>;
 }
 
-export function useEmailReviewWrite(emailId: number): EmailReviewHandle {
+export function useEmailReviewWrite(emailId: number, view: number): EmailReviewHandle {
   const { userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   const { deps, scopeGenAtRender } = useScopedWrite();
   const lockId = reviewLockId(emailId);
@@ -285,7 +286,7 @@ export function useEmailReviewWrite(emailId: number): EmailReviewHandle {
   const save = useCallback<EmailReviewHandle['save']>(
     async ({ input, expectedScope }) => {
       const result = await runScopedWrite<EmailReviewItemDto>(deps, {
-        ready: isReadyNow(),
+        ready: isReadyNow() && isReviewViewCurrent(userId, view),
         userId,
         expectedScope,
         lockId,
@@ -307,7 +308,7 @@ export function useEmailReviewWrite(emailId: number): EmailReviewHandle {
       }
       return result;
     },
-    [deps, isReadyNow, userId, lockId, emailId],
+    [deps, isReadyNow, userId, view, lockId, emailId],
   );
 
   const acknowledgeReload = useCallback(

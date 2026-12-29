@@ -774,6 +774,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
                   <ReviewCard
                     key={id}
                     item={item}
+                    view={view}
                     status={applied.status}
                     draft={draft}
                     hasDraft={entry !== undefined}

@@ -112,12 +112,13 @@ export function useEmailMessage(
 export function useEmailSource(
   id: number | null,
   enabled = true,
+  isAllowedNow: () => boolean = () => true,
 ): UseQueryResult<EmailSourceDto, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailSourceDto>({
     queryKey: mailboxKeys.source(userId, id),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && isAllowedNow(),
     queryFn: (signal) => {
       if (id === null) {
         throw new Error('Invalid email id');

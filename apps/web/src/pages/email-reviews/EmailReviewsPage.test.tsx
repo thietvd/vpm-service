@@ -3640,4 +3640,77 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       'Bấm Lưu phải gửi đủ cả lựa chọn Sai lẫn ghi chú trong thân PUT',
     );
   });
+
+  it('T05-30c: open source panel A, capture observer options, list returns 403, replay stale setOptions -> 0 source GETs after 403 and no source key in cache', async () => {
+    let sourceGets = 0;
+    let denyNextList = false;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/501/source') {
+          sourceGets += 1;
+          return DEFAULT_SOURCE;
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews' && denyNextList) {
+          denyNextList = false;
+          return Promise.reject(apiError(403, 'FORBIDDEN'));
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient } = renderEmailReviews();
+    await waitForCards([501]);
+
+    // Open source panel for A and wait for source to load.
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-source-content') !== null,
+      'Khung thư gốc A phải mở xong',
+    );
+    expect(sourceGets).toBe(1);
+
+    const sourceKey = mailboxKeys.source(ME_ID, 501);
+    const sourceQuery = queryClient.getQueryCache().find({ queryKey: sourceKey, exact: true });
+    expectSafe(sourceQuery !== undefined, 'Phải tìm thấy khóa thư gốc A trong cache');
+    const sourceObserver = sourceQuery!.observers[0]!;
+    const staleOptions = { ...sourceObserver.options };
+
+    // Replay stale options right when denyReviews removes sourceKey (while observer is still mounted)!
+    let replayed = false;
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        !replayed &&
+        event.type === 'removed' &&
+        event.query.queryKey[0] === 'mailbox' &&
+        event.query.queryKey[1] === 'source' &&
+        event.query.queryKey[2] === ME_ID &&
+        event.query.queryKey[3] === 501
+      ) {
+        replayed = true;
+        sourceObserver.setOptions(staleOptions);
+      }
+    });
+
+    try {
+      denyNextList = true;
+      void queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
+      await waitForSafe(
+        () => screen.queryByRole('button', { name: 'Thử lại' }) !== null,
+        'Danh sách trả 403 phải đưa màn vào trạng thái từ chối',
+      );
+      await settle();
+    } finally {
+      unsubscribe();
+    }
+
+    expectSafe(replayed, 'Phải đã chạy lại setOptions cũ ngay sau khi khóa thư gốc bị gỡ');
+    expect(sourceGets).toBe(1);
+    await waitForSafe(
+      () => queryClient.getQueryCache().find({ queryKey: sourceKey, exact: true }) === undefined,
+      'Cache không được còn khóa thư gốc sau 403',
+    );
+  });
 });

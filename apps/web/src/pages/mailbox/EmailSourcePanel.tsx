@@ -16,11 +16,17 @@ const TEXT_STYLE = { overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } as const
  * Nội dung thư gốc. Chỉ dựng khi người dùng đã bấm xem, vì dựng là gọi API. Nội dung là chữ của
  * người ngoài: luôn đưa vào JSX như chữ thường, không dựng HTML, không biến địa chỉ thành liên kết.
  */
-export function EmailSourcePanel({ emailId }: { emailId: number }) {
+export function EmailSourcePanel({
+  emailId,
+  isAllowedNow,
+}: {
+  emailId: number;
+  isAllowedNow?: () => boolean;
+}) {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const { me } = useSession();
   const denied = useDeniedQuery(mailboxKeys.source(me?.id ?? null, emailId));
-  const sourceQuery = useEmailSource(emailId, denied.deniedError === null);
+  const sourceQuery = useEmailSource(emailId, denied.deniedError === null, isAllowedNow);
   const source = toSourceState(sourceQuery, denied);
 
   if (source.data === undefined) {

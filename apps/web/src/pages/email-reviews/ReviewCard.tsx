@@ -19,7 +19,12 @@ import { useRef, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { translateApiError } from '../../i18n/api-error';
-import { useEmailReviewWrite, type EmailReviewHandle } from '../../queries/email-reviews';
+import {
+  isReviewViewCurrent,
+  useEmailReviewWrite,
+  type EmailReviewHandle,
+} from '../../queries/email-reviews';
+import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { EmailSourcePanel } from '../mailbox/EmailSourcePanel';
 import { codeLabel } from '../mailbox/mailbox-format';
@@ -31,6 +36,7 @@ export type { ReviewProblem };
 
 export interface ReviewCardProps {
   item: EmailReviewItemDto;
+  view: number;
   status: ReviewStatus;
   draft: ReviewDraft;
   hasDraft: boolean;
@@ -94,6 +100,7 @@ function readingFieldValue(t: TFunction, item: EmailReviewItemDto, field: Review
 
 export function ReviewCard({
   item,
+  view,
   status,
   draft,
   hasDraft,
@@ -110,7 +117,9 @@ export function ReviewCard({
   onLoadLatest,
 }: ReviewCardProps) {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
-  const write = useEmailReviewWrite(item.email.id);
+  const { me } = useSession();
+  const userId = me?.id ?? null;
+  const write = useEmailReviewWrite(item.email.id, view);
   const radioRefs = useRef<
     Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>
   >({});
@@ -214,7 +223,10 @@ export function ReviewCard({
               border: `1px solid ${tokens.colors.border}`,
             }}
           >
-            <EmailSourcePanel emailId={item.email.id} />
+            <EmailSourcePanel
+              emailId={item.email.id}
+              isAllowedNow={() => isReviewViewCurrent(userId, view)}
+            />
           </Box>
         ) : null}
 

@@ -99,10 +99,11 @@ describe('email review query and write hooks', () => {
     expect(reviewLockId(42)).toBe('email-review:42');
   });
 
-  it('T05-08 & T05-28 (scope switch): changing scope generation while save is in flight returns stale, skips invalidation/cache, and does not hold the new scope lock', async () => {
+  it('T05-08 & T05-28 (scope switch): changing scope generation while save is in flight allows new scope PUT immediately, returns stale for old PUT, skips extra invalidation, and preserves seeded new-scope cache', async () => {
     const deferred = createDeferred<EmailReviewItemDto>();
     let putCalls = 0;
-    const item = makeReviewItem({ id: 501 });
+    const item = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const seededItem = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
     mockEmailReviewsApi({
       items: [item],
       handler: (req) => {
@@ -118,35 +119,48 @@ describe('email review query and write hooks', () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     const wrapper = session.createWrapper(queryClient);
 
-    const hook1 = renderHook(() => useEmailReviewWrite(501), { wrapper });
+    const v1 = nextReviewView();
+    const hook1 = renderHook(() => useEmailReviewWrite(501, v1), { wrapper });
     const scope1 = hook1.result.current.scopeGenAtRender;
 
     const save1 = hook1.result.current.save({ input: INPUT, expectedScope: scope1 });
-    // Simulate Discard + scope change while PUT 1 is still pending!
+    // Simulate Discard + scope change while PUT 1 is STILL pending!
     session.bumpScopeGeneration();
     hook1.unmount();
 
-    // New scope must NOT be blocked by the pending PUT of the old scope!
-    const hook2 = renderHook(() => useEmailReviewWrite(501), { wrapper });
+    // New scope sends PUT 2 WHILE PUT 1 is STILL hanging -> must NOT be blocked and must succeed!
+    const v2 = nextReviewView();
+    const hook2 = renderHook(() => useEmailReviewWrite(501, v2), { wrapper });
     const scope2 = hook2.result.current.scopeGenAtRender;
     expectSafe(scope2 !== scope1, 'Thế hệ phạm vi mới phải khác thế hệ cũ');
 
-    // Resolve old PUT 1 late -> must return stale, skip invalidation, and NOT write to cache!
-    const scope2Key = emailReviewKeys.list(ME_ID, nextReviewView(), { line: 'CRS' });
-    deferred.resolve(item);
-    const outcome1 = await save1;
-    expectSafeEqual(outcome1, { status: 'stale' }, 'Đổi phạm vi giữa chừng phải trả về stale');
-    expect(invalidateSpy).not.toHaveBeenCalled();
-    expectSafe(
-      queryClient.getQueryData(scope2Key) === undefined,
-      'Kết quả về muộn của phạm vi cũ không được ghi vào cache',
-    );
-
-    // New scope can save immediately (lock NOT held by old scope)!
     const outcome2 = await hook2.result.current.save({ input: INPUT, expectedScope: scope2 });
     expectSafe(
       outcome2.status === 'succeeded',
-      'Phạm vi mới không bị giữ khóa bởi PUT muộn của phạm vi cũ',
+      'PUT phiên mới trong lúc PUT cũ còn treo phải thành công (không bị khóa chung)',
+    );
+    expect(putCalls).toBe(2);
+
+    // Seed real data into the new scope's list key and snapshot invalidateQueries count before old PUT returns.
+    const scope2Key = emailReviewKeys.list(ME_ID, v2, { line: 'CRS' });
+    const seededPage: Page<EmailReviewItemDto> = { total: 1, items: [seededItem] };
+    queryClient.setQueryData(scope2Key, seededPage);
+    const invalidationsBeforeOldPut = invalidateSpy.mock.calls.length;
+    expectSafe(invalidationsBeforeOldPut > 0, 'PUT phiên mới phải đã gọi invalidateQueries');
+
+    // Now resolve old PUT 1 late -> must return stale, add 0 invalidations, and leave seeded data intact!
+    deferred.resolve(item);
+    const outcome1 = await save1;
+    expectSafeEqual(outcome1, { status: 'stale' }, 'Đổi phạm vi giữa chừng phải trả về stale');
+    expect(invalidateSpy.mock.calls.length).toBe(invalidationsBeforeOldPut);
+    const cachedAfter = queryClient.getQueryData<Page<EmailReviewItemDto>>(scope2Key);
+    expectSafe(
+      cachedAfter !== undefined &&
+        cachedAfter.total === 1 &&
+        cachedAfter.items.length === 1 &&
+        cachedAfter.items[0]?.email.id === 502 &&
+        cachedAfter.items[0]?.reading_hash === REVIEW_HASH_2,
+      'Dữ liệu cấy sẵn ở khóa danh sách phiên mới phải còn nguyên sau khi PUT cũ về',
     );
   });
 
@@ -161,8 +175,9 @@ describe('email review query and write hooks', () => {
     const queryClient = createTestQueryClient();
     const wrapper = session.createWrapper(queryClient);
 
+    const view = nextReviewView();
     const { result } = renderHook(
-      () => ({ a: useEmailReviewWrite(501), b: useEmailReviewWrite(502) }),
+      () => ({ a: useEmailReviewWrite(501, view), b: useEmailReviewWrite(502, view) }),
       { wrapper },
     );
     const scope = result.current.a.scopeGenAtRender;
@@ -332,6 +347,49 @@ describe('email review query and write hooks', () => {
     );
     expect(api.listGets().length).toBe(2);
     expect(api.summaryGets().length).toBe(2);
+  });
+
+  it('T05-30d: calling a save handle captured from a revoked view after 403 returns stale with 0 PUTs; after Retry, new handle saves', async () => {
+    let putCalls = 0;
+    const item = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    mockEmailReviewsApi({
+      items: [item],
+      handler: (req) => {
+        if (req.method === 'PUT') {
+          putCalls += 1;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const session = reviewSession(['email.handle']);
+    const queryClient = createTestQueryClient();
+    const wrapper = session.createWrapper(queryClient);
+
+    const v1 = nextReviewView();
+    const hook = renderHook(({ view }) => useEmailReviewWrite(501, view), {
+      wrapper,
+      initialProps: { view: v1 },
+    });
+    const staleHandle = hook.result.current;
+    const scope = staleHandle.scopeGenAtRender;
+
+    // 403 arrives -> denyReviews revokes v1!
+    act(() => {
+      denyReviews(queryClient, ME_ID, apiError(403, 'FORBIDDEN'));
+    });
+
+    // Calling old handle's save MUST return stale with 0 PUTs!
+    const staleResult = await staleHandle.save({ input: INPUT, expectedScope: scope });
+    expectSafeEqual(staleResult, { status: 'stale' }, 'Tay cầm lưu của lượt cũ sau 403 phải trả stale');
+    expect(putCalls).toBe(0);
+
+    // After Retry (new view v2), fresh handle saves normally (1 PUT)!
+    const v2 = nextReviewView();
+    hook.rerender({ view: v2 });
+    const freshResult = await hook.result.current.save({ input: INPUT, expectedScope: scope });
+    expectSafe(freshResult.status === 'succeeded', 'Sau Thử lại, tay cầm mới phải lưu thành công');
+    expect(putCalls).toBe(1);
   });
 
   it('denyReviews notifies denied first, purges user mailbox/equipment/review caches, and leaves other users intact', () => {
@@ -537,7 +595,8 @@ describe('email review query and write hooks', () => {
     const unsubscribe = subscribeReviewAccess((event) => events.push(event));
 
     try {
-      const hook1 = renderHook(() => useEmailReviewWrite(501), { wrapper });
+      const v1 = nextReviewView();
+      const hook1 = renderHook(() => useEmailReviewWrite(501, v1), { wrapper });
       const scope1 = hook1.result.current.scopeGenAtRender;
       const save1 = hook1.result.current.save({ input: INPUT, expectedScope: scope1 });
       hook1.unmount();
@@ -551,7 +610,8 @@ describe('email review query and write hooks', () => {
       );
 
       // Now switch scope before PUT 2 returns 403 -> must return stale and NOT emit denied!
-      const hook2 = renderHook(() => useEmailReviewWrite(502), { wrapper });
+      const v2 = nextReviewView();
+      const hook2 = renderHook(() => useEmailReviewWrite(502, v2), { wrapper });
       const scope2 = hook2.result.current.scopeGenAtRender;
       const save2 = hook2.result.current.save({ input: INPUT, expectedScope: scope2 });
       session.bumpScopeGeneration();
@@ -588,7 +648,8 @@ describe('email review query and write hooks', () => {
     const unsubscribe = subscribeReviewAccess((event) => events.push(event));
 
     try {
-      const hook1 = renderHook(() => useEmailReviewWrite(501), { wrapper });
+      const v1 = nextReviewView();
+      const hook1 = renderHook(() => useEmailReviewWrite(501, v1), { wrapper });
       const scope1 = hook1.result.current.scopeGenAtRender;
       const save1 = hook1.result.current.save({ input: INPUT, expectedScope: scope1 });
       hook1.unmount();
@@ -602,7 +663,8 @@ describe('email review query and write hooks', () => {
         'Lớp ghi vẫn phải gọi dropReviewedMail sau khi component tháo',
       );
 
-      const hook2 = renderHook(() => useEmailReviewWrite(502), { wrapper });
+      const v2 = nextReviewView();
+      const hook2 = renderHook(() => useEmailReviewWrite(502, v2), { wrapper });
       const scope2 = hook2.result.current.scopeGenAtRender;
       const save2 = hook2.result.current.save({ input: INPUT, expectedScope: scope2 });
       session.bumpScopeGeneration();
