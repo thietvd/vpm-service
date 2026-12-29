@@ -511,7 +511,7 @@ fi
 admins=$(value_in "$temp" "
   select count(*) || ' ' || count(*) filter (where u.locked_until is null or u.locked_until <= now())
   from \"user\" u
-  where true
+  where not u.locked
     and exists (
       select from user_role x join role r on r.id = x.role_id
       where x.user_id = u.id and r.code = 'ADMIN'
