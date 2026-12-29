@@ -18,6 +18,8 @@ import { orgKeys, useListCandidates } from '../../queries/org';
 import type { ScopedSyncPhase } from '../../queries/scoped-write';
 import { readSettledQuery } from '../../queries/settled-query';
 import { tokens } from '../../theme/tokens.gen';
+import { ConflictAlert } from '../customers/WriteFeedback';
+import type { LatestRecord } from '../users/useLatestRecord';
 import {
   filterEligibleLeads,
   MAX_TEAM_MEMBERS,
@@ -72,10 +74,12 @@ export interface TeamFormModalProps {
   isRetryingSession?: boolean;
   syncPhase: ScopedSyncPhase;
   submitError: unknown;
+  conflict: (LatestRecord<TeamDto> & { reload: () => void }) | null;
   partialCreatedTeam: TeamDto | null;
   settledTeam: TeamDto | undefined;
   isTeamsListFetching?: boolean;
   deniedCandidateStations?: ReadonlySet<number>;
+  onLatestLoaded: (record: TeamDto) => void;
   onClose: () => void;
   onStationChanged?: (nextStationId: number | null, stationSelectionSeq: number) => void;
   onCandidatesDenied?: (stationId: number) => void;
@@ -103,10 +107,12 @@ function TeamFormBody({
   isRetryingSession = false,
   syncPhase,
   submitError,
+  conflict,
   partialCreatedTeam,
   settledTeam,
   isTeamsListFetching = false,
   deniedCandidateStations,
+  onLatestLoaded,
   onClose,
   onStationChanged,
   onCandidatesDenied,
@@ -121,6 +127,7 @@ function TeamFormBody({
     getInitialValueInEffect: false,
   });
 
+  const [base, setBase] = useState<TeamDto | null>(() => baseTeam);
   const [stationId, setStationId] = useState<number | null>(() =>
     baseTeam ? baseTeam.station_id : target.kind === 'create' ? target.initialStationId : null,
   );
@@ -138,18 +145,15 @@ function TeamFormBody({
   const [nameRequiredError, setNameRequiredError] = useState(false);
   const [leadRequiredError, setLeadRequiredError] = useState(false);
 
-  const effectiveStationId = partialCreatedTeam
-    ? partialCreatedTeam.station_id
-    : baseTeam
-      ? baseTeam.station_id
-      : stationId;
+  const savedTeam = partialCreatedTeam ?? base;
+
+  const effectiveStationId = savedTeam ? savedTeam.station_id : stationId;
 
   const stationInScope =
     effectiveStationId !== null && stations.some((s) => s.id === effectiveStationId);
 
   const isStationCandidatesDenied =
     effectiveStationId !== null && (deniedCandidateStations?.has(effectiveStationId) ?? false);
-  const savedTeam = partialCreatedTeam ?? baseTeam;
 
   const candidatesEnabled =
     canManageTeams &&
@@ -318,8 +322,7 @@ function TeamFormBody({
     [submitError, t],
   );
 
-  const currentTeamId =
-    partialCreatedTeam !== null ? partialCreatedTeam.id : baseTeam !== null ? baseTeam.id : null;
+  const currentTeamId = savedTeam !== null ? savedTeam.id : null;
 
   const requiresSettledTeam = target.kind === 'edit' || partialCreatedTeam !== null;
   const isBlockedByUnsettled = requiresSettledTeam && settledTeam === undefined;
@@ -328,12 +331,27 @@ function TeamFormBody({
 
   const submitDisabled =
     isSubmitting ||
+    conflict !== null ||
     isLockedBySync ||
     isBlockedByUnsettled ||
     isMembersMaxExceeded ||
     !canManageTeams ||
     !candidatesReady ||
     effectiveStationId === null;
+
+  const loadLatest = (record: TeamDto) => {
+    if (target.kind === 'edit') {
+      setBase(record);
+    }
+    setName(record.name);
+    setLeadUserId(record.lead_user_id);
+    setMemberIds(normalizeMemberIds(record.members.map((m) => m.id)));
+    setActive(record.active);
+    setStationRequiredError(false);
+    setNameRequiredError(false);
+    setLeadRequiredError(false);
+    onLatestLoaded(record);
+  };
 
   const handleStationSelectChange = (val: string | null) => {
     if (target.kind !== 'create' || partialCreatedTeam !== null) {
@@ -390,7 +408,7 @@ function TeamFormBody({
     const validLeadSelected =
       leadUserId !== null &&
       (eligibleLeads.some((c) => c.id === leadUserId) ||
-        (baseTeam !== null && leadUserId === baseTeam.lead_user_id));
+        (savedTeam !== null && leadUserId === savedTeam.lead_user_id));
     if (!validLeadSelected || leadUserId === null) {
       setLeadRequiredError(true);
       invalid = true;
@@ -407,7 +425,7 @@ function TeamFormBody({
       memberIds.filter(
         (id) =>
           candidateIdSet.has(id) ||
-          (baseTeam !== null && baseTeam.members.some((m) => m.id === id)),
+          (savedTeam !== null && savedTeam.members.some((m) => m.id === id)),
       ),
     );
     if (filteredMembers.length > MAX_TEAM_MEMBERS) {
@@ -425,23 +443,25 @@ function TeamFormBody({
           lead_user_id: leadUserId,
           active,
           member_ids: filteredMembers,
+          base_version: partialCreatedTeam.version,
         },
       });
       return;
     }
 
-    if (target.kind === 'edit' && baseTeam !== null) {
+    if (target.kind === 'edit' && base !== null) {
       void onSubmit({
         kind: 'edit',
         openSeq: target.openSeq,
-        id: baseTeam.id,
-        stationId: baseTeam.station_id,
-        beforeTeam: baseTeam,
+        id: base.id,
+        stationId: base.station_id,
+        beforeTeam: base,
         input: {
           name: trimmedName,
           lead_user_id: leadUserId,
           active,
           member_ids: filteredMembers,
+          base_version: base.version,
         },
       });
       return;
@@ -482,6 +502,7 @@ function TeamFormBody({
 
   const showInDialogSessionRefreshFailed = syncPhase === 'session_refresh_failed';
   const showInDialogUnsettledAlert =
+    conflict === null &&
     isBlockedByUnsettled &&
     syncPhase !== 'session_refresh_failed' &&
     syncPhase !== 'refreshing_session';
@@ -492,14 +513,19 @@ function TeamFormBody({
       title={title}
       isSubmitting={isSubmitting}
       submitLabel={isSubmitting ? t('teams:teams.actions.saving') : t('teams:teams.actions.save')}
-      cancelLabel={t('teams:teams.actions.cancel')}
+      cancelLabel={
+        conflict?.status === 'missing' ? t('common:close') : t('teams:teams.actions.cancel')
+      }
       submitDisabled={submitDisabled}
-      generalError={mappedErrors.general}
+      generalError={conflict !== null ? null : mappedErrors.general}
       notice={
+        conflict !== null ||
         partialCreatedTeam !== null ||
         showInDialogSessionRefreshFailed ||
         showInDialogUnsettledAlert ? (
           <>
+            {conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
+
             {partialCreatedTeam !== null ? (
               <AdminAlert variant="warning">
                 <span style={WRAPPABLE_NOTICE_STYLE}>

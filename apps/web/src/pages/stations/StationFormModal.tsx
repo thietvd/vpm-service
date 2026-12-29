@@ -22,16 +22,18 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { extractFieldErrors, translateApiError } from '../../i18n/api-error';
 import { tokens } from '../../theme/tokens.gen';
+import { ConflictAlert } from '../customers/WriteFeedback';
+import type { LatestRecord } from '../users/useLatestRecord';
 import { resolveStationParentOptions, ROOT_PARENT_VALUE } from './station-tree';
 
 export type StationModalTarget =
-  | { kind: 'create-root' }
-  | { kind: 'create-child'; parent: StationDto }
-  | { kind: 'edit'; station: StationDto };
+  | { kind: 'create-root'; openSeq: number }
+  | { kind: 'create-child'; parent: StationDto; openSeq: number }
+  | { kind: 'edit'; station: StationDto; openSeq: number };
 
 export type StationFormSubmitPayload =
-  | { kind: 'create'; input: CreateStationInput }
-  | { kind: 'edit'; id: number; input: UpdateStationInput };
+  | { kind: 'create'; openSeq: number; input: CreateStationInput }
+  | { kind: 'edit'; openSeq: number; id: number; input: UpdateStationInput };
 
 export interface StationFormModalProps {
   opened: boolean;
@@ -40,6 +42,8 @@ export interface StationFormModalProps {
   canSelectRoot: boolean;
   isSubmitting: boolean;
   submitError: unknown;
+  conflict: (LatestRecord<StationDto> & { reload: () => void }) | null;
+  onLatestLoaded: (record: StationDto) => void;
   onClose: () => void;
   onSubmit: (payload: StationFormSubmitPayload) => Promise<void> | void;
 }
@@ -49,12 +53,12 @@ function getTargetKey(target: StationModalTarget | null): string {
     return 'closed';
   }
   if (target.kind === 'create-root') {
-    return 'create-root';
+    return `create-root:${target.openSeq}`;
   }
   if (target.kind === 'create-child') {
-    return `create-child:${target.parent.id}`;
+    return `create-child:${target.parent.id}:${target.openSeq}`;
   }
-  return `edit:${target.station.id}`;
+  return `edit:${target.station.id}:${target.openSeq}`;
 }
 
 function initialParentId(target: StationModalTarget): number | null {
@@ -73,6 +77,8 @@ interface StationFormBodyProps {
   canSelectRoot: boolean;
   isSubmitting: boolean;
   submitError: unknown;
+  conflict: (LatestRecord<StationDto> & { reload: () => void }) | null;
+  onLatestLoaded: (record: StationDto) => void;
   onClose: () => void;
   onSubmit: (payload: StationFormSubmitPayload) => Promise<void> | void;
 }
@@ -83,11 +89,16 @@ function StationFormBody({
   canSelectRoot,
   isSubmitting,
   submitError,
+  conflict,
+  onLatestLoaded,
   onClose,
   onSubmit,
 }: StationFormBodyProps) {
   const { t } = useTranslation(['teams', 'common', 'errors']);
 
+  const [base, setBase] = useState<StationDto | null>(() =>
+    target.kind === 'edit' ? target.station : null,
+  );
   const [parentId, setParentId] = useState<number | null>(() => initialParentId(target));
   const [name, setName] = useState<string>(() =>
     target.kind === 'edit' ? target.station.name : '',
@@ -106,8 +117,21 @@ function StationFormBody({
   );
   const [nameRequiredError, setNameRequiredError] = useState<boolean>(false);
 
-  const editingStation = target.kind === 'edit' ? target.station : null;
+  const editingStation = base;
   const mode = target.kind === 'edit' ? 'edit' : 'create';
+  const submitDisabled = isSubmitting || conflict !== null;
+
+  const loadLatest = (record: StationDto) => {
+    setBase(record);
+    setParentId(record.parent_id);
+    setName(record.name);
+    setStationType(record.type);
+    setProvince(record.province ?? '');
+    setCity(record.city ?? '');
+    setActive(record.active);
+    setNameRequiredError(false);
+    onLatestLoaded(record);
+  };
 
   const { options: parentOptions, hasExternalParent } = useMemo(
     () =>
@@ -147,7 +171,7 @@ function StationFormBody({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (isSubmitting) {
+    if (submitDisabled) {
       return;
     }
 
@@ -169,15 +193,17 @@ function StationFormBody({
       active,
     };
 
-    if (target.kind === 'edit') {
+    if (target.kind === 'edit' && base !== null) {
       void onSubmit({
         kind: 'edit',
-        id: target.station.id,
-        input: sharedFields,
+        openSeq: target.openSeq,
+        id: base.id,
+        input: { ...sharedFields, base_version: base.version },
       });
     } else {
       void onSubmit({
         kind: 'create',
+        openSeq: target.openSeq,
         input: sharedFields,
       });
     }
@@ -325,7 +351,9 @@ function StationFormBody({
           }}
         />
 
-        {translatedError ? (
+        {conflict !== null ? (
+          <ConflictAlert latest={conflict} onLoad={loadLatest} />
+        ) : translatedError ? (
           <Alert
             role="alert"
             radius="md"
@@ -359,13 +387,15 @@ function StationFormBody({
             disabled={isSubmitting}
             onClick={onClose}
           >
-            {t('teams:stations.actions.cancel')}
+            {conflict?.status === 'missing'
+              ? t('common:close')
+              : t('teams:stations.actions.cancel')}
           </Button>
           <Button
             type="submit"
             className="vpm-touch-control"
             loading={isSubmitting}
-            disabled={isSubmitting}
+            disabled={submitDisabled}
           >
             {isSubmitting ? t('teams:stations.actions.saving') : t('teams:stations.actions.save')}
           </Button>
@@ -382,6 +412,8 @@ export function StationFormModal({
   canSelectRoot,
   isSubmitting,
   submitError,
+  conflict,
+  onLatestLoaded,
   onClose,
   onSubmit,
 }: StationFormModalProps) {
@@ -421,6 +453,8 @@ export function StationFormModal({
           canSelectRoot={canSelectRoot}
           isSubmitting={isSubmitting}
           submitError={submitError}
+          conflict={conflict}
+          onLatestLoaded={onLatestLoaded}
           onClose={handleClose}
           onSubmit={onSubmit}
         />

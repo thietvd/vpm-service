@@ -23,16 +23,18 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isStaleVersionError } from '../../api/stale-version';
 import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { orgKeys, useListStations } from '../../queries/org';
+import { listStationsPrefix, orgKeys, useListStations } from '../../queries/org';
 import { useStationMutations } from '../../queries/stations';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { useLatestRecord } from '../users/useLatestRecord';
 import {
   buildStationTree,
   collectBranchStationIds,
@@ -312,7 +314,17 @@ export function StationsPage() {
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [modalTarget, setModalTarget] = useState<StationModalTarget | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
+  const [conflictSeq, setConflictSeq] = useState<number | null>(null);
   const [savedStationName, setSavedStationName] = useState<string | null>(null);
+
+  const openSeqRef = useRef(0);
+  const activeModalRef = useRef<StationModalTarget | null>(null);
+  const conflictSeqRef = useRef<number | null>(null);
+
+  useInsertionEffect(() => {
+    activeModalRef.current = modalTarget;
+    conflictSeqRef.current = conflictSeq;
+  }, [modalTarget, conflictSeq]);
 
   const stationsQueryState =
     userId !== null ? queryClient.getQueryState(orgKeys.listStations(userId)) : undefined;
@@ -366,32 +378,75 @@ export function StationsPage() {
     if (!canCreateRoot || actionsLocked) {
       return;
     }
+    openSeqRef.current += 1;
+    conflictSeqRef.current = null;
     setSubmitError(null);
-    setModalTarget({ kind: 'create-root' });
+    setConflictSeq(null);
+    setModalTarget({ kind: 'create-root', openSeq: openSeqRef.current });
   };
 
   const openCreateChild = (node: StationTreeNode) => {
     if (actionsLocked) {
       return;
     }
+    openSeqRef.current += 1;
+    conflictSeqRef.current = null;
     setSubmitError(null);
-    setModalTarget({ kind: 'create-child', parent: node.station });
+    setConflictSeq(null);
+    setModalTarget({ kind: 'create-child', parent: node.station, openSeq: openSeqRef.current });
   };
 
   const openEdit = (node: StationTreeNode) => {
     if (actionsLocked) {
       return;
     }
+    openSeqRef.current += 1;
+    conflictSeqRef.current = null;
     setSubmitError(null);
-    setModalTarget({ kind: 'edit', station: node.station });
+    setConflictSeq(null);
+    setModalTarget({ kind: 'edit', station: node.station, openSeq: openSeqRef.current });
   };
 
   const closeModal = () => {
+    openSeqRef.current += 1;
+    conflictSeqRef.current = null;
     setModalTarget(null);
     setSubmitError(null);
+    setConflictSeq(null);
   };
 
+  const handleLatestLoaded = useCallback(() => {
+    if (activeModalRef.current === null) {
+      return;
+    }
+    conflictSeqRef.current = null;
+    setConflictSeq(null);
+    setSubmitError(null);
+  }, []);
+
+  const stationsQueryKey = useMemo(() => orgKeys.listStations(userId), [userId]);
+  const editStationId = modalTarget?.kind === 'edit' ? modalTarget.station.id : null;
+  const latestStation = useLatestRecord({
+    queryKey: stationsQueryKey,
+    query: stationsQuery,
+    pick: (list) =>
+      editStationId === null ? undefined : list.find((item) => item.id === editStationId),
+  });
+  const hasConflict =
+    modalTarget !== null &&
+    modalTarget.kind === 'edit' &&
+    conflictSeq === modalTarget.openSeq &&
+    syncState.phase === 'idle';
+
   const handleSubmit = async (payload: StationFormSubmitPayload) => {
+    const currentModal = activeModalRef.current;
+    if (!currentModal || currentModal.openSeq !== payload.openSeq) {
+      return;
+    }
+    if (conflictSeqRef.current === payload.openSeq) {
+      return;
+    }
+
     setSubmitError(null);
     const result =
       payload.kind === 'create'
@@ -402,22 +457,31 @@ export function StationsPage() {
       return;
     }
 
-    if (result.status === 'succeeded') {
-      setModalTarget(null);
-      setSubmitError(null);
+    const isSameOpen = activeModalRef.current?.openSeq === payload.openSeq;
+
+    if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
       setSavedStationName(result.station.name);
+      if (isSameOpen) {
+        conflictSeqRef.current = null;
+        setModalTarget(null);
+        setSubmitError(null);
+        setConflictSeq(null);
+      }
       return;
     }
 
-    if (result.status === 'session_refresh_failed') {
-      setModalTarget(null);
-      setSubmitError(null);
-      setSavedStationName(result.station.name);
+    if (!isSameOpen) {
       return;
     }
 
     if (result.status === 'error') {
-      setSubmitError(result.error);
+      if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
+        conflictSeqRef.current = payload.openSeq;
+        void queryClient.invalidateQueries({ queryKey: listStationsPrefix() });
+        setConflictSeq(payload.openSeq);
+      } else {
+        setSubmitError(result.error);
+      }
     }
   };
 
@@ -688,6 +752,8 @@ export function StationsPage() {
         canSelectRoot={canCreateRoot}
         isSubmitting={mutations.isSaving}
         submitError={submitError}
+        conflict={hasConflict ? latestStation : null}
+        onLatestLoaded={handleLatestLoaded}
         onClose={closeModal}
         onSubmit={handleSubmit}
       />

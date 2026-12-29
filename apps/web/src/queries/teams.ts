@@ -128,6 +128,7 @@ export function useTeamMutations(): TeamMutationsHandle {
               lead_user_id: created.lead_user_id,
               active: created.active,
               member_ids: uniqueMemberIds,
+              base_version: created.version,
             });
             return { kind: 'created', team: updated };
           } catch (error) {

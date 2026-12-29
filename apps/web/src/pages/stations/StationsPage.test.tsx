@@ -1,6 +1,7 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { ApiRequestError } from '@vpm/api-client';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MeDto, StationDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { useState, type ReactNode } from 'react';
@@ -12,6 +13,7 @@ import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { server } from '../../mock/node';
 import { queryClient } from '../../queries/query-client';
+import * as stationMutationsModule from '../../queries/stations';
 import { clearStationSyncState, useStationMutations } from '../../queries/stations';
 import teamsRoutes from '../../routes/management/teams';
 import { canEnter, isKnownRoute } from '../../routes/route-access';
@@ -19,12 +21,29 @@ import { SessionProvider } from '../../session/SessionProvider';
 import { useSession } from '../../session/useSession';
 import { vpmTheme } from '../../theme/theme';
 import {
+  StationFormModal,
+  type StationFormModalProps,
+} from './StationFormModal';
+import {
   buildStationTree,
   collectStationTreeIds,
   resolveStationParentOptions,
   ROOT_PARENT_VALUE,
 } from './station-tree';
 import { StationsPage } from './StationsPage';
+
+const stationModalSpyState: { latestProps: StationFormModalProps | null } = { latestProps: null };
+
+vi.mock('./StationFormModal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./StationFormModal')>();
+  return {
+    ...actual,
+    StationFormModal: function WrappedStationFormModal(props: StationFormModalProps) {
+      stationModalSpyState.latestProps = props;
+      return <actual.StationFormModal {...props} />;
+    },
+  };
+});
 
 beforeAll(() => {
   if (!Element.prototype.scrollIntoView) {
@@ -34,6 +53,8 @@ beforeAll(() => {
 });
 
 afterEach(async () => {
+  cleanup();
+  stationModalSpyState.latestProps = null;
   clearStationSyncState();
   server.resetHandlers();
   queryClient.clear();
@@ -75,10 +96,27 @@ function makeStation(overrides: Partial<StationDto> = {}): StationDto {
     province: 'Hà Nội',
     city: 'Hà Nội',
     active: true,
+    version: 1,
     created_at: '2026-12-19T08:00:00+07:00',
     updated_at: '2026-12-19T08:00:00+07:00',
     ...overrides,
   };
+}
+
+function selectMantineOption(combobox: HTMLElement, optionName: string): void {
+  fireEvent.click(combobox);
+  const listboxId = combobox.getAttribute('aria-controls');
+  const listbox = listboxId ? document.getElementById(listboxId) : null;
+  if (!listbox) {
+    throw new Error('Expected Select listbox via aria-controls');
+  }
+  const option = Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]')).find(
+    (el) => el.textContent?.trim() === optionName,
+  );
+  if (!option) {
+    throw new Error(`Option "${optionName}" not found in Select listbox`);
+  }
+  fireEvent.click(option);
 }
 
 function renderPage(page: ReactNode = <StationsPage />) {
@@ -342,6 +380,7 @@ describe(
         province: null,
         city: null,
         active: false,
+        base_version: 1,
       });
     });
 
@@ -1053,6 +1092,469 @@ describe(
       fireEvent.click(toggleBtn);
       expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
       expect(screen.getByText('Trạm Con')).toBeTruthy();
+    });
+
+    it('T10-13a: background GET reload to version 2 while station edit modal opened at version 1 still sends base_version 1', async () => {
+      const root = makeStation({ id: 1, parent_id: null, name: 'Trạm Gốc', version: 1 });
+      const childV1 = makeStation({
+        id: 2,
+        parent_id: 1,
+        name: 'Trạm Con V1',
+        type: 'BRANCH',
+        province: 'Hà Nội',
+        city: 'Cầu Giấy',
+        active: true,
+        version: 1,
+      });
+      const childV2 = makeStation({
+        ...childV1,
+        name: 'Trạm Con Từ Nền V2',
+        version: 2,
+      });
+      let getCount = 0;
+      const putBodies: Array<Record<string, unknown>> = [];
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/stations', () => {
+          getCount += 1;
+          return HttpResponse.json([root, getCount === 1 ? childV1 : childV2]);
+        }),
+        mswHttp.put('*/api/v1/stations/2', async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          putBodies.push(body);
+          return HttpResponse.json({ ...childV1, name: String(body['name']), version: 2 });
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('Trạm Con V1');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Con V1' }));
+      const dialog = await screen.findByRole('dialog');
+
+      act(() => {
+        void queryClient.invalidateQueries({ queryKey: ['org', 'listStations'] });
+      });
+      await waitFor(() => expect(getCount).toBe(2));
+
+      fireEvent.change(within(dialog).getByLabelText(/Tên trạm/), {
+        target: { value: 'Trạm Con Sửa V1' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      await waitFor(() => expect(putBodies).toHaveLength(1));
+      expect(putBodies[0]).toStrictEqual({
+        parent_id: 1,
+        name: 'Trạm Con Sửa V1',
+        type: 'BRANCH',
+        province: 'Hà Nội',
+        city: 'Cầu Giấy',
+        active: true,
+        base_version: 1,
+      });
+    });
+
+    it('T10-13b: STALE_VERSION keeps all six fields editable, triggers one real GET after treeQuery re-enables, Load latest replaces all six fields, clears nameRequiredError, rebuilds parent options from new base, and saves base_version 2', async () => {
+      const parent1 = makeStation({ id: 10, parent_id: null, name: 'Trạm Cha 10', version: 1 });
+      const parent2 = makeStation({ id: 11, parent_id: null, name: 'Trạm Cha 11', version: 1 });
+      const targetV1 = makeStation({
+        id: 20,
+        parent_id: 10,
+        name: 'Trạm Sửa V1',
+        type: 'OPT',
+        province: 'Hà Nội',
+        city: 'Ba Đình',
+        active: true,
+        version: 1,
+      });
+      // Server V2 moved target under outside-scope parent 99 and changed all 6 fields!
+      const targetV2 = makeStation({
+        id: 20,
+        parent_id: 99,
+        name: 'Trạm Sửa V2 Máy Chủ',
+        type: 'BRANCH',
+        province: 'Đà Nẵng',
+        city: 'Hải Châu',
+        active: false,
+        version: 2,
+      });
+
+      let getCount = 0;
+      const reloadDeferred = createDeferred<StationDto[]>();
+      const putBodies: Array<Record<string, unknown>> = [];
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () =>
+          HttpResponse.json(makeMe({ stations: { all: false, ids: [10, 11, 20] } })),
+        ),
+        mswHttp.get('*/api/v1/stations', () => {
+          getCount += 1;
+          if (getCount === 1) {
+            return HttpResponse.json([parent1, parent2, targetV1]);
+          }
+          if (getCount === 2) {
+            return reloadDeferred.promise.then((list) => HttpResponse.json(list));
+          }
+          return HttpResponse.json([parent1, parent2, { ...targetV2, version: 3 }]);
+        }),
+        mswHttp.put('*/api/v1/stations/20', async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          putBodies.push(body);
+          if (putBodies.length === 1) {
+            return HttpResponse.json(
+              { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
+              { status: 409 },
+            );
+          }
+          return HttpResponse.json({ ...targetV2, name: String(body['name']), version: 3 });
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('Trạm Sửa V1');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Sửa V1' }));
+      const dialog = await screen.findByRole('dialog');
+
+      const parentInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
+        name: /Trạm cha/,
+      });
+      const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+      const typeInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
+        name: /Loại trạm/,
+      });
+      const provinceInput = within(dialog).getByLabelText<HTMLInputElement>(/^Tỉnh$/i);
+      const cityInput = within(dialog).getByLabelText<HTMLInputElement>(/^Thành phố$/i);
+      const activeBox = within(dialog).getByLabelText<HTMLInputElement>('Đang hoạt động');
+
+      // First trigger nameRequiredError, then restore a non-empty name and change all 6 fields.
+      fireEvent.change(nameInput, { target: { value: '   ' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      expect(dialog.textContent).toContain('Vui lòng nhập tên trạm.');
+
+      selectMantineOption(parentInput, 'Trạm Cha 11');
+      fireEvent.change(nameInput, { target: { value: 'Nháp 6 Ô' } });
+      selectMantineOption(typeInput, 'Chi nhánh (BRANCH)');
+      fireEvent.change(provinceInput, { target: { value: 'Hải Phòng' } });
+      fireEvent.change(cityInput, { target: { value: 'Ngô Quyền' } });
+      fireEvent.click(activeBox);
+
+      const getsBeforeSave = getCount;
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      // Wait for ConflictAlert + real GET /stations triggered once query re-enabled.
+      const loadLatestBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      await waitFor(() => expect(getCount).toBe(getsBeforeSave + 1));
+      expect(loadLatestBtn.disabled).toBe(true);
+      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+        true,
+      );
+      // All 6 draft fields kept and still editable.
+      expect(parentInput.value).toBe('Trạm Cha 11');
+      expect(nameInput.value).toBe('Nháp 6 Ô');
+      expect(typeInput.value).toBe('Chi nhánh (BRANCH)');
+      expect(provinceInput.value).toBe('Hải Phòng');
+      expect(cityInput.value).toBe('Ngô Quyền');
+      expect(activeBox.checked).toBe(false);
+      expect(nameInput.disabled).toBe(false);
+
+      // Resolve reload GET with V2 (outside-scope parent 99).
+      act(() => reloadDeferred.resolve([parent1, parent2, targetV2]));
+      await waitFor(() => expect(loadLatestBtn.disabled).toBe(false));
+      expect(getCount - getsBeforeSave).toBe(1);
+
+      fireEvent.click(loadLatestBtn);
+      await waitFor(() => {
+        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+      });
+
+      // All 6 fields replaced by V2, parent option rebuilt with outside-scope parent #99 and hint shown.
+      expect(parentInput.value).toContain('#99');
+      expect(dialog.textContent).toContain(
+        'Giữ nguyên lựa chọn này để không làm thay đổi trạm cha nằm ngoài phạm vi của bạn.',
+      );
+      expect(nameInput.value).toBe('Trạm Sửa V2 Máy Chủ');
+      expect(typeInput.value).toBe('Chi nhánh (BRANCH)');
+      expect(provinceInput.value).toBe('Đà Nẵng');
+      expect(cityInput.value).toBe('Hải Châu');
+      expect(activeBox.checked).toBe(false);
+      expect(dialog.textContent).not.toContain('Vui lòng nhập tên trạm.');
+
+      // Save again -> sends base_version 2 with outside-scope parent_id 99 preserved.
+      fireEvent.change(nameInput, { target: { value: 'Trạm Sửa V2 Đã Lưu' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      await waitFor(() => expect(putBodies).toHaveLength(2));
+      expect(putBodies[1]).toStrictEqual({
+        parent_id: 99,
+        name: 'Trạm Sửa V2 Đã Lưu',
+        type: 'BRANCH',
+        province: 'Đà Nẵng',
+        city: 'Hải Châu',
+        active: false,
+        base_version: 2,
+      });
+    });
+
+    it('T10-14 (Stations): GET 500 after conflict offers GET-only Reload; missing station shows missing message with Close button; late STALE_VERSION does not touch newly opened station B', async () => {
+      const stA = makeStation({ id: 1, parent_id: null, name: 'Trạm A T14', version: 1 });
+      const stB = makeStation({ id: 2, parent_id: null, name: 'Trạm B T14', version: 1 });
+      let getMode: 'normal' | 'fail500' | 'missingA' = 'normal';
+      let getCalls = 0;
+      let putCalls = 0;
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/stations', () => {
+          getCalls += 1;
+          if (getMode === 'fail500') {
+            return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'boom' }, { status: 500 });
+          }
+          if (getMode === 'missingA') {
+            return HttpResponse.json([stB]);
+          }
+          return HttpResponse.json([stA, stB]);
+        }),
+        mswHttp.put('*/api/v1/stations/1', () => {
+          putCalls += 1;
+          return HttpResponse.json(
+            { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
+            { status: 409 },
+          );
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('Trạm A T14');
+
+      // 1. GET fails with 500 -> Reload button calls ONLY GET.
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T14' }));
+      let dialog = await screen.findByRole('dialog');
+      getMode = 'fail500';
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      const reloadBtn = await within(dialog).findByRole('button', { name: 'Tải lại' });
+      const getsBefore = getCalls;
+      const putsBefore = putCalls;
+      getMode = 'normal';
+      fireEvent.click(reloadBtn);
+
+      await waitFor(() => expect(getCalls).toBe(getsBefore + 1));
+      await within(dialog).findByRole('button', { name: 'Tải bản mới' });
+      expect(putCalls).toBe(putsBefore);
+
+      // 2. Missing station -> shows missing alert, Cancel button turns into Close.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T14' }));
+      dialog = await screen.findByRole('dialog');
+      getMode = 'missingA';
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      await waitFor(() => {
+        expect(dialog.textContent).toContain('Bản ghi này không còn trong danh sách đang xem.');
+      });
+      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+        true,
+      );
+      expect(within(dialog).queryByRole('button', { name: 'Hủy' })).toBeNull();
+      const closeBtns = within(dialog).getAllByRole('button', { name: 'Đóng' });
+      expect(closeBtns.length).toBeGreaterThanOrEqual(2);
+      fireEvent.click(closeBtns[closeBtns.length - 1]!);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('T10-17: late responses (error, STALE_VERSION, succeeded) from a previous openSeq on the SAME station A do not touch reopened modal A, and getTargetKey resets draft across openSeq', async () => {
+      // Note: In the live UI, StationsPage locks actionsLocked while syncState.phase === 'writing'
+      // and StationFormModal blocks onClose while isSubmitting. We spy useStationMutations so the
+      // page's openSeq guard can be exercised directly across closing and reopening the SAME station A.
+      const stA = makeStation({
+        id: 1,
+        parent_id: null,
+        name: 'Trạm A T17',
+        type: 'OPT',
+        province: 'Hà Nội',
+        city: 'Hoàn Kiếm',
+        active: true,
+        version: 1,
+      });
+      const stParent = makeStation({ id: 2, parent_id: null, name: 'Trạm Cha T17', version: 1 });
+
+      const deferreds: Array<ReturnType<typeof createDeferred<stationMutationsModule.StationWriteResult>>> =
+        [];
+      vi.spyOn(stationMutationsModule, 'useStationMutations').mockReturnValue({
+        isSaving: false,
+        isRetryingSession: false,
+        syncState: { phase: 'idle' },
+        create: vi.fn(),
+        update: vi.fn(() => {
+          const d = createDeferred<stationMutationsModule.StationWriteResult>();
+          deferreds.push(d);
+          return d.promise;
+        }),
+        retrySessionRefresh: vi.fn(),
+        acknowledgeTreeReloaded: vi.fn(),
+      });
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/stations', () => HttpResponse.json([stA, stParent])),
+      );
+
+      const pageRender = renderPage();
+      await screen.findByText('Trạm A T17');
+
+      const outcomes: Array<{
+        label: string;
+        result: stationMutationsModule.StationWriteResult;
+        expectSavedNotice: boolean;
+      }> = [
+        {
+          label: 'regular error',
+          result: { status: 'error', error: new Error('network failed') },
+          expectSavedNotice: false,
+        },
+        {
+          label: 'STALE_VERSION',
+          result: {
+            status: 'error',
+            error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+          },
+          expectSavedNotice: false,
+        },
+        {
+          label: 'succeeded',
+          result: { status: 'succeeded', station: { ...stA, name: 'Trạm A Đã Lưu Cũ', version: 2 } },
+          expectSavedNotice: true,
+        },
+      ];
+
+      for (const item of outcomes) {
+        // Open A (openSeq N), submit -> promise held.
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+        let dialog = await screen.findByRole('dialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+        const pending = deferreds.at(-1)!;
+
+        // Close A and immediately reopen the SAME station A (openSeq N + 2).
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+        dialog = await screen.findByRole('dialog');
+
+        // Modify all 6 fields in the reopened modal.
+        const parentInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
+          name: /Trạm cha/,
+        });
+        const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+        const typeInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
+          name: /Loại trạm/,
+        });
+        const provinceInput = within(dialog).getByLabelText<HTMLInputElement>(/^Tỉnh$/i);
+        const cityInput = within(dialog).getByLabelText<HTMLInputElement>(/^Thành phố$/i);
+        const activeBox = within(dialog).getByLabelText<HTMLInputElement>('Đang hoạt động');
+
+        selectMantineOption(parentInput, 'Trạm Cha T17');
+        fireEvent.change(nameInput, { target: { value: `Nháp Mới ${item.label}` } });
+        selectMantineOption(typeInput, 'Chi nhánh (BRANCH)');
+        fireEvent.change(provinceInput, { target: { value: 'Nghệ An' } });
+        fireEvent.change(cityInput, { target: { value: 'Vinh' } });
+        fireEvent.click(activeBox);
+
+        // Settle the old request from the closed modal.
+        await act(async () => {
+          pending.resolve(item.result);
+          await pending.promise;
+        });
+
+        // Reopened modal must stay open with all 6 edited fields, no error, no conflict alert.
+        expect(screen.getByRole('dialog')).toBeTruthy();
+        expect(parentInput.value).toBe('Trạm Cha T17');
+        expect(nameInput.value).toBe(`Nháp Mới ${item.label}`);
+        expect(typeInput.value).toBe('Chi nhánh (BRANCH)');
+        expect(provinceInput.value).toBe('Nghệ An');
+        expect(cityInput.value).toBe('Vinh');
+        expect(activeBox.checked).toBe(false);
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+
+        if (item.expectSavedNotice) {
+          expect(screen.getByText('Đã lưu trạm "Trạm A Đã Lưu Cũ".')).toBeTruthy();
+        }
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      }
+
+      // Also verify closing A and opening a DIFFERENT station B ignores late STALE_VERSION from A (T10-14).
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+      let dialogDiff = await screen.findByRole('dialog');
+      fireEvent.click(within(dialogDiff).getByRole('button', { name: 'Lưu' }));
+      const pendingDiff = deferreds.at(-1)!;
+      fireEvent.click(within(dialogDiff).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Cha T17' }));
+      dialogDiff = await screen.findByRole('dialog');
+      await act(async () => {
+        pendingDiff.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingDiff.promise;
+      });
+      expect(within(dialogDiff).getByLabelText<HTMLInputElement>(/Tên trạm/).value).toBe(
+        'Trạm Cha T17',
+      );
+      expect(within(dialogDiff).queryByRole('alert')).toBeNull();
+      expect(within(dialogDiff).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+
+      pageRender.unmount();
+
+      // Directly verify getTargetKey includes openSeq so switching openSeq on the SAME station id remounts draft.
+      const { rerender, unmount } = render(
+        <MantineProvider env="test" theme={vpmTheme}>
+          <StationFormModal
+            opened
+            target={{ kind: 'edit', station: stA, openSeq: 1 }}
+            stations={[stA, stParent]}
+            canSelectRoot
+            isSubmitting={false}
+            submitError={null}
+            conflict={null}
+            onLatestLoaded={() => {}}
+            onClose={() => {}}
+            onSubmit={() => {}}
+          />
+        </MantineProvider>,
+      );
+      const directDialog = await screen.findByRole('dialog');
+      const directName = within(directDialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+      fireEvent.change(directName, { target: { value: 'Nháp Cũ OpenSeq 1' } });
+      expect(directName.value).toBe('Nháp Cũ OpenSeq 1');
+
+      rerender(
+        <MantineProvider env="test" theme={vpmTheme}>
+          <StationFormModal
+            opened
+            target={{ kind: 'edit', station: stA, openSeq: 2 }}
+            stations={[stA, stParent]}
+            canSelectRoot
+            isSubmitting={false}
+            submitError={null}
+            conflict={null}
+            onLatestLoaded={() => {}}
+            onClose={() => {}}
+            onSubmit={() => {}}
+          />
+        </MantineProvider>,
+      );
+      expect(
+        within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>(/Tên trạm/).value,
+      ).toBe('Trạm A T17');
+      unmount();
     });
   },
 );

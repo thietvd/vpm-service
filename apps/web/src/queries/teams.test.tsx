@@ -39,6 +39,7 @@ function makeTeam(overrides: Partial<TeamDto> = {}): TeamDto {
       { id: 60, full_name: 'KTV 1' },
       { id: 61, full_name: 'KTV 2' },
     ],
+    version: 1,
     created_at: '2026-12-20T08:00:00+07:00',
     updated_at: '2026-12-20T09:00:00+07:00',
     ...overrides,
@@ -436,7 +437,13 @@ describe('queries/teams (AD-06)', () => {
     const noPermRes = await noPermHook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 50,
+        active: true,
+        member_ids: [],
+        base_version: beforeTeam.version,
+      },
       expectedScope: noPermHook.result.current.scopeGenAtRender,
     });
     expectStaleOutcome(noPermRes, 'W3: update without team.manage must return stale');
@@ -460,7 +467,13 @@ describe('queries/teams (AD-06)', () => {
     const driftRes = await driftHook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 50,
+        active: true,
+        member_ids: [],
+        base_version: beforeTeam.version,
+      },
       expectedScope: capturedScope,
     });
     expectStaleOutcome(driftRes, 'W3: update after scope bump must return stale');
@@ -482,7 +495,13 @@ describe('queries/teams (AD-06)', () => {
     const res = await hook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 50,
+        active: true,
+        member_ids: [],
+        base_version: beforeTeam.version,
+      },
       expectedScope: hook.result.current.scopeGenAtRender,
     });
 
@@ -563,7 +582,13 @@ describe('queries/teams (AD-06)', () => {
             : await hook.result.current.update({
                 id: 10,
                 beforeTeam: makeTeam(),
-                input: { name: 'T', lead_user_id: 50, active: true, member_ids: [] },
+                input: {
+                  name: 'T',
+                  lead_user_id: 50,
+                  active: true,
+                  member_ids: [],
+                  base_version: 1,
+                },
                 expectedScope: 2,
               });
 
@@ -1025,7 +1050,13 @@ describe('queries/teams (AD-06)', () => {
     const p1 = hook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 51, active: true, member_ids: [60] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 51,
+        active: true,
+        member_ids: [60],
+        base_version: beforeTeam.version,
+      },
       expectedScope: 0,
     });
 
@@ -1033,7 +1064,13 @@ describe('queries/teams (AD-06)', () => {
     const dup = await hook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 51, active: true, member_ids: [60] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 51,
+        active: true,
+        member_ids: [60],
+        base_version: beforeTeam.version,
+      },
       expectedScope: 0,
     });
     expectSafe(dup.status === 'busy', 'Duplicate update while PUT pending must return busy');

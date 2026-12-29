@@ -94,6 +94,7 @@ export const STATIONS: StationDto[] = [10, 11].map((id) => ({
   province: 'Hà Nội',
   city: 'Cầu Giấy',
   active: true,
+  version: 1,
 }));
 export const TEAMS: TeamDto[] = [
   {
@@ -105,6 +106,7 @@ export const TEAMS: TeamDto[] = [
     lead_full_name: 'Trưởng Mẫu',
     active: true,
     members: [],
+    version: 1,
   },
 ];
 export const CUSTOMERS: CustomerDto[] = [1, 2].map((id) => ({

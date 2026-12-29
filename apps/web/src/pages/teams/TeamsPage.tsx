@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isStaleVersionError } from '../../api/stale-version';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ListStates } from '../../components/admin/ListStates';
 import {
@@ -28,6 +29,7 @@ import { teamsKeys, useListTeams, useTeamMutations } from '../../queries/teams';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
+import { useLatestRecord } from '../users/useLatestRecord';
 import {
   ALL_STATIONS_FILTER_VALUE,
   formatTeamDateTime,
@@ -74,6 +76,7 @@ export function TeamsPage() {
   const [modalTarget, setModalTarget] = useState<TeamModalTarget | null>(null);
   const [partialCreatedTeam, setPartialCreatedTeam] = useState<TeamDto | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
+  const [conflictSeq, setConflictSeq] = useState<number | null>(null);
   const [savedTeamName, setSavedTeamName] = useState<string | null>(null);
   const [isSavingLocal, setIsSavingLocal] = useState(false);
   const [isRetryingSession, setIsRetryingSession] = useState(false);
@@ -93,6 +96,7 @@ export function TeamsPage() {
   const openSeqRef = useRef(0);
   const activeModalRef = useRef<TeamModalTarget | null>(null);
   const partialCreatedTeamRef = useRef<TeamDto | null>(null);
+  const conflictSeqRef = useRef<number | null>(null);
   const selectedStationIdRef = useRef<number | null>(null);
   const activeStationSelectionRef = useRef<{
     openSeq: number;
@@ -138,6 +142,7 @@ export function TeamsPage() {
   useInsertionEffect(() => {
     activeModalRef.current = modalTarget;
     partialCreatedTeamRef.current = partialCreatedTeam;
+    conflictSeqRef.current = conflictSeq;
     selectedStationIdRef.current = selectedStationId;
     deniedCandidateStationsRef.current = deniedCandidateStations;
     stationsRef.current = stations;
@@ -145,6 +150,7 @@ export function TeamsPage() {
   }, [
     modalTarget,
     partialCreatedTeam,
+    conflictSeq,
     selectedStationId,
     deniedCandidateStations,
     stations,
@@ -166,11 +172,19 @@ export function TeamsPage() {
         setDeniedTeamsError({ userId, keyHash: teamsQueryKeyHash, error: err });
         void queryClient.cancelQueries({ queryKey: teamsQueryKey, exact: true });
         queryClient.removeQueries({ queryKey: teamsQueryKey, exact: true });
-        if (activeModalRef.current?.kind === 'edit') {
+        const active = activeModalRef.current;
+        const isContinueMembersConflict =
+          active !== null &&
+          partialCreatedTeamRef.current !== null &&
+          conflictSeqRef.current === active.openSeq;
+        if (active?.kind === 'edit' || isContinueMembersConflict) {
           openSeqRef.current += 1;
+          conflictSeqRef.current = null;
+          partialCreatedTeamRef.current = null;
           setModalTarget(null);
           setPartialCreatedTeam(null);
           setSubmitError(null);
+          setConflictSeq(null);
         }
       }
     });
@@ -323,6 +337,9 @@ export function TeamsPage() {
       stationSelectionSeq: 0,
     };
     setSubmitError(null);
+    conflictSeqRef.current = null;
+    setConflictSeq(null);
+    partialCreatedTeamRef.current = null;
     setPartialCreatedTeam(null);
     setModalTarget({
       kind: 'create',
@@ -337,6 +354,9 @@ export function TeamsPage() {
     }
     openSeqRef.current += 1;
     setSubmitError(null);
+    conflictSeqRef.current = null;
+    setConflictSeq(null);
+    partialCreatedTeamRef.current = null;
     setPartialCreatedTeam(null);
     setModalTarget({
       kind: 'edit',
@@ -351,10 +371,26 @@ export function TeamsPage() {
       return;
     }
     openSeqRef.current += 1;
+    conflictSeqRef.current = null;
+    partialCreatedTeamRef.current = null;
     setModalTarget(null);
     setPartialCreatedTeam(null);
     setSubmitError(null);
+    setConflictSeq(null);
   };
+
+  const handleLatestLoaded = useCallback((record: TeamDto) => {
+    if (activeModalRef.current === null) {
+      return;
+    }
+    conflictSeqRef.current = null;
+    setConflictSeq(null);
+    setSubmitError(null);
+    if (partialCreatedTeamRef.current !== null) {
+      partialCreatedTeamRef.current = record;
+      setPartialCreatedTeam(record);
+    }
+  }, []);
 
   const handleCandidatesDenied = useCallback(
     (stationId: number) => {
@@ -447,6 +483,26 @@ export function TeamsPage() {
     teamsQueryKey,
   ]);
 
+  const conflictQueryKey =
+    partialCreatedTeam !== null
+      ? teamsQueryKey
+      : modalTarget?.kind === 'edit'
+        ? modalTarget.listQueryKey
+        : teamsQueryKey;
+  const conflictTargetId =
+    partialCreatedTeam !== null
+      ? partialCreatedTeam.id
+      : modalTarget?.kind === 'edit'
+        ? modalTarget.teamId
+        : null;
+  const latestTeam = useLatestRecord({
+    queryKey: conflictQueryKey,
+    query: teamsQuery,
+    pick: (list) =>
+      conflictTargetId === null ? undefined : list.find((item) => item.id === conflictTargetId),
+  });
+  const hasConflict = modalTarget !== null && conflictSeq === modalTarget.openSeq;
+
   const handleModalSubmit = async (payload: TeamFormSubmitPayload) => {
     const capturedScope = scopeGenAtRender;
     const currentModal = activeModalRef.current;
@@ -456,6 +512,9 @@ export function TeamsPage() {
       return;
     }
     if (!currentModal || currentModal.openSeq !== payload.openSeq) {
+      return;
+    }
+    if (conflictSeqRef.current === payload.openSeq) {
       return;
     }
 
@@ -500,12 +559,24 @@ export function TeamsPage() {
           return;
         }
         if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
+          conflictSeqRef.current = null;
+          partialCreatedTeamRef.current = null;
           setModalTarget(null);
           setPartialCreatedTeam(null);
           setSubmitError(null);
+          setConflictSeq(null);
           setSavedTeamName(result.data.name);
         } else if (result.status === 'error') {
-          setSubmitError(result.error);
+          if (isStaleVersionError(result.error)) {
+            conflictSeqRef.current = payload.openSeq;
+            void queryClient.invalidateQueries({
+              queryKey: currentModal.listQueryKey,
+              exact: true,
+            });
+            setConflictSeq(payload.openSeq);
+          } else {
+            setSubmitError(result.error);
+          }
         }
       } finally {
         if (mountedRef.current) {
@@ -561,12 +632,24 @@ export function TeamsPage() {
           return;
         }
         if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
+          conflictSeqRef.current = null;
+          partialCreatedTeamRef.current = null;
           setModalTarget(null);
           setPartialCreatedTeam(null);
           setSubmitError(null);
+          setConflictSeq(null);
           setSavedTeamName(result.data.name);
         } else if (result.status === 'error') {
-          setSubmitError(result.error);
+          if (isStaleVersionError(result.error)) {
+            conflictSeqRef.current = payload.openSeq;
+            void queryClient.invalidateQueries({
+              queryKey: teamsQueryKeyRef.current,
+              exact: true,
+            });
+            setConflictSeq(payload.openSeq);
+          } else {
+            setSubmitError(result.error);
+          }
         }
       } finally {
         if (mountedRef.current) {
@@ -616,19 +699,28 @@ export function TeamsPage() {
       }
       if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
         if (result.data.kind === 'created_without_members') {
+          partialCreatedTeamRef.current = result.data.team;
           setPartialCreatedTeam(result.data.team);
-          setSubmitError(result.data.error);
           if (
             selectedStationIdRef.current !== null &&
             selectedStationIdRef.current !== result.data.team.station_id
           ) {
             setSelectedStationId(null);
           }
+          if (isStaleVersionError(result.data.error)) {
+            conflictSeqRef.current = payload.openSeq;
+            setConflictSeq(payload.openSeq);
+          } else {
+            setSubmitError(result.data.error);
+          }
           return;
         }
+        conflictSeqRef.current = null;
+        partialCreatedTeamRef.current = null;
         setModalTarget(null);
         setPartialCreatedTeam(null);
         setSubmitError(null);
+        setConflictSeq(null);
         setSavedTeamName(result.data.team.name);
       } else if (result.status === 'error') {
         setSubmitError(result.error);
@@ -870,10 +962,12 @@ export function TeamsPage() {
         isRetryingSession={isRetryingSession}
         syncPhase={syncState.phase}
         submitError={submitError}
+        conflict={hasConflict ? latestTeam : null}
         partialCreatedTeam={partialCreatedTeam}
         settledTeam={settledTeam}
         isTeamsListFetching={teamsQuery.isFetching}
         deniedCandidateStations={deniedCandidateStations}
+        onLatestLoaded={handleLatestLoaded}
         onClose={closeModal}
         onStationChanged={handleStationChanged}
         onCandidatesDenied={handleCandidatesDenied}

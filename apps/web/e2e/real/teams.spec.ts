@@ -159,6 +159,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
         province: null,
         city: null,
         active: true,
+        base_version: tree.level1.version,
       },
     });
     expect(noPermPut.status()).toBe(403);
@@ -569,6 +570,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
 
     // 07A-4 [Hồi quy] & Item 6: Real API rejects self-parent and descendant-parent with 422 STATION_CYCLE; verify full tree unchanged immediately after EACH call
     const beforeSelfCycle = await listStationsViaApi(apiCall, adminSession);
+    const level2Version = beforeSelfCycle.find((s) => s.id === tree.level2.id)?.version ?? 1;
     const selfCycleRes = await apiCall(adminSession, 'PUT', `/stations/${tree.level2.id}`, {
       data: {
         parent_id: tree.level2.id,
@@ -577,6 +579,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
         province: tree.level2.province,
         city: tree.level2.city,
         active: tree.level2.active,
+        base_version: level2Version,
       },
     });
     expect(selfCycleRes.status()).toBe(422);
@@ -592,6 +595,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     );
 
     const beforeDescCycle = await listStationsViaApi(apiCall, adminSession);
+    const level2Version2 = beforeDescCycle.find((s) => s.id === tree.level2.id)?.version ?? 1;
     const descCycleRes = await apiCall(adminSession, 'PUT', `/stations/${tree.level2.id}`, {
       data: {
         parent_id: tree.level4.id,
@@ -600,6 +604,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
         province: tree.level2.province,
         city: tree.level2.city,
         active: tree.level2.active,
+        base_version: level2Version2,
       },
     });
     expect(descCycleRes.status()).toBe(422);
@@ -759,6 +764,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         lead_user_id: lead2.id,
         active: true,
         member_ids: [engBeta.id],
+        base_version: teamBetaCreated.version,
       });
 
       const expectMinInputFontSize = async (
@@ -1308,6 +1314,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         lead_user_id: leadOther.id,
         active: true,
         member_ids: [teamLeadHandle.user.id],
+        base_version: teamJoinedCreated.version,
       });
       const team2Created = await createTeamViaApi(apiCall, adminSession, {
         station_id: tree.level3.id,
@@ -1320,6 +1327,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         lead_user_id: leadOther.id,
         active: true,
         member_ids: [engExisting.id],
+        base_version: team2Created.version,
       });
       const teamOut = await createTeamViaApi(apiCall, adminSession, {
         station_id: tree.otherRoot.id,
@@ -1388,6 +1396,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
               lead_user_id: teamLeadHandle.user.id,
               active: true,
               member_ids: [],
+              base_version: team1.version,
             },
           })
         ).status(),
@@ -1411,6 +1420,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
               lead_user_id: leadOut.id,
               active: true,
               member_ids: [],
+              base_version: teamOut.version,
             },
           })
         ).status(),
@@ -1462,6 +1472,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
           lead_user_id: leadOther.id,
           active: true,
           member_ids: [engExisting.id, engOut.id],
+          base_version: team2.version,
         },
       });
       expect(resMemberOut.status()).toBe(422);
@@ -1489,6 +1500,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         lead_user_id: teamLeadHandle.user.id,
         active: true,
         member_ids: [engRace.id],
+        base_version: team1.version,
       });
 
       const conflictRespPromise = coordPage.waitForResponse(
@@ -1629,6 +1641,212 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
     } finally {
       await coordHandle.close();
       await teamLeadHandle.close();
+    }
+  });
+
+  test('T10-16: two sessions edit the same team, stale save shows conflict in VI/EN at 1440x900 and 390x844, loading latest lets second user save both members', async ({
+    browser,
+    adminSession,
+    apiCall,
+    loginSession,
+    withLiveServers,
+  }) => {
+    const suffix = randomBytes(3).toString('hex');
+    const station = await createStationViaApi(apiCall, adminSession, {
+      parent_id: null,
+      name: `Trạm T10 ${suffix}`,
+      type: 'OPT',
+      province: 'Hà Nội',
+      city: 'Hà Nội',
+      active: true,
+    });
+
+    const coordA = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `t10.coord.a.${suffix}`,
+      full_name: `Điều Phối T10 A ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [station.id],
+      all_stations: false,
+    });
+    const coordB = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `t10.coord.b.${suffix}`,
+      full_name: `Điều Phối T10 B ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [station.id],
+      all_stations: false,
+    });
+
+    try {
+      const lead = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `t10.lead.${suffix}`,
+          full_name: `Trưởng Nhóm T10 ${suffix}`,
+          role_codes: ['TEAM_LEAD'],
+          station_ids: [station.id],
+          all_stations: false,
+        })
+      ).user;
+      const eng1 = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `t10.eng1.${suffix}`,
+          full_name: `KTV T10 Một ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [station.id],
+          all_stations: false,
+        })
+      ).user;
+      const eng2 = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `t10.eng2.${suffix}`,
+          full_name: `KTV T10 Hai ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [station.id],
+          all_stations: false,
+        })
+      ).user;
+
+      const team = await createTeamViaApi(apiCall, adminSession, {
+        station_id: station.id,
+        name: `Nhóm Đồng Thời ${suffix}`,
+        lead_user_id: lead.id,
+        active: true,
+      });
+
+      const pageA = await coordA.session.context.newPage();
+      const pageB = await coordB.session.context.newPage();
+      await pageA.setViewportSize({ width: 1440, height: 900 });
+      await pageB.setViewportSize({ width: 1440, height: 900 });
+
+      await withLiveServers(() => pageA.goto('/nhom-ktv'));
+      await withLiveServers(() => pageB.goto('/nhom-ktv'));
+      await expect(pageA.getByTestId(`team-row-${team.id}`)).toBeVisible();
+      await expect(pageB.getByTestId(`team-row-${team.id}`)).toBeVisible();
+
+      // Both sessions open the same team at version 1.
+      await pageA.getByRole('button', { name: `Sửa nhóm ${team.name}`, exact: true }).click();
+      const dialogA = pageA.getByRole('dialog');
+      await waitModalReady(dialogA);
+      await expect(dialogA.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
+
+      await pageB.getByRole('button', { name: `Sửa nhóm ${team.name}`, exact: true }).click();
+      const dialogB = pageB.getByRole('dialog');
+      await waitModalReady(dialogB);
+      await expect(dialogB.getByLabel(eng2.full_name, { exact: true })).toBeVisible();
+
+      // Session A adds eng1 and saves -> team becomes version 2 with [eng1].
+      await dialogA.getByLabel(eng1.full_name, { exact: true }).check();
+      await dialogA.getByRole('button', { name: 'Lưu', exact: true }).click();
+      await expect(dialogA).toBeHidden();
+
+      // Session B adds eng2 and saves with stale base_version 1 -> 409 STALE_VERSION.
+      await dialogB.getByLabel(eng2.full_name, { exact: true }).check();
+      const staleRespPromise = pageB.waitForResponse(
+        (resp) =>
+          resp.request().method() === 'PUT' &&
+          new URL(resp.url()).pathname === `/api/v1/teams/${team.id}`,
+      );
+      await dialogB.getByRole('button', { name: 'Lưu', exact: true }).click();
+      const staleResp = await staleRespPromise;
+      expect(staleResp.status()).toBe(409);
+      expectSafe(
+        ((await staleResp.json()) as { code?: string }).code === 'STALE_VERSION',
+        'T10-16 second save must receive STALE_VERSION',
+      );
+
+      // Server still keeps only eng1 from Session A.
+      const teamAfterStale = (await listTeamsViaApi(apiCall, adminSession)).find(
+        (item) => item.id === team.id,
+      );
+      expectSafe(teamAfterStale?.version === 2, 'T10-16 server version must stay 2 after stale PUT');
+      expectExactIdSet(
+        (teamAfterStale?.members ?? []).map((m) => m.id),
+        [eng1.id],
+        'T10-16 server must keep member added by first session',
+      );
+
+      // ConflictAlert visible in VI, Save disabled, draft eng2 preserved, Load latest ready.
+      const loadLatestVi = dialogB.getByRole('button', { name: 'Tải bản mới', exact: true });
+      await expect(loadLatestVi).toBeVisible();
+      await expect(loadLatestVi).toBeEnabled();
+      await expect(dialogB.getByRole('button', { name: 'Lưu', exact: true })).toBeDisabled();
+      await expect(dialogB.getByLabel(eng2.full_name, { exact: true })).toBeChecked();
+      await expectNoOverflowInPageAndDialogs(pageB);
+      await maybeCaptureScreenshot(pageB, 't10-team-conflict-vi-1440x900.png');
+
+      await setViewportAndWaitLayout(pageB, 390, 844);
+      await expectNoOverflowInPageAndDialogs(pageB);
+      await expectAllTouchTargets(dialogB);
+      await maybeCaptureScreenshot(pageB, 't10-team-conflict-vi-390x844.png');
+
+      // Load latest -> eng1 checked, eng2 unchecked; add eng2 and save -> both members stored.
+      await setViewportAndWaitLayout(pageB, 1440, 900);
+      await loadLatestVi.click();
+      await expect(loadLatestVi).toBeHidden();
+      await expect(dialogB.getByLabel(eng1.full_name, { exact: true })).toBeChecked();
+      await expect(dialogB.getByLabel(eng2.full_name, { exact: true })).not.toBeChecked();
+      await dialogB.getByLabel(eng2.full_name, { exact: true }).check();
+      await dialogB.getByRole('button', { name: 'Lưu', exact: true }).click();
+      await expect(dialogB).toBeHidden();
+
+      const teamAfterMerge = (await listTeamsViaApi(apiCall, adminSession)).find(
+        (item) => item.id === team.id,
+      );
+      expectSafe(teamAfterMerge?.version === 3, 'T10-16 saved team must reach version 3');
+      expectExactIdSet(
+        (teamAfterMerge?.members ?? []).map((m) => m.id),
+        [eng1.id, eng2.id],
+        'T10-16 team must have both members after loading latest and saving',
+      );
+
+      // Verify EN conflict alert and layout at 1440x900 and 390x844.
+      const enRes = await apiCall(coordB.session, 'PUT', '/me', {
+        data: {
+          full_name: coordB.session.me.full_name,
+          email: coordB.session.me.email,
+          phone: coordB.session.me.phone,
+          locale: 'en',
+        },
+      });
+      expect(enRes.status()).toBe(200);
+      await withLiveServers(() => pageB.reload());
+      await pageB.getByRole('button', { name: `Edit team ${team.name}`, exact: true }).click();
+      await waitModalReady(dialogB);
+
+      // Session A updates the team name to bump version 3 -> 4 while Session B has the modal open.
+      await updateTeamViaApi(apiCall, adminSession, team.id, {
+        name: `${team.name} V4`,
+        lead_user_id: lead.id,
+        active: true,
+        member_ids: [eng1.id, eng2.id],
+        base_version: 3,
+      });
+
+      await dialogB.getByRole('textbox', { name: /Team name/i }).fill(`${team.name} Draft EN`);
+      await dialogB.getByRole('button', { name: 'Save', exact: true }).click();
+      const loadLatestEn = dialogB.getByRole('button', {
+        name: 'Load latest version',
+        exact: true,
+      });
+      await expect(loadLatestEn).toBeVisible();
+      await expect(loadLatestEn).toBeEnabled();
+      await expect(dialogB.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+      await expectNoOverflowInPageAndDialogs(pageB);
+      await maybeCaptureScreenshot(pageB, 't10-team-conflict-en-1440x900.png');
+
+      await setViewportAndWaitLayout(pageB, 390, 844);
+      await expectNoOverflowInPageAndDialogs(pageB);
+      await expectAllTouchTargets(dialogB);
+      await maybeCaptureScreenshot(pageB, 't10-team-conflict-en-390x844.png');
+
+      await loadLatestEn.click();
+      await expect(dialogB.getByRole('textbox', { name: /Team name/i })).toHaveValue(
+        `${team.name} V4`,
+      );
+      await dialogB.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialogB).toBeHidden();
+    } finally {
+      await coordA.close();
+      await coordB.close();
     }
   });
 });
