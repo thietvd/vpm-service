@@ -848,6 +848,24 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         );
     };
 
+    /** Counts the reads in a transaction: the last look for a row, just before the deletion. */
+    const watchReadsInTransaction = (beforeRead = () => {}) => {
+      let reads = 0;
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const { select } = PgDatabase.prototype;
+      vi.spyOn(PgDatabase.prototype, 'select').mockImplementation(function (
+        this: PgDatabase<never>,
+        ...args: unknown[]
+      ) {
+        if (this instanceof PgTransaction) {
+          reads += 1;
+          beforeRead();
+        }
+        return select.apply(this, args as never);
+      });
+      return () => reads;
+    };
+
     /** Something happens after the rows were read for the batch, before the lock of the first file. */
     const beforeFirstLock = (change: () => Promise<unknown>) => {
       const transaction = testDb.db.transaction.bind(testDb.db);
@@ -1373,13 +1391,13 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       await expectResult({ left: [foreign], deletes: 1, audits: [auditOf(0, 0, { orphans: 1 })] });
     });
 
-    it('T10-19: a stop during the wait for the lock: the file is not read again or deleted', async () => {
+    it('T10-19: a stop during the wait for the lock: the file is not looked at or deleted', async () => {
       const keys = await addOrphans(3);
       const stop = new AbortController();
       const dialect = new PgDialect();
-      let [asked, reads] = [0, 0];
+      let asked = 0;
       // eslint-disable-next-line @typescript-eslint/unbound-method
-      const { execute, select } = PgDatabase.prototype;
+      const { execute } = PgDatabase.prototype;
       vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
         this: PgDatabase<never>,
         query: unknown,
@@ -1395,16 +1413,10 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         }
         return execute.call(this, query as never);
       });
-      vi.spyOn(PgDatabase.prototype, 'select').mockImplementation(function (
-        this: PgDatabase<never>,
-        ...args: unknown[]
-      ) {
-        reads += this instanceof PgTransaction ? 1 : 0;
-        return select.apply(this, args as never);
-      });
+      const reads = watchReadsInTransaction();
       const exists = vi.spyOn(memory, 'exists');
       await expectIncomplete(service.purge(NOW, stop.signal));
-      const counts = [asked, reads, exists.mock.calls.length];
+      const counts = [asked, exists.mock.calls.length, reads()];
       vi.restoreAllMocks();
       expect(counts).toEqual([3, 1, 1]);
       await expectResult({
@@ -1413,6 +1425,40 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         audits: [auditOf(0, 0, { orphans: 1 })],
       });
       expect(countOf('Email retention stopped early (deleted=0, failed=0, orphans=1)')).toBe(1);
+    });
+
+    it('T10-19: a stop while the store is asked for the file: no more reads, not deleted', async () => {
+      const keys = await addOrphans(2);
+      const stop = new AbortController();
+      const exists = memory.exists.bind(memory);
+      const asked = vi.spyOn(memory, 'exists').mockImplementation((key) => {
+        stop.abort();
+        return exists(key);
+      });
+      const reads = watchReadsInTransaction();
+      await expectIncomplete(service.purge(NOW, stop.signal));
+      expect([asked.mock.calls.length, reads()]).toEqual([1, 0]);
+      await expectResult({ left: keys, deletes: 0, audits: [] });
+      expect(countOf('Email retention stopped early (deleted=0, failed=0, orphans=0)')).toBe(1);
+    });
+
+    // The lock is gone with the connection, so an ingest may have written the row by now.
+    it('T10-22: the connection is lost while the store is asked for the file: not deleted', async () => {
+      const key = await addOrphan('m1');
+      let isLost = false;
+      const exists = memory.exists.bind(memory);
+      vi.spyOn(memory, 'exists').mockImplementation((asked) => {
+        isLost = true;
+        return exists(asked);
+      });
+      watchReadsInTransaction(() => {
+        if (isLost) {
+          throw new Error('CONNECTION_LOST');
+        }
+      });
+      const isOriginal = await failsWith(service.purge(NOW), 'CONNECTION_LOST');
+      await expectResult({ left: [key], deletes: 0, audits: [] });
+      expectSafe(isOriginal, 'T10-22: the error of the database must leave purge');
     });
 
     it('R2: a row that is written after the batch was read keeps its file', async () => {
