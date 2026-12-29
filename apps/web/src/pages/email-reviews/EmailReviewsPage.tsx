@@ -39,13 +39,16 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBlocker } from 'react-router';
 import { isStaleVersionError } from '../../api/stale-version';
 import { AdminAlert, type AdminAlertVariant } from '../../components/admin/AdminAlert';
-import { ErrorState } from '../../components/ErrorState';
 import { ListStates } from '../../components/admin/ListStates';
+import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import {
@@ -133,7 +136,6 @@ function dateErrorText(
 export function EmailReviewsPage() {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const queryClient = useQueryClient();
-  const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
   const { ready: sessionReady, userId, isReadyNow } = useSessionReady({
     permission: 'email.handle',
   });
@@ -167,44 +169,6 @@ export function EmailReviewsPage() {
   const [pendingIntent, setPendingIntent] = useState<PendingIntent | null>(null);
   const [pendingFocus, setPendingFocus] = useState<FocusTarget | null>(null);
 
-  const isDenied = deniedError !== null;
-  const dateValidation = validateReviewPeriod(applied.line, dateDraft.from, dateDraft.to);
-
-  const listQueryParams: ListEmailReviewsQuery = useMemo(
-    () => ({
-      line: applied.line,
-      from: applied.from,
-      to: applied.to,
-      status: applied.status,
-      page: applied.page,
-      page_size: PAGE_SIZE,
-    }),
-    [applied.line, applied.from, applied.to, applied.status, applied.page],
-  );
-  const summaryQueryParams: EmailReviewSummaryQuery = useMemo(
-    () => ({
-      line: applied.line,
-      from: applied.from,
-      to: applied.to,
-    }),
-    [applied.line, applied.from, applied.to],
-  );
-
-  const listKey = useMemo(
-    () => emailReviewKeys.list(userId, view, listQueryParams),
-    [userId, view, listQueryParams],
-  );
-  const summaryKey = useMemo(
-    () => emailReviewKeys.summary(userId, view, summaryQueryParams),
-    [userId, view, summaryQueryParams],
-  );
-  const listKeyHash = hashKey(listKey);
-  const summaryKeyHash = hashKey(summaryKey);
-
-  const listQuery = useListEmailReviews(view, listQueryParams, !isDenied);
-  const summaryQuery = useEmailReviewSummary(view, summaryQueryParams, !isDenied);
-  const settledList = useSettledQuery<Page<EmailReviewItemDto>>(listKey);
-
   const activeDrafts = useMemo(() => {
     const own: Record<number, DraftEntry> = {};
     for (const [idStr, entry] of Object.entries(drafts)) {
@@ -217,17 +181,12 @@ export function EmailReviewsPage() {
 
   const hasAnyDraft = Object.keys(activeDrafts).length > 0;
 
-  const mountedRef = useRef(true);
-  const seqRef = useRef(0);
   const savingRef = useRef<Set<number>>(new Set());
   const draftsRef = useRef<Record<number, DraftEntry>>(activeDrafts);
   const hasAnyDraftRef = useRef(hasAnyDraft);
   const viewRef = useRef(view);
   const ownerKeyRef = useRef(ownerKey);
   const appliedRef = useRef(applied);
-  const visibleIdsRef = useRef<number[]>([]);
-  const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const tabRefs = useRef<Partial<Record<ReviewStatus, HTMLButtonElement | null>>>({});
 
   useInsertionEffect(() => {
     draftsRef.current = activeDrafts;
@@ -236,13 +195,6 @@ export function EmailReviewsPage() {
     ownerKeyRef.current = ownerKey;
     appliedRef.current = applied;
   }, [activeDrafts, hasAnyDraft, view, ownerKey, applied]);
-
-  useLayoutEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const shouldBlockNavigation = useCallback(
     ({
@@ -290,23 +242,6 @@ export function EmailReviewsPage() {
     [queryClient],
   );
 
-  // Any 403 on list or summary puts the whole screen in denied state and clears all data/drafts.
-  useEffect(() => {
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (
-        event.type !== 'updated' ||
-        event.action.type !== 'error' ||
-        (event.query.queryHash !== listKeyHash && event.query.queryHash !== summaryKeyHash)
-      ) {
-        return;
-      }
-      if (is403(event.action.error)) {
-        enterDenied(event.action.error);
-      }
-    });
-  }, [queryClient, listKeyHash, summaryKeyHash, enterDenied]);
-
-  // Close blocker / discard prompt automatically if drafts vanish or session stops being ready.
   useEffect(() => {
     if (blocker.state === 'blocked' && (!hasAnyDraft || !sessionReady)) {
       blocker.reset();
@@ -319,9 +254,296 @@ export function EmailReviewsPage() {
     }
   }, [pendingIntent, hasAnyDraft, sessionReady]);
 
-  // Build effective items applying justSaved overrides and immediate 422/404 dismissals.
-  const listData = isDenied ? undefined : listQuery.data;
-  const summaryData: EmailReviewSummaryDto | undefined = isDenied ? undefined : summaryQuery.data;
+  const applyIntent = (intent: PendingIntent) => {
+    setNotice(null);
+    setMissingWhenClean({});
+    setOpenSourceIds({});
+    switch (intent.kind) {
+      case 'line':
+        setApplied((prev) => ({ ...prev, line: intent.line, page: 1 }));
+        break;
+      case 'dates':
+        setDateDraft({ from: intent.from, to: intent.to });
+        setApplied((prev) => ({ ...prev, from: intent.from, to: intent.to, page: 1 }));
+        break;
+      case 'status':
+        setApplied((prev) => ({ ...prev, status: intent.status, page: 1 }));
+        break;
+      case 'page':
+        setApplied((prev) => ({ ...prev, page: intent.page }));
+        break;
+    }
+  };
+
+  const requestIntent = (intent: PendingIntent) => {
+    if (hasAnyDraft) {
+      setPendingIntent(intent);
+    } else {
+      applyIntent(intent);
+    }
+  };
+
+  const handleStay = () => {
+    if (blocker.state === 'blocked') {
+      blocker.reset();
+    }
+    if (pendingIntent !== null) {
+      if (pendingIntent.kind === 'dates') {
+        setDateDraft({ from: applied.from, to: applied.to });
+      }
+      setPendingIntent(null);
+    }
+  };
+
+  const handleDiscard = () => {
+    draftsRef.current = {};
+    hasAnyDraftRef.current = false;
+    setDrafts({});
+    setMissingWhenClean({});
+    setNotice(null);
+    if (blocker.state === 'blocked') {
+      blocker.proceed();
+      return;
+    }
+    if (pendingIntent !== null) {
+      const intent = pendingIntent;
+      setPendingIntent(null);
+      applyIntent(intent);
+    }
+  };
+
+  const handleDeniedRetry = () => {
+    setView(nextReviewView());
+    setDeniedError(null);
+  };
+
+  const isDiscardOpen = blocker.state === 'blocked' || pendingIntent !== null;
+
+  if (deniedError !== null) {
+    return (
+      <Stack gap="lg">
+        <Stack gap={4} style={{ minWidth: 0 }}>
+          <Title order={1}>{t('mailbox:reviews.title')}</Title>
+          <Text size="sm" c={tokens.colors.muted}>
+            {t('mailbox:reviews.subtitle')}
+          </Text>
+        </Stack>
+        <ErrorState error={deniedError} onRetry={handleDeniedRetry} />
+      </Stack>
+    );
+  }
+
+  return (
+    <>
+      <EmailReviewsBody
+        view={view}
+        userId={userId}
+        ownerKey={ownerKey}
+        applied={applied}
+        setApplied={setApplied}
+        dateDraft={dateDraft}
+        setDateDraft={setDateDraft}
+        activeDrafts={activeDrafts}
+        hasAnyDraft={hasAnyDraft}
+        setDrafts={setDrafts}
+        missingWhenClean={missingWhenClean}
+        setMissingWhenClean={setMissingWhenClean}
+        savingById={savingById}
+        setSavingById={setSavingById}
+        justSaved={justSaved}
+        setJustSaved={setJustSaved}
+        dismissed={dismissed}
+        setDismissed={setDismissed}
+        openSourceIds={openSourceIds}
+        setOpenSourceIds={setOpenSourceIds}
+        notice={notice}
+        setNotice={setNotice}
+        pendingFocus={pendingFocus}
+        setPendingFocus={setPendingFocus}
+        savingRef={savingRef}
+        draftsRef={draftsRef}
+        viewRef={viewRef}
+        ownerKeyRef={ownerKeyRef}
+        appliedRef={appliedRef}
+        requestIntent={requestIntent}
+        onDenied={enterDenied}
+      />
+
+      <Modal
+        opened={isDiscardOpen}
+        onClose={handleStay}
+        title={t('mailbox:reviews.discard.title')}
+        centered
+        closeButtonProps={{ 'aria-label': t('common:close'), className: 'vpm-touch-control' }}
+      >
+        <Stack gap="md">
+          <Text size="sm">{t('mailbox:reviews.discard.body')}</Text>
+          <Group justify="flex-end" gap="sm">
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              onClick={handleStay}
+            >
+              {t('mailbox:reviews.discard.stay')}
+            </Button>
+            <Button
+              type="button"
+              color="red"
+              className="vpm-touch-control"
+              onClick={handleDiscard}
+            >
+              {t('mailbox:reviews.discard.confirm')}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
+  );
+}
+
+interface EmailReviewsBodyProps {
+  view: number;
+  userId: number | null;
+  ownerKey: string;
+  applied: AppliedView;
+  setApplied: Dispatch<SetStateAction<AppliedView>>;
+  dateDraft: { from: string; to: string };
+  setDateDraft: Dispatch<SetStateAction<{ from: string; to: string }>>;
+  activeDrafts: Record<number, DraftEntry>;
+  hasAnyDraft: boolean;
+  setDrafts: Dispatch<SetStateAction<Record<number, DraftEntry>>>;
+  missingWhenClean: Record<number, ReviewField[]>;
+  setMissingWhenClean: Dispatch<SetStateAction<Record<number, ReviewField[]>>>;
+  savingById: Record<number, number>;
+  setSavingById: Dispatch<SetStateAction<Record<number, number>>>;
+  justSaved: Record<number, JustSavedEntry>;
+  setJustSaved: Dispatch<SetStateAction<Record<number, JustSavedEntry>>>;
+  dismissed: { data: Page<EmailReviewItemDto> | undefined; ids: number[] };
+  setDismissed: Dispatch<
+    SetStateAction<{ data: Page<EmailReviewItemDto> | undefined; ids: number[] }>
+  >;
+  openSourceIds: Record<number, boolean>;
+  setOpenSourceIds: Dispatch<SetStateAction<Record<number, boolean>>>;
+  notice: PageNotice | null;
+  setNotice: Dispatch<SetStateAction<PageNotice | null>>;
+  pendingFocus: FocusTarget | null;
+  setPendingFocus: Dispatch<SetStateAction<FocusTarget | null>>;
+  savingRef: MutableRefObject<Set<number>>;
+  draftsRef: MutableRefObject<Record<number, DraftEntry>>;
+  viewRef: MutableRefObject<number>;
+  ownerKeyRef: MutableRefObject<string>;
+  appliedRef: MutableRefObject<AppliedView>;
+  requestIntent: (intent: PendingIntent) => void;
+  onDenied: (error: ApiRequestError) => void;
+}
+
+/** Mounted only when not denied, so unmounting detaches both queries cleanly (gcTime: 0). */
+function EmailReviewsBody({
+  view,
+  userId,
+  ownerKey,
+  applied,
+  setApplied,
+  dateDraft,
+  setDateDraft,
+  activeDrafts,
+  hasAnyDraft,
+  setDrafts,
+  missingWhenClean,
+  setMissingWhenClean,
+  savingById,
+  setSavingById,
+  justSaved,
+  setJustSaved,
+  dismissed,
+  setDismissed,
+  openSourceIds,
+  setOpenSourceIds,
+  notice,
+  setNotice,
+  pendingFocus,
+  setPendingFocus,
+  savingRef,
+  draftsRef,
+  viewRef,
+  ownerKeyRef,
+  appliedRef,
+  requestIntent,
+  onDenied,
+}: EmailReviewsBodyProps) {
+  const { t } = useTranslation(['mailbox', 'common', 'errors']);
+  const queryClient = useQueryClient();
+  const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
+
+  const dateValidation = validateReviewPeriod(applied.line, dateDraft.from, dateDraft.to);
+
+  const listQueryParams: ListEmailReviewsQuery = useMemo(
+    () => ({
+      line: applied.line,
+      from: applied.from,
+      to: applied.to,
+      status: applied.status,
+      page: applied.page,
+      page_size: PAGE_SIZE,
+    }),
+    [applied.line, applied.from, applied.to, applied.status, applied.page],
+  );
+  const summaryQueryParams: EmailReviewSummaryQuery = useMemo(
+    () => ({
+      line: applied.line,
+      from: applied.from,
+      to: applied.to,
+    }),
+    [applied.line, applied.from, applied.to],
+  );
+
+  const listKey = useMemo(
+    () => emailReviewKeys.list(userId, view, listQueryParams),
+    [userId, view, listQueryParams],
+  );
+  const summaryKey = useMemo(
+    () => emailReviewKeys.summary(userId, view, summaryQueryParams),
+    [userId, view, summaryQueryParams],
+  );
+  const listKeyHash = hashKey(listKey);
+  const summaryKeyHash = hashKey(summaryKey);
+
+  const listQuery = useListEmailReviews(view, listQueryParams, true);
+  const summaryQuery = useEmailReviewSummary(view, summaryQueryParams, true);
+  const settledList = useSettledQuery<Page<EmailReviewItemDto>>(listKey);
+
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const visibleIdsRef = useRef<number[]>([]);
+  const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const tabRefs = useRef<Partial<Record<ReviewStatus, HTMLButtonElement | null>>>({});
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Any 403 on list or summary puts the whole screen in denied state and clears all data/drafts.
+  useEffect(() => {
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== 'updated' ||
+        event.action.type !== 'error' ||
+        (event.query.queryHash !== listKeyHash && event.query.queryHash !== summaryKeyHash)
+      ) {
+        return;
+      }
+      if (is403(event.action.error)) {
+        onDenied(event.action.error);
+      }
+    });
+  }, [queryClient, listKeyHash, summaryKeyHash, onDenied]);
+
+  const listData = listQuery.data;
+  const summaryData: EmailReviewSummaryDto | undefined = summaryQuery.data;
 
   const effectiveItems = useMemo(() => {
     if (listData === undefined) {
@@ -351,7 +573,6 @@ export function EmailReviewsPage() {
     return result;
   }, [listData, dismissed, justSaved, ownerKey, view, applied.status]);
 
-  // Merge pinned STALE_VERSION conflict cards so they remain visible even if the list drops them.
   const visibleCards = useMemo(() => {
     const cards: EmailReviewItemDto[] = [];
     const seen = new Set<number>();
@@ -374,14 +595,13 @@ export function EmailReviewsPage() {
     visibleIdsRef.current = visibleCards.map((card) => card.email.id);
   }, [visibleCards]);
 
-  // Reconcile drafts and drop superseded justSaved entries when a new list response arrives.
   const lastReconciledRef = useRef<{
     keyHash: string;
     data: Page<EmailReviewItemDto> | undefined;
   }>({ keyHash: '', data: undefined });
 
   useEffect(() => {
-    if (isDenied || !listQuery.isSuccess || listData === undefined) {
+    if (!listQuery.isSuccess || listData === undefined) {
       return;
     }
     if (
@@ -392,7 +612,6 @@ export function EmailReviewsPage() {
     }
     lastReconciledRef.current = { keyHash: listKeyHash, data: listData };
 
-    // Drop any justSaved entries that the server list has caught up to.
     setJustSaved((prev) => {
       let changed = false;
       const next = { ...prev };
@@ -450,9 +669,19 @@ export function EmailReviewsPage() {
     if (nextNotice !== null) {
       setNotice(nextNotice);
     }
-  }, [isDenied, listQuery.isSuccess, listData, listKeyHash, effectiveItems, ownerKey, view]);
+  }, [
+    listQuery.isSuccess,
+    listData,
+    listKeyHash,
+    effectiveItems,
+    ownerKey,
+    view,
+    setJustSaved,
+    setDrafts,
+    setNotice,
+    savingRef,
+  ]);
 
-  // Move focus after a card leaves the list (Item 13).
   useEffect(() => {
     if (pendingFocus === null) {
       return;
@@ -463,9 +692,8 @@ export function EmailReviewsPage() {
       tabRefs.current[pendingFocus.status]?.focus();
     }
     setPendingFocus(null);
-  }, [pendingFocus, visibleCards]);
+  }, [pendingFocus, visibleCards, setPendingFocus]);
 
-  // Step pagination back when the last page becomes empty (and no conflict card is pinned).
   const hasConflictCard = Object.values(activeDrafts).some(
     (entry) => entry.problem === 'STALE_VERSION',
   );
@@ -530,7 +758,7 @@ export function EmailReviewsPage() {
         };
       });
     },
-    [ownerKey],
+    [ownerKey, savingRef, setMissingWhenClean, setDrafts],
   );
 
   const handleChangeField = useCallback(
@@ -572,7 +800,7 @@ export function EmailReviewsPage() {
       });
       void queryClient.invalidateQueries({ queryKey: ['emailReviews'] });
     },
-    [queryClient],
+    [queryClient, setDrafts],
   );
 
   const handleSave = useCallback(
@@ -626,7 +854,6 @@ export function EmailReviewsPage() {
         const result = await handle.save({ input: built.input, expectedScope: sentScope });
 
         if (result.status === 'succeeded') {
-          // Always release the per-email lock right away so the user can edit on DONE immediately.
           handle.acknowledgeReload(sentScope);
         }
 
@@ -640,7 +867,6 @@ export function EmailReviewsPage() {
         }
 
         if (result.status === 'succeeded') {
-          // Capture focus eligibility BEFORE state updates unmount the card.
           const currentVisible = visibleIdsRef.current;
           const oldIndex = currentVisible.indexOf(id);
           const activeEl = document.activeElement;
@@ -687,7 +913,7 @@ export function EmailReviewsPage() {
         if (result.status === 'error') {
           const { error } = result;
           if (is403(error)) {
-            enterDenied(error);
+            onDenied(error);
             return;
           }
           if (draftsRef.current[id]?.seq !== sentSeq) {
@@ -748,37 +974,25 @@ export function EmailReviewsPage() {
         }
       }
     },
-    [enterDenied, queryClient, listData],
+    [
+      onDenied,
+      queryClient,
+      listData,
+      savingRef,
+      draftsRef,
+      viewRef,
+      ownerKeyRef,
+      appliedRef,
+      setDrafts,
+      setMissingWhenClean,
+      setSavingById,
+      setJustSaved,
+      setOpenSourceIds,
+      setPendingFocus,
+      setDismissed,
+      setNotice,
+    ],
   );
-
-  const applyIntent = (intent: PendingIntent) => {
-    setNotice(null);
-    setMissingWhenClean({});
-    setOpenSourceIds({});
-    switch (intent.kind) {
-      case 'line':
-        setApplied((prev) => ({ ...prev, line: intent.line, page: 1 }));
-        break;
-      case 'dates':
-        setDateDraft({ from: intent.from, to: intent.to });
-        setApplied((prev) => ({ ...prev, from: intent.from, to: intent.to, page: 1 }));
-        break;
-      case 'status':
-        setApplied((prev) => ({ ...prev, status: intent.status, page: 1 }));
-        break;
-      case 'page':
-        setApplied((prev) => ({ ...prev, page: intent.page }));
-        break;
-    }
-  };
-
-  const requestIntent = (intent: PendingIntent) => {
-    if (hasAnyDraft) {
-      setPendingIntent(intent);
-    } else {
-      applyIntent(intent);
-    }
-  };
 
   const handleLineChange = (value: string | null) => {
     if (!isLine(value) || value === applied.line) {
@@ -810,40 +1024,6 @@ export function EmailReviewsPage() {
     requestIntent({ kind: 'page', page });
   };
 
-  const handleStay = () => {
-    if (blocker.state === 'blocked') {
-      blocker.reset();
-    }
-    if (pendingIntent !== null) {
-      if (pendingIntent.kind === 'dates') {
-        setDateDraft({ from: applied.from, to: applied.to });
-      }
-      setPendingIntent(null);
-    }
-  };
-
-  const handleDiscard = () => {
-    draftsRef.current = {};
-    hasAnyDraftRef.current = false;
-    setDrafts({});
-    setMissingWhenClean({});
-    setNotice(null);
-    if (blocker.state === 'blocked') {
-      blocker.proceed();
-      return;
-    }
-    if (pendingIntent !== null) {
-      const intent = pendingIntent;
-      setPendingIntent(null);
-      applyIntent(intent);
-    }
-  };
-
-  const handleDeniedRetry = () => {
-    setView(nextReviewView());
-    setDeniedError(null);
-  };
-
   const retryAll = () => {
     void listQuery.refetch();
     void summaryQuery.refetch();
@@ -862,22 +1042,6 @@ export function EmailReviewsPage() {
         return summaryData.stale;
     }
   };
-
-  const isDiscardOpen = blocker.state === 'blocked' || pendingIntent !== null;
-
-  if (isDenied) {
-    return (
-      <Stack gap="lg">
-        <Stack gap={4} style={{ minWidth: 0 }}>
-          <Title order={1}>{t('mailbox:reviews.title')}</Title>
-          <Text size="sm" c={tokens.colors.muted}>
-            {t('mailbox:reviews.subtitle')}
-          </Text>
-        </Stack>
-        <ErrorState error={deniedError} onRetry={handleDeniedRetry} />
-      </Stack>
-    );
-  }
 
   const noticeProps: { variant: AdminAlertVariant; text: string } | null =
     notice === null
@@ -1055,36 +1219,6 @@ export function EmailReviewsPage() {
           </ListStates>
         </Tabs.Panel>
       </Tabs>
-
-      <Modal
-        opened={isDiscardOpen}
-        onClose={handleStay}
-        title={t('mailbox:reviews.discard.title')}
-        centered
-        closeButtonProps={{ 'aria-label': t('common:close'), className: 'vpm-touch-control' }}
-      >
-        <Stack gap="md">
-          <Text size="sm">{t('mailbox:reviews.discard.body')}</Text>
-          <Group justify="flex-end" gap="sm">
-            <Button
-              type="button"
-              variant="default"
-              className="vpm-touch-control"
-              onClick={handleStay}
-            >
-              {t('mailbox:reviews.discard.stay')}
-            </Button>
-            <Button
-              type="button"
-              color="red"
-              className="vpm-touch-control"
-              onClick={handleDiscard}
-            >
-              {t('mailbox:reviews.discard.confirm')}
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
     </Stack>
   );
 }

@@ -217,7 +217,7 @@ export function ReviewCard({
             p="sm"
             style={{
               backgroundColor: tokens.colors.background,
-              borderRadius: tokens.radius.sm,
+              borderRadius: tokens.rounded.sm,
               border: `1px solid ${tokens.colors.border}`,
             }}
           >
@@ -240,7 +240,7 @@ export function ReviewCard({
                 px="sm"
                 data-testid={`review-field-${item.email.id}-${field}`}
                 style={{
-                  borderRadius: tokens.radius.sm,
+                  borderRadius: tokens.rounded.sm,
                   border: `1px solid ${isMissing ? tokens.colors.danger : tokens.colors.border}`,
                   backgroundColor: isMissing
                     ? tokens.colors['danger-soft']
