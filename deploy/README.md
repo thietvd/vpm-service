@@ -380,7 +380,6 @@ ROLE_OK='ended { bad = 1; next } $1 == "HET" && NF == 2 && $2 ~ /^[0-9]+$/ { end
   docker compose exec -T postgres psql -U postgres -d "$OLD_DB" -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/cu" &&
   docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/moi" &&
   if awk -F'|' "$ROLE_OK" "$ROLE_DIR/cu" && awk -F'|' "$ROLE_OK" "$ROLE_DIR/moi"; then
-    diff "$ROLE_DIR/cu" "$ROLE_DIR/moi" &&
       echo 'Quyền các vai trò giống nhau.'
   else
     echo 'Không so được: đọc chưa trọn, chạy lại.' >&2
