@@ -31,6 +31,7 @@ import {
   EmailRetentionService,
   RETENTION_BATCH,
 } from '../../src/modules/m5-tickets/email/email-retention.service.js';
+import { EmlFilesInUse } from '../../src/modules/m5-tickets/email/eml-files-in-use.js';
 import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
 import { emlKeyOf, EncryptedEmlStore, type EmlStore } from '../../src/storage/eml-store.js';
 import { FileBlobStore } from '../../src/storage/file-blob.js';
@@ -1467,6 +1468,25 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       const isOriginal = await failsWith(service.purge(NOW), 'CONNECTION_LOST');
       await expectResult({ left: [key], deletes: 0, audits: [] });
       expectSafe(isOriginal, 'T10-22: the error of the database must leave purge');
+    });
+
+    // The run may write its row and end between the two, so the rows must be read last.
+    it('T10-30: a file that this process is storing: left alone before the rows are read', async () => {
+      const key = await addOrphan('m1');
+      const { keys } = moduleRef.get(EmlFilesInUse);
+      const calls = watchCalls();
+      const reads = watchReadsInTransaction();
+      keys.add(key);
+      try {
+        expect(await purge()).toEqual({ deleted: 0, failed: 0, orphans: 0 });
+      } finally {
+        keys.delete(key);
+      }
+      expect([calls()['modifiedAt'], reads()]).toEqual([1, 0]);
+      await expectResult({ left: [key], deletes: 0, audits: [] });
+
+      expect(await purge()).toEqual({ deleted: 0, failed: 0, orphans: 1 });
+      await expectResult({ left: [], deletes: 1, audits: [auditOf(0, 0, { orphans: 1 })] });
     });
 
     it('R2: a row that is written after the batch was read keeps its file', async () => {

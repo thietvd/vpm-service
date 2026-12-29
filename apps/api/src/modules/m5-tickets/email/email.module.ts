@@ -9,6 +9,7 @@ import { EmailMatchService } from './email-match.service.js';
 import { EmailProcessService } from './email-process.service.js';
 import { EmailRetentionService } from './email-retention.service.js';
 import { EmailTemplateService } from './email-template.service.js';
+import { EmlFilesInUse } from './eml-files-in-use.js';
 import { MAIL_SOURCE } from './mail-source.js';
 import { MailSourceStateService } from './mail-source-state.service.js';
 import { MailSweepService } from './mail-sweep.service.js';
@@ -17,6 +18,7 @@ import { MailSweepService } from './mail-sweep.service.js';
   imports: [M2Module, M3Module, JobsModule, StorageModule],
   providers: [
     EmailTemplateService,
+    EmlFilesInUse,
     EmailIngestService,
     EmailMatchService,
     EmailChainService,
