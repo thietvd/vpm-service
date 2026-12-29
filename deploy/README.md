@@ -400,7 +400,7 @@ declare
 begin
   if not exists (
     select from "user" u join user_role x on x.user_id = u.id join role r on r.id = x.role_id
-    where u.id = rescue
+    where true
       and u.username = current_setting('vpm.rescue_name')
       and r.code = 'ADMIN'
       and not u.locked
