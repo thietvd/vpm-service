@@ -42,7 +42,7 @@ finish() {
     code=1
     warn "db-backup: $reason"
     [ -z "$placed" ] || undo_name ||
-      warn "Chưa xác nhận được đã gỡ tệp. Thấy tệp đó thì đừng dùng, vì không chắc đã xuống đĩa."
+      warn "Chưa xác nhận được đã gỡ $target. Thấy tệp đó thì đừng dùng, vì không chắc đã xuống đĩa."
     [ -z "$errors" ] || warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
   elif [ -n "$errors" ]; then
     rm -f "$errors"
@@ -103,5 +103,5 @@ ln -T "$tmp" "$target" || ln_code=$?
 [ "$ln_code" != 1 ] || placed=
 [ "$ln_code" = 0 ] || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
 sync "$dir" || fail 'không ghi được xuống đĩa'
-echo "$target"
 complete=1
+say "$target"
