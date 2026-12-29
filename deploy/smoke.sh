@@ -473,7 +473,7 @@ NO_ADMIN='không còn quản trị nào đăng nhập được, tạo quản tr�
 NOT_COMPARED='KHÔNG so được tài khoản với CSDL cũ'
 MORE_MIGRATIONS='có thể cấp lại quyền đã thu'
 BK=$TMP/bk
-mkdir -m 700 "$BK" "$BK"/{chinh,cu,trong,hong,cat,trung-ten,khong-ro,khoa-tam,dia,dia-xoa,dia-mat,dia-ls,in-hong} \
+mkdir -m 700 "$BK" "$BK"/{chinh,cu,trong,hong,cat,trung-ten,khong-ro,khoa-tam,dia,dia-xoa,dia-mat,dia-ls,in-hong,trigger-user,trigger-session} \
   "$TMP"/{ban-khac,env-khac,chu-khac,gia,gio-gia,hong-awk,hong-sync,hong-rm,hong-ls,mat-dia,hong-mktemp,awk-cut,awk-mid,awk-dup-het}
 
 # Tên và chủ của mọi CSDL, hai CSDL thường trực thì kèm giới hạn kết nối; mã lần chạy trong tên được bỏ đi.
@@ -550,6 +550,14 @@ printed_verdict() {
 # late_sql <số giây> <câu lệnh>: đưa vào container một tiến trình, sau từng ấy giây mới nối và chạy câu lệnh.
 late_sql() {
   "${COMPOSE[@]}" exec -d postgres sh -c 'sleep "$0" && psql -U postgres -d vpm -c "$1"' "$1" "$2"
+}
+# readme_block <chuỗi có trong khối>: trích đúng nguyên văn khối bash đầu tiên của README chứa chuỗi đó.
+readme_block() {
+  awk -v text="$1" '
+    /^```bash$/ { on = 1; block = ""; next }
+    /^```$/ { if (on && index(block, text)) { printf "%s", block; found = 1; exit } on = 0; next }
+    on { block = block $0 "\n" }
+    END { exit !found }' deploy/README.md
 }
 
 # `docker` giả: biến FAKE chọn chỗ hỏng, mọi lệnh khác chuyển cho docker thật.
@@ -652,14 +660,33 @@ case "$FAKE:$*" in
     psql_as vpm postgres 'alter database vpm connection limit -1' >>"$state.out" 2>&1
     psql_as vpm vpm "update smoke.mark set value = 'ghi-xen'" >>"$state.out" 2>&1
     psql_as vpm postgres 'alter database vpm connection limit 0' >>"$state.out" 2>&1 ;;
-  # Vai trò `vpm` thử sửa CSDL tạm (mở khóa tài khoản lệch) và tự mở giới hạn CSDL tạm trong lúc so.
-  vpm-tamper-temp:*' reset all'*)
+  # Trước câu thu hồi phiên, vai trò `vpm` thử sửa CSDL tạm và tự mở giới hạn; sau đó gắn trigger ghi
+  # `current_user` của các câu ghi ở pha SO.
+  vpm-tamper-temp:*'update user_session'*)
     if [[ $* =~ vpm_phuc_hoi_[0-9a-f_]+ ]]; then
       temp_db=${BASH_REMATCH[0]}
       psql_as vpm "$temp_db" 'update "user" set locked = false' >>"$state.direct" 2>&1
       psql_as vpm postgres "alter database $temp_db connection limit -1" >>"$state.owner" 2>&1
       psql_as vpm "$temp_db" 'update "user" set locked = false' >>"$state.after" 2>&1
+      psql_as postgres "$temp_db" '
+        create table smoke.t9_role_log (tbl text, role_name text);
+        grant insert on smoke.t9_role_log to vpm;
+        create function smoke.t9_log_role() returns trigger language plpgsql as $$
+          begin
+            insert into smoke.t9_role_log values (tg_table_name, current_user);
+            return new;
+          end
+        $$;
+        create trigger t9_log_role_sess before update on user_session
+          for each row execute function smoke.t9_log_role();
+        create trigger t9_log_role_user before update on "user"
+          for each row execute function smoke.t9_log_role()' >>"$state.setup" 2>&1
     fi ;;
+  roles-cut-cu:*' -d vpm_truoc_'*'union all'*) "$REAL_DOCKER" "$@" | sed '$d' && exit ;;
+  roles-cut-moi:*' -d vpm '*'union all'*) "$REAL_DOCKER" "$@" | sed '$d' && exit ;;
+  roles-cut-both:*'union all'*) "$REAL_DOCKER" "$@" | sed '$d' && exit ;;
+  roles-mid-cu:*' -d vpm_truoc_'*'union all'*) "$REAL_DOCKER" "$@" | sed '2d' && exit ;;
+  roles-mid-both:*'union all'*) "$REAL_DOCKER" "$@" | sed '2d' && exit ;;
 
   # Trùng tên CSDL cũ; `name-taken-down` thì sau đó mất luôn kết nối.
   name-taken:*'alter database vpm rename to '* | name-taken-down:*'alter database vpm rename to '*)
@@ -1249,10 +1276,15 @@ check T09-13o 'có một tài khoản lệch' logged sql_private \
   "update \"user\" set must_change_password = true where username = 't9.khong-doi'"
 check T09-13o 'phục hồi vẫn mã 0 dù vpm thử sửa CSDL tạm trong lúc so' \
   exits 0 "$RESTORED_MESSAGE" with_fake vpm-tamper-temp restore "$DUMP"
-check T09-13o 'vpm nối vào CSDL tạm bị từ chối vì giới hạn 0' \
+check T09-13o 'vpm nối vào CSDL tạm ngay trước câu thu hồi phiên bị từ chối vì giới hạn 0' \
   grep -qF 'too many connections for database' "$TMP/gia/vpm-tamper-temp.direct"
 check T09-13o 'vpm mở lại giới hạn CSDL tạm bị từ chối vì không phải chủ' \
   grep -qF 'must be owner' "$TMP/gia/vpm-tamper-temp.owner"
+same T09-13o 'vai trò hiệu lực khi thu hồi phiên và khóa tài khoản là vpm' \
+  'user:vpm user_session:vpm' \
+  "$(sql_admin "select string_agg(distinct tbl || ':' || role_name, ' ' order by tbl || ':' || role_name) from smoke.t9_role_log")"
+check T09-13o 'dọn trigger ghi vai trò' logged sql_admin \
+  'drop trigger if exists t9_log_role_sess on user_session; drop trigger if exists t9_log_role_user on "user"; drop function if exists smoke.t9_log_role(); drop table if exists smoke.t9_role_log'
 same T09-13o 'tài khoản lệch vẫn bị khóa trong bản phục hồi' t \
   "$(sql_private "select locked from \"user\" where username = 't9.khong-doi'")"
 same T09-13o 'dữ liệu về lúc sao lưu, chủ và giới hạn đúng' "$RESTORED" "$(db_state)"
@@ -1354,16 +1386,19 @@ check T09-13m 'lần sau hỏng ở pha KIEM vẫn trả chủ và giữ đúng 
 same T09-13m 'chủ về vpm và giới hạn giữ nguyên 50' 'da-doi f postgres:-1:postgres vpm:50:vpm' "$(db_state)"
 check T09-13m 'trả lại chủ và giới hạn -1 cho các ca sau' logged sql_admin \
   'alter database vpm owner to vpm; alter database vpm connection limit -1'
+NO_HET_NOTE='Không thấy HET ở cuối dòng: chưa kết luận được, chạy lại lệnh xem.'
 check T09-13r 'giả CSDL chủ postgres, giới hạn 50' logged sql_admin \
   'alter database vpm owner to postgres; alter database vpm connection limit 50'
 check T09-13r 'đọc chủ hỏng ở pha KIEM thì mã 1' \
   exits 1 'không đọc được chủ của CSDL vpm' with_fake owner-fails restore "$DUMP"
+check T09-13r 'dặn chạy lại nếu thiếu HET ở cuối dòng' grep -qxF "$NO_HET_NOTE" "$TMP/exits.log"
 check T09-13r 'chạy lệnh script in ra' logged run_printed 2
 same T09-13r 'chủ về vpm và giữ đúng giới hạn 50' 'da-doi f postgres:-1:postgres vpm:50:vpm' "$(db_state)"
 check T09-13r 'trả lại giới hạn -1 cho các ca sau' logged sql_admin \
   'alter database vpm owner to vpm; alter database vpm connection limit -1'
 unchanged T09-13s 'đọc giới hạn hỏng ở pha KIEM thì mã 1' \
   1 'không đọc được giới hạn kết nối của CSDL vpm' with_fake limit-fails restore "$DUMP"
+check T09-13s 'dặn chạy lại nếu thiếu HET ở cuối dòng' grep -qxF "$NO_HET_NOTE" "$TMP/exits.log"
 check T09-13s 'không có lệnh nào đặt -1 kèm trả chủ' \
   lacks 'owner to vpm.*connection limit -1|connection limit -1.*owner to vpm' "$TMP/exits.log"
 check T09-13s 'có riêng lệnh mở giới hạn -1' \
@@ -1372,13 +1407,64 @@ check T09-13s 'có riêng lệnh trả chủ vpm' \
   grep -qF "  docker compose exec postgres psql -U postgres -c 'alter database vpm owner to vpm'" "$TMP/exits.log"
 check T09-13t 'đặt giới hạn kết nối của CSDL cũ là 50' logged sql_admin \
   'alter database vpm connection limit 50'
-check T09-13t 'phục hồi được và in đúng giới hạn kết nối 50' \
-  exits 0 'Giới hạn kết nối của CSDL vpm: 50' restore "$DUMP"
+check T09-13t 'phục hồi được' exits 0 "$RESTORED_MESSAGE" restore "$DUMP"
+check T09-13t 'in nguyên dòng giới hạn kết nối 50 kèm HET' \
+  grep -qxF 'Giới hạn kết nối của CSDL vpm: 50 HET' "$TMP/exits.log"
 same T09-13t 'CSDL mới chủ vpm và giữ đúng giới hạn 50 của CSDL cũ' \
   "$MARK t postgres:-1:postgres vpm:50:vpm vpm_truoc:postgres" "$(db_state)"
 check T09-13t 'trả lại giới hạn -1 cho các ca sau' logged sql_admin \
   'alter database vpm connection limit -1'
 next_round T09-13t
+
+# T09-06x (trùng mã 06u đã dùng cho phần khóa chính): trigger giữ locked = false trên bản sao lưu phải bị
+# phát hiện bằng phép đọc lại trước khi đổi tên.
+same T09-06x 'tài khoản thử đang mở trước khi sao lưu' 'f f' "$(sql_private \
+  "select concat_ws(' ', locked, must_change_password) from \"user\" where username = 't9.khong-doi'")"
+T06X_VER=$(sql_private "select version from \"user\" where username = 't9.khong-doi'")
+check T09-06x 'tạo được trigger giữ mở tài khoản để sao lưu' logged sql '
+  create function public.t9_giu_mo() returns trigger language plpgsql as $$
+    begin
+      new.locked := false;
+      return new;
+    end
+  $$;
+  create trigger t9_giu_mo before update on "user"
+    for each row execute function public.t9_giu_mo()'
+check T09-06x 'sao lưu được bản có trigger giữ mở tài khoản' logged backup "$BK/trigger-user"
+TRIG_USER_DUMP=$(dump_path "$BK/trigger-user" cmd)
+check T09-06x 'dọn ngay trigger khỏi CSDL đang dùng' logged sql \
+  'drop trigger t9_giu_mo on "user"; drop function public.t9_giu_mo()'
+check T09-06x 'tạo một tài khoản lệch' logged sql_private \
+  "update \"user\" set must_change_password = true where username = 't9.khong-doi'"
+unchanged T09-06x 'trigger giữ mở tài khoản lệch thì mã 1, CSDL cũ nguyên' \
+  1 "không khóa được tài khoản lệch. $INTACT" restore "$TRIG_USER_DUMP"
+check T09-06x 'không in câu bị khóa trong bản phục hồi khi không khóa được' \
+  lacks 'bị khóa trong bản phục hồi' "$TMP/exits.log"
+sql_as postgres vpm 'drop trigger if exists t9_giu_mo on "user"; drop function if exists public.t9_giu_mo()' >/dev/null 2>&1 || :
+check T09-06x 'trả tài khoản thử về như cũ' logged sql_private \
+  "update \"user\" set must_change_password = false, locked = false, version = $T06X_VER where username = 't9.khong-doi'"
+check T09-06x 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
+
+# T09-01j: trigger giữ phiên đăng nhập chưa thu hồi trong bản sao lưu phải bị phát hiện ở mọi nhánh.
+check T09-01j 'mở lại phiên để sao lưu' logged sql_private 'update user_session set revoked_at = null'
+check T09-01j 'có phiên chưa thu hồi trước khi sao lưu' test "$(sql "$OPEN_SESSIONS")" -gt 0
+check T09-01j 'tạo được trigger giữ phiên mở để sao lưu' logged sql '
+  create function public.t9_giu_phien() returns trigger language plpgsql as $$
+    begin
+      new.revoked_at := null;
+      return new;
+    end
+  $$;
+  create trigger t9_giu_phien before update on user_session
+    for each row execute function public.t9_giu_phien()'
+check T09-01j 'sao lưu được bản có trigger giữ phiên mở' logged backup "$BK/trigger-session"
+TRIG_SESS_DUMP=$(dump_path "$BK/trigger-session" cmd)
+check T09-01j 'dọn ngay trigger và thu hồi lại phiên ở CSDL đang dùng' logged sql \
+  'drop trigger t9_giu_phien on user_session; drop function public.t9_giu_phien(); update user_session set revoked_at = now() where revoked_at is null'
+unchanged T09-01j 'trigger giữ phiên mở thì mã 1, CSDL cũ nguyên' \
+  1 "không thu hồi được phiên đăng nhập. $INTACT" restore "$TRIG_SESS_DUMP"
+sql_as postgres vpm 'drop trigger if exists t9_giu_phien on user_session; drop function if exists public.t9_giu_phien(); update user_session set revoked_at = now() where revoked_at is null' >/dev/null 2>&1 || :
+check T09-01j 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
 
 # T09-08: hai CSDL khác cấu trúc, CSDL cũ trống, bản sao lưu trống.
 check T09-08a 'đổi tên hai cột mà script cần' logged sql \
@@ -1408,6 +1494,11 @@ check T09-07b 'còn quản trị thì không báo hết quản trị' lacks "$NO
 same T09-08b 'phục hồi xong' "$RESTORED" "$(db_state)"
 accounts_as T09-08b 'không khóa ai' "$TMP/accounts.before"
 check T09-08f 'dọn CSDL cũ' logged drop_kept
+check T09-01j 'thay bằng CSDL trống cho nhánh không so' logged empty_database
+unchanged T09-01j 'trigger giữ phiên mở ở nhánh CSDL cũ trống thì mã 1, CSDL cũ nguyên' \
+  1 "không thu hồi được phiên đăng nhập. $INTACT" restore "$TRIG_SESS_DUMP"
+sql_as postgres vpm 'drop trigger if exists t9_giu_phien on user_session; drop function if exists public.t9_giu_phien()' >/dev/null 2>&1 || :
+check T09-01j 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
 check T09-08f 'thay bằng CSDL có dữ liệu nhưng mất bảng tài khoản' logged eval \
   'empty_database && sql "create table con_lai (id int)"'
 check T09-08f 'mất bảng tài khoản thì mã 3 và cảnh báo' exits 3 "$NOT_COMPARED" restore "$DUMP"
@@ -1429,6 +1520,31 @@ check T09-15a 'bản sao lưu thiếu một migration thì mã 3' exits 3 "$MORE
 same T09-15a 'CSDL mới chủ vpm và giới hạn đúng' "$RESTORED" "$(db_state)"
 expect_locked <<<t9.khong-doi >"$TMP/accounts.want"
 accounts_as T09-15a 'vẫn khóa đúng tài khoản lệch' "$TMP/accounts.want"
+# T09-15c..g: khối bước 2 so quyền trong README, trích nguyên văn từ tệp nguồn.
+check T09-15c 'tìm được khối so quyền trong README' eval 'readme_block "ROLES=" >"$TMP/so-quyen.sh"'
+OLD_DB=$(sql_as postgres postgres "select datname from pg_database where datname like 'vpm\\_truoc\\_%'")
+compare_roles() {
+  sed "s/^OLD_DB=''\$/OLD_DB='$OLD_DB'/" "$TMP/so-quyen.sh" >"$TMP/so-quyen.run"
+  TMPDIR="$TMP" "${DB_ENV[@]}" bash "$TMP/so-quyen.run"
+}
+SAME_ROLES='Quyền các vai trò giống nhau.'
+SHORT_ROLES='đọc chưa trọn, chạy lại'
+check T09-15c 'hai bên giống nhau thì khối bước 2 in câu giống nhau' exits 0 "$SAME_ROLES" compare_roles
+check T09-15d 'cắt dòng cuối ở tệp cũ thì báo chưa trọn, mã khác 0' \
+  exits 1 "$SHORT_ROLES" with_fake roles-cut-cu compare_roles
+check T09-15d 'cắt dòng cuối ở tệp cũ không in câu giống nhau' lacks "$SAME_ROLES" "$TMP/exits.log"
+check T09-15e 'cắt dòng cuối ở tệp mới thì báo chưa trọn, mã khác 0' \
+  exits 1 "$SHORT_ROLES" with_fake roles-cut-moi compare_roles
+check T09-15e 'cắt dòng cuối ở tệp mới không in câu giống nhau' lacks "$SAME_ROLES" "$TMP/exits.log"
+check T09-15f 'cắt dòng cuối ở cả hai tệp thì báo chưa trọn, mã khác 0' \
+  exits 1 "$SHORT_ROLES" with_fake roles-cut-both compare_roles
+check T09-15f 'cắt dòng cuối ở cả hai tệp không in câu giống nhau' lacks "$SAME_ROLES" "$TMP/exits.log"
+check T09-15g 'cắt một dòng quyền giữa ở một tệp thì báo chưa trọn, mã khác 0' \
+  exits 1 "$SHORT_ROLES" with_fake roles-mid-cu compare_roles
+check T09-15g 'cắt một dòng quyền giữa ở một tệp không in câu giống nhau' lacks "$SAME_ROLES" "$TMP/exits.log"
+check T09-15g 'cắt một dòng quyền giữa ở cả hai tệp thì báo chưa trọn, mã khác 0' \
+  exits 1 "$SHORT_ROLES" with_fake roles-mid-both compare_roles
+check T09-15g 'cắt một dòng quyền giữa ở cả hai tệp không in câu giống nhau' lacks "$SAME_ROLES" "$TMP/exits.log"
 next_round T09-15a
 
 # T09-14: đọc tài khoản không trọn vẹn thì coi là không so được. Lần đầu cũng đưa tài khoản vừa bị khóa ở
@@ -1454,11 +1570,13 @@ next_round T09-14b
 
 check T09-07h 'quản trị duy nhất bị khóa tạm từ trước lúc sao lưu' logged sql_private \
   "update \"user\" set locked_until = now() + interval '1 day' where username = 'smoke.quantri'"
+TEMP_LOCK_STATE=$(db_state)
+same T09-07h 'trạng thái trước lúc sao lưu đúng' "$CHANGED" "$TEMP_LOCK_STATE"
 check T09-07h 'sao lưu được' logged backup "$BK/khoa-tam"
 TEMP_LOCK_DUMP=$(dump_path "$BK/khoa-tam" cmd)
 check T09-07h 'báo mọi quản trị đang bị khóa tạm' \
   exits 0 'mọi quản trị chưa khóa đều đang bị khóa tạm' restore "$TEMP_LOCK_DUMP"
-same T09-07h 'CSDL mới chủ vpm và giới hạn đúng' "$RESTORED" "$(db_state)"
+same T09-07h 'CSDL mới chủ vpm và giới hạn đúng' "$TEMP_LOCK_STATE vpm_truoc:postgres" "$(db_state)"
 check T09-07h 'bỏ khóa tạm' \
   logged sql_private "update \"user\" set locked_until = null where username = 'smoke.quantri'"
 next_round T09-07h
@@ -1480,6 +1598,15 @@ check T09-01c 'phục hồi được' exits 0 "$RESTORED_MESSAGE" restore "$DUMP
 cp "$TMP/exits.log" "$TMP/main.log"
 echo "T09-01c INFO phục hồi mất $((SECONDS - RESTORE_FROM)) giây"
 same T09-01c 'dữ liệu về lúc sao lưu, bảng thêm không còn, CSDL cũ được giữ' "$RESTORED" "$(db_state)"
+check_temp_oid_line() {
+  local run_id real_oid
+  run_id=$(sed -n '1s/^Mã lần chạy: //p' "$TMP/main.log") &&
+    [[ $run_id =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{8}$ ]] &&
+    real_oid=$(sql_as postgres postgres "select oid from pg_database where datname = 'vpm'") &&
+    [[ $real_oid =~ ^[0-9]+$ ]] &&
+    grep -qxF "CSDL tạm: vpm_phuc_hoi_$run_id, OID $real_oid HET" "$TMP/main.log"
+}
+check T09-11f 'dòng CSDL tạm đúng dạng, đúng OID thật và có HET' check_temp_oid_line
 only_files T09-01c 'xong thì thư mục chỉ còn bản sao lưu, không có tệp lỗi' "$BK/chinh" "${DUMP##*/}"
 same T09-01i 'mọi phiên trong CSDL đã bị thu hồi' 0 "$(sql "$OPEN_SESSIONS")"
 
@@ -1547,13 +1674,6 @@ RESCUE_ID=$(sed -n 's/^Created ADMIN user .* (id=\([0-9]*\))\.$/\1/p' "$TMP/admi
 check T09-17h 'đọc được tên hai quản trị đó' names "$TMP/names"
 
 # T09-17: khối "khóa mọi người trừ quản trị phục hồi" của README, chép đúng nguyên văn từ tệp nguồn.
-readme_block() { # <chuỗi có trong khối>
-  awk -v text="$1" '
-    /^```bash$/ { on = 1; block = ""; next }
-    /^```$/ { if (on && index(block, text)) { printf "%s", block; found = 1; exit } on = 0; next }
-    on { block = block $0 "\n" }
-    END { exit !found }' deploy/README.md
-}
 check T09-17a 'tìm được khối lệnh trong README' eval 'readme_block "RESCUE_ID=" >"$TMP/khoa-het.sh"'
 # lock_others <tên> <id>. In `HET-KHOI` để biết khối tự kết thúc đúng chỗ, không nuốt lệnh đứng sau.
 lock_others() {
