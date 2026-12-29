@@ -1,11 +1,11 @@
 import type { Page as PwPage } from '@playwright/test';
 import {
-  REVIEW_STATUSES,
   toVnIso,
   type EmailDetailDto,
   type EmailReviewItemDto,
   type EmailReviewSummaryDto,
   type Page,
+  type ReviewField,
   type ReviewStatus,
 } from '@vpm/shared';
 import {
@@ -51,6 +51,36 @@ const DESKTOP = { width: 1440, height: 900 };
 /** Two anonymized CRS assignment samples sharing terminal 60900028 on the same date. */
 const CRS_SAMPLES = ['sample-043-crs-assigned.eml', 'sample-050-crs-assigned.eml'] as const;
 const CRS_TERMINAL_NO = '60900028';
+
+/** Independent test-side expectations (never imported from product constants). */
+const TAB_STATUSES: readonly ReviewStatus[] = ['TODO', 'DONE', 'STALE'];
+const EMPTY_TEXT_BY_STATUS: Record<ReviewStatus, string> = {
+  TODO: 'Không có thư nào chưa kiểm trong khoảng ngày này.',
+  DONE: 'Chưa có thư nào đã kiểm trong khoảng ngày này.',
+  STALE: 'Không có thư nào cần kiểm lại trong khoảng ngày này.',
+};
+const EXPECTED_SUMMARY_FIELDS: readonly {
+  field: ReviewField;
+  required: boolean;
+  label: string;
+}[] = [
+  { field: 'reference_no', required: true, label: 'Mã sự cố' },
+  { field: 'equipment', required: true, label: 'Máy' },
+  { field: 'fault_start_time', required: true, label: 'Giờ lỗi' },
+  { field: 'fault_description', required: false, label: 'Mô tả lỗi' },
+  { field: 'tower', required: true, label: 'Tháp' },
+  { field: 'contact', required: true, label: 'Liên hệ' },
+  { field: 'lifecycle', required: false, label: 'Nhánh xử lý' },
+];
+
+function formatExpectedRateVi(correct: number, wrong: number): string {
+  const total = correct + wrong;
+  if (total === 0) {
+    return '–';
+  }
+  const tenths = Math.floor((correct * 1000) / total);
+  return `${(tenths / 10).toFixed(1).replace('.', ',')}%`;
+}
 
 interface ReviewSetupDeps {
   browser: Parameters<typeof createAndLoginRoleUser>[0];
@@ -166,15 +196,35 @@ async function openReviewsForPeriod(
   await page.waitForLoadState('networkidle');
 }
 
-async function readCardIds(page: PwPage): Promise<Page<number>> {
-  return safely(async () => {
-    const items = await page
-      .locator('[data-testid^="review-card-"]')
-      .evaluateAll((nodes) =>
-        nodes.map((node) => Number(node.getAttribute('data-testid')?.replace('review-card-', ''))),
-      );
-    return { total: items.length, items };
-  }, 'Không đọc được danh sách thẻ kiểm tay');
+async function readVisibleCardIds(page: PwPage): Promise<number[]> {
+  return safely(
+    () =>
+      page
+        .locator('[data-testid^="review-card-"]')
+        .evaluateAll((nodes) =>
+          nodes.map((node) =>
+            Number(node.getAttribute('data-testid')?.replace('review-card-', '')),
+          ),
+        ),
+    'Không đọc được danh sách thẻ kiểm tay',
+  );
+}
+
+async function waitForTabSettled(
+  page: PwPage,
+  status: ReviewStatus,
+  expectedItems: number,
+): Promise<void> {
+  await expectEventually(async () => {
+    const activeTab = page.getByTestId(`review-tab-${status}`);
+    if ((await activeTab.getAttribute('aria-selected')) !== 'true') {
+      return false;
+    }
+    if (expectedItems === 0) {
+      return page.getByText(EMPTY_TEXT_BY_STATUS[status]).isVisible();
+    }
+    return (await page.locator('[data-testid^="review-card-"]').count()) === expectedItems;
+  }, `Thẻ ${status} phải tải xong và hiện đúng ${expectedItems} mục`);
 }
 
 test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
@@ -204,7 +254,7 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
       await withLiveServers(() => openReviewsForPeriod(page, period));
       await expectCount(page.locator('[data-testid^="review-card-"]'), 2, 'Hai thư CRS chưa kiểm');
 
-      const [firstId, secondId] = (await readCardIds(page)).items;
+      const [firstId, secondId] = await readVisibleCardIds(page);
       expectExactIdSet([firstId!, secondId!], ids, 'Tập thư chưa kiểm ban đầu');
 
       // Review first mail: all correct.
@@ -227,43 +277,101 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
         'Chọn Sai cho trường Tháp',
       );
       await clickSafely(card2.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu thư 2');
-      await expectCount(page.locator('[data-testid^="review-card-"]'), 0, 'Hết thư chưa kiểm');
+      await waitForTabSettled(page, 'TODO', 0);
 
-      // Verify summary matches API: 2/2 reviewed, tower 50,0%, verdict Chưa đạt.
+      // Verify EVERY field and count of API summary, then compare EVERY displayed number/rate on UI.
       const summary = await summaryViaApi(apiCall, session, period);
       expectSafe(
-        summary.total === 2 &&
+        summary.line === 'CRS' &&
+          summary.total === 2 &&
           summary.reviewed === 2 &&
           summary.unreviewed === 0 &&
           summary.stale === 0 &&
-          summary.meets_target === false,
-        'API tổng hợp phải trả 2/2 và chưa đạt',
+          summary.unmatched === 0 &&
+          summary.unknown_line === 0 &&
+          summary.meets_target === false &&
+          summary.fields.length === 7,
+        'API tổng hợp phải trả đủ mọi số đếm và 7 trường cho 2 thư đã kiểm',
       );
+
+      for (const spec of EXPECTED_SUMMARY_FIELDS) {
+        const apiField = summary.fields.find((item) => item.field === spec.field);
+        const expectedCorrect = spec.field === 'tower' ? 1 : 2;
+        const expectedWrong = spec.field === 'tower' ? 1 : 0;
+        const expectedRate = expectedCorrect / 2;
+        expectSafe(
+          apiField !== undefined &&
+            apiField.required === spec.required &&
+            apiField.correct === expectedCorrect &&
+            apiField.wrong === expectedWrong &&
+            apiField.rate === expectedRate,
+          `API tổng hợp phải đúng số đếm và cờ bắt buộc cho trường ${spec.field}`,
+        );
+
+        const fieldCard = page.getByTestId(`review-summary-field-${spec.field}`);
+        await expectText(
+          page.getByTestId(`review-summary-rate-${spec.field}`),
+          formatExpectedRateVi(apiField!.correct, apiField!.wrong),
+          `Tỷ lệ hiển thị của trường ${spec.field}`,
+        );
+        await expectEventually(async () => {
+          const text = (await fieldCard.textContent()) ?? '';
+          const reqLabel = spec.required ? 'Bắt buộc' : 'Tham khảo';
+          const starOk = spec.required ? text.includes(`${spec.label} *`) : !text.includes('*');
+          return (
+            starOk &&
+            text.includes(`${apiField!.correct}/${apiField!.correct + apiField!.wrong} đúng`) &&
+            text.includes(reqLabel)
+          );
+        }, `Ô tổng hợp trường ${spec.field} phải hiện đúng số đếm và nhãn bắt buộc/tham khảo`);
+      }
+
       await expectText(
         page.getByTestId('review-summary-checked'),
         `Đã kiểm ${summary.reviewed}/${summary.total} thư`,
         'Tổng số đã kiểm',
       );
-      await expectText(page.getByTestId('review-summary-verdict'), 'Chưa đạt', 'Kết luận');
-      await expectText(page.getByTestId('review-summary-rate-tower'), '50,0%', 'Tỷ lệ Tháp');
       await expectText(
-        page.getByTestId('review-summary-rate-reference_no'),
-        '100,0%',
-        'Tỷ lệ Mã sự cố',
+        page.getByTestId('review-summary-counts'),
+        `Chưa kiểm: ${summary.unreviewed} · Cần kiểm lại: ${summary.stale} · Mục tiêu: từng trường bắt buộc ≥ 97,0%`,
+        'Số chưa kiểm, cần kiểm lại và mục tiêu',
+      );
+      await expectText(page.getByTestId('review-summary-verdict'), 'Chưa đạt', 'Kết luận');
+      await expectCount(
+        page.getByTestId('review-summary-unmatched'),
+        0,
+        'Không có cảnh báo unmatched',
+      );
+      await expectCount(
+        page.getByTestId('review-summary-unknown-line'),
+        0,
+        'Không có cảnh báo unknown_line',
       );
 
-      // Verify all three tabs match API ID sets.
-      for (const status of REVIEW_STATUSES) {
+      await expectText(
+        page.getByTestId('review-tab-TODO'),
+        `Chưa kiểm (${summary.unreviewed})`,
+        'Số thẻ TODO',
+      );
+      await expectText(
+        page.getByTestId('review-tab-DONE'),
+        `Đã kiểm (${summary.reviewed})`,
+        'Số thẻ DONE',
+      );
+      await expectText(
+        page.getByTestId('review-tab-STALE'),
+        `Cần kiểm lại (${summary.stale})`,
+        'Số thẻ STALE',
+      );
+
+      // Verify all three tabs match API ID sets, waiting for each tab to finish loading first.
+      for (const status of TAB_STATUSES) {
         await clickSafely(page.getByTestId(`review-tab-${status}`), `Chuyển thẻ ${status}`);
         const firstPage = await listReviewsViaApi(apiCall, session, period, status, 1);
-        await expectCount(
-          page.locator('[data-testid^="review-card-"]'),
-          firstPage.items.length,
-          `Số thẻ trên trang đầu của ${status}`,
-        );
+        await waitForTabSettled(page, status, firstPage.items.length);
         await expectUiIdsMatchApi(
           (pageNo) => listReviewsViaApi(apiCall, session, period, status, pageNo),
-          () => readCardIds(page),
+          async () => ({ total: firstPage.total, items: await readVisibleCardIds(page) }),
           `Thẻ ${status}`,
           { ordered: true, getId: (item) => item.email.id, pageSize: 10, uiPageSize: 10 },
         );
@@ -296,7 +404,7 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
       const page1 = await openSession(sessions[0]!);
       const page2 = await openSession(sessions[1]!);
 
-      const targetId = (await readCardIds(page1)).items[0]!;
+      const targetId = (await readVisibleCardIds(page1))[0]!;
 
       // First coordinator saves the mail.
       const card1 = page1.getByTestId(`review-card-${targetId}`);
@@ -322,9 +430,26 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
       const loadLatest = card2.getByRole('button', { name: 'Tải bản mới', exact: true });
       await expectState(loadLatest, 'visible', 'Nút Tải bản mới');
       await expectEventually(
-        async () => (await towerWrong.getAttribute('aria-checked')) === 'true',
-        'Lựa chọn của người thứ hai phải còn nguyên sau 409',
+        async () =>
+          ((await card2.getByRole('alert').textContent()) ?? '').includes(
+            'Người khác vừa kiểm thư này nên chưa lưu được',
+          ),
+        'Phải hiện câu cảnh báo xung đột ở phiên thứ hai',
       );
+
+      // Verify ALL seven choices are preserved on card2.
+      for (const spec of EXPECTED_SUMMARY_FIELDS) {
+        const expectedCorrect = spec.field !== 'tower';
+        const row = page2.getByTestId(`review-field-${targetId}-${spec.field}`);
+        const yes = row.getByRole('radio', { name: 'Đúng' });
+        const no = row.getByRole('radio', { name: 'Sai' });
+        await expectEventually(
+          async () =>
+            (await yes.getAttribute('aria-checked')) === String(expectedCorrect) &&
+            (await no.getAttribute('aria-checked')) === String(!expectedCorrect),
+          `Lựa chọn trường ${spec.field} của người thứ hai phải còn nguyên sau 409`,
+        );
+      }
 
       // Clicking "Tải bản mới" clears conflict card and reloads list.
       await clickSafely(loadLatest, 'Tải bản mới');

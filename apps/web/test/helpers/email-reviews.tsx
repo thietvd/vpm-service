@@ -2,24 +2,22 @@ import { MantineProvider } from '@mantine/core';
 import type { QueryClient } from '@tanstack/react-query';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { RequestOptions } from '@vpm/api-client';
-import {
-  REQUIRED_REVIEW_FIELDS,
-  REVIEW_FIELDS,
-  REVIEW_TARGET,
-  type EmailReviewItemDto,
-  type EmailReviewSummaryDto,
-  type EmailSourceDto,
-  type Page,
-  type Permission,
-  type ReviewField,
-  type ReviewLine,
-  type ReviewStatus,
-  type SaveEmailReviewInput,
+import type {
+  EmailReviewItemDto,
+  EmailReviewSummaryDto,
+  EmailSourceDto,
+  Page,
+  Permission,
+  ReviewField,
+  ReviewLine,
+  ReviewStatus,
+  SaveEmailReviewInput,
 } from '@vpm/shared';
-import { useEffect, type ComponentType } from 'react';
+import { StrictMode, useEffect, type ComponentType, type ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from 'react-router';
 import { vi } from 'vitest';
+import { expectSafe } from '../../e2e/helpers-core';
 import { http } from '../../src/api/http';
 import i18n from '../../src/i18n';
 import { managementRoutes } from '../../src/routes/management';
@@ -35,6 +33,7 @@ import {
 import { DEFAULT_SOURCE, EQUIPMENT, makeEmail, ME_ID } from './mailbox';
 import { createTestQueryClient } from './query';
 import { waitForSafe } from './safe-dom';
+import { expectSafeEqual } from './safe-expect';
 import { createFakeSession, makeMe, type FakeSessionController } from './session';
 
 export {
@@ -58,10 +57,51 @@ export const REVIEW_HASH_1 = '1'.repeat(64);
 export const REVIEW_HASH_2 = '2'.repeat(64);
 export const REVIEW_HASH_3 = '3'.repeat(64);
 
+/** Independent test-side constants (never imported from product constants). */
+export const TEST_FIELDS: readonly ReviewField[] = [
+  'reference_no',
+  'equipment',
+  'fault_start_time',
+  'fault_description',
+  'tower',
+  'contact',
+  'lifecycle',
+];
+
+export const TEST_REQUIRED_FIELDS: readonly ReviewField[] = [
+  'reference_no',
+  'equipment',
+  'fault_start_time',
+  'tower',
+  'contact',
+];
+
+export const TEST_STATUSES: readonly ReviewStatus[] = ['TODO', 'DONE', 'STALE'];
+export const TEST_TARGET_RATE = 0.97;
+
 export function allCorrect(...wrong: ReviewField[]): Record<ReviewField, boolean> {
-  return Object.fromEntries(
-    REVIEW_FIELDS.map((field) => [field, !wrong.includes(field)]),
-  ) as Record<ReviewField, boolean>;
+  const wrongSet = new Set<ReviewField>(wrong);
+  return {
+    reference_no: !wrongSet.has('reference_no'),
+    equipment: !wrongSet.has('equipment'),
+    fault_start_time: !wrongSet.has('fault_start_time'),
+    fault_description: !wrongSet.has('fault_description'),
+    tower: !wrongSet.has('tower'),
+    contact: !wrongSet.has('contact'),
+    lifecycle: !wrongSet.has('lifecycle'),
+  };
+}
+
+export function allNullAnswers(): Record<ReviewField, boolean | null> {
+  return {
+    reference_no: null,
+    equipment: null,
+    fault_start_time: null,
+    fault_description: null,
+    tower: null,
+    contact: null,
+    lifecycle: null,
+  };
 }
 
 export function makeReviewItem(
@@ -122,8 +162,8 @@ export function makeSummary(
   const done = items.filter((item) => item.review !== null && !item.review.stale);
   const stale = items.filter((item) => item.review !== null && item.review.stale);
   const todo = items.filter((item) => item.review === null);
-  const required = new Set<ReviewField>(REQUIRED_REVIEW_FIELDS);
-  const fields = REVIEW_FIELDS.map((field) => {
+  const required = new Set<ReviewField>(TEST_REQUIRED_FIELDS);
+  const fields = TEST_FIELDS.map((field) => {
     const correct = done.filter((item) => item.review!.correct[field]).length;
     const wrong = done.length - correct;
     return {
@@ -148,7 +188,7 @@ export function makeSummary(
     meets_target:
       done.length === 0
         ? null
-        : fields.every((field) => !field.required || (field.rate ?? 0) >= REVIEW_TARGET),
+        : fields.every((field) => !field.required || (field.rate ?? 0) >= TEST_TARGET_RATE),
     ...overrides,
   };
 }
@@ -249,6 +289,8 @@ export function mockEmailReviewsApi({
 
   return {
     requests,
+    mark: () => requests.length,
+    since: (mark: number) => requests.slice(mark),
     listGets: () => requests.filter((r) => r.method === 'GET' && r.path === '/emails/reviews'),
     summaryGets: () =>
       requests.filter((r) => r.method === 'GET' && r.path === '/emails/reviews/summary'),
@@ -259,9 +301,23 @@ export function mockEmailReviewsApi({
   };
 }
 
-export function reviewSession(permissions: Permission[] = ['email.handle']): FakeSessionController {
+export function expectExactRequestsSince(
+  requests: readonly Captured[],
+  mark: number,
+  expected: readonly { method: string; path: string }[],
+  message: string,
+): void {
+  const actual = requests.slice(mark).map(({ method, path }) => ({ method, path }));
+  expectSafeEqual(actual, [...expected], message);
+}
+
+export function reviewSession(
+  permissions: Permission[] = ['email.handle'],
+  options: { hangRefresh?: boolean; id?: number } = {},
+): FakeSessionController {
   return createFakeSession({
-    me: makeMe({ id: ME_ID, roles: ['COORD'], permissions }),
+    me: makeMe({ id: options.id ?? ME_ID, roles: ['COORD'], permissions }),
+    refreshSession: options.hangRefresh ? () => new Promise(() => {}) : undefined,
   });
 }
 
@@ -281,10 +337,12 @@ export function renderEmailReviews({
   initialPath = '/kiem-tra-doc-thu',
   session = reviewSession(),
   queryClient = createTestQueryClient(),
+  strictMode = false,
 }: {
   initialPath?: string;
   session?: FakeSessionController;
   queryClient?: QueryClient;
+  strictMode?: boolean;
 } = {}) {
   const Wrapper = session.createWrapper(queryClient);
   let probe: ReviewRouterProbe | null = null;
@@ -336,15 +394,17 @@ export function renderEmailReviews({
     { initialEntries: [initialPath] },
   );
 
-  const view = render(
+  const tree: ReactElement = (
     <I18nextProvider i18n={i18n}>
       <MantineProvider env="test" theme={vpmTheme}>
         <Wrapper>
           <RouterProvider router={router} />
         </Wrapper>
       </MantineProvider>
-    </I18nextProvider>,
+    </I18nextProvider>
   );
+
+  const view = render(strictMode ? <StrictMode>{tree}</StrictMode> : tree);
 
   return { ...view, session, queryClient, router: () => probe!, memoryRouter: router };
 }
@@ -365,4 +425,82 @@ export function pickFieldAnswer(emailId: number, field: ReviewField, value: bool
   const row = within(screen.getByTestId(`review-field-${emailId}-${field}`));
   const label = value ? 'Đúng' : 'Sai';
   fireEvent.click(row.getByRole('radio', { name: label }));
+}
+
+export function typeCardNote(emailId: number, note: string) {
+  const input = cardScope(emailId).getByLabelText<HTMLTextAreaElement>('Ghi chú');
+  fireEvent.change(input, { target: { value: note } });
+}
+
+export interface ExpectedCardState {
+  answers: Record<ReviewField, boolean | null>;
+  note: string;
+  locked: boolean;
+  saveDisabled?: boolean;
+  hasConflict?: boolean;
+  errorIncludes?: string | null;
+}
+
+/** Verifies every visible control of one card (all 7 fields, note, lock state, alerts) via safe assertions. */
+export function expectCardState(emailId: number, expected: ExpectedCardState): void {
+  const scope = cardScope(emailId);
+
+  for (const field of TEST_FIELDS) {
+    const row = within(screen.getByTestId(`review-field-${emailId}-${field}`));
+    const yes = row.getByRole<HTMLButtonElement>('radio', { name: 'Đúng' });
+    const no = row.getByRole<HTMLButtonElement>('radio', { name: 'Sai' });
+    const want = expected.answers[field];
+    expectSafe(
+      yes.getAttribute('aria-checked') === String(want === true) &&
+        no.getAttribute('aria-checked') === String(want === false),
+      `Thẻ ${emailId} trường ${field} phải có đúng lựa chọn`,
+    );
+    expectSafe(
+      yes.disabled === expected.locked && no.disabled === expected.locked,
+      `Thẻ ${emailId} trường ${field} phải có đúng trạng thái khóa`,
+    );
+  }
+
+  const noteInput = scope.getByLabelText<HTMLTextAreaElement>('Ghi chú');
+  expectSafe(noteInput.value === expected.note, `Thẻ ${emailId} phải giữ đúng ghi chú`);
+  expectSafe(
+    noteInput.disabled === expected.locked,
+    `Thẻ ${emailId} ô ghi chú phải có đúng trạng thái khóa`,
+  );
+
+  const markAllBtn = scope.getByRole<HTMLButtonElement>('button', { name: 'Đánh dấu đúng hết' });
+  expectSafe(
+    markAllBtn.disabled === expected.locked,
+    `Thẻ ${emailId} nút Đánh dấu đúng hết phải có đúng trạng thái khóa`,
+  );
+
+  if (expected.saveDisabled !== undefined) {
+    const saveBtn =
+      scope.queryByRole<HTMLButtonElement>('button', { name: 'Lưu' }) ??
+      scope.getByRole<HTMLButtonElement>('button', { name: 'Đang lưu...' });
+    expectSafe(
+      saveBtn.disabled === expected.saveDisabled,
+      `Thẻ ${emailId} nút Lưu phải có đúng trạng thái khóa`,
+    );
+  }
+
+  const loadLatestBtn = scope.queryByRole('button', { name: 'Tải bản mới' });
+  const alerts = scope.queryAllByRole('alert');
+  const alertText = alerts.map((el) => el.textContent ?? '').join('\n');
+
+  if (expected.hasConflict === true) {
+    expectSafe(loadLatestBtn !== null, `Thẻ ${emailId} phải hiện nút Tải bản mới`);
+    expectSafe(
+      alertText.includes('Người khác vừa kiểm thư này nên chưa lưu được'),
+      `Thẻ ${emailId} phải hiện câu báo xung đột`,
+    );
+  } else if (expected.hasConflict === false) {
+    expectSafe(loadLatestBtn === null, `Thẻ ${emailId} không được hiện nút Tải bản mới`);
+  }
+
+  if (typeof expected.errorIncludes === 'string') {
+    expectSafe(alertText.includes(expected.errorIncludes), `Thẻ ${emailId} phải hiện đúng câu lỗi`);
+  } else if (expected.errorIncludes === null) {
+    expectSafe(alerts.length === 0, `Thẻ ${emailId} không được hiện câu lỗi`);
+  }
 }

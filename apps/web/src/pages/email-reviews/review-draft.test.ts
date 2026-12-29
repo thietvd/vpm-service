@@ -1,11 +1,6 @@
-import { REVIEW_FIELDS, type ReviewField } from '@vpm/shared';
+import type { ReviewField } from '@vpm/shared';
 import { describe, expect, it } from 'vitest';
-import {
-  allCorrect,
-  makeReviewItem,
-  REVIEW_HASH_1,
-  REVIEW_HASH_2,
-} from '../../../test/helpers/email-reviews';
+import { makeReviewItem, REVIEW_HASH_1, REVIEW_HASH_2 } from '../../../test/helpers/email-reviews';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import {
   defaultReviewPeriod,
@@ -16,15 +11,25 @@ import {
   validateReviewPeriod,
 } from './review-draft';
 
+const ALL_NULL: Record<ReviewField, boolean | null> = {
+  reference_no: null,
+  equipment: null,
+  fault_start_time: null,
+  fault_description: null,
+  tower: null,
+  contact: null,
+  lifecycle: null,
+};
+
 describe('review-draft helpers', () => {
   it('T05-02: toReviewInput reports exact missing fields, accepts complete answers, and normalizes empty note to null', () => {
     const item = makeReviewItem({ reading_hash: REVIEW_HASH_1 });
     const draft = reviewDraftFrom(item);
-    for (const field of REVIEW_FIELDS) {
-      if (field !== 'tower' && field !== 'contact') {
-        draft.correct[field] = true;
-      }
-    }
+    draft.correct.reference_no = true;
+    draft.correct.equipment = true;
+    draft.correct.fault_start_time = true;
+    draft.correct.fault_description = true;
+    draft.correct.lifecycle = true;
 
     expectSafeEqual(
       toReviewInput(draft),
@@ -42,7 +47,15 @@ describe('review-draft helpers', () => {
         input: {
           base_version: 0,
           reading_hash: REVIEW_HASH_1,
-          correct: allCorrect('tower'),
+          correct: {
+            reference_no: true,
+            equipment: true,
+            fault_start_time: true,
+            fault_description: true,
+            tower: false,
+            contact: true,
+            lifecycle: true,
+          },
           note: null,
         },
       },
@@ -58,7 +71,15 @@ describe('review-draft helpers', () => {
         input: {
           base_version: 0,
           reading_hash: REVIEW_HASH_1,
-          correct: allCorrect('tower'),
+          correct: {
+            reference_no: true,
+            equipment: true,
+            fault_start_time: true,
+            fault_description: true,
+            tower: false,
+            contact: true,
+            lifecycle: true,
+          },
           note: 'Ghi chú kiểm',
         },
       },
@@ -78,16 +99,11 @@ describe('review-draft helpers', () => {
   });
 
   it('T05-17: reviewDraftFrom sets base_version 0, 2, 3 for unreviewed, DONE, and STALE items', () => {
-    const allNull = Object.fromEntries(REVIEW_FIELDS.map((f) => [f, null])) as Record<
-      ReviewField,
-      boolean | null
-    >;
-
     const unreviewed = makeReviewItem({ reading_hash: REVIEW_HASH_1, review: null });
     expectSafeEqual(
       reviewDraftFrom(unreviewed),
       {
-        correct: allNull,
+        correct: ALL_NULL,
         note: '',
         reading_hash: REVIEW_HASH_1,
         base_version: 0,
@@ -95,12 +111,21 @@ describe('review-draft helpers', () => {
       'Thư chưa kiểm phải có base_version 0 và bảy trường null',
     );
 
+    const doneAnswers: Record<ReviewField, boolean> = {
+      reference_no: true,
+      equipment: true,
+      fault_start_time: true,
+      fault_description: true,
+      tower: true,
+      contact: true,
+      lifecycle: false,
+    };
     const done = makeReviewItem({
       reading_hash: REVIEW_HASH_1,
       review: {
         version: 2,
         stale: false,
-        correct: allCorrect('lifecycle'),
+        correct: doneAnswers,
         note: 'Ghi chú cũ',
         reviewed_by: { id: 5, full_name: 'Điều Phối' },
         reviewed_at: '2026-12-28T10:00:00+07:00',
@@ -109,7 +134,7 @@ describe('review-draft helpers', () => {
     expectSafeEqual(
       reviewDraftFrom(done),
       {
-        correct: allCorrect('lifecycle'),
+        correct: doneAnswers,
         note: 'Ghi chú cũ',
         reading_hash: REVIEW_HASH_1,
         base_version: 2,
@@ -122,7 +147,15 @@ describe('review-draft helpers', () => {
       review: {
         version: 3,
         stale: true,
-        correct: allCorrect('tower'),
+        correct: {
+          reference_no: true,
+          equipment: true,
+          fault_start_time: true,
+          fault_description: true,
+          tower: false,
+          contact: true,
+          lifecycle: true,
+        },
         note: 'Ghi chú cũ trước khi đọc lại',
         reviewed_by: { id: 5, full_name: 'Điều Phối' },
         reviewed_at: '2026-12-28T10:00:00+07:00',
@@ -131,7 +164,7 @@ describe('review-draft helpers', () => {
     expectSafeEqual(
       reviewDraftFrom(stale),
       {
-        correct: allNull,
+        correct: ALL_NULL,
         note: '',
         reading_hash: REVIEW_HASH_2,
         base_version: 3,
