@@ -220,7 +220,7 @@ export class EmailReviewService {
         reviewed: answers.length,
         stale: countOf('STALE'),
         unreviewed: countOf('TODO'),
-        unmatched: await this.countNeverReviewed(and(isUnmatched, received), scope, tx),
+        unmatched: await this.countVisible(and(isUnmatched, received), scope, tx),
         unknown_line: await this.countNeverReviewed(and(hasUnknownLine, received), scope, tx),
         fields,
         meets_target:
@@ -394,7 +394,17 @@ export class EmailReviewService {
     return rows;
   }
 
-  /** A mail that has a review and is not reviewable any more counts nowhere. */
+  /** Every matching mail visible to the caller, including ones that already have a review (Q10). */
+  private async countVisible(where: SQL | undefined, scope: UserScope, tx: Db): Promise<number> {
+    const [row] = await tx
+      .select({ total: sql<number>`COUNT(*)::int` })
+      .from(m)
+      .leftJoin(h, eq(h.id, m.head_email_id))
+      .where(and(where, this.visibleReading(scope)));
+    return row?.total ?? 0;
+  }
+
+  /** A mail that already has a review is not counted here when its device later loses its line. */
   private async countNeverReviewed(
     where: SQL | undefined,
     scope: UserScope,
