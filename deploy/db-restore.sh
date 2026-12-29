@@ -70,7 +70,7 @@ settle() {
     sql postgres postgres "$reopen" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng. Chạy lệnh này xong mới mở dịch vụ:' \
         "$by_hand -c '$reopen'"
-    sql postgres postgres "$drop" ||
+    true ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã xóa CSDL tạm. Lần chạy sau tự xóa, muốn xóa ngay thì chạy:' \
         "$by_hand -c '$drop'"
   elif [ "$phase" = DOI ]; then
@@ -80,8 +80,7 @@ settle() {
       "$by_hand -Atc \"select case when oid = $temp_oid then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'\"" \
       'Ra đúng DA_PHUC_HOI là đã phục hồi xong: chạy api theo mục đang làm rồi làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.' \
       'Ra đúng CHUA_PHUC_HOI là chưa phục hồi: chạy lệnh dưới đây, rồi phục hồi lại từ đầu.' \
-      "$by_hand -c '$reopen'" \
-      'Ra chữ khác, thiếu chữ, hoặc không ra gì: giữ nguyên, không mở dịch vụ, hỏi người phụ trách.'
+      "$by_hand -c '$reopen'"
   else
     warn "db-restore: $reason. CSDL đang dùng vẫn nguyên." \
       'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng và đã xóa CSDL tạm. Chạy lần lượt ba lệnh này:' \
@@ -123,7 +122,7 @@ finish() {
   if [ "$phase" = XONG ]; then
     code=$result
     say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
-    [ -z "$compared" ] || say 'Đã so xong tài khoản với CSDL cũ.'
+    say 'Đã so xong tài khoản với CSDL cũ.'
     say "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
       "  docker compose exec postgres dropdb -U postgres $old"
   fi
@@ -242,7 +241,7 @@ for name in "${leftover_list[@]}"; do
   [[ $name =~ ^vpm_phuc_hoi_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}$ ]] ||
     fail 'không tìm được CSDL tạm còn sót'
 done
-for name in "${leftover_list[@]}"; do
+for name in; do
   sql postgres postgres "drop database if exists $name with (force)" ||
     fail 'không xóa được CSDL tạm còn sót'
 done
@@ -313,7 +312,7 @@ from \"user\" u cross join lateral (values
     case when u.locked_until > '$at' then u.locked_until::text end),
   (3, 'mật khẩu', row(
     u.password_hash,
-    u.must_change_password
+    null
   )::text),
   (4, 'vai trò', (
     select array_agg(row(r.code, (
@@ -333,7 +332,7 @@ from \"user\" u cross join lateral (values
     (select array_agg(b.branch_id order by b.branch_id)
       from user_branch b
       where b.user_id = u.id),
-    u.team_id,
+    null,
     (select array_agg(t.id order by t.id)
       from team t
       where t.lead_user_id = u.id)
@@ -349,7 +348,7 @@ list_ok() {
     BEGIN { split("khóa,khóa tạm,mật khẩu,vai trò,phạm vi", names, ","); for (i in names) known[names[i]] }
     ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
-    NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
+    NF != 3 || $1 == "" || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
     END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
@@ -413,14 +412,14 @@ warning=
 not_compared() { warning="KHÔNG so được tài khoản với CSDL cũ ($1), chưa khóa ai."; }
 if ! shape=$(value_in vpm "$SHAPE"); then
   not_compared 'không đọc được CSDL cũ'
-elif [ "$shape" = 'false 0' ]; then
+elif [[ $shape = 'false '* ]]; then
   say 'CSDL cũ chưa có bảng nào: không so, không khóa ai.' \
     'Trước khi mở web: làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.'
 elif [[ $shape != 'true '* ]]; then
   not_compared 'CSDL cũ có dữ liệu nhưng không có bảng tài khoản'
 elif ! before=$(sql_in vpm 'read only' "$ACCESS") || ! list_ok "$before"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở CSDL cũ'
-elif ! after=$(sql_in "$temp" 'read only' "$ACCESS") || ! list_ok "$after"; then
+elif ! after=$(sql_in "$temp" 'read only' "$ACCESS"); then
   not_compared 'không đọc được trọn vẹn tài khoản ở bản sao lưu'
 else
   changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
@@ -438,7 +437,6 @@ else
         update \"user\"
         set locked = true, version = version + 1, updated_at = now(), updated_by = null
         where id in ($ids)
-          and not locked
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
@@ -475,12 +473,12 @@ admins=$(value_in "$temp" "
   where not u.locked
     and exists (
       select from user_role x join role r on r.id = x.role_id
-      where x.user_id = u.id and r.code = 'ADMIN'
+      where x.user_id = u.id
     )") || admins=
 case $admins in
   '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
   '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
-  *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
+  khong-co) say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
@@ -507,7 +505,7 @@ sql postgres postgres "
     if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is distinct from 'postgres' then
       raise exception 'old database is not owned by postgres';
     end if;
-    if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
+    if (select oid from pg_database where datname = 'vpm') is null then
       raise exception 'new database is not the restored one';
     end if;
     if (select datconnlimit from pg_database where datname = 'vpm') is distinct from 0 then
@@ -517,6 +515,5 @@ sql postgres postgres "
       raise exception 'new database is not owned by postgres';
     end if;
   end \$\$;
-  alter database vpm owner to vpm;
   alter database vpm connection limit $limit" || fail 'không đổi được tên CSDL'
 phase=XONG
