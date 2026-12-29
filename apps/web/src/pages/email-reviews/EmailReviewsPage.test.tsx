@@ -30,6 +30,7 @@ import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import i18n from '../../i18n';
 import { getNavItems } from '../../layout/nav-items';
+import { nextReviewView } from '../../queries/email-reviews';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
 import { makeMe } from '../../../test/helpers/session';
@@ -771,8 +772,9 @@ describe('EmailReviewsPage (EM-03)', () => {
     let listAttempt = 0;
     let summaryAttempt = 0;
     const oldItem = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const viewBeforeRetry = nextReviewView() + 1;
 
-    mockEmailReviewsApi({
+    const api = mockEmailReviewsApi({
       items: [oldItem],
       handler: (req) => {
         if (req.method === 'GET' && req.path === '/emails/reviews') {
@@ -795,23 +797,37 @@ describe('EmailReviewsPage (EM-03)', () => {
       () => screen.queryByRole('button', { name: 'Thử lại' }) !== null,
       '403 ở summary phải đưa cả màn vào trạng thái từ chối',
     );
+    const oldListKey = api.listGets()[0];
+    expectSafe(oldListKey !== undefined, 'Lượt đầu phải đã gửi GET danh sách');
 
-    // Late 200 arrives for the old GET after 403 (and even if old view key were populated).
+    // Late 200 arrives for the old GET after 403.
     oldList.resolve({ total: 1, items: [oldItem] });
     await settle();
     expectNoSensitiveTextOnScreen();
+
+    // Even if a late 200 had landed under the old view's cache key, Retry bumps the view token
+    // so the new view never reads data stored under the denied view while newList is pending.
+    const previousListKey = [
+      'emailReviews',
+      'list',
+      5,
+      viewBeforeRetry,
+      {
+        line: 'CRS',
+        from: oldListKey!.query['from'],
+        to: oldListKey!.query['to'],
+        status: 'TODO',
+        page: 1,
+        page_size: 10,
+      },
+    ] as const;
+    queryClient.setQueryData(previousListKey, { total: 1, items: [oldItem] });
 
     // Click Retry -> new view token starts fresh; while new GET is still pending, old data must not appear.
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
     await settle();
     expectNoSensitiveTextOnScreen();
     expect(cardIds().length).toBe(0);
-
-    // Also verify view key changed in cache (different view number from attempt 1).
-    const activeListQueries = queryClient
-      .getQueryCache()
-      .findAll({ queryKey: ['emailReviews', 'list'] });
-    expect(activeListQueries.length).toBe(1);
 
     // Resolve new GETs with empty list -> clean empty state.
     newList.resolve({ total: 0, items: [] });
@@ -915,6 +931,26 @@ describe('EmailReviewsPage (EM-03)', () => {
       within(screen.getByTestId('review-field-501-tower')).getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
+
+    // Forced password change (same userId, so drafts stay owned) must leave without prompting!
+    act(() => {
+      session.update({
+        me: makeMe({
+          id: 5,
+          roles: ['COORD'],
+          permissions: ['email.handle'],
+          must_change_password: true,
+        }),
+      });
+    });
+    act(() => {
+      router().navigate('/tai-khoan');
+    });
+    await waitForSafe(
+      () => router().pathname === '/tai-khoan',
+      'Buộc đổi mật khẩu khi còn nháp phải đi thẳng không hỏi',
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
 
     // Expire session while draft still exists -> must redirect to /dang-nhap WITHOUT prompting!
     act(() => {
