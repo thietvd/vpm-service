@@ -1,5 +1,10 @@
-import type { UseQueryResult } from '@tanstack/react-query';
-import { getEmailReviewSummary, listEmailReviews, saveEmailReview } from '@vpm/api-client';
+import type { QueryClient, UseQueryResult } from '@tanstack/react-query';
+import {
+  ApiRequestError,
+  getEmailReviewSummary,
+  listEmailReviews,
+  saveEmailReview,
+} from '@vpm/api-client';
 import type {
   EmailReviewItemDto,
   EmailReviewSummaryDto,
@@ -12,6 +17,7 @@ import { useCallback } from 'react';
 import { http } from '../api/http';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
+import { dropEquipmentSearches, purgeMails } from './mailbox';
 import { useScopedQuery } from './scoped-query';
 import {
   acknowledgeScopedReload,
@@ -21,7 +27,77 @@ import {
   type ScopedWriteResult,
 } from './scoped-write';
 
+export type ReviewAccessEvent =
+  | { type: 'denied'; userId: number | null; error: ApiRequestError }
+  | { type: 'gone'; userId: number | null; emailId: number };
+
+const reviewAccessListeners = new Set<(event: ReviewAccessEvent) => void>();
+let reviewDenySeq = 0;
 let reviewViewCounter = 0;
+
+function notifyReviewAccess(event: ReviewAccessEvent): void {
+  for (const listener of Array.from(reviewAccessListeners)) {
+    listener(event);
+  }
+}
+
+const userReviewFilter = (userId: number | null) => ({
+  queryKey: ['emailReviews'] as const,
+  predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey[2] === userId,
+});
+
+export function subscribeReviewAccess(listener: (event: ReviewAccessEvent) => void): () => void {
+  reviewAccessListeners.add(listener);
+  return () => {
+    reviewAccessListeners.delete(listener);
+  };
+}
+
+/**
+ * Cancels every in-flight review query for `userId` and only starts a fresh invalidation after
+ * cancellation settles, so an in-flight first GET (`data === undefined`) is never reused.
+ */
+export function refreshReviewsAfterCancel(queryClient: QueryClient, userId: number | null): void {
+  const seq = reviewDenySeq;
+  const filter = userReviewFilter(userId);
+  void queryClient.cancelQueries(filter).then(() => {
+    if (reviewDenySeq === seq) {
+      void queryClient.invalidateQueries(filter);
+    }
+  });
+}
+
+/**
+ * Single revocation path for any 403 across list, summary, source, or PUT.
+ * Notifies mounted screens synchronously first, then purges all cached copies for `userId`.
+ */
+export function denyReviews(
+  queryClient: QueryClient,
+  userId: number | null,
+  error: ApiRequestError,
+): void {
+  reviewDenySeq += 1;
+  notifyReviewAccess({ type: 'denied', userId, error });
+  purgeMails(queryClient, userId);
+  dropEquipmentSearches(queryClient, userId);
+  const filter = userReviewFilter(userId);
+  void queryClient.cancelQueries(filter);
+  queryClient.removeQueries(filter);
+}
+
+/**
+ * Single path for a PUT returning 404 (mail missing or moved out of scope).
+ * Hides the mail immediately, purges mailbox copies, cancels in-flight GETs, then reloads.
+ */
+export function dropReviewedMail(
+  queryClient: QueryClient,
+  userId: number | null,
+  emailId: number,
+): void {
+  notifyReviewAccess({ type: 'gone', userId, emailId });
+  purgeMails(queryClient, userId);
+  refreshReviewsAfterCancel(queryClient, userId);
+}
 
 /** Monotonic view token so stale responses from a denied view never resurface on retry. */
 export function nextReviewView(): number {
@@ -87,8 +163,8 @@ export function useEmailReviewWrite(emailId: number): EmailReviewHandle {
   const syncState = useScopedWriteState(userId, scopeGenAtRender, lockId);
 
   const save = useCallback<EmailReviewHandle['save']>(
-    ({ input, expectedScope }) =>
-      runScopedWrite<EmailReviewItemDto>(deps, {
+    async ({ input, expectedScope }) => {
+      const result = await runScopedWrite<EmailReviewItemDto>(deps, {
         ready: isReadyNow(),
         userId,
         expectedScope,
@@ -101,7 +177,16 @@ export function useEmailReviewWrite(emailId: number): EmailReviewHandle {
           ctx.assertScope();
           return data;
         },
-      }),
+      });
+      if (result.status === 'error' && result.error instanceof ApiRequestError) {
+        if (result.error.status === 403) {
+          denyReviews(deps.queryClient, userId, result.error);
+        } else if (result.error.status === 404) {
+          dropReviewedMail(deps.queryClient, userId, emailId);
+        }
+      }
+      return result;
+    },
     [deps, isReadyNow, userId, lockId, emailId],
   );
 
