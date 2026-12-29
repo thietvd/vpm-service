@@ -402,6 +402,7 @@ begin
   if not exists (
     select from "user" u join user_role x on x.user_id = u.id join role r on r.id = x.role_id
     where u.id = rescue
+      and u.username = current_setting('vpm.rescue_name')
       and r.code = 'ADMIN'
       and not u.locked
       and (u.locked_until is null or u.locked_until <= now())
