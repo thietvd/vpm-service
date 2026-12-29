@@ -230,6 +230,124 @@ describe('FileBlobStore', () => {
     expectSafe(names.length === 1, 'không được để lại tệp tạm');
   });
 
+  describe('T10-13: liệt kê và kiểm tệp', () => {
+    const MONTH = 'eml/2026/12/';
+    const putAll = async (...keys: string[]) => {
+      for (const key of keys) {
+        await new FileBlobStore(root).put(key, Buffer.from('x'));
+      }
+    };
+    const keysOf = async (prefix: string) => {
+      const { files, next } = await new FileBlobStore(root).listFiles(prefix);
+      expectSafe(next === null, 'cả thư mục là một trang');
+      return files
+        .map(({ key }) => key)
+        .sort()
+        .join();
+    };
+    const dirsOf = async (prefix: string) =>
+      (await new FileBlobStore(root).listDirs(prefix)).join();
+
+    it('listDirs chỉ trả thư mục con trực tiếp, tăng dần', async () => {
+      await putAll('eml/2026/12/x.bin', 'eml/2024/01/x.bin', 'eml/2025/02/x.bin', 'eml/x.bin');
+      expectSafe((await dirsOf('eml/')) === '2024,2025,2026', 'sai thư mục');
+      expectSafe((await dirsOf('eml/2025/')) === '02', 'sai thư mục');
+      expectSafe((await dirsOf(MONTH)) === '', 'thư mục chỉ có tệp thì không có thư mục con');
+    });
+
+    it('listFiles chỉ trả tệp ngay trong thư mục, khóa dùng "/", đúng giờ ghi, gồm tệp tạm', async () => {
+      const temp = `${MONTH}.${'0a'.repeat(16)}.tmp`;
+      await putAll(KEY, `${MONTH}sub/x.bin`, 'eml/2026/11/x.bin');
+      await fs.writeFile(path.join(root, temp), 'x');
+      const modifiedAt = new Date('2026-12-20T01:02:03Z');
+      await fs.utimes(path.join(root, KEY), new Date(), modifiedAt);
+
+      expectSafe((await keysOf(MONTH)) === [temp, KEY].sort().join(), 'sai danh sách');
+      const { files } = await new FileBlobStore(root).listFiles(MONTH);
+      expectSafe(
+        files.find(({ key }) => key === KEY)?.modifiedAt.getTime() === modifiedAt.getTime(),
+        'sai giờ ghi',
+      );
+    });
+
+    it('bỏ qua liên kết tới thư mục; đi thẳng vào liên kết thì ném lỗi', async () => {
+      await putAll(KEY, 'other/12/y.bin');
+      await linkDir(path.join(root, 'other'), path.join(root, 'eml', '2025'));
+      await linkDir(path.join(root, 'other', '12'), path.join(root, MONTH, 'linked'));
+
+      expectSafe((await dirsOf('eml/')) === '2026', 'đã đi theo liên kết');
+      expectSafe((await dirsOf(MONTH)) === '', 'đã đi theo liên kết');
+      expectSafe((await keysOf(MONTH)) === KEY, 'liên kết không phải là tệp');
+      const blobs = new FileBlobStore(root);
+      await expectCleanStoreError(blobs.listDirs('eml/2025/'), 'list', storeDetails());
+      await expectCleanStoreError(blobs.listFiles('eml/2025/12/'), 'list', storeDetails());
+    });
+
+    // Liên kết tới tệp trên Windows cần quyền quản trị.
+    it.skipIf(process.platform === 'win32')('bỏ qua liên kết tới tệp', async () => {
+      await putAll(KEY, 'other/y.bin');
+      await fs.symlink(path.join(root, 'other/y.bin'), path.join(root, MONTH, 'linked.bin'));
+      expectSafe((await keysOf(MONTH)) === KEY, 'đã đi theo liên kết');
+      await expectCleanStoreError(
+        new FileBlobStore(root).exists(`${MONTH}linked.bin`),
+        'exists',
+        storeDetails(),
+      );
+    });
+
+    it('gốc không có thì ném lỗi; gốc có mà chưa có thư mục thì rỗng', async () => {
+      const blobs = new FileBlobStore(root);
+      await expectCleanStoreError(blobs.listDirs('eml/'), 'list', storeDetails());
+      await expectCleanStoreError(blobs.listFiles(MONTH), 'list', storeDetails());
+      await fs.mkdir(root);
+      expectSafe((await dirsOf('eml/')) === '', 'phải rỗng');
+      expectSafe((await keysOf(MONTH)) === '', 'phải rỗng');
+    });
+
+    it('tệp vừa bị xóa thì bỏ qua; mất ổ đĩa giữa chừng thì ném lỗi', async () => {
+      await putAll(`${MONTH}1.bin`, `${MONTH}2.bin`, `${MONTH}3.bin`);
+      const { readdir } = fs;
+      const afterRead = (change: () => Promise<unknown>) =>
+        vi.spyOn(fs, 'readdir').mockImplementationOnce((async (dir: string, opts: object) => {
+          const entries = await readdir(dir, { ...opts, withFileTypes: true });
+          await change();
+          return entries;
+        }) as never);
+
+      afterRead(() => fs.rm(path.join(root, `${MONTH}2.bin`)));
+      expectSafe((await keysOf(MONTH)) === `${MONTH}1.bin,${MONTH}3.bin`, 'sai danh sách');
+
+      afterRead(() => fs.rename(root, path.join(parent, 'away')));
+      await expectCleanStoreError(new FileBlobStore(root).listFiles(MONTH), 'list', storeDetails());
+    });
+
+    it('signal đã dừng thì ném lỗi, không đọc đĩa', async () => {
+      await putAll(KEY);
+      const read = vi.spyOn(fs, 'readdir');
+      const blobs = new FileBlobStore(root);
+      const signal = AbortSignal.abort();
+      await expectCleanStoreError(blobs.listDirs('eml/', signal), 'list', storeDetails());
+      await expectCleanStoreError(blobs.listFiles(MONTH, { signal }), 'list', storeDetails());
+      expectSafe(read.mock.calls.length === 0, 'không được đọc đĩa');
+    });
+
+    it('exists: có tệp thì đúng, thư mục còn mà không có tệp thì sai, còn lại là lỗi', async () => {
+      const blobs = new FileBlobStore(root);
+      await expectCleanStoreError(blobs.exists(KEY), 'exists', storeDetails());
+      await fs.mkdir(root);
+      await expectCleanStoreError(blobs.exists(KEY), 'exists', storeDetails());
+
+      await putAll(KEY);
+      expectSafe(await blobs.exists(KEY), 'phải thấy tệp');
+      await blobs.delete(KEY);
+      expectSafe(!(await blobs.exists(KEY)), 'phải báo không có tệp');
+
+      await fs.mkdir(path.join(root, KEY));
+      await expectCleanStoreError(blobs.exists(KEY), 'exists', storeDetails());
+      await expectCleanStoreError(blobs.exists('../x'), 'exists', storeDetails());
+    });
+  });
+
   it('T03-08 khóa ra ngoài thư mục gốc bị từ chối, không tạo tệp', async () => {
     const blobs = new FileBlobStore(root);
     const sibling = `${path.basename(root)}-2`;

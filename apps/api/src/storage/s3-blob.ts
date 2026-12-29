@@ -2,12 +2,21 @@ import type { Readable } from 'node:stream';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
   S3ServiceException,
+  type ListObjectsV2CommandOutput,
 } from '@aws-sdk/client-s3';
 import type { Env } from '../config/env.js';
-import { EmlStoreError, type BlobStore, type GetOptions } from './eml-store.js';
+import {
+  EmlStoreError,
+  type BlobStore,
+  type FilePage,
+  type GetOptions,
+  type ListOptions,
+} from './eml-store.js';
 
 export type S3BlobConfig = NonNullable<Env['s3']>;
 
@@ -43,7 +52,7 @@ export class S3BlobStore implements BlobStore {
       // Nhiều kho tương thích S3 không nhận kiểu checksum mặc định của SDK.
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
-      // Yêu cầu tạo phiên S3 Express không nhận hạn tổng của put, get, delete; không dùng loại kho này.
+      // Yêu cầu tạo phiên S3 Express không nhận hạn tổng của từng lệnh; không dùng loại kho này.
       disableS3ExpressSessionAuth: true,
       maxAttempts: tuning.maxAttempts ?? MAX_ATTEMPTS,
       requestHandler: {
@@ -101,6 +110,84 @@ export class S3BlobStore implements BlobStore {
         throw new EmlStoreError('delete');
       }
     }
+  }
+
+  async listDirs(prefix: string, signal?: AbortSignal): Promise<string[]> {
+    try {
+      const names: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const { page, next } = await this.listPage(prefix, { delimiter: '/', cursor, signal });
+        for (const { Prefix: dir } of page.CommonPrefixes ?? []) {
+          if (dir === undefined) {
+            throw new Error('EML_LIST_INCOMPLETE');
+          }
+          names.push(dir.slice(prefix.length, -1));
+        }
+        cursor = next ?? undefined;
+      } while (cursor !== undefined);
+      return names.sort();
+    } catch {
+      throw new EmlStoreError('list');
+    }
+  }
+
+  async listFiles(prefix: string, { cursor, signal }: ListOptions = {}): Promise<FilePage> {
+    try {
+      const { page, next } = await this.listPage(prefix, { cursor, signal });
+      const files = (page.Contents ?? []).map(({ Key: key, LastModified: modifiedAt }) => {
+        if (key === undefined || modifiedAt === undefined) {
+          throw new Error('EML_LIST_INCOMPLETE');
+        }
+        return { key, modifiedAt };
+      });
+      return { files, next };
+    } catch {
+      throw new EmlStoreError('list');
+    }
+  }
+
+  async exists(key: string): Promise<boolean> {
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), {
+        abortSignal: AbortSignal.timeout(this.totalTimeoutMs),
+      });
+      return true;
+    } catch (err) {
+      // Phản hồi của HEAD không có thân, nên không có mã lỗi của S3 mà chỉ còn mã HTTP.
+      if (err instanceof S3ServiceException && err.$metadata.httpStatusCode === 404) {
+        return false;
+      }
+      throw new EmlStoreError('exists');
+    }
+  }
+
+  /** Đúng một lệnh. Trang không nói rõ là đã hết hay còn thì ném lỗi, không coi là hết. */
+  private async listPage(
+    prefix: string,
+    { delimiter, cursor, signal }: ListOptions & { delimiter?: string },
+  ): Promise<{ page: ListObjectsV2CommandOutput; next: string | null }> {
+    const timeout = AbortSignal.timeout(this.totalTimeoutMs);
+    const page = await this.client.send(
+      new ListObjectsV2Command({
+        Bucket: this.bucket,
+        Prefix: prefix,
+        Delimiter: delimiter,
+        ContinuationToken: cursor,
+      }),
+      { abortSignal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]) },
+    );
+    // Trang lạ của proxy cũng là 200, nhưng không có IsTruncated.
+    if (page.IsTruncated === undefined) {
+      throw new Error('EML_LIST_INCOMPLETE');
+    }
+    if (!page.IsTruncated) {
+      return { page, next: null };
+    }
+    if (!page.NextContinuationToken) {
+      throw new Error('EML_LIST_INCOMPLETE');
+    }
+    return { page, next: page.NextContinuationToken };
   }
 }
 
