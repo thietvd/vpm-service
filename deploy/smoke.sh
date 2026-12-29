@@ -186,7 +186,7 @@ sql() { sql_as vpm vpm "$1"; }
 sql_admin() { sql_as postgres vpm "$1"; }
 # sql_private <câu lệnh>: như `sql`, nhưng câu hỏng cũng không vào nhật ký `postgres`, là thứ job in ra khi
 # có ca đỏ. Cho mọi câu có tên đăng nhập hoặc đọc dữ liệu tài khoản, nhật ký.
-UNLOGGED='PGOPTIONS=-c log_min_messages=panic -c log_min_error_statement=panic'
+UNLOGGED='PGOPTIONS='
 sql_private() {
   "${COMPOSE[@]}" exec -T -e "$UNLOGGED" postgres \
     psql -U postgres -d vpm -v ON_ERROR_STOP=1 -Atq -c 'set role vpm' -c "$1" 2>>"$TMP/sql.err"

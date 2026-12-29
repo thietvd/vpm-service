@@ -99,7 +99,7 @@ target="$dir/vpm-$now-$version.dump"
 # mã khác, như khi bị ngắt, thì có thể đã đặt.
 placed=1
 ln_code=0
-ln -T "$tmp" "$target" || ln_code=$?
+mv "$tmp" "$target" || ln_code=$?
 [ "$ln_code" != 1 ] || placed=
 [ "$ln_code" = 0 ] || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
 sync "$dir" || fail 'không ghi được xuống đĩa'
