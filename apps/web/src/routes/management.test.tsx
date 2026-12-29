@@ -212,6 +212,16 @@ const EXPECTED_SCREENS: readonly ExpectedScreen[] = [
     en: 'Mail queue',
   },
   {
+    code: 'EM-03',
+    path: '/kiem-tra-doc-thu',
+    anyOf: ['email.handle'],
+    source: 'management',
+    titleKey: 'nav:emailReviews',
+    inMenu: true,
+    vi: 'Kiểm tra đọc thư',
+    en: 'Email reading review',
+  },
+  {
     code: 'EM-04',
     path: '/mau-email',
     anyOf: ['email_template.manage'],
@@ -247,6 +257,7 @@ const EXPECTED_SCREENS: readonly ExpectedScreen[] = [
 const EXPECTED_MENU: readonly string[] = [
   '/hop-thu',
   '/hang-doi-thu',
+  '/kiem-tra-doc-thu',
   '/khach-hang',
   '/thiet-bi',
   '/thiet-bi/nhap',

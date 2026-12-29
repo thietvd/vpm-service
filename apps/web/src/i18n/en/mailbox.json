@@ -509,5 +509,89 @@
       "dateOrder": "The end date must not be before the start date.",
       "dateTooLong": "The date range can be up to {{days}} days."
     }
+  },
+  "reviews": {
+    "title": "Email reading review",
+    "subtitle": "Compare each field read by the system against the original email to measure accuracy by device line.",
+    "filters": {
+      "line": "Device line",
+      "from": "From date",
+      "to": "To date",
+      "dateRequired": "Choose a date.",
+      "invalidDate": "The date is invalid.",
+      "invalidRange": "The end date must not be before the start date.",
+      "rangeTooLarge": "The date range can be up to {{days}} days."
+    },
+    "summary": {
+      "title": "Accuracy summary",
+      "checked": "Reviewed {{reviewed}}/{{total}} emails",
+      "counts": "Unreviewed: {{unreviewed}} · Needs re-review: {{stale}}",
+      "target": "Target: each required field ≥ 97.0%",
+      "required": "Required",
+      "optional": "Reference",
+      "fieldCount": "{{correct}}/{{total}} correct",
+      "verdict": {
+        "pass": "Meets target",
+        "fail": "Below target",
+        "empty": "No data yet"
+      },
+      "unmatched_one": "{{count}} assignment email did not match a device and is excluded from the rate.",
+      "unmatched_other": "{{count}} assignment emails did not match a device and are excluded from the rate.",
+      "openQueue": "Open mail queue",
+      "unknownLine_one": "{{count}} email belongs to a device without a CRS, VTM, or CDM line and is excluded from the rate.",
+      "unknownLine_other": "{{count}} emails belong to devices without a CRS, VTM, or CDM line and are excluded from the rate."
+    },
+    "tabs": {
+      "label": "Review status",
+      "TODO": "Unreviewed",
+      "DONE": "Reviewed",
+      "STALE": "Needs re-review",
+      "withTotal": "{{label}} ({{total}})"
+    },
+    "fields": {
+      "reference_no": "Incident no.",
+      "equipment": "Device",
+      "fault_start_time": "Fault time",
+      "fault_description": "Fault description",
+      "tower": "Tower",
+      "contact": "Contact",
+      "lifecycle": "Expected action"
+    },
+    "contactSource": {
+      "EMAIL": "from email",
+      "DANH_BA": "from directory"
+    },
+    "card": {
+      "receivedAt": "Received at {{time}}",
+      "staleNotice": "The machine reading changed after the previous review. Choose Correct or Wrong again from scratch.",
+      "reviewedBy": "Reviewed by {{name}} at {{time}}",
+      "correct": "Correct",
+      "wrong": "Wrong",
+      "answerGroupLabel": "Review field {{field}}",
+      "missingField": "Choose Correct or Wrong for this field.",
+      "missingSummary": "Some fields are not marked yet. Review all seven fields before saving.",
+      "note": "Note",
+      "notePlaceholder": "Add a note if needed (up to 500 characters)",
+      "markAllCorrect": "Mark all correct",
+      "save": "Save",
+      "saving": "Saving...",
+      "conflict": "Someone else has just reviewed this email, so your review was not saved. Your choices are kept for comparison.",
+      "loadLatest": "Load latest"
+    },
+    "empty": {
+      "TODO": "No unreviewed emails in this date range.",
+      "DONE": "No reviewed emails in this date range.",
+      "STALE": "No emails need re-review in this date range."
+    },
+    "notice": {
+      "readingChanged": "The machine reading has changed, so your unsaved choices were cleared for a fresh review.",
+      "removedFromPage": "This email is no longer on the current page, so your unsaved choices were discarded."
+    },
+    "discard": {
+      "title": "Discard unsaved review choices?",
+      "body": "You have unsaved review choices. Continuing will discard all changes in progress.",
+      "confirm": "Discard",
+      "stay": "Stay"
+    }
   }
 }
