@@ -28,7 +28,7 @@ fail() {
 # là tệp đã mất.
 undo_name() {
   local names
-  [ "$target" -ef "$tmp" ] && names=$(ls -A "$dir" 2>/dev/null) &&
+  [ "$target" -ef "$tmp" ] && rm -f "$target" && names=$(ls -A "$dir" 2>/dev/null) &&
     [[ $'\n'$names$'\n' != *$'\n'"${target##*/}"$'\n'* ]]
 }
 
@@ -42,7 +42,7 @@ finish() {
     code=1
     warn "db-backup: $reason"
     [ -z "$placed" ] || undo_name ||
-      warn "Chưa xác nhận được đã gỡ tệp. Thấy tệp đó thì đừng dùng, vì không chắc đã xuống đĩa."
+      warn "Chưa xác nhận được đã gỡ $target. Thấy tệp đó thì đừng dùng, vì không chắc đã xuống đĩa."
     [ -z "$errors" ] || warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
   elif [ -n "$errors" ]; then
     rm -f "$errors"
@@ -55,7 +55,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_FILE; do
+for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 [ $# -eq 1 ] || fail 'cách dùng: db-backup.sh <thư mục lưu>'
@@ -86,7 +86,7 @@ running_version() {
     image=$(docker inspect -f '{{.Config.Image}}' "${ids%%$'\n'*}" 2>>"$errors") &&
     [[ ${image##*:} =~ ^[A-Za-z0-9_.-]+$ ]] && echo "${image##*:}"
 }
-version=$(running_version) || fail 'không biết phiên bản'
+version=$(running_version) || version=khong-ro
 
 in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
@@ -100,6 +100,7 @@ target="$dir/vpm-$now-$version.dump"
 placed=1
 ln_code=0
 ln -T "$tmp" "$target" || ln_code=$?
+[ "$ln_code" != 1 ] || placed=
 [ "$ln_code" = 0 ] || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
 sync "$dir" || fail 'không ghi được xuống đĩa'
 complete=1
