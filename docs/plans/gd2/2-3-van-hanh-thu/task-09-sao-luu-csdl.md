@@ -37,12 +37,38 @@ Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu 
 
 | | `db-backup.sh <thư mục>` | `db-restore.sh <tệp .dump>` |
 |---|---|---|
-| Điều kiện | `postgres` đang chạy. Dịch vụ khác chạy hay dừng đều được | `web`, `api`, `worker` đã dừng; nếu không thì từ chối |
+| Điều kiện | `postgres` đang chạy. Dịch vụ khác chạy hay dừng đều được | `web`, `api`, `worker` đã dừng; nếu không thì từ chối. Kiểm lại ngay trước khi đổi tên |
 | Đầu ra màn hình | Dòng cuối là đường dẫn tệp | Danh sách tài khoản lệch, tên CSDL cũ được giữ |
 | Tệp | `vpm-<YYYYMMDD-HHMMSS>-<phiên bản>.dump`, quyền `600`, thư mục `700` | – |
-| Mã thoát 0 | Tệp đọc lại được trọn vẹn | Xong, và đã so được tài khoản hoặc CSDL cũ trống |
-| Mã thoát 1 | Không có tệp mới, bản cũ nguyên vẹn | CSDL đang dùng nguyên vẹn, CSDL tạm đã xóa |
-| Mã thoát 3 | – | Đã phục hồi nhưng **không so được** tài khoản |
+| Mã thoát 0 | Tệp đọc lại được trọn vẹn | Xong, và đã so được tài khoản, hoặc CSDL cũ không có bảng nào |
+| Mã thoát 1 | Không có bản sao lưu mới dùng được, bản cũ nguyên vẹn. Tệp nào không gỡ được thì nêu tên | CSDL đang dùng nguyên vẹn và dùng được. CSDL tạm có thể còn sót, lần chạy sau tự xóa. Còn sót, hoặc chưa trả lại được giới hạn kết nối, thì câu báo phải nói ra |
+| Mã thoát 3 | – | Đã phục hồi nhưng phải kiểm tài khoản trước khi mở `web`: **không so được** tài khoản (kể cả CSDL cũ mất bảng `user` mà còn bảng khác); hoặc bản sao lưu có ít migration hơn CSDL cũ, hay không đọc được số migration, vì API chạy sau có thể cấp lại quyền đã thu. Trường hợp sau vẫn khóa tài khoản lệch |
+| Mã thoát 4 | – | Không rõ đã đổi tên CSDL chưa |
+
+**Sửa sau soát lượt 1 của PR #322 (29/12/2026)**, thắng các dòng khác trong tệp này:
+- **Tên có mã lần chạy** `<YYYYMMDD_HHMMSS>_<8 ký tự ngẫu nhiên>`: CSDL tạm `vpm_phuc_hoi_<mã>`, CSDL cũ `vpm_truoc_<mã>`. Lệnh đến muộn của lần trước chỉ đụng được CSDL mang mã của nó.
+- **Giới hạn kết nối:** trước khi đọc CSDL cũ để so thì `alter database vpm connection limit 0` và ngắt mọi kết nối, để không ai ghi được từ lúc so tới lúc đổi tên. Mã 1 thì trả lại giới hạn cũ. CSDL cũ giữ giới hạn 0 sau khi đổi tên.
+- **Ngoại lệ dùng `postgres`:** đọc CSDL cũ để so thì nối bằng `postgres`, trong giao dịch chỉ đọc, vì `vpm` đã bị chặn. Đọc giờ và danh sách CSDL thì dùng `vpm`.
+
+**Sửa sau soát lượt 2 của PR #322 (29/12/2026)**, thắng cả đoạn lượt 1:
+- **Khởi động lại `postgres`:** một lần ở pha 1, một lần khi hỏng ở pha 2–4, trước khi kết luận và dọn dẹp. Dừng container là dừng hẳn mọi lệnh đã gửi, nên không còn lệnh đến muộn.
+- **Thứ tự pha 1:** khóa → ba dịch vụ đã dừng → khởi động lại `postgres` → đọc giới hạn kết nối, đang là 0 thì trả về `-1` ngay → rồi mới kiểm tệp, quyền, tham số. Thoát trước khi đọc được giới hạn thì báo là chưa kiểm được, kèm lệnh xem và lệnh mở.
+- **Đã thay CSDL hay chưa chỉ xét bằng OID:** ghi OID của CSDL tạm khi tạo. Giao dịch đổi tên kiểm ngay bên trong rằng CSDL cũ có giới hạn 0 và `vpm` mang đúng OID đó, sai thì hủy cả giao dịch.
+- **Mất liên lạc lúc kết luận:** ở pha 4 là mã 4. Ở pha 2, 3 là mã 1, vì chắc chắn chưa đổi tên, kèm câu "chưa xác nhận được" và các lệnh chạy tay. Lệnh đổi tên báo hỏng mà OID cho thấy đã đổi thì coi là xong.
+- **So xong tài khoản thì in `Đã so xong tài khoản với CSDL cũ.` sau khi đổi tên.** Không có dòng này, hoặc mã 3, mã 4, hoặc CSDL cũ trống, thì phải kiểm tài khoản trước khi mở `web`.
+- **`db-backup.sh`:** đã đặt tên tệp mà không xác nhận được là đã gỡ thì báo đường dẫn kèm chữ "đừng dùng".
+
+**Sửa sau soát lượt 3 của PR #322 (29/12/2026, chủ dự án đồng ý)**, thắng các đoạn trên:
+- **Chủ CSDL:** lúc chặn kết nối thì chuyển chủ `vpm` sang `postgres` trong cùng giao dịch, để chính vai trò `vpm` không mở lại được. Chưa đổi tên mà dừng thì trả chủ và giới hạn cùng lúc; lần chạy sau thấy còn lệch thì trả ngay ở pha 1.
+- **Giá trị đọc từ PostgreSQL có dấu kết thúc**, thiếu dấu là không đọc được. OID so ngay trong PostgreSQL.
+- **Một luật bỏ kiểm tài khoản:** mã 0, có dòng `Đã so xong tài khoản với CSDL cũ.`, và mọi lần chạy trước đều mã 1. Không có ngoại lệ khác.
+
+**Sửa sau soát lượt 4 của PR #322 (30/12/2026)**, thắng các đoạn trên:
+- **CSDL tạm** cũng thuộc `postgres`, giới hạn 0 từ đầu pha 3 tới lúc đổi tên; giao dịch đổi tên mới trả chủ `vpm` và giới hạn của CSDL cũ.
+- **Mọi đầu ra** dùng để quyết định đều có dấu kết thúc hoặc được hỏi lại độc lập. Người vận hành so bằng từ, không so số.
+- **Giới hạn kết nối đã biết** được giữ, kể cả khi chạy tay.
+
+**Sửa sau soát lượt 5 của PR #322 (30/12/2026)**: số và danh sách người vận hành chép lại có `HET`; khóa tài khoản và thu hồi phiên được đọc lại trước khi đổi tên, sai thì mã 1. **Sau lượt 6**: đọc lại **mọi** tài khoản, tài khoản nào cũng phải giống hệt CSDL cũ hoặc đang bị khóa; chỉ in danh sách `id` khi cả hai phép đọc lại đều đạt.
 
 Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-phuc-hoi.*` quyền `600`, màn hình chỉ có đường dẫn. Xong việc mà không lỗi thì xóa tệp này.
 
