@@ -7,6 +7,8 @@
 //   tai-lieu        chỉ có tài liệu: bỏ kiểm thử, dựng và e2e; vẫn chạy lint
 //   dc-postgres     nhánh đối chứng (tên có `doi-chung`): chỉ job api-postgres
 //   dc-docker       nhánh đối chứng có `doi-chung-docker` trong tên: chỉ job docker
+import console from 'node:console';
+import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
 const ROOT_DOCS = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'REVIEW.md']);
