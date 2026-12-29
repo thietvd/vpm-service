@@ -24,6 +24,12 @@ const NUMERIC_KEYS = Object.keys(SYSTEM_SETTINGS).filter(
 
 const ALL_KEYS: readonly SettingKey[] = ['timezone', ...NUMERIC_KEYS];
 
+const RENDERED_KEYS: readonly SettingKey[] = [
+  'timezone',
+  ...NUMERIC_KEYS.filter((key) => !key.startsWith('auth.')),
+  ...NUMERIC_KEYS.filter((key) => key.startsWith('auth.')),
+];
+
 const EXPECTED_UNITS_VI: Record<NumericSettingKey, string> = {
   bam_don_threshold_seconds: 'giây',
   offline_max_delay_hours: 'giờ',
@@ -32,6 +38,8 @@ const EXPECTED_UNITS_VI: Record<NumericSettingKey, string> = {
   'auth.lockout_minutes': 'phút',
   'auth.session_idle_minutes': 'phút',
   'auth.session_absolute_hours': 'giờ',
+  'email.queue_wait_minutes': 'phút',
+  'email.queue_max_waiting': 'thư',
 };
 
 const SEEDED_NON_DEFAULT_PATCH = {
@@ -42,6 +50,8 @@ const SEEDED_NON_DEFAULT_PATCH = {
   'auth.lockout_minutes': 20,
   'auth.session_idle_minutes': 45,
   'auth.session_absolute_hours': 24,
+  'email.queue_wait_minutes': 20,
+  'email.queue_max_waiting': 5,
 } as const;
 
 async function readSettingKeysOnPage(page: PwPage): Promise<string[]> {
@@ -83,14 +93,23 @@ async function readUnitText(page: PwPage, key: NumericSettingKey): Promise<strin
   return page.locator(`[data-setting-key="${key}"] [data-setting-unit]`).textContent();
 }
 
+const EXPECTED_BOUNDS: Record<
+  NumericSettingKey,
+  { min: number; max: number; defaultValue: number }
+> = {
+  bam_don_threshold_seconds: { min: 1, max: 3600, defaultValue: 60 },
+  offline_max_delay_hours: { min: 1, max: 168, defaultValue: 24 },
+  eml_retention_months: { min: 1, max: 120, defaultValue: 24 },
+  'auth.max_failed_logins': { min: 3, max: 20, defaultValue: 5 },
+  'auth.lockout_minutes': { min: 1, max: 1440, defaultValue: 15 },
+  'auth.session_idle_minutes': { min: 5, max: 1440, defaultValue: 30 },
+  'auth.session_absolute_hours': { min: 1, max: 720, defaultValue: 12 },
+  'email.queue_wait_minutes': { min: 1, max: 1440, defaultValue: 15 },
+  'email.queue_max_waiting': { min: 1, max: 1000, defaultValue: 10 },
+};
+
 function getNumericBounds(key: NumericSettingKey): { min: number; max: number } {
-  const schema = SYSTEM_SETTINGS[key].schema;
-  const min = schema.minValue;
-  const max = schema.maxValue;
-  if (min === null || max === null) {
-    throw new Error('Missing numeric bounds in SYSTEM_SETTINGS schema');
-  }
-  return { min, max };
+  return EXPECTED_BOUNDS[key];
 }
 
 function assertSettingsEqual(
@@ -134,7 +153,7 @@ function parseAuditNewValue(raw: string | null): unknown {
 }
 
 test.describe('Real API E2E — AD-04 System Settings', () => {
-  test('09-10: renders all 8 keys matching GET /settings values, SYSTEM_SETTINGS defaults, units, read-only timezone, and 0 PUT on open', async ({
+  test('09-10: renders all 10 keys matching GET /settings values, SYSTEM_SETTINGS defaults, units, read-only timezone, and 0 PUT on open', async ({
     adminSession,
     apiCall,
   }) => {
@@ -161,18 +180,24 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
     await expect(page.locator('[data-setting-key]').first()).toBeVisible();
 
     const renderedKeys = await readSettingKeysOnPage(page);
-    expectExactIdSet(renderedKeys, [...ALL_KEYS], 'AD-04 rendered setting keys', { ordered: true });
+    expectExactIdSet(renderedKeys, [...RENDERED_KEYS], 'AD-04 rendered setting keys', {
+      ordered: true,
+    });
 
     for (const key of NUMERIC_KEYS) {
+      expectSafe(
+        loaded[key].value === SEEDED_NON_DEFAULT_PATCH[key],
+        'GET /settings value must match seeded non-default value',
+      );
       const actualVal = await readInputValue(page, key);
       expectSafe(
-        actualVal === String(loaded[key].value),
-        'Rendered setting input value must match GET /settings value',
+        actualVal === String(SEEDED_NON_DEFAULT_PATCH[key]),
+        'Rendered setting input value must match seeded value',
       );
-      const expectedDefault = SYSTEM_SETTINGS[key].default;
+      const expectedDefault = EXPECTED_BOUNDS[key].defaultValue;
       expectSafe(
         loaded[key].default === expectedDefault,
-        'GET /settings default must match SYSTEM_SETTINGS default',
+        'GET /settings default must match independent spec default',
       );
       const expectedUnit = EXPECTED_UNITS_VI[key];
       const actualUnit = await readUnitText(page, key);
@@ -215,7 +240,7 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
     await page.close();
   });
 
-  test('09-11: each single save sends exact flat key, keeps other 7 keys and all defaults intact immediately after PUT, persists across reload, and writes system_setting audit row', async ({
+  test('09-11: each single save sends exact flat key, keeps other 9 keys and all defaults intact immediately after PUT, persists across reload, and writes system_setting audit row', async ({
     adminSession,
     apiCall,
   }) => {
@@ -269,7 +294,7 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
       afterFirst,
       'bam_don_threshold_seconds',
       nextBamDon,
-      'First PUT must update only bam_don_threshold_seconds and keep other 7 keys and defaults intact',
+      'First PUT must update only bam_don_threshold_seconds and keep other 9 keys and defaults intact',
     );
 
     // Second save: dotted key auth.lockout_minutes (dedicated GET /settings immediately before)
@@ -301,7 +326,7 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
       afterSecond,
       'auth.lockout_minutes',
       nextLockout,
-      'Second PUT must update only auth.lockout_minutes and keep other 7 keys and defaults intact',
+      'Second PUT must update only auth.lockout_minutes and keep other 9 keys and defaults intact',
     );
 
     // Reload page and confirm persistence
@@ -355,7 +380,102 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
     await page.close();
   });
 
-  test('09-12 [Hồi quy]: direct PUT rejects min-1, max+1, min+0.5 for all 7 numeric keys and invalid timezone with 400 VALIDATION_FAILED without mutating settings after each call', async ({
+  test('T03-12: saves email.queue_wait_minutes and email.queue_max_waiting independently from UI, verifies GET and reload persistence', async ({
+    adminSession,
+    apiCall,
+  }) => {
+    const page = await adminSession.context.newPage();
+    const capturedBodies: Array<Record<string, unknown> | null> = [];
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname.endsWith('/api/v1/settings') && req.method() === 'PUT') {
+        const raw = req.postData();
+        capturedBodies.push(raw ? (JSON.parse(raw) as Record<string, unknown>) : null);
+      }
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/cau-hinh');
+    await expect(page.locator('[data-setting-key="email.queue_wait_minutes"] input')).toBeVisible();
+
+    const beforeWaitRes = await apiCall(adminSession, 'GET', '/settings');
+    expect(beforeWaitRes.status(), 'Before queue_wait PUT GET /settings failed').toBe(200);
+    const beforeWait = (await beforeWaitRes.json()) as SystemSettingsResponse;
+    const nextWait = beforeWait['email.queue_wait_minutes'].value === 25 ? 30 : 25;
+
+    await page
+      .locator('[data-setting-key="email.queue_wait_minutes"] input')
+      .fill(String(nextWait));
+    await page.locator('button[type="submit"]').click();
+    await expect(page.getByRole('status')).toBeVisible();
+
+    expectSafe(capturedBodies.length === 1, 'First queue setting save must send one PUT');
+    expectExactIdSet(
+      Object.keys(capturedBodies[0]!),
+      ['email.queue_wait_minutes'],
+      'First queue setting PUT must carry only email.queue_wait_minutes',
+    );
+    expectSafe(
+      capturedBodies[0]!['email.queue_wait_minutes'] === nextWait,
+      'First queue setting PUT must carry exact new wait_minutes value',
+    );
+
+    const afterWaitRes = await apiCall(adminSession, 'GET', '/settings');
+    expect(afterWaitRes.status(), 'After queue_wait PUT GET /settings failed').toBe(200);
+    const afterWait = (await afterWaitRes.json()) as SystemSettingsResponse;
+    assertOnlyOneKeyChanged(
+      beforeWait,
+      afterWait,
+      'email.queue_wait_minutes',
+      nextWait,
+      'Saving email.queue_wait_minutes must persist only that key',
+    );
+
+    const nextMax = afterWait['email.queue_max_waiting'].value === 6 ? 8 : 6;
+    await page.locator('[data-setting-key="email.queue_max_waiting"] input').fill(String(nextMax));
+    await page.locator('button[type="submit"]').click();
+    await expect(page.getByRole('status')).toBeVisible();
+
+    expectSafe(capturedBodies.length === 2, 'Second queue setting save must send one PUT');
+    expectExactIdSet(
+      Object.keys(capturedBodies[1]!),
+      ['email.queue_max_waiting'],
+      'Second queue setting PUT must carry only email.queue_max_waiting',
+    );
+    expectSafe(
+      capturedBodies[1]!['email.queue_max_waiting'] === nextMax,
+      'Second queue setting PUT must carry exact new max_waiting value',
+    );
+
+    const afterMaxRes = await apiCall(adminSession, 'GET', '/settings');
+    expect(afterMaxRes.status(), 'After queue_max PUT GET /settings failed').toBe(200);
+    const afterMax = (await afterMaxRes.json()) as SystemSettingsResponse;
+    assertOnlyOneKeyChanged(
+      afterWait,
+      afterMax,
+      'email.queue_max_waiting',
+      nextMax,
+      'Saving email.queue_max_waiting must persist only that key',
+    );
+
+    await page.reload();
+    await waitInputValueEquals(
+      page,
+      'email.queue_wait_minutes',
+      String(nextWait),
+      'email.queue_wait_minutes must persist after reload',
+    );
+    await waitInputValueEquals(
+      page,
+      'email.queue_max_waiting',
+      String(nextMax),
+      'email.queue_max_waiting must persist after reload',
+    );
+
+    await page.close();
+  });
+
+  test('09-12 [Hồi quy]: direct PUT rejects min-1, max+1, min+0.5 for all 9 numeric keys and invalid timezone with 400 VALIDATION_FAILED without mutating settings after each call', async ({
     adminSession,
     apiCall,
   }) => {

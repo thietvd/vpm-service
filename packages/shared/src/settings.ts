@@ -33,6 +33,14 @@ export const SYSTEM_SETTINGS = {
     schema: z.number().int().min(1).max(720),
     default: 12,
   },
+  'email.queue_wait_minutes': {
+    schema: z.number().int().min(1).max(1440),
+    default: 15,
+  },
+  'email.queue_max_waiting': {
+    schema: z.number().int().min(1).max(1000),
+    default: 10,
+  },
 } as const;
 
 export type SettingKey = keyof typeof SYSTEM_SETTINGS;
@@ -61,4 +69,6 @@ export const systemSettingsPatchSchema = z.strictObject({
   'auth.lockout_minutes': SYSTEM_SETTINGS['auth.lockout_minutes'].schema.optional(),
   'auth.session_idle_minutes': SYSTEM_SETTINGS['auth.session_idle_minutes'].schema.optional(),
   'auth.session_absolute_hours': SYSTEM_SETTINGS['auth.session_absolute_hours'].schema.optional(),
+  'email.queue_wait_minutes': SYSTEM_SETTINGS['email.queue_wait_minutes'].schema.optional(),
+  'email.queue_max_waiting': SYSTEM_SETTINGS['email.queue_max_waiting'].schema.optional(),
 });

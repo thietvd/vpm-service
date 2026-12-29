@@ -26,7 +26,11 @@ const NUMERIC_KEYS = Object.keys(SYSTEM_SETTINGS).filter(
   (key): key is NumericSettingKey => key !== 'timezone',
 );
 
-const ALL_SETTING_KEYS = ['timezone', ...NUMERIC_KEYS] as const;
+const ALL_SETTING_KEYS = [
+  'timezone',
+  ...NUMERIC_KEYS.filter((key) => !key.startsWith('auth.')),
+  ...NUMERIC_KEYS.filter((key) => key.startsWith('auth.')),
+] as const;
 
 const EXPECTED_UNITS_VI: Record<NumericSettingKey, string> = {
   bam_don_threshold_seconds: 'giây',
@@ -36,6 +40,8 @@ const EXPECTED_UNITS_VI: Record<NumericSettingKey, string> = {
   'auth.lockout_minutes': 'phút',
   'auth.session_idle_minutes': 'phút',
   'auth.session_absolute_hours': 'giờ',
+  'email.queue_wait_minutes': 'phút',
+  'email.queue_max_waiting': 'thư',
 };
 
 const LOADED_SETTINGS: SystemSettingsResponse = {
@@ -47,6 +53,8 @@ const LOADED_SETTINGS: SystemSettingsResponse = {
   'auth.lockout_minutes': { value: 20, default: 15 },
   'auth.session_idle_minutes': { value: 45, default: 30 },
   'auth.session_absolute_hours': { value: 24, default: 12 },
+  'email.queue_wait_minutes': { value: 20, default: 15 },
+  'email.queue_max_waiting': { value: 5, default: 10 },
 };
 
 beforeAll(() => {
@@ -240,7 +248,7 @@ describe('useGetSettings (AD-04 — D5)', () => {
 });
 
 describe('SettingsPage (AD-04)', () => {
-  it('09-10 [D9]: renders all 8 keys with loaded value, exact default line, unit element, read-only timezone, and 0 PUT on open', async () => {
+  it('09-10 [D9]: renders all 10 keys with loaded value, exact default line, unit element, read-only timezone, and 0 PUT on open', async () => {
     mockDesktop(true);
     let getCount = 0;
     let putCount = 0;
@@ -261,8 +269,8 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
-        'all 8 setting rows must render',
+        document.querySelectorAll('[data-setting-key]').length === 10,
+        'all 10 setting rows must render',
       );
     });
 
@@ -405,7 +413,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must render once post-mount GET completes',
       );
     });
@@ -474,7 +482,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load',
       );
     });
@@ -577,7 +585,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load',
       );
     });
@@ -676,7 +684,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load',
       );
     });
@@ -725,7 +733,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load',
       );
     });
@@ -764,7 +772,7 @@ describe('SettingsPage (AD-04)', () => {
     renderSettingsApp();
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load',
       );
     });
@@ -774,26 +782,30 @@ describe('SettingsPage (AD-04)', () => {
         warning:
           'Nếu giảm thời hạn lưu, thư gốc quá hạn sẽ bị xóa ở lượt dọn tiếp theo và không thể khôi phục.',
         defaults: [
-          'Mặc định: 60 giây',
-          'Mặc định: 24 giờ',
-          'Mặc định: 24 tháng',
-          'Mặc định: 5 lần',
-          'Mặc định: 15 phút',
-          'Mặc định: 30 phút',
-          'Mặc định: 12 giờ',
+          'bam_don_threshold_seconds=Mặc định: 60 giây',
+          'offline_max_delay_hours=Mặc định: 24 giờ',
+          'eml_retention_months=Mặc định: 24 tháng',
+          'auth.max_failed_logins=Mặc định: 5 lần',
+          'auth.lockout_minutes=Mặc định: 15 phút',
+          'auth.session_idle_minutes=Mặc định: 30 phút',
+          'auth.session_absolute_hours=Mặc định: 12 giờ',
+          'email.queue_wait_minutes=Mặc định: 15 phút',
+          'email.queue_max_waiting=Mặc định: 10 thư',
         ],
       },
       en: {
         warning:
           'If you shorten this period, expired original emails will be permanently deleted during the next cleanup.',
         defaults: [
-          'Default: 60 seconds',
-          'Default: 24 hours',
-          'Default: 24 months',
-          'Default: 5 times',
-          'Default: 15 minutes',
-          'Default: 30 minutes',
-          'Default: 12 hours',
+          'bam_don_threshold_seconds=Default: 60 seconds',
+          'offline_max_delay_hours=Default: 24 hours',
+          'eml_retention_months=Default: 24 months',
+          'auth.max_failed_logins=Default: 5 times',
+          'auth.lockout_minutes=Default: 15 minutes',
+          'auth.session_idle_minutes=Default: 30 minutes',
+          'auth.session_absolute_hours=Default: 12 hours',
+          'email.queue_wait_minutes=Default: 15 minutes',
+          'email.queue_max_waiting=Default: 10 emails',
         ],
       },
     };
@@ -814,12 +826,86 @@ describe('SettingsPage (AD-04)', () => {
         'the warning must come after the input',
       );
       expectExactIdSet(
-        NUMERIC_KEYS.map((key) => getSettingDescriptionText(getSettingInput(key)) ?? ''),
+        NUMERIC_KEYS.map(
+          (key) => `${key}=${getSettingDescriptionText(getSettingInput(key)) ?? ''}`,
+        ),
         expected[locale].defaults,
         'default lines',
         { ordered: true },
       );
     }
+  });
+
+  it('T03-12: saves email.queue_wait_minutes and email.queue_max_waiting as flat dotted keys', async () => {
+    mockDesktop(true);
+    const putBodies: Array<Record<string, unknown>> = [];
+    let currentSettings: SystemSettingsResponse = { ...LOADED_SETTINGS };
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/settings', () => HttpResponse.json(currentSettings)),
+      mswHttp.put('*/api/v1/settings', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        putBodies.push(body);
+        currentSettings = {
+          ...currentSettings,
+          ...(typeof body['email.queue_wait_minutes'] === 'number'
+            ? {
+                'email.queue_wait_minutes': {
+                  value: body['email.queue_wait_minutes'],
+                  default: 15,
+                },
+              }
+            : {}),
+          ...(typeof body['email.queue_max_waiting'] === 'number'
+            ? {
+                'email.queue_max_waiting': {
+                  value: body['email.queue_max_waiting'],
+                  default: 10,
+                },
+              }
+            : {}),
+        };
+        return HttpResponse.json(currentSettings);
+      }),
+    );
+
+    renderSettingsApp();
+    await waitFor(() => {
+      expectSafe(
+        document.querySelectorAll('[data-setting-key]').length === 10,
+        'all 10 setting rows must render',
+      );
+    });
+
+    const saveButton = () =>
+      screen.getByRole<HTMLButtonElement>('button', { name: i18n.t('settings:save') });
+
+    fireEvent.change(getSettingInput('email.queue_wait_minutes'), { target: { value: '25' } });
+    fireEvent.change(getSettingInput('email.queue_max_waiting'), { target: { value: '8' } });
+    fireEvent.click(saveButton());
+
+    await waitFor(() => {
+      expectSafe(putBodies.length === 1, 'must send one PUT /settings request');
+    });
+    expectExactIdSet(
+      Object.keys(putBodies[0]!),
+      ['email.queue_wait_minutes', 'email.queue_max_waiting'],
+      'PUT body keys for queue alert settings',
+    );
+    expectSafe(
+      putBodies[0]!['email.queue_wait_minutes'] === 25 &&
+        putBodies[0]!['email.queue_max_waiting'] === 8,
+      'PUT body must carry exact saved values for queue alert settings',
+    );
+    await waitFor(() => {
+      expectSafe(
+        getSettingInput('email.queue_wait_minutes').value === '25' &&
+          getSettingInput('email.queue_max_waiting').value === '8' &&
+          saveButton().disabled,
+        'saved queue alert values must populate form and reset dirty state',
+      );
+    });
   });
 
   it('09-13 [Sol 6]: 429 LOCK_TIMEOUT re-translates between vi and en while keeping all edited fields intact and 0 auto-retries', async () => {
@@ -842,7 +928,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load',
       );
     });
@@ -900,7 +986,7 @@ describe('SettingsPage (AD-04)', () => {
 
       await waitFor(() => {
         expectSafe(
-          document.querySelectorAll('[data-setting-key]').length === 8,
+          document.querySelectorAll('[data-setting-key]').length === 10,
           'settings form must load',
         );
       });
@@ -978,7 +1064,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load before editing',
       );
     });
@@ -1043,7 +1129,7 @@ describe('SettingsPage (AD-04)', () => {
     await waitFor(() => {
       expectSafe(
         getCount === 2 &&
-          document.querySelectorAll('[data-setting-key]').length === 8 &&
+          document.querySelectorAll('[data-setting-key]').length === 10 &&
           getSettingInput('bam_don_threshold_seconds').value === '120',
         're-entering SettingsPage after off-screen PUT must trigger fresh GET and display 120',
       );
@@ -1083,7 +1169,7 @@ describe('SettingsPage (AD-04)', () => {
 
     await waitFor(() => {
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
+        document.querySelectorAll('[data-setting-key]').length === 10,
         'settings form must load',
       );
     });

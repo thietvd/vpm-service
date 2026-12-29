@@ -36,6 +36,12 @@
     },
     "auth.session_absolute_hours": {
       "label": "Thời hạn phiên tối đa"
+    },
+    "email.queue_wait_minutes": {
+      "label": "Thời gian chờ tối đa của hàng đợi thư"
+    },
+    "email.queue_max_waiting": {
+      "label": "Số thư chờ tối đa của hàng đợi thư"
     }
   },
   "units": {
@@ -43,7 +49,8 @@
     "hours": "giờ",
     "months": "tháng",
     "times": "lần",
-    "minutes": "phút"
+    "minutes": "phút",
+    "emails": "thư"
   },
   "validation": {
     "required": "Vui lòng nhập giá trị.",

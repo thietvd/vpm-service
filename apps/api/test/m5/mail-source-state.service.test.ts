@@ -373,18 +373,19 @@ describe('mail_source_state and the sweep', { timeout: 60_000 }, () => {
     });
   });
 
-  it('the API process has no sweep', async () => {
+  it('the API process has no sweep, and can read mail source state', async () => {
     const testApp = await createTestApp({ testDb: { db: testDb.db, close: async () => {} } });
     try {
-      for (const provider of [MailSweepService, MailSourceStateService]) {
-        let isFound = true;
-        try {
-          testApp.app.get(provider, { strict: false });
-        } catch {
-          isFound = false;
-        }
-        expect(isFound).toBe(false);
+      let hasSweep = true;
+      try {
+        testApp.app.get(MailSweepService, { strict: false });
+      } catch {
+        hasSweep = false;
       }
+      expect(hasSweep).toBe(false);
+      expect(testApp.app.get(MailSourceStateService, { strict: false })).toBeInstanceOf(
+        MailSourceStateService,
+      );
     } finally {
       await testApp.close();
     }
