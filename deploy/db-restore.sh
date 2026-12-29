@@ -59,7 +59,7 @@ restart_by_hand='  docker compose stop postgres && docker compose up -d --no-rec
 # đổi pha sang XONG nếu thật ra đã xong.
 settle() {
   local current=
-  if [ "$phase" = NAP ] || restart_postgres; then
+  if restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'") || current=
   fi
   if [ "$phase" = DOI ] && [ "$current" = DA_PHUC_HOI ]; then
@@ -121,7 +121,7 @@ finish() {
     NAP | SO | DOI) settle ;;
   esac
   if [ "$phase" = XONG ]; then
-    code=0
+    code=$result
     say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
     [ -z "$compared" ] || say 'Đã so xong tài khoản với CSDL cũ.'
     say "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
@@ -207,7 +207,7 @@ fi
 reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
 db_owner=$(value vpm postgres "select pg_get_userbyid(datdba) from pg_database where datname = 'vpm'") ||
   fail 'không đọc được chủ của CSDL vpm'
-if [ -n "$was_blocked" ]; then
+if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
   sql postgres postgres "$reopen" ||
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
 fi
@@ -286,6 +286,7 @@ sql_in() {
 value_in() {
   local got
   got=$(sql_in "$1" 'read only' "select ($2)::text || '|HET'") || return 1
+  [[ $got == ?*'|HET' && $got != *$'\n'* ]] || return 1
   printf '%s' "${got%|HET}"
 }
 
@@ -302,7 +303,7 @@ ACCESS="
 with recursive scoped (user_id, station_id) as (
   select user_id, station_id from user_station
   union
-  select p.user_id, s.id from station s join scoped p on false
+  select p.user_id, s.id from station s join scoped p on s.parent_id = p.station_id
 )
 select u.id || '|' || part.name || '|' || md5(coalesce(part.value, ''))
 from \"user\" u cross join lateral (values
@@ -316,7 +317,7 @@ from \"user\" u cross join lateral (values
   )::text),
   (4, 'vai trò', (
     select array_agg(row(r.code, (
-      select count(*)
+      select array_agg(p.permission order by p.permission)
       from role_permission p
       where p.role_id = r.id
     ))::text order by r.code)
@@ -351,7 +352,7 @@ list_ok() {
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -379,7 +380,7 @@ compare() {
         if (j > nn || (i <= no && old_order[i] + 0 < new_order[j] + 0)) {
           report(old_order[i++], "không có trong bản sao lưu")
         } else if (i > no || new_order[j] + 0 < old_order[i] + 0) {
-          j++
+          report(new_order[j++], "không có ở CSDL cũ")
         } else {
           id = old_order[i++]
           j++
@@ -393,9 +394,10 @@ compare() {
 # changed_ok <kết quả của compare>: có đúng một dòng `HET|n` ở cuối, `n` bằng số dòng trước nó.
 changed_ok() {
   awk -F'|' '
+    ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
     { n++ }
-    END { exit (bad || !ended) ? 1 : 0 }' <<<"$1"
+    END { exit (bad || !ended || total "" != (n + 0) "") ? 1 : 0 }' <<<"$1"
 }
 
 # Có bảng tài khoản không, và có bao nhiêu bảng.
@@ -440,7 +442,7 @@ else
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
-      select 'user', 'ngoai-danh-sach-' || id, 'locked', 'false', 'true', null, now(), 'SYSTEM'
+      select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     unlocked=$(value_in "$temp" "select count(*) from \"user\" where id in ($ids) and locked is distinct from true") ||
       fail 'không khóa được tài khoản lệch'
@@ -450,10 +452,10 @@ else
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
-  if done_old=$(value_in vpm "$MIGRATIONS") || done_old=0; false || ! done_new=$(value_in "$temp" "$MIGRATIONS") ||
+  if ! done_old=$(value_in vpm "$MIGRATIONS") || ! done_new=$(value_in "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
     warning='không đọc được số migration, nên không biết API có chạy thêm migration không.'
-  elif false; then
+  elif [ "$done_new" -lt "$done_old" ]; then
     warning='bản sao lưu thiếu migration mà CSDL cũ đã chạy.'
   fi
   if [ -n "$warning" ]; then
@@ -508,7 +510,7 @@ sql postgres postgres "
     if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
       raise exception 'new database is not the restored one';
     end if;
-    if (select datconnlimit from pg_database where datname = 'vpm') is null then
+    if (select datconnlimit from pg_database where datname = 'vpm') is distinct from 0 then
       raise exception 'new database is open for connections';
     end if;
     if (select pg_get_userbyid(datdba) from pg_database where datname = 'vpm') is distinct from 'postgres' then
@@ -518,4 +520,3 @@ sql postgres postgres "
   alter database vpm owner to vpm;
   alter database vpm connection limit $limit" || fail 'không đổi được tên CSDL'
 phase=XONG
-sql postgres postgres "alter database $old connection limit -1"

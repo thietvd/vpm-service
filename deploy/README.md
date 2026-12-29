@@ -409,7 +409,7 @@ begin
       and u.username = current_setting('vpm.rescue_name')
       and r.code = 'ADMIN'
       and not u.locked
-      and (u.locked_until <= now())
+      and (u.locked_until is null or u.locked_until <= now())
   ) then
     raise exception 'id % không phải quản trị đang mở có tên đó, chưa khóa ai', rescue;
   end if;
