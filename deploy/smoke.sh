@@ -122,17 +122,26 @@ exits() {
     LAST_OK=1
     return 0
   fi
-  cat "$TMP/exits.log"
   printf '    thoát mã %s, phải là %s kèm đúng câu phải in\n' "$code" "$expected"
   return 1
 }
 # dump_path <thư mục> <exits|cmd>: chỉ trả đường dẫn bản sao lưu ở dòng cuối log khi lệnh ngay trước đạt,
 # đúng dạng tên trong đúng thư mục và tệp có thật; không thì trả đường dẫn cố định không tồn tại, không in gì.
 dump_path() {
-  case $2 in
-    exits) tail -n 1 "$TMP/exits.log" 2>/dev/null ;;
-    cmd) tail -n 1 "$TMP/cmd.log" 2>/dev/null ;;
-  esac
+  local dir=$1 last=
+  if [ "${LAST_OK:-0}" = 1 ]; then
+    case $2 in
+      exits) last=$(tail -n 1 "$TMP/exits.log" 2>/dev/null) ;;
+      cmd) last=$(tail -n 1 "$TMP/cmd.log" 2>/dev/null) ;;
+    esac
+  fi
+  if [ -n "$last" ] && [ "${last%/*}" = "$dir" ] &&
+    [[ ${last##*/} =~ ^vpm-[0-9]{8}-[0-9]{6}-[A-Za-z0-9_.-]+\.dump$ ]] &&
+    [ -f "$last" ]; then
+    printf '%s' "$last"
+    return 0
+  fi
+  printf '%s' "$TMP/khong-co.dump"
 }
 # no_secret <tệp>: tệp có nội dung và không chứa bí mật.
 no_secret() {
