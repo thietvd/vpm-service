@@ -498,7 +498,7 @@
       {
         "id": "FR-M1-05.entities-team",
         "text": "Tạo và sửa nhóm KTV đều ghi nhật ký thao tác (giá trị cũ, giá trị mới)",
-        "gap": "#0"
+        "gap": "#342"
       },
       {
         "id": "FR-M1-05.secret",
@@ -681,7 +681,7 @@
       {
         "id": "FR-M1-07.no-hardcode",
         "text": "Không có chữ giao diện viết cứng trong mã web",
-        "gap": "#0"
+        "gap": "#343"
       }
     ]
   },
