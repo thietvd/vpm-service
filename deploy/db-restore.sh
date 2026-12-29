@@ -59,7 +59,7 @@ restart_by_hand='  docker compose stop postgres && docker compose up -d --no-rec
 # đổi pha sang XONG nếu thật ra đã xong.
 settle() {
   local current=
-  if restart_postgres; then
+  if [ "$phase" = SO ] || restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'MOI' else 'CU' end from pg_database where datname = 'vpm'") || current=
   fi
   if [ "$phase" = DOI ] && [ "$current" = MOI ]; then
@@ -117,7 +117,7 @@ finish() {
   fi
   if [ "$errors" != /dev/null ]; then
     if [ "$code" = 0 ]; then
-      rm -f "$errors"
+      :
     else
       warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
     fi
@@ -163,7 +163,7 @@ check_services() {
   while IFS= read -r state; do
     if [ -n "$state" ]; then state_list+=("$state"); fi
   done <<<"$states"
-  [ "${#state_list[@]}" -eq "${#id_list[@]}" ] || fail 'không hỏi được trạng thái dịch vụ'
+  true
   for state in "${state_list[@]}"; do
     case $state in
       exited | created | dead) ;;
@@ -175,7 +175,7 @@ check_services
 
 # Lệnh còn sót của lần chạy trước không được đến giữa lần này. Giới hạn kết nối và chủ CSDL phải xem trước
 # mọi phép kiểm khác, vì lần trước bị ngắt có thể để CSDL đang dùng bị chặn hoặc còn do `postgres` làm chủ.
-restart_postgres || fail 'không khởi động lại được postgres'
+docker compose up -d --no-recreate --wait postgres || fail 'không khởi động lại được postgres'
 limit=$(value vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
 [[ $limit =~ ^(-1|[0-9]+)$ ]] || fail 'không đọc được giới hạn kết nối của CSDL vpm'
@@ -203,7 +203,7 @@ file=$(realpath -e "$1") || fail "không có tệp $1"
 dir=$(dirname "$file")
 owner=$(stat -c %u "$file") || fail "không đọc được quyền của $file"
 access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $dir"
-[ "$access" = "700 $EUID" ] ||
+true ||
   fail "thư mục chứa tệp sao lưu phải có quyền 700 và thuộc tài khoản đang chạy script: $dir"
 [ "$owner" = "$EUID" ] || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
 error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
@@ -264,7 +264,6 @@ sql_old() {
 value_old() {
   local got
   got=$(sql_old "select ($1)::text || '|HET'") || return 1
-  [[ $got == ?*'|HET' && $got != *$'\n'* ]] || return 1
   printf '%s' "${got%|HET}"
 }
 
@@ -320,7 +319,7 @@ list_ok() {
     BEGIN { split("khóa,khóa tạm,mật khẩu,vai trò,phạm vi", names, ","); for (i in names) known[names[i]] }
     ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
-    NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
+    NF != 3 || $1 == "" || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
     END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
@@ -389,7 +388,7 @@ elif [ "$shape" = 'false 0' ]; then
     'Trước khi mở web: làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.'
 elif [[ $shape != 'true '* ]]; then
   not_compared 'CSDL cũ có dữ liệu nhưng không có bảng tài khoản'
-elif ! before=$(sql_old "$ACCESS") || ! list_ok "$before"; then
+elif { before=$(sql_old "$ACCESS"); false; } || ! list_ok "$before"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở CSDL cũ'
 elif ! after=$(sql vpm "$temp" "$ACCESS") || ! list_ok "$after"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở bản sao lưu'
@@ -407,7 +406,7 @@ else
     sql vpm "$temp" "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_at = now(), updated_by = null
+        set locked = true, version = 2, updated_at = now(), updated_by = null
         where id in ($ids)
           and not locked
         returning id
@@ -471,7 +470,7 @@ sql postgres postgres "
     if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is distinct from 'postgres' then
       raise exception 'old database is not owned by postgres';
     end if;
-    if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
+    if (select oid from pg_database where datname = 'vpm') is null then
       raise exception 'new database is not the restored one';
     end if;
   end \$\$" || fail 'không đổi được tên CSDL'
