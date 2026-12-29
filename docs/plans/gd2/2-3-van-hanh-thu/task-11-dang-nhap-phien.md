@@ -36,7 +36,7 @@ Hai PR, không phụ thuộc nhau: **11a máy chủ** (A, B, F, phần nhận he
 
 | PR | Tệp |
 |---|---|
-| 11a | `m1-platform/{auth.service,settings-write.service,m1.module}.ts`; `m1-platform/core/{session.service,settings.service,auth.guard}.ts`; `m1-platform/core/login-timing.ts` (mới); `m5-tickets/email/{email-query,email-health,email-template}.service.ts`; đặc tả FR-M1-01, mục 3.3 (dòng `PUT /settings`) và lịch sử sửa; `apps/api/test/helpers/test-app.ts`; kiểm thử `apps/api/test/m1/`, `test/m5/` |
+| 11a | `m1-platform/{auth.service,settings-write.service,m1.module}.ts`; `m1-platform/core/{session.service,settings.service,auth.guard}.ts`; `m1-platform/core/login-timing.ts` (mới); `src/db/pg-utils.ts` (một dòng ở `ADVISORY_LOCKS`); `m5-tickets/email/{email-query,email-health,email-template}.service.ts`; đặc tả FR-M1-01, mục 3.3 (dòng `PUT /settings`) và lịch sử sửa; `apps/api/test/helpers/test-app.ts`; kiểm thử `apps/api/test/m1/`, `test/m5/` |
 | 11b | `packages/api-client/src/http.ts`; `apps/web/src/api/{http,user-activity}.ts` (`user-activity.ts` mới); `session/SessionProvider.tsx`; `session/RestoreCover.tsx`, `session/restore-cover.css` (mới); `i18n/{vi,en}/common.json`; `apps/web/vitest.config.ts` (chỉ nạp thêm tệp CSS này); `apps/web/test/setup.ts` (chỉ dọn cờ che); kiểm thử cùng tên |
 
 **Không làm:** CAPTCHA; chặn theo IP mới; cảnh báo sắp hết phiên; `beforeunload`; sửa `scoped-query.ts`, `scoped-write.ts`; kiểm lại phiên ở API đọc ngoài phần thư; `ACCOUNT_DISABLED` khi khóa tạm vừa có hiệu lực (mức Thấp, giữ ở #112).
@@ -54,8 +54,10 @@ export async function withUniformFailure<T>(
   opts?: { stepMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> },
 ): Promise<T>;
 export interface LoginTiming { stepMs: number; now: () => number; sleep: (ms: number) => Promise<void> }
-/** Không khai provider thì dùng mặc định. Chỉ ứng dụng thử khai, qua `CreateTestAppOptions.loginTiming`. */
 export const LOGIN_TIMING = Symbol('LOGIN_TIMING');
+// M1Module.providers: { provide: LOGIN_TIMING, useValue: undefined }  -> dùng mặc định
+// test-app.ts: .overrideProvider(LOGIN_TIMING).useValue(options?.loginTiming ?? { stepMs: 1 })
+// Phải khai sẵn ở M1Module: overrideProvider bỏ qua âm thầm provider chưa có.
 // AuthService, tham số cuối của constructor:
 // @Optional() @Inject(LOGIN_TIMING) private readonly loginTiming?: Partial<LoginTiming>
 ```
@@ -82,7 +84,7 @@ private async revokeAbsoluteExpiredSessionsInTx(tx: Db, oldHours: number, newHou
 - Giảm thì phiên quá mức mới kết thúc ngay, phiên còn hạn không bị đụng. Tăng thì phiên đã quá mức cũ không sống lại; 2 phút bù để phiên hết hạn trong lúc giao dịch chưa xong (đã nhận 401 theo mức cũ) cũng không sống lại. Phiên sắp hết hạn trong 2 phút đó kết thúc sớm: chấp nhận như hạn nhàn rỗi.
 - Không cần xét `expires_at`: cột này ghi cứng lúc tạo phiên và `validate` luôn lấy mốc sớm hơn, nên phiên quá `expires_at` không sống lại được.
 - **Không** có `keepSessionId`: phiên quá hạn tuyệt đối phải đóng ngay trong CSDL, kể cả của người đang lưu. Lệnh lưu vẫn trả 200, yêu cầu kế tiếp trả 401 (câu hỏi 2).
-- `SettingsWriteService.update` lấy `pg_advisory_xact_lock` (một khóa riêng cho việc lưu cấu hình, đặt hằng số cạnh hàm) **trước** `verifyWriterInTx`. Thiếu thì hai quản trị lưu cùng lúc có thể khóa chéo: người này giữ dòng cấu hình và chờ phiên của người kia, người kia giữ phiên và chờ dòng cấu hình.
+- `SettingsWriteService.update` lấy `pg_advisory_xact_lock` (khóa mới `M1_SETTINGS_WRITE` trong `ADVISORY_LOCKS`, lấy số chưa dùng) **trước** `verifyWriterInTx`, và gọi `setTransactionLockTimeout` trước cả hai: hiện hàm đó nằm trong `verifyWriterInTx`, để nguyên thì chờ khóa mới không có giới hạn thời gian. Thiếu thì hai quản trị lưu cùng lúc có thể khóa chéo: người này giữ dòng cấu hình và chờ phiên của người kia, người kia giữ phiên và chờ dòng cấu hình.
 - Đổi cả hai cấu hình trong một lệnh thì chạy cả hai phép thu hồi. Phiên của người lưu được giữ ở phép nhàn rỗi, không được giữ ở phép này.
 - Hai lệnh lưu cùng lúc xếp hàng qua khóa dòng `system_setting` sẵn có, nên `oldHours` luôn là giá trị ngay trước.
 
@@ -99,24 +101,27 @@ let restoredSeq = 0;     // lần che đã được hỏi lại
 // state:
 verifiedCover: number;            // ban đầu 0; lần che mà màn đang vẽ đã được xác nhận
 restoreErrorCode: string | null;  // ban đầu null
-// drain(): ngay trước mỗi GET: const cover = coverSeq; truyền vào apply(dto, 'probe', cover)
+// drain(): ngay trước mỗi GET: const cover = restoredSeq; truyền vào apply(dto, 'probe', cover)
+// Luôn dùng restoredSeq, không dùng coverSeq: từ `pagehide` tới lúc trang bị đông cứng vẫn còn mã chạy,
+// GET về trong khoảng đó mà bỏ che thì trang nằm chờ ở trạng thái không che.
 ```
 
 | Nơi | Ghi gì, trong **cùng** lệnh `patch` với trạng thái mới |
 |---|---|
 | `apply(..., 'probe', cover)` thành công | `verifiedCover: cover`, `restoreErrorCode: null` |
-| `apply` từ `login`, `replace`, `put` | không đụng `verifiedCover` |
-| `reset` về `anonymous` | `verifiedCover: coverSeq`, `restoreErrorCode: null` |
+| `apply` từ `login`, `replace`, `put` | không đụng `verifiedCover`. Xong mà đang che, `restoredSeq === coverSeq` và không còn `epoch.batch` thì gọi `background('restore')`: lệnh này có thể đã hủy lượt hỏi đang chạy |
+| `reset`, lệnh `patch` đầu hàm | `restoreErrorCode: null` |
+| `reset` về `anonymous` | `verifiedCover: restoredSeq` |
 | `drain` lỗi, không phải 401, đang che và `status === 'authenticated'` | `restoreErrorCode`, **không** đặt `bootErrorCode` dù có `owner.lock` hay `isRevalidating` |
-| `drain` lỗi, không phải 401, đang che và `status` khác `authenticated` | `bootErrorCode` như cũ, thêm `verifiedCover: coverSeq` |
+| `drain` lỗi, không phải 401, đang che và `status` khác `authenticated` | Luôn ghi `verifiedCover: restoredSeq`, kể cả khi `anonymous` (nhánh `if` sẵn có không chạy); `bootErrorCode` theo điều kiện cũ |
 
 **Bỏ che** ở đúng một nơi: `useLayoutEffect` theo `state.verifiedCover`; `state.verifiedCover === coverSeq` thì xóa thuộc tính. Lượt hỏi cũ mang số cũ nên không bỏ che được lần che sau.
 
-**Hỏi lại:** `restore()` gọi khi đang che, từ `pageshow` có `persisted` **và** từ `visibilitychange` khi trang đang thấy được (trình duyệt phát sự kiện này trước `pageshow`; cũng là dự phòng khi không có `pageshow`). `restoredSeq === coverSeq` thì thôi, nên mỗi lần che chỉ hỏi một lần. `onVisibility` cũ bỏ qua khi đang che.
+**Hỏi lại:** `restore()` gọi khi đang che, từ `pageshow` có `persisted` **và** từ `visibilitychange` khi trang đang thấy được (trình duyệt phát sự kiện này trước `pageshow`; cũng là dự phòng khi không có `pageshow`). `restoredSeq === coverSeq` thì thôi; khác thì đặt `restoredSeq = coverSeq` và `restoreErrorCode: null` ngay đầu hàm rồi mới rẽ nhánh, nên mỗi lần che chỉ hỏi một lần. `pageshow` có `persisted` mà không thấy cờ che thì che lại (`coverSeq += 1`) rồi mới gọi. `onVisibility` cũ bỏ qua khi đang che.
 
 | Lúc `restore()` chạy | Làm |
 |---|---|
-| `bootErrorCode !== null`, hoặc `anonymous` và không có `epoch.batch` | `patch({ verifiedCover: coverSeq })`, không gọi API |
+| `bootErrorCode !== null`, hoặc `anonymous` và không có `epoch.batch` | `patch({ verifiedCover: restoredSeq })`, không gọi API |
 | `loading`, không có `epoch.batch` (đang dọn phạm vi trong `reset`) | Không làm gì: `reset` tự đi tiếp tới lượt dò mới hoặc `anonymous`, cả hai đều theo bảng trên |
 | Còn lại, gồm đang đăng xuất | `reconcile('restore')`, bỏ qua mốc 60 giây; lượt dò cũ bị hủy |
 
@@ -164,16 +169,16 @@ async isLiveById(sessionId: string, userId: number, tx: Db): Promise<boolean>;
 |---|---|---|
 | T11-01 | Đồng hồ giả: không tồn tại, sai mật khẩu, lần sai làm khóa, đang khóa tạm, đúng mật khẩu nhưng tài khoản bị khóa, CSDL lỗi trước và **trong** giao dịch `okOutcome` → mỗi trường hợp trả lời ở đúng bội số của 500 ms, đúng mã lỗi cũ. Qua HTTP: 400 và 429 không gọi hàm chờ lần nào | Từng nhánh: đưa nhánh đó ra ngoài hàm bọc; bọc ở controller |
 | T11-02 | Xong ở 0 → 500 ms; ở 500 → 500; ở 510 → 1.000; ở 34,8 → `sleep` mặc định gọi `setTimeout` với 466. Đăng nhập đúng → không chờ | Bỏ nhánh 0; đổi thành "ít nhất 500"; bỏ `Math.ceil`; chờ cả khi đúng |
-| T11-03 | Gọi thẳng `AuthService.login` (không qua giới hạn 429), `sleep` do ca điều khiển: 20 lần sai cùng chờ → số `db.transaction` đang mở (đếm bằng lớp bọc) và số chỗ băm đang giữ đều bằng 0; một lần đăng nhập đúng vẫn xong | Đưa hàm chờ vào trong giao dịch |
+| T11-03 | Gọi thẳng `AuthService.login` (không qua giới hạn 429), `sleep` do ca điều khiển: 20 lần sai cùng chờ → số `db.transaction` đang mở (đếm bằng lớp bọc) bằng 0; đủ `MAX_CONCURRENT_ARGON2` lần đăng nhập đúng chạy cùng lúc vẫn xong hết (không còn chỗ băm nào bị giữ) | Đưa hàm chờ vào trong giao dịch |
 | T11-04 | Phiên 5 giờ tuổi, 12 → 4 → 12: 401 ở cả hai lần sau. Phiên 3 giờ tuổi: 200 | Bỏ phép thu hồi |
 | T11-05 | Tạo phiên ở mức 12; ghi thẳng `created_at` lùi 5 giờ và cấu hình 4 (phiên chưa bị đánh dấu); tăng lên 12 → 401. Phiên 3 giờ 59 phút, tăng 4 → 12 → `revoked_at` khác trống (phần bù); phiên 3 giờ 50 phút → còn. Phiên 3 giờ 59 phút, giảm 12 → 4 → còn | Dùng `newHours` khi tăng; bỏ phần bù; bù cả khi giảm |
-| T11-06 | Chưa có dòng cấu hình, giảm từ mặc định 12 xuống 4 → như T11-04. Chưa có dòng, lưu đúng 12, trong CSDL có phiên 13 giờ tuổi → `revoked_at` của phiên đó vẫn trống | Nhánh chưa có dòng; điều kiện giá trị đổi ở nhánh đó |
+| T11-06 | Chưa có dòng cấu hình, phiên 5 giờ tuổi, giảm từ mặc định 12 xuống 4 → `revoked_at` khác trống **ngay sau lệnh giảm**, rồi như T11-04. Chưa có dòng, lưu đúng 12, trong CSDL có phiên 13 giờ tuổi → `revoked_at` của phiên đó vẫn trống | Nhánh chưa có dòng; điều kiện giá trị đổi ở nhánh đó |
 | T11-07 | Người lưu có phiên 5 giờ, giảm xuống 4 → lệnh 200, **`revoked_at` của chính phiên đó khác trống ngay sau lệnh**, yêu cầu kế 401. Đổi cả hai cấu hình một lần → hai phép đều chạy. Trên PostgreSQL: hai quản trị lưu cùng lúc, phiên của một người đã quá mức mới → không ai nhận 500 | Thêm `keepSessionId`; bỏ khóa tuần tự |
 | T11-08 | `pagehide` → che ngay trong cùng nhịp: `getComputedStyle` của gốc ứng dụng và của hộp thoại đang mở là `hidden`, màn che thì thấy được; ô nhập giữ chữ (Vitest nạp thật `restore-cover.css`) | Đặt qua state; bỏ `body >`; bỏ phần trừ màn che |
 | T11-09 | `visibilitychange` rồi `pageshow`, cùng phiên, ở 5 giây và ở 65 giây sau lần kiểm trước → mỗi trường hợp đúng một GET `/me`; bỏ che, chữ đang nhập còn. Chỉ có `visibilitychange` → vẫn hỏi và bỏ che | Giữ mốc 60 giây; bỏ `restoredSeq`; `onVisibility` không bỏ qua khi che; bỏ nhánh dự phòng |
-| T11-10 | Khác người; cùng người khác `csrf_token`; đổi quyền; 401; tab khác phát `login`, `switch`, `logout` khi đang hỏi; truy vấn khác nhận 401 trước; đang đăng xuất, lệnh đăng xuất không bao giờ về, `/me` 401; đang dọn phạm vi lúc dựng lại → **luôn bỏ che**, và không lúc nào thấy chữ của màn cũ | Bỏ che theo giá trị trả về của `reconcile`; ghi `verifiedCover` trước `patch` trạng thái; bỏ nhánh đang đăng xuất |
+| T11-10 | Khác người; cùng người khác `csrf_token`; đổi quyền; 401; tab khác phát `login`, `switch`, `logout` khi đang hỏi; truy vấn khác nhận 401 trước; đang đăng xuất, lệnh đăng xuất không bao giờ về, `/me` 401; đang dọn phạm vi lúc dựng lại; `replaceSession` chạy khi đang hỏi (khác người, đổi phạm vi); `anonymous` có lượt dò mà mất mạng → **luôn bỏ che**, và không lúc nào thấy chữ của màn cũ | Bỏ che theo giá trị trả về của `reconcile`; ghi `verifiedCover` trước `patch` trạng thái; bỏ nhánh đang đăng xuất |
 | T11-11 | Mất mạng, 500; tài khoản thường **và** tài khoản phải đổi mật khẩu → vẫn che, có Thử lại, câu lỗi vi và en; thử lại đạt → chữ đang nhập còn. Lỗi khi đang `loading` → màn lỗi khởi động, không che | Đặt `bootErrorCode` khi đang che; đặt màn che dưới nhánh rẽ |
-| T11-12 | Đang hỏi lần một thì **chỉ** `pagehide` lần hai (chưa `pageshow`), GET lần một về đạt → vẫn che; sau `pageshow` lần hai → hỏi lại rồi mới bỏ | Lấy `coverSeq` lúc GET về thay vì lúc bắt đầu |
+| T11-12 | Đang hỏi lần một thì **chỉ** `pagehide` lần hai (chưa `pageshow`), GET lần một về đạt → vẫn che; GET bắt đầu **sau** `pagehide` mà trước `pageshow` về đạt → vẫn che; lần một lỗi rồi che lần hai → lúc hỏi lại thấy vòng xoay, không thấy câu lỗi cũ; sau `pageshow` lần hai → hỏi lại rồi mới bỏ | Lấy số lúc GET về thay vì lúc bắt đầu; dùng `coverSeq` thay `restoredSeq`; không xóa câu lỗi |
 | T11-13 | `anonymous`, hoặc đang ở màn lỗi khởi động → bỏ che, không GET | Gọi `reconcile` ở mọi trạng thái |
 | T11-14 | Thêm hoặc bớt vai trò dựng sẵn; thêm hoặc bớt vai trò **tự tạo**; quyền và trạm không đổi → cache trống, `scopeSeq` tăng 1. Chỉ đổi thứ tự → giữ nguyên | Bỏ phép so; so qua `extractRoleCodes`; so theo thứ tự |
 | T11-15 | Đồng hồ giả, qua chính `http` của `apps/web/src/api/http.ts` khi đã dựng `SessionProvider`: thao tác lúc 0, GET ở 60.000 ms không có header, 60.001 ms có; POST, PUT, PATCH, DELETE ở 60.001 ms không có. Từng loại sự kiện đặt lại mốc; `pointermove` không | Từng loại sự kiện; điều kiện `GET`; `>=`; quên truyền `isUserActive`; quên gọi `startUserActivity` |
@@ -208,5 +213,5 @@ Không thêm gói. Tra npm 30/12/2026: `react-idle-timer` 5.7.3 (MIT, 133 KB) đ
 ## Đã chạy khi viết kế hoạch, chưa chạy
 
 - Đã chạy 30/12/2026 trên mã `83f88f2`: ca tái hiện của A (8 lần mỗi nhánh, PGlite), B, C, D, E, đều đúng như bảng đầu. F đọc từ mã, chưa dựng ca.
-- Đã soát chéo lượt 1 ngày 30/12/2026: 7 Phải sửa, 4 Nên sửa, đều đã sửa vào tệp này; chưa soát lại.
+- Đã soát chéo lượt 1 ngày 30/12/2026: 7 Phải sửa, 4 Nên sửa, đã sửa. Lượt 2: 4 Phải sửa, 3 Nên sửa, đã sửa; chưa soát lại phần này.
 - Chưa chạy: mã mẫu ở trên; cơ chế dựng lại trang trên trình duyệt thật; độ trễ trên PostgreSQL.
