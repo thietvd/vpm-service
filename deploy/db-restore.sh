@@ -32,7 +32,7 @@ fail() {
 }
 
 # Lỗi của PostgreSQL có thể kèm giá trị của dòng dữ liệu, nên không in ra màn hình.
-in_postgres() { docker compose exec -T postgres "$@"; }
+in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
 # sql <vai trò> <CSDL> <câu lệnh>
 sql() { in_postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3" </dev/null; }
 # value <vai trò> <CSDL> <câu select ra đúng một giá trị>: in giá trị đó. Không có, hoặc bị cắt, thì hỏng.
@@ -62,7 +62,7 @@ settle() {
   if restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'") || current=
   fi
-  if [ "$phase" = DOI ] && [ "$(sql vpm postgres "select count(*) from pg_database where datname = '$old'")" = 1 ]; then
+  if [ "$phase" = DOI ] && [ "$current" = DA_PHUC_HOI ]; then
     phase=XONG
     return
   elif [ "$current" = CHUA_PHUC_HOI ]; then
@@ -181,7 +181,7 @@ check_services() {
     [ "${#state_list[@]}" -eq "${#id_list[@]}" ] || fail 'không hỏi được trạng thái dịch vụ'
     for state in "${state_list[@]}"; do
       case $state in
-        exited | created | dead | restarting) ;;
+        exited | created | dead) ;;
         *) fail 'phải dừng web, api, worker trước: docker compose stop web api worker' ;;
       esac
     done
@@ -201,12 +201,13 @@ limit=$(value vpm postgres "select datconnlimit from pg_database where datname =
 # Giới hạn 0 thì API không chạy được, chỉ có thể do một lần phục hồi bị ngắt để lại.
 was_blocked=
 if [ "$limit" = 0 ]; then
+  limit=-1
   was_blocked=1
 fi
 reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
 db_owner=$(value vpm postgres "select pg_get_userbyid(datdba) from pg_database where datname = 'vpm'") ||
   fail 'không đọc được chủ của CSDL vpm'
-if [ -z "$was_blocked" ] && [ "$db_owner" != vpm ]; then
+if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
   sql postgres postgres "$reopen" ||
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
 fi
@@ -307,7 +308,7 @@ with recursive scoped (user_id, station_id) as (
 select u.id || '|' || part.name || '|' || md5(coalesce(part.value, ''))
 from \"user\" u cross join lateral (values
   (1, 'khóa',
-    null),
+    u.locked::text),
   (2, 'khóa tạm',
     case when u.locked_until > '$at' then u.locked_until::text end),
   (3, 'mật khẩu', row(
@@ -328,13 +329,13 @@ from \"user\" u cross join lateral (values
     (select array_agg(s.station_id order by s.station_id)
       from scoped s
       where s.user_id = u.id),
-    null,
+    u.customer_id,
     (select array_agg(b.branch_id order by b.branch_id)
       from user_branch b
       where b.user_id = u.id),
     u.team_id,
     (select array_agg(t.id order by t.id)
-      from (select 0 as id, 0 as lead_user_id) t
+      from team t
       where t.lead_user_id = u.id)
   )::text)
 ) part (n, name, value)
@@ -351,7 +352,7 @@ list_ok() {
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || !ended || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -435,7 +436,7 @@ else
     sql_in "$temp" 'read write' "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_at = now()
+        set locked = true, version = version + 1, updated_at = now(), updated_by = null
         where id in ($ids)
           and not locked
         returning id
@@ -449,6 +450,7 @@ else
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
     for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
   fi
+  compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
   if ! done_old=$(value_in vpm "$MIGRATIONS") || ! done_new=$(value_in "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
@@ -476,7 +478,7 @@ admins=$(value_in "$temp" "
       where x.user_id = u.id and r.code = 'ADMIN'
     )") || admins=
 case $admins in
-  khong-co) say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
+  '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
   '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
   *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
@@ -499,7 +501,7 @@ sql postgres postgres "
   revoke connect on database $old from public;
   alter database $temp rename to vpm;
   do \$\$ begin
-    if (select datconnlimit from pg_database where datname = '$old') is null then
+    if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
       raise exception 'old database is open for connections';
     end if;
     if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is distinct from 'postgres' then
@@ -516,5 +518,5 @@ sql postgres postgres "
     end if;
   end \$\$;
   alter database vpm owner to vpm;
-  alter database vpm connection limit -1" || fail 'không đổi được tên CSDL'
+  alter database vpm connection limit $limit" || fail 'không đổi được tên CSDL'
 phase=XONG
