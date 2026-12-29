@@ -470,6 +470,8 @@ describe('S3BlobStore', () => {
 
     const withoutTag = (page: string, tag: string) =>
       page.replace(new RegExp(`<${tag}>.*?</${tag}>`), '');
+    const withKeyCount = (page: string, count: number) =>
+      page.replace(/<KeyCount>\d+</, `<KeyCount>${count}<`);
     const filePage = s3Page([`${MONTH}a.bin`]);
     const dirPage = s3Page([], { dirs: ['eml/2026/'] });
     it.each([
@@ -482,11 +484,51 @@ describe('S3BlobStore', () => {
       ['listDirs', 'thiếu IsTruncated', withoutTag(dirPage, 'IsTruncated')],
       ['listDirs', 'thư mục thiếu tên', dirPage.replace('<Prefix>eml/2026/</Prefix>', '<A>1</A>')],
       ['listDirs', 'còn trang mà thiếu mã trang', s3Page([], { dirs: ['eml/2026/'], next: '' })],
+      ['listFiles', 'có tệp ngoài thư mục đã hỏi', s3Page([`${MONTH}a.bin`, 'khac/a.bin'])],
+      ['listDirs', 'có thư mục ngoài nơi đã hỏi', s3Page([], { dirs: ['eml/2026/', 'khac/2/'] })],
+      ['listFiles', 'KeyCount lớn hơn số tệp', withKeyCount(filePage, 2)],
+      ['listFiles', 'KeyCount nhỏ hơn số tệp', withKeyCount(filePage, 0)],
+      ['listDirs', 'KeyCount lớn hơn số thư mục', withKeyCount(dirPage, 2)],
+      ['listDirs', 'KeyCount nhỏ hơn số thư mục', withKeyCount(dirPage, 0)],
     ] as const)('%s: 200 mà %s thì ném EmlStoreError sạch', async (op, _name, body) => {
       const { endpoint, seen } = await startPages(body);
       const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
       await expectCleanStoreError(blobs[op]('eml/'), 'list', forbiddenFor(endpoint));
       expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+    });
+
+    it('T10-20: không có KeyCount thì vẫn nhận; KeyCount đếm cả tệp lẫn thư mục', async () => {
+      const both = s3Page(['eml/a.bin'], { dirs: ['eml/2026/'] });
+      const { endpoint } = await startPages(
+        withoutTag(filePage, 'KeyCount'),
+        withoutTag(dirPage, 'KeyCount'),
+        both,
+      );
+      const blobs = new S3BlobStore(configFor(endpoint));
+      expectSafe(
+        isDeepStrictEqual(await blobs.listFiles('eml/'), { files: filesOf('a.bin'), next: null }),
+        'T10-20: sai danh sách tệp',
+      );
+      for (const name of ['thiếu KeyCount', 'có cả tệp']) {
+        const dirs = await blobs.listDirs('eml/');
+        expectSafe(isDeepStrictEqual(dirs, ['2026']), `T10-20: sai thư mục khi ${name}`);
+      }
+    });
+
+    it('T10-20 listFiles: mã trang mới trùng mã vừa gửi thì ném EmlStoreError sạch', async () => {
+      const { endpoint, seen } = await startPages(s3Page([`${MONTH}a.bin`], { next: 'trang-2' }));
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+      const run = blobs.listFiles(MONTH, { cursor: 'trang-2' });
+      await expectCleanStoreError(run, 'list', forbiddenFor(endpoint));
+      expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+    });
+
+    it('T10-20 listDirs: mã trang mới trùng mã vừa gửi thì ném EmlStoreError sạch', async () => {
+      const page = s3Page([], { dirs: ['eml/2026/'], next: 'trang-2' });
+      const { endpoint, seen } = await startPages(page, page, dirPage);
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+      await expectCleanStoreError(blobs.listDirs('eml/'), 'list', forbiddenFor(endpoint));
+      expectSafe(seen.length === 2, 'phải dừng ở trang lặp lại');
     });
 
     it.each(['listFiles', 'listDirs'] as const)(

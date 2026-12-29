@@ -7,7 +7,6 @@ import {
   PutObjectCommand,
   S3Client,
   S3ServiceException,
-  type ListObjectsV2CommandOutput,
 } from '@aws-sdk/client-s3';
 import type { Env } from '../config/env.js';
 import {
@@ -16,6 +15,7 @@ import {
   type FilePage,
   type GetOptions,
   type ListOptions,
+  type StoredFile,
 } from './eml-store.js';
 
 export type S3BlobConfig = NonNullable<Env['s3']>;
@@ -117,13 +117,8 @@ export class S3BlobStore implements BlobStore {
       const names: string[] = [];
       let cursor: string | undefined;
       do {
-        const { page, next } = await this.listPage(prefix, { delimiter: '/', cursor, signal });
-        for (const { Prefix: dir } of page.CommonPrefixes ?? []) {
-          if (dir === undefined) {
-            throw new Error('EML_LIST_INCOMPLETE');
-          }
-          names.push(dir.slice(prefix.length, -1));
-        }
+        const { dirs, next } = await this.listPage(prefix, { delimiter: '/', cursor, signal });
+        names.push(...dirs.map((dir) => dir.slice(prefix.length, -1)));
         cursor = next ?? undefined;
       } while (cursor !== undefined);
       return names.sort();
@@ -134,13 +129,7 @@ export class S3BlobStore implements BlobStore {
 
   async listFiles(prefix: string, { cursor, signal }: ListOptions = {}): Promise<FilePage> {
     try {
-      const { page, next } = await this.listPage(prefix, { cursor, signal });
-      const files = (page.Contents ?? []).map(({ Key: key, LastModified: modifiedAt }) => {
-        if (key === undefined || modifiedAt === undefined) {
-          throw new Error('EML_LIST_INCOMPLETE');
-        }
-        return { key, modifiedAt };
-      });
+      const { files, next } = await this.listPage(prefix, { cursor, signal });
       return { files, next };
     } catch {
       throw new EmlStoreError('list');
@@ -162,11 +151,14 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
-  /** Đúng một lệnh. Trang không nói rõ là đã hết hay còn thì ném lỗi, không coi là hết. */
+  /**
+   * Đúng một lệnh. Trang không nói rõ là đã hết hay còn, thiếu phần nào, hoặc trả thứ ngoài `prefix`
+   * thì ném lỗi, không dùng phần còn lại: bên gọi xóa tệp theo danh sách này.
+   */
   private async listPage(
     prefix: string,
     { delimiter, cursor, signal }: ListOptions & { delimiter?: string },
-  ): Promise<{ page: ListObjectsV2CommandOutput; next: string | null }> {
+  ): Promise<{ files: StoredFile[]; dirs: string[]; next: string | null }> {
     const timeout = AbortSignal.timeout(this.totalTimeoutMs);
     const page = await this.client.send(
       new ListObjectsV2Command({
@@ -181,13 +173,30 @@ export class S3BlobStore implements BlobStore {
     if (page.IsTruncated === undefined) {
       throw new Error('EML_LIST_INCOMPLETE');
     }
-    if (!page.IsTruncated) {
-      return { page, next: null };
-    }
-    if (!page.NextContinuationToken) {
+    const files = (page.Contents ?? []).map(({ Key: key, LastModified: modifiedAt }) => {
+      if (!key?.startsWith(prefix) || modifiedAt === undefined) {
+        throw new Error('EML_LIST_INCOMPLETE');
+      }
+      return { key, modifiedAt };
+    });
+    const dirs = (page.CommonPrefixes ?? []).map(({ Prefix: dir }) => {
+      if (!dir?.startsWith(prefix)) {
+        throw new Error('EML_LIST_INCOMPLETE');
+      }
+      return dir;
+    });
+    // Không phải kho nào cũng trả KeyCount.
+    if (page.KeyCount !== undefined && page.KeyCount !== files.length + dirs.length) {
       throw new Error('EML_LIST_INCOMPLETE');
     }
-    return { page, next: page.NextContinuationToken };
+    if (!page.IsTruncated) {
+      return { files, dirs, next: null };
+    }
+    // Mã trang trùng mã vừa gửi thì đọc mãi một trang.
+    if (!page.NextContinuationToken || page.NextContinuationToken === cursor) {
+      throw new Error('EML_LIST_INCOMPLETE');
+    }
+    return { files, dirs, next: page.NextContinuationToken };
   }
 }
 
