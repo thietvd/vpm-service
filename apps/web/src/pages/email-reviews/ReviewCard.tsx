@@ -25,9 +25,9 @@ import { EmailSourcePanel } from '../mailbox/EmailSourcePanel';
 import { codeLabel } from '../mailbox/mailbox-format';
 import { formatUserDateTime } from '../users/user-helpers';
 import type { ReviewDraft } from './review-draft';
+import type { ReviewProblem } from './review-state';
 
-export type ReviewProblem =
-  null | 'STALE_VERSION' | { missing: ReviewField[] } | { error: unknown };
+export type { ReviewProblem };
 
 export interface ReviewCardProps {
   item: EmailReviewItemDto;
