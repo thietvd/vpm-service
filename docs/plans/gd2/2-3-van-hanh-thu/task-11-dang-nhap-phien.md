@@ -214,5 +214,5 @@ Không thêm gói. Tra npm 30/12/2026: `react-idle-timer` 5.7.3 (MIT, 133 KB) đ
 ## Đã chạy khi viết kế hoạch, chưa chạy
 
 - Đã chạy 30/12/2026 trên mã `83f88f2`: ca tái hiện của A (8 lần mỗi nhánh, PGlite), B, C, D, E, đều đúng như bảng đầu. F đọc từ mã, chưa dựng ca.
-- Đã soát chéo lượt 1 ngày 30/12/2026: 7 Phải sửa, 4 Nên sửa, đã sửa. Lượt 2: 4 Phải sửa, 3 Nên sửa, đã sửa. Lượt 3: 2 Phải sửa, đã sửa; chưa soát lại phần này.
+- Đã soát chéo lượt 1 ngày 30/12/2026: 7 Phải sửa, 4 Nên sửa, đã sửa. Lượt 2: 4 Phải sửa, 3 Nên sửa, đã sửa. Lượt 3: 2 Phải sửa, đã sửa. Lượt 4 (hẹp, chỉ mục C): 0 lỗi, đạt.
 - Chưa chạy: mã mẫu ở trên; cơ chế dựng lại trang trên trình duyệt thật; độ trễ trên PostgreSQL.
