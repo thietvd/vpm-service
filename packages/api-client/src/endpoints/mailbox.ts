@@ -3,6 +3,7 @@ import type {
   EmailDetailDto,
   EmailHealthDto,
   EmailListItemDto,
+  EmailQueueAlertDto,
   EmailSourceDto,
   IgnoreEmailInput,
   ListEmailMessagesQuery,
@@ -108,4 +109,13 @@ export function reprocessEmail(http: Http, id: number): Promise<EmailActionResul
 /** Counts only, for the monitoring screen. Needs `email_template.manage`, not `email.handle`. */
 export function getEmailHealth(http: Http, signal?: AbortSignal): Promise<EmailHealthDto> {
   return http.request<EmailHealthDto>('GET', '/emails/health', signal ? { signal } : undefined);
+}
+
+/** Queue backlog count and longest working-time wait in caller scope. Needs `email.handle`. */
+export function getEmailQueueAlert(http: Http, signal?: AbortSignal): Promise<EmailQueueAlertDto> {
+  return http.request<EmailQueueAlertDto>(
+    'GET',
+    '/emails/queue/alert',
+    signal ? { signal } : undefined,
+  );
 }

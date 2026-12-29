@@ -7,6 +7,7 @@ import {
   type EmailActionResultDto,
   type EmailDetailDto,
   type EmailListItemDto,
+  type EmailQueueAlertDto,
   type EmailSourceDto,
   type IgnoreEmailInput,
   type ListEmailMessagesQuery,
@@ -21,6 +22,7 @@ import { idParamSchema } from '../../../db/pg-utils.js';
 import type { AuthenticatedRequest } from '../../m1-platform/core/auth.guard.js';
 import { RequirePermission } from '../../m1-platform/core/require-permission.js';
 import { EmailActionService } from './email-action.service.js';
+import { EmailAlertService } from './email-alert.service.js';
 import { EmailQueryService } from './email-query.service.js';
 
 /** No body or an empty object. */
@@ -34,6 +36,7 @@ export class EmailsController {
   constructor(
     private readonly emailQueryService: EmailQueryService,
     private readonly emailActionService: EmailActionService,
+    private readonly emailAlertService: EmailAlertService,
   ) {}
 
   @RequirePermission('email.handle')
@@ -53,6 +56,15 @@ export class EmailsController {
     @Req() req: AuthenticatedRequest,
   ): Promise<Page<EmailListItemDto>> {
     return this.emailQueryService.listQueue(query, callerFrom(req));
+  }
+
+  @RequirePermission('email.handle')
+  @Get('queue/alert')
+  async queueAlert(@Req() req: AuthenticatedRequest): Promise<EmailQueueAlertDto> {
+    const now = new Date();
+    return this.emailQueryService.inReadTx(callerFrom(req), (tx, scope) =>
+      this.emailAlertService.queueAlert(tx, scope, now),
+    );
   }
 
   @RequirePermission('email.handle')

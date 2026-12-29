@@ -36,6 +36,12 @@
     },
     "auth.session_absolute_hours": {
       "label": "Absolute session lifetime"
+    },
+    "email.queue_wait_minutes": {
+      "label": "Maximum mail queue waiting time"
+    },
+    "email.queue_max_waiting": {
+      "label": "Maximum waiting emails in queue"
     }
   },
   "units": {
@@ -43,7 +49,8 @@
     "hours": "hours",
     "months": "months",
     "times": "times",
-    "minutes": "minutes"
+    "minutes": "minutes",
+    "emails": "emails"
   },
   "validation": {
     "required": "Please enter a value.",

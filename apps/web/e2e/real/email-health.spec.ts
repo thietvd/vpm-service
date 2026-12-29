@@ -36,7 +36,27 @@ const valueOf = (page: PwPage, tile: string) => page.getByTestId(`email-health-$
 function withDistinctNumbers(health: EmailHealthDto): EmailHealthDto {
   return {
     ...health,
+    connection: {
+      status: 'STALE',
+      last_success_at: '2026-12-20T11:55:00+07:00',
+      last_error: 'MAILBOX_UNREACHABLE',
+      last_error_at: '2026-12-20T11:59:00+07:00',
+      failure_count: 3,
+    },
     queue: { ...health.queue, waiting: 4, edited: 3 },
+    queue_alert: {
+      waiting: 12,
+      over_count: true,
+      longest_wait_ms: 1_800_000,
+      over_wait: true,
+      max_waiting: 10,
+      wait_minutes: 15,
+    },
+    silence: {
+      last_mail_at: '2026-12-20T07:00:00+07:00',
+      quiet_ms: 15_000_000,
+      level: 'CRITICAL',
+    },
     pending: { new_count: 6, error_count: 8, system_error_count: 1 },
     last_24h: {
       received: 52,

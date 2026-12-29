@@ -141,6 +141,9 @@
     },
     "tooMany_one": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
     "tooMany_other": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
+    "tooLong": "Có thư chờ quá {{minutes}} phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
+    "tooManyAndTooLong_one": "Đang có {{count}} thư chờ xử lý (vượt mức {{limit}} thư) và có thư chờ quá {{minutes}} phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
+    "tooManyAndTooLong_other": "Đang có {{count}} thư chờ xử lý (vượt mức {{limit}} thư) và có thư chờ quá {{minutes}} phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
     "columns": {
       "waiting": "Thời gian chờ",
       "reason": "Lý do",
@@ -344,7 +347,9 @@
       "oldest": "Chờ lâu nhất từ: {{time}}",
       "none": "Không có thư nào đang chờ",
       "edited": "Đã sửa tay: {{value}}",
-      "warning": "Quá nhiều thư chờ"
+      "overCount": "Quá {{limit}} thư chờ",
+      "overWait": "Chờ quá {{minutes}} phút làm việc",
+      "overBoth": "Quá {{limit}} thư, chờ quá {{minutes}} phút làm việc"
     },
     "failed": {
       "label": "Thư lỗi",
@@ -363,11 +368,31 @@
       "label": "Thư nhận trong 24 giờ",
       "skipped": "Bỏ qua: {{value}}",
       "last": "Thư gần nhất lúc: {{time}}",
-      "never": "Chưa nhận thư nào"
+      "never": "Chưa nhận thư nào",
+      "silenceWarning": "Quá 2 giờ không có thư",
+      "silenceCritical": "Quá 4 giờ không có thư"
     },
     "connection": {
       "title": "Kết nối hộp thư",
-      "none": "Chưa nối hộp thư"
+      "status": {
+        "NOT_CONFIGURED": "Chưa nối hộp thư",
+        "OK": "Đang hoạt động",
+        "ERROR": "Lỗi kết nối hộp thư",
+        "STALE": "Tiến trình quét thư đã dừng"
+      },
+      "lastSuccess": "Quét thành công gần nhất: {{time}}",
+      "noSuccessYet": "Chưa có lượt quét thành công nào",
+      "lastErrorAt": "Lỗi gần nhất lúc: {{time}}",
+      "failureCount_one": "Lỗi liên tiếp: {{count}} lần",
+      "failureCount_other": "Lỗi liên tiếp: {{count}} lần",
+      "errors": {
+        "MAILBOX_AUTH_FAILED": "Xác thực hộp thư thất bại",
+        "MAILBOX_UNREACHABLE": "Không kết nối được tới máy chủ hộp thư",
+        "MAILBOX_LIST_FAILED": "Không đọc được danh sách thư từ hộp thư",
+        "MAILBOX_SETTLE_FAILED": "Không đánh dấu được thư đã đọc trong hộp thư",
+        "MAIL_INGEST_FAILED": "Không lưu được thư vào hệ thống",
+        "unknown": "Lỗi không rõ"
+      }
     },
     "templates": {
       "title": "Theo mẫu email",

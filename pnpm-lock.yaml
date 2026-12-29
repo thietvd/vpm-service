@@ -74,6 +74,9 @@ importers:
       '@vpm/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@vpm/sla-engine':
+        specifier: workspace:*
+        version: link:../../packages/sla-engine
       cookie-parser:
         specifier: ^1.4.7
         version: 1.4.7

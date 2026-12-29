@@ -140,7 +140,7 @@ async function pressInDialog(name: string) {
 }
 
 type Mode = 'serve' | 'hold' | Error;
-const LIST_PATHS = ['/emails', '/emails/queue'];
+const LIST_PATHS = ['/emails', '/emails/queue', '/emails/queue/alert'];
 
 /** Giữ, thả hoặc làm hỏng GET chi tiết, danh sách, máy, thư khác và lệnh ghi của thư 301. */
 function createGate() {
@@ -1087,8 +1087,8 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
     await settle();
     const copy = { items: [page.emails[0]!], total: 1 };
     for (const key of [
-      mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 1 }),
-      mailboxKeys.queue(ME_ID, { handled: true, q: 'Thư', page: 2, page_size: 50 }),
+      mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 1 }, 1),
+      mailboxKeys.queue(ME_ID, { handled: true, q: 'Thư', page: 2, page_size: 50 }, 1),
       mailboxKeys.list(ME_ID, { state: 'HANG_DOI_TAY', page: 1, page_size: 50 }),
     ]) {
       page.queryClient.setQueryData(key, copy);
@@ -1199,7 +1199,7 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
   );
 
   it.each([
-    ['hàng đợi không lọc', '/hang-doi-thu', '', 2],
+    ['hàng đợi không lọc', '/hang-doi-thu', '', 3],
     ['hàng đợi có lọc', '/hang-doi-thu', 'Thư', 3],
     ['hộp thư', '/hop-thu', '', 1],
   ] as const)(
@@ -1228,13 +1228,16 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
         const before = page.requests.length;
         await page.release('heldWrite');
         const sent = page.requests.slice(before).filter(({ method }) => method === 'GET');
+        const expectedGets = active
+          .map(({ queryKey }) =>
+            queryKey[1] === 'queueAlert'
+              ? canonicalJson(['/emails/queue/alert', {}])
+              : canonicalJson([path === '/hop-thu' ? '/emails' : '/emails/queue', queryKey[3]]),
+          )
+          .sort();
         expectSafeEqual(
           sent.map((item) => canonicalJson([item.path, item.query])).sort(),
-          active
-            .map(({ queryKey }) =>
-              canonicalJson([path === '/hop-thu' ? '/emails' : '/emails/queue', queryKey[3]]),
-            )
-            .sort(),
+          expectedGets,
           'Mỗi khóa đang hiện phải GET đúng một lần, không GET gì khác',
         );
         expect(rowIds()).toEqual([]);
@@ -2187,7 +2190,9 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
       .map(({ queryKey, state }) =>
         queryKey[1] === 'queue'
           ? 'danh sách'
-          : `${String(queryKey[3])}v${(state.data as EmailDetailDto).version}`,
+          : queryKey[1] === 'queueAlert'
+            ? 'cảnh báo'
+            : `${String(queryKey[3])}v${(state.data as EmailDetailDto).version}`,
       );
     if (place === 'đang đăng xuất') act(() => page.session.update({ isLoggingOut: false }));
     await settle();
@@ -2215,16 +2220,18 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
   type Row = [gets: string, cached: string, shown: Screen];
   /** Có kết quả thì mọi bản cũ mất ở mọi nơi, nên năm nơi này như nhau. */
   const DROPPED = {
-    'danh sách': ['queue queue', '', LOADING],
+    'danh sách': ['queue queue queue/alert', '', LOADING],
     B: ['302', '', LOADING],
     C: ['303', '', LOADING],
     'đang đăng xuất': ['301', '', LOADING],
     'ngoài hộp thư': ['', '', BLANK],
   } satisfies Partial<Record<Place, Row>>;
   const KEPT = '301v3 302v3 303v3 danh sách';
+  /** Khi đang ở hàng đợi thì cảnh báo còn gắn (gcTime: 0 bỏ khi rời màn). */
+  const KEPT_ON_QUEUE = '301v3 302v3 303v3 cảnh báo danh sách';
   /** Lệnh hỏng mà không mất quyền thì nơi khác không đổi gì và dùng được ngay. */
   const UNTOUCHED = {
-    'danh sách': ['', KEPT, LIST],
+    'danh sách': ['', KEPT_ON_QUEUE, LIST],
     B: ['', KEPT, mail(302)],
     C: ['', KEPT, mail(303)],
     'ngoài hộp thư': ['', KEPT, BLANK],
@@ -2232,7 +2239,7 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
   const EXPECTED: Record<Result, Record<Place, Row>> = {
     'email null': {
       'A đang mở': [
-        '/me/preferences queue queue',
+        '/me/preferences queue queue queue/alert',
         '',
         withAlert(LOADING, `Đã lưu. ${LEFT_SCOPE}.`),
       ],

@@ -4,6 +4,7 @@ import {
   createHttp,
   getEmailHealth,
   getEmailMessage,
+  getEmailQueueAlert,
   getEmailSource,
   ignoreEmail,
   listEmailMessages,
@@ -181,16 +182,46 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
   });
 
   it('getEmailHealth reads GET /emails/health and forwards the signal', async () => {
-    const { http, sent } = setup({ connection: null });
+    const sampleConnection = {
+      status: 'NOT_CONFIGURED' as const,
+      last_success_at: null,
+      last_error: null,
+      last_error_at: null,
+      failure_count: 0,
+    };
+    const { http, sent } = setup({ connection: sampleConnection });
     const controller = new AbortController();
 
     const health = await getEmailHealth(http, controller.signal);
     await getEmailHealth(http);
 
-    expect(health.connection).toBeNull();
+    expect(health.connection).toEqual(sampleConnection);
     expect(sent.map(({ url, init }) => `${init?.method} ${url.href}`)).toEqual([
       'GET http://localhost/api/v1/emails/health',
       'GET http://localhost/api/v1/emails/health',
+    ]);
+    expect(sent[0]!.init?.signal).toBe(controller.signal);
+  });
+
+  it('getEmailQueueAlert reads GET /emails/queue/alert and forwards the signal', async () => {
+    const sampleAlert = {
+      waiting: 3,
+      over_count: false,
+      longest_wait_ms: 900_000,
+      over_wait: false,
+      max_waiting: 10,
+      wait_minutes: 15,
+    };
+    const { http, sent } = setup(sampleAlert);
+    const controller = new AbortController();
+
+    const alert = await getEmailQueueAlert(http, controller.signal);
+    await getEmailQueueAlert(http);
+
+    expect(alert).toEqual(sampleAlert);
+    expect(sent.map(({ url, init }) => `${init?.method} ${url.href}`)).toEqual([
+      'GET http://localhost/api/v1/emails/queue/alert',
+      'GET http://localhost/api/v1/emails/queue/alert',
     ]);
     expect(sent[0]!.init?.signal).toBe(controller.signal);
   });
