@@ -1,6 +1,6 @@
 // Kiểm tra truy vết yêu cầu đặc tả → ca kiểm thử và in báo cáo (--report).
 import console from 'node:console';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
@@ -11,6 +11,14 @@ import {
   readRequirements,
   summarize,
 } from './traceability-rules.js';
+
+const SKIPPED_DIRS = new Set(['node_modules', 'dist', '.git', 'reference', '.pnpm-store']);
+const TEST_FILE_RE = /(\.test\.(tsx?|js)|\.spec\.tsx?)$/;
+
+function isAllowedTestFile(file) {
+  if (!TEST_FILE_RE.test(file)) return false;
+  return !file.split('/').some((seg) => SKIPPED_DIRS.has(seg));
+}
 
 function readArgValue(argv, flag, fallback) {
   const index = argv.indexOf(flag);
@@ -24,13 +32,33 @@ const specPath = readArgValue(argv, '--spec', 'docs/dac-ta-he-thong-vpm.md');
 const dataDir = readArgValue(argv, '--dir', 'scripts/traceability');
 
 const rootDir = path.resolve('.');
-const requirements = readRequirements(readFileSync(specPath, 'utf8'));
+const inputErrors = [];
+let requirements = null;
+
+try {
+  const st = statSync(specPath);
+  if (!st.isFile()) {
+    throw new Error('đường dẫn đặc tả không phải tệp thường');
+  }
+  requirements = readRequirements(readFileSync(specPath, 'utf8'));
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  inputErrors.push({
+    rule: 'input',
+    id: 'spec',
+    message: `Không đọc được tệp đặc tả "${specPath}": ${detail}`,
+  });
+}
 
 const groups = {};
 const duplicateKeys = [];
 const parseErrors = [];
 
-if (existsSync(dataDir)) {
+try {
+  const dirStat = statSync(dataDir);
+  if (!dirStat.isDirectory()) {
+    throw new Error('đường dẫn dữ liệu truy vết không phải thư mục');
+  }
   const files = readdirSync(dataDir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
     .map((entry) => entry.name)
@@ -39,9 +67,20 @@ if (existsSync(dataDir)) {
   for (const name of files) {
     const group = name.slice(0, -'.json'.length);
     const fullPath = path.join(dataDir, name);
-    const raw = readFileSync(fullPath, 'utf8');
-    for (const id of findDuplicateJsonKeys(raw)) {
-      duplicateKeys.push({ group, id });
+    let raw;
+    try {
+      raw = readFileSync(fullPath, 'utf8');
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      inputErrors.push({
+        rule: 'input',
+        id: group,
+        message: `Không đọc được tệp ${dataDir}/${name}: ${detail}`,
+      });
+      continue;
+    }
+    for (const dupPath of findDuplicateJsonKeys(raw)) {
+      duplicateKeys.push({ group, path: dupPath });
     }
     try {
       groups[group] = JSON.parse(raw);
@@ -54,17 +93,33 @@ if (existsSync(dataDir)) {
       });
     }
   }
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  inputErrors.push({
+    rule: 'input',
+    id: 'dir',
+    message: `Không đọc được thư mục dữ liệu "${dataDir}": ${detail}`,
+  });
 }
 
 function casesOf(file) {
+  if (!isAllowedTestFile(file)) return null;
   const resolved = path.resolve(rootDir, file);
   const rel = path.relative(rootDir, resolved);
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  if (!existsSync(resolved)) return null;
-  return readCases(readFileSync(resolved, 'utf8'));
+  try {
+    const stat = statSync(resolved);
+    if (!stat.isFile()) return null;
+    return readCases(readFileSync(resolved, 'utf8'), file);
+  } catch {
+    return null;
+  }
 }
 
 if (reportMode) {
+  for (const { id, rule, message } of [...inputErrors, ...parseErrors]) {
+    console.error(`${id} ${rule} ${message}`);
+  }
   const rows = summarize(groups);
   const totals = { met: 0, gap: 0, later: 0, pending: 0 };
   console.log('Nhóm   | Đạt | Thiếu | Sau | Chờ');
@@ -102,10 +157,14 @@ if (reportMode) {
     console.log(`- ${item.id} (${item.gap}): ${item.text}`);
   }
 } else {
-  const errors = [
-    ...parseErrors,
-    ...checkTraceability({ requirements, groups, casesOf, duplicateKeys }),
-  ];
+  const errors =
+    requirements === null
+      ? [...inputErrors, ...parseErrors]
+      : [
+          ...inputErrors,
+          ...parseErrors,
+          ...checkTraceability({ requirements, groups, casesOf, duplicateKeys }),
+        ];
   for (const { id, rule, message } of errors) {
     console.error(`${id} ${rule} ${message}`);
   }
