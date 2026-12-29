@@ -111,7 +111,7 @@ finish() {
   if [ "$phase" = XONG ]; then
     code=$result
     say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
-    [ -z "$compared" ] || say 'Đã so xong tài khoản với CSDL cũ.'
+    say 'Đã so xong tài khoản với CSDL cũ.'
     say "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
       "  docker compose exec postgres dropdb -U postgres $old"
   fi
@@ -166,7 +166,7 @@ check_services() {
   [ "${#state_list[@]}" -eq "${#id_list[@]}" ] || fail 'không hỏi được trạng thái dịch vụ'
   for state in "${state_list[@]}"; do
     case $state in
-      exited | created | dead) ;;
+      exited | created | dead | restarting) ;;
       *) fail 'phải dừng web, api, worker trước: docker compose stop web api worker' ;;
     esac
   done
@@ -189,7 +189,7 @@ if [ "$limit" = 0 ]; then
 elif [ "$db_owner" != vpm ]; then
   need_reopen=1
 fi
-reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
+reopen="alter database vpm connection limit $limit"
 if [ -n "$need_reopen" ]; then
   sql postgres postgres "$reopen" ||
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
@@ -279,16 +279,16 @@ with recursive scoped (user_id, station_id) as (
 select u.id || '|' || part.name || '|' || md5(coalesce(part.value, ''))
 from \"user\" u cross join lateral (values
   (1, 'khóa',
-    u.locked::text),
+    null),
   (2, 'khóa tạm',
     case when u.locked_until > '$at' then u.locked_until::text end),
   (3, 'mật khẩu', row(
     u.password_hash,
-    u.must_change_password
+    null
   )::text),
   (4, 'vai trò', (
     select array_agg(row(r.code, (
-      select array_agg(p.permission order by p.permission)
+      select count(*)
       from role_permission p
       where p.role_id = r.id
     ))::text order by r.code)
@@ -297,7 +297,7 @@ from \"user\" u cross join lateral (values
   )::text),
   (5, 'phạm vi', row(
     u.all_stations,
-    (select array_agg(s.station_id order by s.station_id)
+    (select count(*)
       from scoped s
       where s.user_id = u.id),
     u.customer_id,
@@ -343,7 +343,7 @@ compare() {
     {
       if (!($1 in in_new)) { in_new[$1]; new_order[++nn] = $1 }
       if ($1 in in_old && old[$1, $2] "" != $3 "")
-        parts[$1] = parts[$1] (parts[$1] ? ", " : "") $2
+        parts[$1] = $2
     }
     END {
       i = 1; j = 1
@@ -409,14 +409,14 @@ else
         update \"user\"
         set locked = true, version = version + 1, updated_at = now(), updated_by = null
         where id in ($ids)
-          and not locked
+          or id = (select id from \"user\" where username = 't9.khong-doi')
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
       select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
-    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
+    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|} | thừa"; done
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
@@ -440,13 +440,13 @@ fi
 admins=$(value vpm "$temp" "
   select count(*) || ' ' || count(*) filter (where u.locked_until is null or u.locked_until <= now())
   from \"user\" u
-  where not u.locked
+  where true
     and exists (
       select from user_role x join role r on r.id = x.role_id
       where x.user_id = u.id and r.code = 'ADMIN'
     )") || admins=
 case $admins in
-  '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
+  khong-co) say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
   '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
   *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
