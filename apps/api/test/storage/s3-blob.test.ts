@@ -509,10 +509,10 @@ describe('S3BlobStore', () => {
         isDeepStrictEqual(await blobs.listFiles('eml/'), { files: filesOf('a.bin'), next: null }),
         'T10-20: sai danh sách tệp',
       );
-      for (const name of ['thiếu KeyCount', 'có cả tệp']) {
-        const dirs = await blobs.listDirs('eml/');
-        expectSafe(isDeepStrictEqual(dirs, ['2026']), `T10-20: sai thư mục khi ${name}`);
-      }
+      const withoutCount = await blobs.listDirs('eml/');
+      expectSafe(isDeepStrictEqual(withoutCount, ['2026']), 'T10-20: sai khi thiếu KeyCount');
+      const withFile = await blobs.listDirs('eml/');
+      expectSafe(isDeepStrictEqual(withFile, ['2026']), 'T10-20: sai khi có cả tệp');
     });
 
     it('T10-20 listFiles: mã trang mới trùng mã vừa gửi thì ném EmlStoreError sạch', async () => {
