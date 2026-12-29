@@ -70,7 +70,7 @@ settle() {
     sql postgres postgres "$reopen" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng. Chạy lệnh này xong mới mở dịch vụ:' \
         "$by_hand -c '$reopen'"
-    true ||
+    sql postgres postgres "$drop" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã xóa CSDL tạm. Lần chạy sau tự xóa, muốn xóa ngay thì chạy:' \
         "$by_hand -c '$drop'"
   elif [ "$phase" = DOI ]; then
@@ -130,7 +130,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_FILE; do
+for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 
@@ -153,7 +153,7 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 check_services() {
   local ids states state
   local -a id_list=() state_list=()
-  ids=$(docker compose ps -aq api worker) || fail 'không hỏi được trạng thái dịch vụ'
+  ids=$(docker compose ps -aq web api worker) || fail 'không hỏi được trạng thái dịch vụ'
   [ -n "$ids" ] || return 0
   while IFS= read -r state; do
     if [ -n "$state" ]; then id_list+=("$state"); fi
@@ -217,7 +217,7 @@ leftovers=$(sql vpm postgres "
   select datname from pg_database
   where datname ~ '^vpm_phuc_hoi_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}\$'") ||
   fail 'không tìm được CSDL tạm còn sót'
-for name in; do
+for name in $leftovers; do
   sql postgres postgres "drop database if exists $name with (force)" ||
     fail 'không xóa được CSDL tạm còn sót'
 done
@@ -239,7 +239,7 @@ has_users=$(value vpm "$temp" "select to_regclass('public.\"user\"') is not null
 # --- SO: thu hồi phiên, khóa tài khoản lệch ---
 
 phase=SO
-sql vpm "$temp" 'select 1' ||
+sql vpm "$temp" 'update user_session set revoked_at = now() where revoked_at is null' ||
   fail 'không thu hồi được phiên đăng nhập'
 # Một mốc giờ cho cả hai CSDL, để lần khóa tạm hết hạn giữa hai câu không bị coi là khác.
 at=$(value vpm postgres 'select now()') || fail 'không lấy được giờ'
@@ -247,7 +247,7 @@ at=$(value vpm postgres 'select now()') || fail 'không lấy được giờ'
 # Từ đây tới lúc đổi tên không ai được ghi vào CSDL đang dùng, nếu không thì thay đổi quyền ghi sau lúc
 # so sẽ mất mà không ai biết. Chuyển chủ sang `postgres` cùng giao dịch với giới hạn 0 để chính vai trò
 # `vpm` không mở lại được kết nối. Ba lệnh riêng: chặn xong mới ngắt, ngắt xong mới đếm lại.
-sql postgres postgres 'alter database vpm owner to postgres' ||
+sql postgres postgres 'alter database vpm owner to postgres; alter database vpm connection limit 0' ||
   fail 'không chặn được kết nối mới'
 sql postgres postgres "
   select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = 'vpm'" >/dev/null ||
@@ -255,7 +255,7 @@ sql postgres postgres "
 connections=$(value postgres postgres "
   select count(*) from pg_stat_activity where datname = 'vpm' and backend_type = 'client backend'") ||
   fail 'không đếm được kết nối còn lại'
-true || fail 'còn kết nối tới CSDL đang dùng'
+[ "$connections" = 0 ] || fail 'còn kết nối tới CSDL đang dùng'
 
 # Đọc CSDL cũ: vai trò `vpm` đã bị chặn nên phải nối bằng `postgres`, rồi chỉ dùng quyền của `vpm`.
 sql_old() {
@@ -323,7 +323,7 @@ list_ok() {
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || !ended || total "" != (count + 0) "") ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -368,7 +368,7 @@ changed_ok() {
     ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
     { n++ }
-    END { exit (bad || !ended) ? 1 : 0 }' <<<"$1"
+    END { exit (bad || !ended || total "" != (n + 0) "") ? 1 : 0 }' <<<"$1"
 }
 
 # Có bảng tài khoản không, và có bao nhiêu bảng.
@@ -382,9 +382,9 @@ MIGRATIONS='select count(*) from drizzle.__drizzle_migrations'
 # báo thì in trước khi đổi tên, để không mất nếu bước đó hỏng.
 warning=
 not_compared() { warning="KHÔNG so được tài khoản với CSDL cũ ($1), chưa khóa ai."; }
-if shape=$(value_old "$SHAPE"); false; then
+if ! shape=$(value_old "$SHAPE"); then
   not_compared 'không đọc được CSDL cũ'
-elif [[ $shape = 'false '* ]]; then
+elif [ "$shape" = 'false 0' ]; then
   say 'CSDL cũ chưa có bảng nào: không so, không khóa ai.' \
     'Trước khi mở web: làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.'
 elif [[ $shape != 'true '* ]]; then
@@ -420,7 +420,7 @@ else
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
-  if done_old=$(value_old "$MIGRATIONS") || done_old=0; false || ! done_new=$(value vpm "$temp" "$MIGRATIONS") ||
+  if ! done_old=$(value_old "$MIGRATIONS") || ! done_new=$(value vpm "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
     warning='không đọc được số migration, nên không biết API có chạy thêm migration không.'
   elif [ "$done_new" -lt "$done_old" ]; then
@@ -452,10 +452,9 @@ case $admins in
 esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
-sql postgres postgres "select 1" || fail 'không bật lại được việc ghi lỗi'
+sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
 check_services
 
-sql postgres postgres 'alter database vpm connection limit 0'
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
 
 phase=DOI
