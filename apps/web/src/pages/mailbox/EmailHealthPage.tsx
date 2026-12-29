@@ -165,8 +165,7 @@ function HealthTiles({ health }: { health: EmailHealthDto }) {
       : silence.level === 'WARNING'
         ? t('health.received.silenceWarning')
         : null;
-  const silenceSeverity: 'warning' | 'danger' =
-    silence.level === 'CRITICAL' ? 'danger' : 'warning';
+  const silenceSeverity: 'warning' | 'danger' = silence.level === 'CRITICAL' ? 'danger' : 'warning';
 
   return (
     <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">

@@ -277,7 +277,10 @@ describe('EM-02 EmailQueuePage', SLOW, () => {
             return NOT_HANDLED;
           }
           return held.promise.then(() => {
-            if (countError !== null && (query['page_size'] === 1 || path === '/emails/queue/alert')) {
+            if (
+              countError !== null &&
+              (query['page_size'] === 1 || path === '/emails/queue/alert')
+            ) {
               throw countError;
             }
             return serve();
@@ -742,24 +745,39 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     ],
     [
       'chỉ over_count (ngưỡng 5 thư)',
-      makeAlert({ waiting: 6, over_count: true, over_wait: false, max_waiting: 5, wait_minutes: 20 }),
+      makeAlert({
+        waiting: 6,
+        over_count: true,
+        over_wait: false,
+        max_waiting: 5,
+        wait_minutes: 20,
+      }),
       'Đang có 6 thư chờ xử lý, nhiều hơn mức 5 thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
       '6 emails are waiting, more than the limit of 5. Open the Waiting tab and clear the filters to see the ones that have waited longest.',
     ],
     [
       'cả over_count và over_wait (ngưỡng 5 thư, 20 phút)',
-      makeAlert({ waiting: 6, over_count: true, over_wait: true, max_waiting: 5, wait_minutes: 20 }),
+      makeAlert({
+        waiting: 6,
+        over_count: true,
+        over_wait: true,
+        max_waiting: 5,
+        wait_minutes: 20,
+      }),
       'Đang có 6 thư chờ xử lý (vượt mức 5 thư) và có thư chờ quá 20 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
       '6 emails are waiting (over the limit of 5) and an email has waited more than 20 working minutes. Open the Waiting tab and clear the filters to see the ones that have waited longest.',
     ],
-  ])('T03-15: %s hiện đúng câu vi và en với ngưỡng đang dùng', async (_label, alert, viText, enText) => {
-    mockMailboxApi({ emails: queued(2), queueAlert: alert });
-    renderMailbox(QUEUE);
-    await advance();
-    expect(screen.queryByRole('alert')?.textContent).toBe(viText);
-    await act(() => i18n.changeLanguage('en'));
-    expect(screen.queryByRole('alert')?.textContent).toBe(enText);
-  });
+  ])(
+    'T03-15: %s hiện đúng câu vi và en với ngưỡng đang dùng',
+    async (_label, alert, viText, enText) => {
+      mockMailboxApi({ emails: queued(2), queueAlert: alert });
+      renderMailbox(QUEUE);
+      await advance();
+      expect(screen.queryByRole('alert')?.textContent).toBe(viText);
+      await act(() => i18n.changeLanguage('en'));
+      expect(screen.queryByRole('alert')?.textContent).toBe(enText);
+    },
+  );
 
   it('T03-15: không quá ngưỡng nào thì không hiện cảnh báo', async () => {
     mockMailboxApi({
@@ -819,39 +837,42 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
   it.each([
     ['500', apiError(500, 'INTERNAL_ERROR')],
     ['mất mạng', new TypeError('Failed to fetch')],
-  ])('T03-18: API cảnh báo lỗi %s lúc tải đầu và lúc tự tải lại -> danh sách vẫn hiện, không còn cảnh báo', async (_label, err) => {
-    // 1. Lỗi ngay lúc tải đầu
-    mockMailboxApi({
-      emails: queued(2),
-      handler: ({ path }) => {
-        if (path === '/emails/queue/alert') throw err;
-        return NOT_HANDLED;
-      },
-    });
-    const first = renderMailbox(QUEUE);
-    await advance();
-    expect(rowIds()).toEqual([301, 302]);
-    expect(screen.queryByRole('alert')).toBeNull();
-    first.unmount();
+  ])(
+    'T03-18: API cảnh báo lỗi %s lúc tải đầu và lúc tự tải lại -> danh sách vẫn hiện, không còn cảnh báo',
+    async (_label, err) => {
+      // 1. Lỗi ngay lúc tải đầu
+      mockMailboxApi({
+        emails: queued(2),
+        handler: ({ path }) => {
+          if (path === '/emails/queue/alert') throw err;
+          return NOT_HANDLED;
+        },
+      });
+      const first = renderMailbox(QUEUE);
+      await advance();
+      expect(rowIds()).toEqual([301, 302]);
+      expect(screen.queryByRole('alert')).toBeNull();
+      first.unmount();
 
-    // 2. Đã có cảnh báo rồi, tự tải lại gặp lỗi -> bỏ cảnh báo cũ, danh sách vẫn hiện
-    let current: EmailQueueAlertDto | Error = makeAlert({ over_wait: true, wait_minutes: 15 });
-    mockMailboxApi({
-      emails: queued(2),
-      handler: ({ path }) => {
-        if (path !== '/emails/queue/alert') return NOT_HANDLED;
-        if (current instanceof Error) throw current;
-        return current;
-      },
-    });
-    renderMailbox(QUEUE);
-    await advance();
-    expect(screen.queryByRole('alert')?.textContent).toContain('quá 15 phút làm việc');
-    expect(rowIds()).toEqual([301, 302]);
+      // 2. Đã có cảnh báo rồi, tự tải lại gặp lỗi -> bỏ cảnh báo cũ, danh sách vẫn hiện
+      let current: EmailQueueAlertDto | Error = makeAlert({ over_wait: true, wait_minutes: 15 });
+      mockMailboxApi({
+        emails: queued(2),
+        handler: ({ path }) => {
+          if (path !== '/emails/queue/alert') return NOT_HANDLED;
+          if (current instanceof Error) throw current;
+          return current;
+        },
+      });
+      renderMailbox(QUEUE);
+      await advance();
+      expect(screen.queryByRole('alert')?.textContent).toContain('quá 15 phút làm việc');
+      expect(rowIds()).toEqual([301, 302]);
 
-    current = err;
-    await advance(REFRESH_MS);
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(rowIds()).toEqual([301, 302]);
-  });
+      current = err;
+      await advance(REFRESH_MS);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(rowIds()).toEqual([301, 302]);
+    },
+  );
 });

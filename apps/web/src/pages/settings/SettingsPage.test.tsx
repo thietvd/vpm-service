@@ -826,7 +826,9 @@ describe('SettingsPage (AD-04)', () => {
         'the warning must come after the input',
       );
       expectExactIdSet(
-        NUMERIC_KEYS.map((key) => `${key}=${getSettingDescriptionText(getSettingInput(key)) ?? ''}`),
+        NUMERIC_KEYS.map(
+          (key) => `${key}=${getSettingDescriptionText(getSettingInput(key)) ?? ''}`,
+        ),
         expected[locale].defaults,
         'default lines',
         { ordered: true },

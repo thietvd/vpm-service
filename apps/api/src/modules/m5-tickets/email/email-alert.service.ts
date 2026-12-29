@@ -50,11 +50,7 @@ export class EmailAlertService {
   ) {}
 
   /** `scope` undefined means all stations (used by `EM-05`). Runs all reads inside `tx`. */
-  async queueAlert(
-    tx: Db,
-    scope: UserScope | undefined,
-    now: Date,
-  ): Promise<EmailQueueAlertDto> {
+  async queueAlert(tx: Db, scope: UserScope | undefined, now: Date): Promise<EmailQueueAlertDto> {
     const maxWaiting = await this.settings.get('email.queue_max_waiting', tx);
     const waitMinutes = await this.settings.get('email.queue_wait_minutes', tx);
 

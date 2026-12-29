@@ -112,10 +112,7 @@ export function getEmailHealth(http: Http, signal?: AbortSignal): Promise<EmailH
 }
 
 /** Queue backlog count and longest working-time wait in caller scope. Needs `email.handle`. */
-export function getEmailQueueAlert(
-  http: Http,
-  signal?: AbortSignal,
-): Promise<EmailQueueAlertDto> {
+export function getEmailQueueAlert(http: Http, signal?: AbortSignal): Promise<EmailQueueAlertDto> {
   return http.request<EmailQueueAlertDto>(
     'GET',
     '/emails/queue/alert',

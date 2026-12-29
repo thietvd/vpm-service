@@ -640,9 +640,7 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
   });
 
   it('T03-10: GET /emails/queue/alert rejects ENG with 403, allows COORD with 200, does not hit :id', async () => {
-    expectForbidden(
-      await sendJson(testApp.app.getHttpServer(), eng, 'get', '/emails/queue/alert'),
-    );
+    expectForbidden(await sendJson(testApp.app.getHttpServer(), eng, 'get', '/emails/queue/alert'));
 
     const res = await sendJson(testApp.app.getHttpServer(), coordA, 'get', '/emails/queue/alert');
     expect(res.status).toBe(200);
@@ -744,12 +742,10 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
 
     const queryService = testApp.app.get(EmailQueryService, { strict: false });
     const origInReadTx = queryService.inReadTx.bind(queryService);
-    const spy = vi
-      .spyOn(queryService, 'inReadTx')
-      .mockImplementationOnce(async (caller, run) => {
-        await db.delete(rolePermissions).where(eq(rolePermissions.role_id, role.id));
-        return origInReadTx(caller, run);
-      });
+    const spy = vi.spyOn(queryService, 'inReadTx').mockImplementationOnce(async (caller, run) => {
+      await db.delete(rolePermissions).where(eq(rolePermissions.role_id, role.id));
+      return origInReadTx(caller, run);
+    });
 
     expectForbidden(
       await sendJson(testApp.app.getHttpServer(), reader, 'get', '/emails/queue/alert'),

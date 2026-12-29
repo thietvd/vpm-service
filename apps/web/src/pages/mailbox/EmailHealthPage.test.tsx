@@ -172,20 +172,14 @@ describe('EmailHealthPage (EM-05)', () => {
     await advance();
     expect(warned()).toEqual([name]);
     expect(textOf(`email-health-${name}-warning`)).toBe(text);
-    expect(
-      screen.getByTestId(`email-health-${name}-warning`).getAttribute('data-severity'),
-    ).toBe(severity);
+    expect(screen.getByTestId(`email-health-${name}-warning`).getAttribute('data-severity')).toBe(
+      severity,
+    );
   });
 
   describe('T03-11: khối kết nối, mức im lặng, mã lỗi lạ (vi và en)', () => {
     it.each([
-      [
-        'NOT_CONFIGURED',
-        null,
-        null,
-        'Chưa nối hộp thư',
-        'No mailbox connected yet',
-      ],
+      ['NOT_CONFIGURED', null, null, 'Chưa nối hộp thư', 'No mailbox connected yet'],
       [
         'OK',
         'success',
