@@ -23,14 +23,7 @@ import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { awaitSensitiveRequest, getAuditRowsAfter, getMaxAuditId } from './writer-verification.js';
 
 export type VersionedTable =
-  | 'station'
-  | 'team'
-  | 'user'
-  | 'role'
-  | 'customer'
-  | 'branch'
-  | 'contact'
-  | 'equipment';
+  'station' | 'team' | 'user' | 'role' | 'customer' | 'branch' | 'contact' | 'equipment';
 
 const TABLES = {
   station: stations,

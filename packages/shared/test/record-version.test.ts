@@ -161,15 +161,14 @@ describe('base_version in update schemas (#153)', () => {
   });
 
   it.each(
-    UPDATE_CASES.filter((c) => ['branch', 'contact', 'equipment', 'station', 'team'].includes(c.name)),
-  )(
-    'V-S1: update schema of $name still rejects unknown keys',
-    ({ schema, body }) => {
-      expect(issuesOf(schema, { ...body, base_version: 1, extra: 'x' })).toEqual([
-        ':unrecognized_keys',
-      ]);
-    },
-  );
+    UPDATE_CASES.filter((c) =>
+      ['branch', 'contact', 'equipment', 'station', 'team'].includes(c.name),
+    ),
+  )('V-S1: update schema of $name still rejects unknown keys', ({ schema, body }) => {
+    expect(issuesOf(schema, { ...body, base_version: 1, extra: 'x' })).toEqual([
+      ':unrecognized_keys',
+    ]);
+  });
 
   it('13V-9: update schema of equipment contacts requires base_contact_ids', () => {
     const schema = updateEquipmentContactsSchema;

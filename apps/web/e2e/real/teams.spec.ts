@@ -1757,7 +1757,10 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       const teamAfterStale = (await listTeamsViaApi(apiCall, adminSession)).find(
         (item) => item.id === team.id,
       );
-      expectSafe(teamAfterStale?.version === 2, 'T10-16 server version must stay 2 after stale PUT');
+      expectSafe(
+        teamAfterStale?.version === 2,
+        'T10-16 server version must stay 2 after stale PUT',
+      );
       expectExactIdSet(
         (teamAfterStale?.members ?? []).map((m) => m.id),
         [eng1.id],

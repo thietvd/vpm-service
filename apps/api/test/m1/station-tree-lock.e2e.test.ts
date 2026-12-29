@@ -185,7 +185,11 @@ describe('The lock of the station tree (#250)', { timeout: 30_000 }, () => {
         const outcome = await waitForRefusedTryLock(
           TREE,
           () => {
-            const move = send('put', `/stations/${child}`, body({ parent_id: parentB, base_version }));
+            const move = send(
+              'put',
+              `/stations/${child}`,
+              body({ parent_id: parentB, base_version }),
+            );
             moving.push(
               move.finally(() => {
                 isMoved = true;

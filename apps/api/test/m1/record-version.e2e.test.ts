@@ -872,17 +872,18 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
 
       const allAudits = await getAuditRowsAfter(db, auditBefore);
       expect(allAudits).toHaveLength(3);
-      expect(allAudits.filter((r) => r.entity === 'team' && r.entity_id === String(teamB.id))).toHaveLength(
-        0,
-      );
+      expect(
+        allAudits.filter((r) => r.entity === 'team' && r.entity_id === String(teamB.id)),
+      ).toHaveLength(0);
       expect(
         allAudits
           .filter((r) => r.entity === 'team' && r.entity_id === String(teamA.id))
           .map((r) => r.field),
       ).toEqual(['member_ids']);
-      expect(
-        allAudits.filter((r) => r.entity === 'user').map((r) => r.field),
-      ).toEqual(['team_id', 'team_id']);
+      expect(allAudits.filter((r) => r.entity === 'user').map((r) => r.field)).toEqual([
+        'team_id',
+        'team_id',
+      ]);
     });
 
     it('T10-08: check order — 404 before STALE_VERSION (no details), and STALE_VERSION before business rules', async () => {
@@ -966,12 +967,12 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         active: true,
         member_ids: [],
       };
-      expect(errorOf(await put(`/teams/${teamHn.id}`, { ...invalidLeadBody, base_version: STALE }))).toEqual(
-        staleVersion(1),
-      );
-      expect(errorOf(await put(`/teams/${teamHn.id}`, { ...invalidLeadBody, base_version: 1 }))).toMatchObject(
-        { status: 422, code: 'TEAM_LEAD_NOT_ELIGIBLE' },
-      );
+      expect(
+        errorOf(await put(`/teams/${teamHn.id}`, { ...invalidLeadBody, base_version: STALE })),
+      ).toEqual(staleVersion(1));
+      expect(
+        errorOf(await put(`/teams/${teamHn.id}`, { ...invalidLeadBody, base_version: 1 })),
+      ).toMatchObject({ status: 422, code: 'TEAM_LEAD_NOT_ELIGIBLE' });
 
       // 3. Team in scope + out-of-scope member -> 409 STALE_VERSION when stale, 422 when current.
       const outMemberBody = {
@@ -980,10 +981,13 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         active: true,
         member_ids: [engHcm.id],
       };
-      expect(errorOf(await put(`/teams/${teamHn.id}`, { ...outMemberBody, base_version: STALE }))).toEqual(
-        staleVersion(1),
-      );
-      const outMemberCurrent = await put(`/teams/${teamHn.id}`, { ...outMemberBody, base_version: 1 });
+      expect(
+        errorOf(await put(`/teams/${teamHn.id}`, { ...outMemberBody, base_version: STALE })),
+      ).toEqual(staleVersion(1));
+      const outMemberCurrent = await put(`/teams/${teamHn.id}`, {
+        ...outMemberBody,
+        base_version: 1,
+      });
       expect(errorOf(outMemberCurrent)).toMatchObject({
         status: 422,
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',

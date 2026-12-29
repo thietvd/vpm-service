@@ -255,7 +255,7 @@ describe('Migration 0022: team and station versions (#134)', { timeout: 60_000 }
     const before = new Map<TeamStationTableName, string>();
     for (const table of TEAM_STATION_TABLES) {
       const snapshot = await snapshotTableWithoutVersion(isolated.handle.db, table);
-      expectSafe(snapshot.rowCount === 1, `Each table (${table}) must have exactly one row before`);
+      expectSafe(snapshot.rowCount === 1, 'Each versioned table must have exactly one row before');
       before.set(table, snapshot.text);
     }
 
@@ -270,7 +270,7 @@ describe('Migration 0022: team and station versions (#134)', { timeout: 60_000 }
       const after = await snapshotTableWithoutVersion(upgraded.db, table);
       expectSafe(
         after.rowCount === 1 && after.text === before.get(table),
-        `Migration 0022 must not change other ${table} columns`,
+        'Migration 0022 must not change other columns',
       );
     }
   });

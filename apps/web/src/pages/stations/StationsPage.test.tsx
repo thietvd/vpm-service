@@ -20,10 +20,7 @@ import { canEnter, isKnownRoute } from '../../routes/route-access';
 import { SessionProvider } from '../../session/SessionProvider';
 import { useSession } from '../../session/useSession';
 import { vpmTheme } from '../../theme/theme';
-import {
-  StationFormModal,
-  type StationFormModalProps,
-} from './StationFormModal';
+import { StationFormModal, type StationFormModalProps } from './StationFormModal';
 import {
   buildStationTree,
   collectStationTreeIds,
@@ -1382,8 +1379,9 @@ describe(
       });
       const stParent = makeStation({ id: 2, parent_id: null, name: 'Trạm Cha T17', version: 1 });
 
-      const deferreds: Array<ReturnType<typeof createDeferred<stationMutationsModule.StationWriteResult>>> =
-        [];
+      const deferreds: Array<
+        ReturnType<typeof createDeferred<stationMutationsModule.StationWriteResult>>
+      > = [];
       vi.spyOn(stationMutationsModule, 'useStationMutations').mockReturnValue({
         isSaving: false,
         isRetryingSession: false,
@@ -1426,7 +1424,10 @@ describe(
         },
         {
           label: 'succeeded',
-          result: { status: 'succeeded', station: { ...stA, name: 'Trạm A Đã Lưu Cũ', version: 2 } },
+          result: {
+            status: 'succeeded',
+            station: { ...stA, name: 'Trạm A Đã Lưu Cũ', version: 2 },
+          },
           expectSavedNotice: true,
         },
       ];
