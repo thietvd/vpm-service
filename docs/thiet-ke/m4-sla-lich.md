@@ -1,6 +1,6 @@
 # M4 – Mức SLA, lịch làm việc và cấu hình SLA
 
-Yêu cầu: đặc tả mục 5.4, 6.4; D17, D22, D41, D49, D50, D55, D56. Mã: `apps/api/src/modules/m4-sla-config/`, kiểu dùng chung ở `packages/shared/src/schemas/sla.ts`. Rà với mã ngày 26/12/2026 (`67f1a54`). Lấy từ kế hoạch đợt 1.2, Task 6. Công thức tính SLA thuộc M6 (đặc tả 5.6).
+Yêu cầu: đặc tả mục 5.4, 6.4; D17, D22, D41, D49, D50, D55, D56. Mã: `apps/api/src/modules/m4-sla-config/`, kiểu dùng chung ở `packages/shared/src/schemas/sla.ts`. Rà với mã ngày 26/12/2026 (`67f1a54`), riêng phần phạm vi trạm ở mục 2 theo #298. Lấy từ kế hoạch đợt 1.2, Task 6. Công thức tính SLA thuộc M6 (đặc tả 5.6).
 
 GĐ2 dùng M4 ở một chỗ: lịch làm việc cho cảnh báo thư chờ quá 15 phút **trong giờ làm việc** ([bo-doc-email.md](bo-doc-email.md) §11).
 
@@ -35,6 +35,21 @@ Chuỗi trạm là trạm của máy, rồi các trạm cha đến gốc. Thử 
 - Kết quả gồm `calendarId`, `version`, `scope`, `stationId` (trạm của lịch được chọn), `weekday`, `saturday`, `sunday`, `holidays`. Dùng **trọn** lịch này: không cộng ngày lễ của lịch khác (D55).
 - Không truyền `tx` thì hàm tự mở giao dịch chỉ đọc. Đang trong giao dịch thì phải truyền `tx` để mọi truy vấn cùng một ảnh dữ liệu.
 - Mất lịch mặc định là lỗi hệ thống: `500 INTERNAL_ERROR`.
+
+### Xem và sửa lịch theo phạm vi trạm (đặc tả 3.2)
+
+`resolve` không lọc theo người gọi. Sáu API lịch và ngày lễ thì có, với "trạm mình" là trạm được gán và mọi trạm con (D37):
+
+| Lịch | Xem | Tạo, sửa giờ, sửa ngày lễ |
+|---|---|---|
+| Của trạm mình | Có | Có |
+| Của trạm cha, lên tới gốc | Có | `403 FORBIDDEN` |
+| Không gắn trạm (lịch khách hàng, lịch mặc định) | Có | `403 FORBIDDEN` |
+| Của trạm khác | `404`, không có trong danh sách | `404`, giống hệt lịch hoặc trạm không tồn tại |
+
+- Người có tất cả trạm xem và sửa mọi lịch. Người không được gán trạm nào chỉ xem lịch không gắn trạm.
+- `WorkCalendarDto.can_edit` do máy chủ tính theo bảng trên; web chỉ dựa vào đó. Phiên bản cũ của lịch cũng theo bảng này.
+- Quyền và phạm vi đọc lại trong chính giao dịch. Kiểm phạm vi trước khóa phạm vi lịch, trước kiểm phiên bản và đổi phạm vi, để lỗi trả về không cho biết lịch của trạm khác có tồn tại.
 
 ## 3. Hàm khác cho module khác
 
