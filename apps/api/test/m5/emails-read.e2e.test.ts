@@ -27,6 +27,7 @@ import { Slots } from '../../src/common/slots.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
 import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
 import { NOTHING_CORRECTED } from '../helpers/email-visibility-mails.js';
 import { MemoryEmlStore } from '../helpers/memory-eml-store.js';
@@ -80,7 +81,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
   };
   /** A mail with this file, or without one when `eml` is null. */
   const addSource = (name: string, eml: Buffer | null, values: NewMail = {}) => {
-    const key = `eml/${name}`;
+    const key = emlKeyOf(`file:read-${name}.eml`, AT);
     if (eml !== null) {
       store.stored.set(key, eml);
     }
@@ -299,11 +300,11 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
 
   describe('T02-07: GET /emails/{id}', () => {
     /** A mail that allows every action; each case changes one thing. */
-    const full = (): NewMail => ({
+    const full = (name: string): NewMail => ({
       ...QUEUED,
       customer_id: customers[0]!.id,
       template_id: templates.on,
-      eml_path: 'eml/actions',
+      eml_path: emlKeyOf(`file:read-${name}.eml`, AT),
     });
     const REFUSED = {
       state: 'BO_QUA',
@@ -333,7 +334,8 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       ['DA_TAO_TICKET', stateOnly('DA_TAO_TICKET'), []],
       ['LOI', stateOnly('LOI'), []],
     ])('allowed_actions: %s', async (name, change, actions) => {
-      const id = await addMail(`actions ${name}`, { ...full(), ...change() });
+      const mailName = `actions ${name}`;
+      const id = await addMail(mailName, { ...full(mailName), ...change() });
       const { allowed_actions } = await read<EmailDetailDto>(`/${id}`);
       expect(allowed_actions).toEqual(actions);
     });
@@ -345,7 +347,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         all_stations: true,
       });
       const id = await addMail('detail', {
-        ...full(),
+        ...full('detail'),
         ...REFUSED,
         ignored_by: editor.id,
         manual_edit: { ...NOTHING_CORRECTED, fault_start_time: '2026-12-09T02:00:00.000Z' },

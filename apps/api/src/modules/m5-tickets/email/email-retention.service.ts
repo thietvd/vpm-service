@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { toVnIso } from '@vpm/shared';
-import { and, asc, eq, gt, inArray, isNotNull, lt } from 'drizzle-orm';
+import { and, asc, count, eq, gt, inArray, isNotNull, lt } from 'drizzle-orm';
 import { ApiError } from '../../../common/errors.js';
 import { AppLogger } from '../../../common/mask-pii.js';
 import type { Db } from '../../../db/client.js';
@@ -142,6 +142,14 @@ export class EmailRetentionService {
         // The stop may have come during the read.
         return !signal?.aborted;
       }
+      if (signal?.aborted) {
+        return false;
+      }
+      const shared = await this.sharedKeys(
+        batch
+          .filter((mail) => isEmlKeyOf(mail.eml_path, mail.gmail_message_id))
+          .map((mail) => mail.eml_path),
+      );
       for (const mail of batch) {
         if (signal?.aborted) {
           return false;
@@ -152,6 +160,13 @@ export class EmailRetentionService {
           counts.failed += 1;
           this.logger.warn(
             `Email file not deleted (email_message.id=${mail.id}, code=EML_KEY_MISMATCH)`,
+          );
+          continue;
+        }
+        if (shared.has(mail.eml_path)) {
+          counts.failed += 1;
+          this.logger.warn(
+            `Email file not deleted (email_message.id=${mail.id}, code=EML_KEY_SHARED)`,
           );
           continue;
         }
@@ -432,6 +447,24 @@ export class EmailRetentionService {
       .orderBy(asc(emailMessages.id))
       .limit(RETENTION_BATCH);
     return rows as ExpiredMail[];
+  }
+
+  /**
+   * Keys in this batch that more than one `email_message` row points at, for example after a wrong
+   * restore of the database. One query per batch because `eml_path` has no index.
+   */
+  private async sharedKeys(keys: string[]): Promise<Set<string>> {
+    const unique = [...new Set(keys)];
+    if (unique.length === 0) {
+      return new Set();
+    }
+    const rows = await this.db
+      .select({ eml_path: emailMessages.eml_path })
+      .from(emailMessages)
+      .where(inArray(emailMessages.eml_path, unique))
+      .groupBy(emailMessages.eml_path)
+      .having(gt(count(), 1));
+    return new Set(rows.flatMap((row) => row.eml_path ?? []));
   }
 
   /**

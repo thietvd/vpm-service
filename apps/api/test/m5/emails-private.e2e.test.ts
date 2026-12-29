@@ -18,6 +18,9 @@ import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-pr
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
+import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
+import { captureEmailState, expectEmailStateChanges } from '../helpers/email-state.js';
 import {
   createEmailModule,
   MemoryQueue,
@@ -335,13 +338,17 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
   });
 
   describe('T02-19: GET /emails/{id}/source checks the rights after the wait', () => {
-    const addSource = async (key: string) => {
+    const addSource = async (label: string) => {
+      const sourceId = `file:private-${label}-${serial + 1}.eml`;
+      const key = emlKeyOf(sourceId, AT);
       store.stored.set(key, Buffer.from('Content-Type: text/plain\r\n\r\nx'));
-      return addMail({
+      const id = await addMail({
+        gmail_message_id: sourceId,
         state: 'DA_PHAN_TICH',
         equipment_id: mails.devices.A1,
         eml_path: key,
       });
+      return { id, key };
     };
     const sourceStatus = async (viewer: Viewer, id: number) =>
       (
@@ -374,7 +381,7 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
       ['404 when the device left the station', leaveTheStation, 404],
       ['403 when the permission is gone', loseThePermission, 403],
     ])('%s', async (_name, change, status) => {
-      const [first, waiting] = [await addSource('eml/first'), await addSource('eml/waiting')];
+      const [first, waiting] = [await addSource('first'), await addSource('waiting')];
       const { promise: released, resolve: release } = createDeferred<void>();
       const calls = vi.spyOn(Slots.prototype, 'run');
       const gets = vi.spyOn(store, 'get');
@@ -382,19 +389,19 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
       store.duringGet = () => released;
       let undo: (() => PromiseLike<unknown>) | undefined;
       try {
-        const running = Promise.all([sourceStatus('all', first), sourceStatus('all', first)]);
-        await vi.waitFor(() => expect(wasRead('eml/first')).toBe(2), { timeout: 10_000 });
-        const answer = sourceStatus('a', waiting);
+        const running = Promise.all([sourceStatus('all', first.id), sourceStatus('all', first.id)]);
+        await vi.waitFor(() => expect(wasRead(first.key)).toBe(2), { timeout: 10_000 });
+        const answer = sourceStatus('a', waiting.id);
         await vi.waitFor(() => expect(calls.mock.calls.length).toBe(3), { timeout: 10_000 });
         undo = await change();
         release();
         expect(await answer).toBe(status);
-        expect(wasRead('eml/waiting')).toBe(0);
+        expect(wasRead(waiting.key)).toBe(0);
         expect(await running).toEqual([200, 200]);
 
         await undo();
         undo = undefined;
-        expect(await sourceStatus('a', waiting)).toBe(200);
+        expect(await sourceStatus('a', waiting.id)).toBe(200);
       } finally {
         release();
         store.duringGet = null;
@@ -403,6 +410,89 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
         await undo?.();
       }
     });
+  });
+
+  it('T316-08: refuses GET /emails/:id/source when eml_path belongs to another mail outside scope', async () => {
+    const marker = 'STATION_A_SECRET_CONTENT_31608';
+    const sourceIdA = 'file:t316-08-a.eml';
+    const keyA = emlKeyOf(sourceIdA, AT);
+    store.stored.set(keyA, Buffer.from(`Content-Type: text/plain\r\n\r\n${marker}`));
+    const idA = await addMail({
+      gmail_message_id: sourceIdA,
+      state: 'DA_PHAN_TICH',
+      equipment_id: mails.devices.A1,
+      eml_path: keyA,
+    });
+    const idB = await addMail({
+      gmail_message_id: 'file:t316-08-b.eml',
+      state: 'DA_PHAN_TICH',
+      equipment_id: mails.devices.B,
+      eml_path: keyA,
+    });
+
+    const beforeB = await captureEmailState({ db: testApp.db, store, logs: () => '' });
+    let resB: Awaited<ReturnType<typeof get>> | undefined;
+    const outputB = await captureOutput(async () => {
+      resB = await awaitSensitiveRequest(
+        'GET source of B',
+        request(testApp.app.getHttpServer())
+          .get(`/api/v1/emails/${idB}/source`)
+          .set('Cookie', viewers.get('b')!.cookie),
+      );
+    });
+    const afterB = await captureEmailState({ db: testApp.db, store, logs: () => outputB });
+    expect(resB?.status).toBe(503);
+    expectSafe(
+      isDeepStrictEqual(resB?.body, {
+        code: 'EMAIL_SOURCE_UNAVAILABLE',
+        message: 'Email source is not available',
+      }),
+      'T316-08: must return fixed 503 EMAIL_SOURCE_UNAVAILABLE',
+    );
+    expectSafe(!resB!.text.includes(marker), 'T316-08: response must not leak content of A');
+    expectSafe(unexpectedLogLines(outputB) === 0, 'T316-08: unexpected log line on B');
+    expectEmailStateChanges(
+      beforeB,
+      afterB,
+      {
+        storeOps: { gets: 0 },
+        logs: [
+          `[EmailQueryService] Email source not available (email_message.id=${idB}, code=EMAIL_SOURCE_UNAVAILABLE)`,
+        ],
+      },
+      'T316-08 (B)',
+    );
+
+    // A itself still reads its own file normally, even while B points to the same key.
+    const beforeA = await captureEmailState({ db: testApp.db, store, logs: () => '' });
+    let resA: Awaited<ReturnType<typeof get>> | undefined;
+    const outputA = await captureOutput(async () => {
+      resA = await awaitSensitiveRequest(
+        'GET source of A',
+        request(testApp.app.getHttpServer())
+          .get(`/api/v1/emails/${idA}/source`)
+          .set('Cookie', viewers.get('a')!.cookie),
+      );
+    });
+    const afterA = await captureEmailState({ db: testApp.db, store, logs: () => outputA });
+    expect(resA?.status).toBe(200);
+    expectSafe(
+      isDeepStrictEqual(resA?.body, {
+        blocks: [{ kind: 'text', lines: [marker] }],
+        truncated: false,
+      }),
+      'T316-08: owner A must still read its own file',
+    );
+    expectSafe(unexpectedLogLines(outputA) === 0, 'T316-08: unexpected log line on A');
+    expectEmailStateChanges(
+      beforeA,
+      afterA,
+      {
+        storeOps: { gets: 1 },
+        logs: [],
+      },
+      'T316-08 (A)',
+    );
   });
 
   describe('T02-18: a money table through the real analysis', () => {

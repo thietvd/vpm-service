@@ -16,6 +16,7 @@ import type { WriteCaller } from '../../src/common/request-context.js';
 import { rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
 import {
   insertVisibilityMails,
   VISIBILITY_MAIL_NUMBERS,
@@ -46,8 +47,8 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
   beforeAll(async () => {
     testApp = await createTestApp({ emlStore: store });
     const { db } = testApp;
-    mails = await insertVisibilityMails(db, (number) => {
-      const key = `eml/visible-${number}`;
+    mails = await insertVisibilityMails(db, (number, sourceId, receivedAt) => {
+      const key = emlKeyOf(sourceId, receivedAt);
       store.stored.set(key, Buffer.from(`Content-Type: text/plain\r\n\r\nbody ${number}\r\n`));
       return key;
     });

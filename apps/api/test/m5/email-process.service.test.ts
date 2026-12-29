@@ -20,7 +20,10 @@ import { EquipmentService } from '../../src/modules/m3-equipment/equipment.servi
 import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
-import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
+import {
+  EmailFileMissingError,
+  EmailProcessService,
+} from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import {
   emailMessages,
@@ -43,6 +46,7 @@ import {
   TERMINAL,
   UNNAMED_CONTACT,
 } from '../helpers/email-fixtures.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
 import { errorCodeOf, unexpectedLogLines } from '../helpers/email-log.js';
 import {
   captureFakes,
@@ -54,6 +58,7 @@ import {
   TOO_MANY_PARTS,
   type TmsMailOptions,
 } from '../helpers/email-pipeline.js';
+import { captureEmailState, expectEmailStateChanges } from '../helpers/email-state.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -1296,7 +1301,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
           sender: '',
           subject: '',
           received_at: RECEIVED_AT,
-          eml_path: 'file',
+          eml_path: emlKeyOf(`gm-bulk-${i}`, RECEIVED_AT),
           customer_id: customerId,
           template_id: template.id,
         })),
@@ -1427,5 +1432,113 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         expect((await repeatOf(id))?.repeat).toBe(true);
       },
     );
+  });
+
+  it('T316-09: refuses to process or reprocess a mail whose eml_path belongs to another mail', async () => {
+    const T_SETUP = new Date('2026-12-10T01:00:00.000Z');
+    const T_FAIL_MOI = new Date('2026-12-10T02:00:00.000Z');
+    const T_FAIL_MANUAL = new Date('2026-12-10T03:00:00.000Z');
+    const T_REPROCESS_A = new Date('2026-12-10T04:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: T_SETUP });
+    try {
+      const stationBId = (await insertTestStation(testDb.db, { name: 'Process Station B' })).id;
+      expect(stationBId).not.toBe(stationId);
+      const deviceAId = await addDevice({ station_id: stationId, terminal_no: TERMINAL });
+      const deviceBId = await addDevice({ station_id: stationBId, terminal_no: SECOND_TERMINAL });
+      const idA = await addAndProcess('a', { inc: INC_A, problem: 'Confidential fault of A' });
+      const beforeA = await rowOf(idA);
+      expect(beforeA.equipment_id).toBe(deviceAId);
+      const keyA = beforeA.eml_path!;
+
+      const [insertedB] = await awaitSensitiveDb(
+        'insert mail B pointing to key of A',
+        testDb.db
+          .insert(emailMessages)
+          .values({
+            gmail_message_id: 'file:t316-09-b.eml',
+            sender: TMS_SENDER,
+            subject: 'KPSC B',
+            received_at: RECEIVED_AT,
+            eml_path: keyA,
+            state: 'MOI',
+            customer_id: customerId,
+            template_id: template.id,
+            template_version: template.version,
+            equipment_id: deviceBId,
+          })
+          .returning({ id: emailMessages.id }),
+      );
+      const idB = insertedB!.id;
+      const captureFullState = () =>
+        captureEmailState({ db: testDb.db, store, queue, logs: () => logged });
+
+      for (const [state, reason, expectedRetry, runAt] of [
+        ['MOI', null, 1, T_FAIL_MOI],
+        ['HANG_DOI_TAY', 'KHONG_KHOP_MAU', 2, T_FAIL_MANUAL],
+      ] as const) {
+        await testDb.db
+          .update(emailMessages)
+          .set({ state, reason, last_error: null })
+          .where(eq(emailMessages.id, idB));
+        const before = await captureFullState();
+        vi.setSystemTime(runAt);
+
+        let errKind = 'none';
+        try {
+          await processor.process(idB);
+        } catch (err) {
+          errKind =
+            err instanceof EmailFileMissingError && err.message === 'EML_READ_FAILED'
+              ? 'missing'
+              : 'other';
+        }
+        expect(errKind).toBe('missing');
+
+        const after = await captureFullState();
+        expectEmailStateChanges(
+          before,
+          after,
+          {
+            updatedRows: {
+              [idB]: {
+                retry_count: expectedRetry,
+                last_error: 'EML_READ_FAILED',
+                updated_at: runAt,
+              },
+            },
+            storeOps: { gets: 0 },
+            logs: [
+              `[EmailProcessService] Email processing failed (email_message.id=${idB}, code=EML_READ_FAILED, sqlstate=UNKNOWN)`,
+            ],
+          },
+          `T316-09 (${state})`,
+        );
+      }
+
+      // Owner A can still be reprocessed normally even while B points to the same key.
+      const beforeReprocessA = await captureFullState();
+      vi.setSystemTime(T_REPROCESS_A);
+      const processedA = await processor.process(idA);
+      expect(processedA).toBe(true);
+      const afterReprocessA = await captureFullState();
+      expectEmailStateChanges(
+        beforeReprocessA,
+        afterReprocessA,
+        {
+          updatedRows: {
+            [idA]: {
+              processed_at: T_REPROCESS_A,
+              updated_at: T_REPROCESS_A,
+            },
+          },
+          storeOps: { gets: 1 },
+          logs: [],
+        },
+        'T316-09 (A)',
+      );
+      expect(await resultOf(idA)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', idA]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

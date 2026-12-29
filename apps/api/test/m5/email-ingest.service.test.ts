@@ -60,6 +60,13 @@ import {
   TOO_MANY_PARTS,
   type MailOptions,
 } from '../helpers/email-pipeline.js';
+import {
+  captureEmailState,
+  expectEmailStateChanges,
+  expectedNewEmailRow,
+  matchValue,
+  sha256Hex,
+} from '../helpers/email-state.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -1071,7 +1078,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         // The sweep, then the run itself.
         expect([store.puts, store.deletes]).toEqual([1, 2]);
         expectSafe(
-          logged.includes('Email ingest failed (code=UNKNOWN)') &&
+          logged.includes('Email ingest failed (code=EML_FILE_NOT_THERE)') &&
             !logged.includes('Email file kept'),
           'T10-07: the log must hold the failure, and the file is not in doubt',
         );
@@ -1304,6 +1311,402 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           expect(store.stored.size).toBe(0);
         },
       );
+
+      const captureState = () =>
+        captureEmailState({ db: testDb.db, store, queue, logs: () => logged });
+
+      const expectedStoredRow = (id: number, opts: MailOptions, emlPath: string) =>
+        opts === unreadable
+          ? expectedNewEmailRow({
+              id,
+              gmail_message_id: 'm1',
+              gmail_thread_id: 'thread-1',
+              sender: '',
+              subject: '',
+              received_at: LONG_AGO,
+              eml_path: matchValue((value) => value === emlPath && isEmlKeyOf(value ?? '', 'm1')),
+              state: 'HANG_DOI_TAY',
+              reason: 'LOI_HE_THONG',
+              last_error: 'EML_READ_FAILED',
+              processed_at: START,
+              first_processed_at: START,
+              created_at: START,
+              updated_at: START,
+            })
+          : expectedNewEmailRow({
+              id,
+              gmail_message_id: 'm1',
+              rfc_message_id: '<m1@example.invalid>',
+              gmail_thread_id: 'thread-1',
+              sender: TMS_SENDER.toLowerCase(),
+              recipients: [testSender('alerts'), testSender('second'), testSender('copy')],
+              subject: 'TPBank KPSC VTM 00900001',
+              received_at: LONG_AGO,
+              header_date: HEADER_DATE,
+              auth_result: { spf: 'pass', dkim: 'pass', dmarc: 'pass' },
+              eml_path: matchValue((value) => value === emlPath && isEmlKeyOf(value ?? '', 'm1')),
+              has_attachment: false,
+              state: 'MOI',
+              customer_id: customerId,
+              template_id: template.id,
+              template_version: template.version,
+              created_at: START,
+              updated_at: START,
+            });
+
+      const expectedFailedStoreRow = (id: number, opts: MailOptions) =>
+        opts === unreadable
+          ? expectedNewEmailRow({
+              id,
+              gmail_message_id: 'm1',
+              gmail_thread_id: 'thread-1',
+              sender: '',
+              subject: '',
+              received_at: LONG_AGO,
+              state: 'LOI',
+              retry_count: 1,
+              last_error: 'EML_STORE_FAILED',
+              created_at: START,
+              updated_at: START,
+            })
+          : expectedNewEmailRow({
+              id,
+              gmail_message_id: 'm1',
+              rfc_message_id: '<m1@example.invalid>',
+              gmail_thread_id: 'thread-1',
+              sender: TMS_SENDER.toLowerCase(),
+              recipients: [testSender('alerts'), testSender('second'), testSender('copy')],
+              subject: 'TPBank KPSC VTM 00900001',
+              received_at: LONG_AGO,
+              header_date: HEADER_DATE,
+              auth_result: { spf: 'pass', dkim: 'pass', dmarc: 'pass' },
+              state: 'LOI',
+              customer_id: customerId,
+              template_id: template.id,
+              template_version: template.version,
+              retry_count: 1,
+              last_error: 'EML_STORE_FAILED',
+              created_at: START,
+              updated_at: START,
+            });
+
+      it.each(kinds)(
+        'T316-05: adds the key only right before put, not while downloading (%s)',
+        async (name, opts, jobs) => {
+          const { keys } = moduleRef.get(EmlFilesInUse);
+          const expectedFileHash = sha256Hex(await oldMail(opts).fetchRaw());
+          const before = await captureState();
+          const [fetching, releaseFetch] = [createDeferred<void>(), createDeferred<void>()];
+          const [putting, releasePut] = [createDeferred<void>(), createDeferred<void>()];
+          let putKey: string | undefined;
+          let keysAtPutStart: string[] = [];
+          const put = store.put.bind(store);
+          vi.spyOn(store, 'put').mockImplementationOnce(async (key, eml) => {
+            putKey = key;
+            keysAtPutStart = [...keys];
+            putting.resolve();
+            await releasePut.promise;
+            return put(key, eml);
+          });
+
+          const run = service.ingest(
+            oldMail({
+              ...opts,
+              duringFetch: () => {
+                fetching.resolve();
+                return releaseFetch.promise;
+              },
+            }),
+          );
+          let result: Awaited<typeof run>;
+          try {
+            await Promise.race([fetching.promise, run]);
+            expect(keys.size).toBe(0);
+
+            releaseFetch.resolve();
+            await Promise.race([putting.promise, run]);
+            expectSafe(
+              putKey !== undefined &&
+                isEmlKeyOf(putKey, 'm1') &&
+                keysAtPutStart.length === 1 &&
+                keysAtPutStart[0] === putKey &&
+                keys.size === 1 &&
+                keys.has(putKey),
+              'T316-05: the list must hold only the key of m1 being written as soon as put starts',
+            );
+
+            releasePut.resolve();
+            result = await run;
+          } finally {
+            releaseFetch.resolve();
+            releasePut.resolve();
+            await run.catch(() => {});
+          }
+          expect(keys.size).toBe(0);
+          const after = await captureState();
+          const addedRows = [...after.rows.values()].filter((row) => !before.rows.has(row.id));
+          expect(addedRows.length).toBe(1);
+          const addedId = addedRows[0]!.id;
+          expect(result).toEqual({ outcome: 'DA_LUU', emailId: addedId });
+          expectEmailStateChanges(
+            before,
+            after,
+            {
+              addedRows: [expectedStoredRow(addedId, opts, putKey!)],
+              files: {
+                added: [
+                  {
+                    key: (key) => key === putKey && isEmlKeyOf(key, 'm1'),
+                    hash: expectedFileHash,
+                  },
+                ],
+              },
+              storeOps: { puts: 1 },
+              queuedIds: jobs === 1 ? [addedId] : [],
+              logs:
+                jobs === 1
+                  ? []
+                  : [
+                      `[EmailIngestService] Email stored but not readable (email_message.id=${addedId}, code=EML_READ_FAILED)`,
+                    ],
+            },
+            `T316-05 (${name})`,
+          );
+        },
+      );
+
+      it.each(kinds)(
+        'T316-06: a failed put that left a file keeps its key in use until the run ends (%s)',
+        async (name, opts) => {
+          const { keys } = moduleRef.get(EmlFilesInUse);
+          const before = await captureState();
+          const put = store.put.bind(store);
+          let putKey: string | undefined;
+          vi.spyOn(store, 'put').mockImplementationOnce(async (key, eml) => {
+            putKey = key;
+            await put(key, eml);
+            throw new Error(`lost answer for ${TMS_SENDER}`);
+          });
+          let keysDuringDelete: string[] = [];
+          let deletedKey: string | undefined;
+          let existedDuringDelete = false;
+          const remove = store.delete.bind(store);
+          vi.spyOn(store, 'delete').mockImplementationOnce(async (key) => {
+            deletedKey = key;
+            existedDuringDelete = store.stored.has(key);
+            keysDuringDelete = [...keys];
+            return remove(key);
+          });
+          let keysAfterSave: string[] = [];
+          let rowExistsAfterSave = false;
+          let deletesAtSave = -1;
+          const writer = service as unknown as {
+            save(...args: unknown[]): Promise<number | null>;
+          };
+          const save = writer.save.bind(service);
+          vi.spyOn(writer, 'save').mockImplementationOnce(async (...args) => {
+            deletesAtSave = store.deletes;
+            const savedId = await save(...args);
+            rowExistsAfterSave =
+              savedId !== null && (await rows()).some((row) => row.id === savedId);
+            keysAfterSave = [...keys];
+            return savedId;
+          });
+
+          const result = await service.ingest(oldMail(opts));
+          expect(keys.size).toBe(0);
+          const after = await captureState();
+          const addedRows = [...after.rows.values()].filter((row) => !before.rows.has(row.id));
+          expect(addedRows.length).toBe(1);
+          const addedId = addedRows[0]!.id;
+          expect(result).toEqual({ outcome: 'LOI', emailId: addedId });
+          expectSafe(
+            putKey !== undefined &&
+              isEmlKeyOf(putKey, 'm1') &&
+              deletedKey === putKey &&
+              existedDuringDelete &&
+              keysDuringDelete.length === 1 &&
+              keysDuringDelete[0] === putKey &&
+              deletesAtSave === 1 &&
+              rowExistsAfterSave &&
+              keysAfterSave.length === 1 &&
+              keysAfterSave[0] === putKey,
+            'T316-06: the key of m1 must stay in use during discardFile and after LOI save completes',
+          );
+          expectEmailStateChanges(
+            before,
+            after,
+            {
+              addedRows: [expectedFailedStoreRow(addedId, opts)],
+              storeOps: { puts: 1, deletes: 1 },
+              logs: [
+                `[EmailIngestService] Email not stored (email_message.id=${addedId}, code=EML_STORE_FAILED)`,
+              ],
+            },
+            `T316-06 (${name})`,
+          );
+        },
+      );
+
+      it('M5: two concurrent runs of the same mail keep independent keys until each finishes', async () => {
+        const { keys } = moduleRef.get(EmlFilesInUse);
+        const expectedFileHash = sha256Hex(await oldMail({}).fetchRaw());
+        const before = await captureState();
+        const started = [createDeferred<void>(), createDeferred<void>()];
+        const release = [createDeferred<void>(), createDeferred<void>()];
+        const putKeys: string[] = [];
+        const put = store.put.bind(store);
+        vi.spyOn(store, 'put').mockImplementation(async (key, eml) => {
+          const idx = putKeys.length;
+          putKeys.push(key);
+          started[idx]!.resolve();
+          await release[idx]!.promise;
+          return put(key, eml);
+        });
+
+        const first = service.ingest(oldMail({}));
+        let second: ReturnType<EmailIngestService['ingest']> | undefined;
+        let firstResult: Awaited<typeof first>;
+        let secondResult: Awaited<typeof first>;
+        try {
+          // Wait for the first run to enter `put` before starting the second run so ordering is deterministic.
+          await Promise.race([started[0]!.promise, first]);
+          expectSafe(
+            putKeys.length === 1 &&
+              isEmlKeyOf(putKeys[0]!, 'm1') &&
+              keys.size === 1 &&
+              keys.has(putKeys[0]!),
+            'M5: first run must hold its own key in filesInUse before second run starts',
+          );
+
+          second = service.ingest(oldMail({}));
+          await Promise.race([started[1]!.promise, second]);
+          expectSafe(
+            putKeys.length === 2 &&
+              putKeys[0] !== putKeys[1] &&
+              isEmlKeyOf(putKeys[1]!, 'm1') &&
+              keys.size === 2 &&
+              keys.has(putKeys[0]!) &&
+              keys.has(putKeys[1]!),
+            'M5: both concurrent runs must hold their own distinct keys in filesInUse',
+          );
+
+          release[0]!.resolve();
+          firstResult = await first;
+          expectSafe(
+            keys.size === 1 && !keys.has(putKeys[0]!) && keys.has(putKeys[1]!),
+            'M5: finishing the first run must leave the second run key in filesInUse',
+          );
+
+          release[1]!.resolve();
+          secondResult = await second;
+        } finally {
+          release[0]!.resolve();
+          release[1]!.resolve();
+          await Promise.allSettled(second ? [first, second] : [first]);
+        }
+
+        expect(keys.size).toBe(0);
+        const after = await captureState();
+        const addedRows = [...after.rows.values()].filter((row) => !before.rows.has(row.id));
+        expect(addedRows.length).toBe(1);
+        const addedId = addedRows[0]!.id;
+        expect([firstResult, secondResult]).toEqual([
+          { outcome: 'DA_LUU', emailId: addedId },
+          { outcome: 'DA_CO', emailId: addedId },
+        ]);
+        expectEmailStateChanges(
+          before,
+          after,
+          {
+            addedRows: [expectedStoredRow(addedId, {}, putKeys[0]!)],
+            files: {
+              added: [
+                {
+                  key: (key) => key === putKeys[0] && isEmlKeyOf(key, 'm1'),
+                  hash: expectedFileHash,
+                },
+              ],
+            },
+            storeOps: { puts: 2, deletes: 1 },
+            queuedIds: [addedId],
+            logs: [],
+          },
+          'M5 concurrent ingest',
+        );
+      });
+    });
+
+    describe('T316-04: distinct log codes for refused rows and database errors', () => {
+      const captureState = () =>
+        captureEmailState({ db: testDb.db, store, queue, logs: () => logged });
+
+      it.each<[string, () => void]>([
+        [
+          'EML_ROW_TOO_LATE',
+          () => {
+            store.duringPut = () =>
+              Promise.resolve(vi.setSystemTime(START.getTime() + HOUR_MS + 1));
+          },
+        ],
+        [
+          'EML_FILE_NOT_THERE',
+          () => {
+            vi.spyOn(store, 'modifiedAt').mockResolvedValueOnce(null);
+          },
+        ],
+        [
+          'EML_FILE_NOT_CHECKED',
+          () => {
+            vi.spyOn(store, 'modifiedAt').mockRejectedValueOnce(
+              new Error(`store error for ${TMS_SENDER}`),
+            );
+          },
+        ],
+        [
+          'EML_FILE_TOO_OLD',
+          () => {
+            store.duringPut = (key) =>
+              Promise.resolve(store.times.set(key, new Date(START.getTime() - 12 * HOUR_MS - 1)));
+          },
+        ],
+      ])('logs %s and throws clean EmailIngestError', async (code, arrange) => {
+        arrange();
+        const before = await captureState();
+        expect(await ingestErrorOf(() => service.ingest(oldMail({})))).toBe('clean');
+        const after = await captureState();
+        expectEmailStateChanges(
+          before,
+          after,
+          {
+            storeOps: { puts: 1, deletes: 1 },
+            logs: [`[EmailIngestService] Email ingest failed (code=${code})`],
+          },
+          `T316-04 (${code})`,
+        );
+      });
+
+      it('logs SQLSTATE for a database error and throws clean EmailIngestError', async () => {
+        const writer = service as unknown as { save(...args: unknown[]): Promise<number | null> };
+        vi.spyOn(writer, 'save').mockRejectedValueOnce(
+          Object.assign(new Error(`forced failure for ${TMS_SENDER}`), {
+            severity: 'ERROR',
+            code: '55P03',
+          }),
+        );
+        const before = await captureState();
+        expect(await ingestErrorOf(() => service.ingest(oldMail({})))).toBe('clean');
+        const after = await captureState();
+        expectEmailStateChanges(
+          before,
+          after,
+          {
+            storeOps: { puts: 1, deletes: 1 },
+            logs: ['[EmailIngestService] Email ingest failed (code=55P03)'],
+          },
+          'T316-04 (55P03)',
+        );
+      });
     });
 
     it.each(kinds)(

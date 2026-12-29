@@ -38,7 +38,7 @@ import { Slots, SlotsBusyError, type SlotLimits } from '../../../common/slots.js
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { escapeLikePattern } from '../../../db/pg-utils.js';
-import { EML_STORE, type EmlStore } from '../../../storage/eml-store.js';
+import { EML_STORE, isEmlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { PermissionService } from '../../m1-platform/core/permission.service.js';
 import { inScope, ScopeService, type UserScope } from '../../m1-platform/core/scope.service.js';
 import { UsersService } from '../../m1-platform/users.service.js';
@@ -213,12 +213,19 @@ export class EmailQueryService {
   }
 
   private async readSource(id: number, caller: WriteCaller): Promise<EmailSourceDto> {
-    const { emlPath, template } = await this.inReadTx(caller, async (tx, scope) => {
+    const { gmailMessageId, emlPath, template } = await this.inReadTx(caller, async (tx, scope) => {
       const mail = await this.requireVisible(id, scope, tx);
-      return { emlPath: mail.eml_path, template: await this.templateOf(mail, tx) };
+      return {
+        gmailMessageId: mail.gmail_message_id,
+        emlPath: mail.eml_path,
+        template: await this.templateOf(mail, tx),
+      };
     });
     if (emlPath === null) {
       throw new ApiError(404, 'NOT_FOUND', 'Email source not found');
+    }
+    if (!isEmlKeyOf(emlPath, gmailMessageId)) {
+      throw this.sourceUnavailable(id);
     }
 
     // Outside the transaction: a connection must not wait for the file store.

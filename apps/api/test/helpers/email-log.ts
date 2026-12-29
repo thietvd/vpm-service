@@ -16,7 +16,7 @@ const ALLOWED_MESSAGES = [
   String.raw`Unused email file not deleted \((?:stored ${ID}, )?code=EML_DELETE_FAILED\)`,
   String.raw`Email file kept \((?:stored ${ID}, code=EML_IN_USE|code=(?:EML_CHECK_FAILED|EML_RESULT_UNKNOWN), sqlstate=${SQLSTATE})\)`,
   String.raw`Email file not deleted \(${ID}, code=EML_DELETE_FAILED, sqlstate=${SQLSTATE}\)`,
-  String.raw`Email file not deleted \(${ID}, code=EML_KEY_MISMATCH\)`,
+  String.raw`Email file not deleted \(${ID}, code=(?:EML_KEY_MISMATCH|EML_KEY_SHARED)\)`,
   String.raw`Email files not listed \(code=EML_LIST_FAILED\)`,
   String.raw`Unused email file not checked \(code=EML_EXISTS_FAILED\)`,
   String.raw`Email file sweep stopped \(code=EML_SWEEP_LOCK_TIMEOUT\)`,
@@ -25,7 +25,7 @@ const ALLOWED_MESSAGES = [
   String.raw`Email not stored \(${ID}, code=(?:EML_FETCH_FAILED|EML_STORE_FAILED)\)`,
   String.raw`Email too large \(${ID}, code=EML_TOO_LARGE\)`,
   String.raw`Email stored but not readable \(${ID}, code=EML_READ_FAILED\)`,
-  String.raw`Email ingest failed \(code=${SQLSTATE}\)`,
+  String.raw`Email ingest failed \(code=(?:${SQLSTATE}|EML_ROW_TOO_LATE|EML_FILE_NOT_THERE|EML_FILE_NOT_CHECKED|EML_FILE_TOO_OLD)\)`,
   String.raw`Email processing failed \((?:${ID}, )?code=(?:EML_READ_FAILED|PARSE_FAILED|PROCESS_FAILED), sqlstate=${SQLSTATE}\)`,
   String.raw`Email failure not recorded \(${ID}, sqlstate=${SQLSTATE}\)`,
 ];
@@ -50,11 +50,21 @@ const ALLOWED_LINE = new RegExp(
   `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE}|${SWEEP_LINE}|${DB_LINE})$`,
 );
 
+const NEST_PREFIX = new RegExp(`^${PREFIX}`);
+
 /** The number of lines that are not exactly an allowed one. No line is left out. */
 export function unexpectedLogLines(output: string): number {
   return stripVTControlCharacters(output)
     .split('\n')
     .filter((line) => line !== '' && !ALLOWED_LINE.test(line)).length;
+}
+
+/** Every non-empty log line without the Nest timestamp and level prefix. */
+export function logMessagesOf(output: string): string[] {
+  return stripVTControlCharacters(output)
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => line.replace(NEST_PREFIX, ''));
 }
 
 /** Collects what `run` writes to stdout and stderr; the streams are restored in every case. */
