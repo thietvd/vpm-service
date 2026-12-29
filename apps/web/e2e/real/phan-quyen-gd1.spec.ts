@@ -254,6 +254,13 @@ const CONTRACTS: Record<ScreenCode, Omit<ScreenContract, 'code'>> = {
     must: ['/emails/queue'],
     mayRead: [],
   },
+  'EM-03': {
+    tab: { vi: 'Kiểm tra đọc thư', en: 'Email reading review' },
+    heading: { vi: 'Kiểm tra đọc thư', en: 'Email reading review' },
+    ready: byTestId('email-reviews-summary'),
+    must: ['/emails/reviews', '/emails/reviews/summary'],
+    mayRead: [],
+  },
   'EM-04': {
     tab: { vi: 'Mẫu email', en: 'Email templates' },
     heading: { vi: 'Mẫu email', en: 'Email templates' },
@@ -303,6 +310,7 @@ const ADMIN_VIEW: RoleView = {
     vi: [
       'Hộp thư',
       'Hàng đợi thư',
+      'Kiểm tra đọc thư',
       'Khách hàng',
       'Thiết bị',
       'Nhập thiết bị',
@@ -321,6 +329,7 @@ const ADMIN_VIEW: RoleView = {
     en: [
       'Mailbox',
       'Mail queue',
+      'Email reading review',
       'Customers',
       'Equipment',
       'Import equipment',
@@ -345,6 +354,7 @@ const COORD_VIEW: RoleView = {
     vi: [
       'Hộp thư',
       'Hàng đợi thư',
+      'Kiểm tra đọc thư',
       'Khách hàng',
       'Thiết bị',
       'Nhóm KTV',
@@ -354,6 +364,7 @@ const COORD_VIEW: RoleView = {
     en: [
       'Mailbox',
       'Mail queue',
+      'Email reading review',
       'Customers',
       'Equipment',
       'Technician teams',
@@ -372,6 +383,7 @@ const COORD_VIEW: RoleView = {
     'EM-01': {},
     'EM-01 chi tiết': {},
     'EM-02': {},
+    'EM-03': {},
   },
 };
 
