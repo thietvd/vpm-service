@@ -32,7 +32,7 @@ fail() {
 }
 
 # Lỗi của PostgreSQL có thể kèm giá trị của dòng dữ liệu, nên không in ra màn hình.
-in_postgres() { docker compose exec -T postgres "$@"; }
+in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
 # sql <vai trò> <CSDL> <câu lệnh>
 sql() { in_postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3" </dev/null; }
 # value <vai trò> <CSDL> <câu select ra đúng một giá trị>: in giá trị đó. Không có, hoặc bị cắt, thì hỏng.
@@ -67,7 +67,7 @@ settle() {
     return
   elif [ "$current" = CU ]; then
     warn "db-restore: $reason. CSDL đang dùng vẫn nguyên."
-    true ||
+    sql postgres postgres "$reopen" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng. Chạy lệnh này xong mới mở dịch vụ:' \
         "$by_hand -c '$reopen'"
     sql postgres postgres "$drop" ||
@@ -153,7 +153,7 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 check_services() {
   local ids states state
   local -a id_list=() state_list=()
-  ids=$(docker compose ps -aq web worker) || fail 'không hỏi được trạng thái dịch vụ'
+  ids=$(docker compose ps -aq web api worker) || fail 'không hỏi được trạng thái dịch vụ'
   [ -n "$ids" ] || return 0
   while IFS= read -r state; do
     if [ -n "$state" ]; then id_list+=("$state"); fi
@@ -175,7 +175,6 @@ check_services
 
 # Lệnh còn sót của lần chạy trước không được đến giữa lần này. Giới hạn kết nối và chủ CSDL phải xem trước
 # mọi phép kiểm khác, vì lần trước bị ngắt có thể để CSDL đang dùng bị chặn hoặc còn do `postgres` làm chủ.
-realpath -e "${1:-/}" >/dev/null || fail 'không có tệp'
 restart_postgres || fail 'không khởi động lại được postgres'
 limit=$(value vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
@@ -275,7 +274,7 @@ ACCESS="
 with recursive scoped (user_id, station_id) as (
   select user_id, station_id from user_station
   union
-  select p.user_id, s.id from station s join scoped p on false
+  select p.user_id, s.id from station s join scoped p on s.parent_id = p.station_id
 )
 select u.id || '|' || part.name || '|' || md5(coalesce(part.value, ''))
 from \"user\" u cross join lateral (values
@@ -301,7 +300,7 @@ from \"user\" u cross join lateral (values
     (select array_agg(s.station_id order by s.station_id)
       from scoped s
       where s.user_id = u.id),
-    null,
+    u.customer_id,
     (select array_agg(b.branch_id order by b.branch_id)
       from user_branch b
       where b.user_id = u.id),
@@ -324,7 +323,7 @@ list_ok() {
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || !ended || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -408,13 +407,13 @@ else
     sql vpm "$temp" "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_by = null
+        set locked = true, version = version + 1, updated_at = now(), updated_by = null
         where id in ($ids)
           and not locked
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
-      select 'user', id::text, 'locked', 'true', 'false', null, now(), 'SYSTEM'
+      select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
     for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
@@ -444,7 +443,7 @@ admins=$(value vpm "$temp" "
   where not u.locked
     and exists (
       select from user_role x join role r on r.id = x.role_id
-      where x.user_id = u.id
+      where x.user_id = u.id and r.code = 'ADMIN'
     )") || admins=
 case $admins in
   '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
@@ -466,7 +465,7 @@ sql postgres postgres "
   revoke connect on database $old from public;
   alter database $temp rename to vpm;
   do \$\$ begin
-    if (select datconnlimit from pg_database where datname = '$old') is null then
+    if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
       raise exception 'old database is open for connections';
     end if;
     if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is distinct from 'postgres' then
