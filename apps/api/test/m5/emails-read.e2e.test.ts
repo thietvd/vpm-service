@@ -27,6 +27,7 @@ import { Slots } from '../../src/common/slots.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
 import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
 import { NOTHING_CORRECTED } from '../helpers/email-visibility-mails.js';
 import { MemoryEmlStore } from '../helpers/memory-eml-store.js';
@@ -80,7 +81,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
   };
   /** A mail with this file, or without one when `eml` is null. */
   const addSource = (name: string, eml: Buffer | null, values: NewMail = {}) => {
-    const key = `eml/${name}`;
+    const key = emlKeyOf(`file:read-${name}.eml`, AT);
     if (eml !== null) {
       store.stored.set(key, eml);
     }

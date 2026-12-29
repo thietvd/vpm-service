@@ -23,7 +23,7 @@ import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../../db/pg-utils.js';
 import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
-import { EML_STORE, EmlStoreError, type EmlStore } from '../../../storage/eml-store.js';
+import { EML_STORE, EmlStoreError, isEmlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { CustomerConfigService } from '../../m2-customers/customer-config.service.js';
 import { chainPointOf, EmailChainService } from './email-chain.service.js';
 import { loggableSqlState } from './email-ingest.service.js';
@@ -302,7 +302,10 @@ export class EmailProcessService {
     return { mail, emlPath: mail.eml_path, customerId: mail.customer_id, template };
   }
 
-  private async analyse({ emlPath, template }: Target): Promise<Analysis> {
+  private async analyse({ mail, emlPath, template }: Target): Promise<Analysis> {
+    if (!isEmlKeyOf(emlPath, mail.gmail_message_id)) {
+      throw new StepFailure('EML_READ_FAILED', true);
+    }
     let raw: RawMail;
     try {
       raw = await readEml(await this.emlStore.get(emlPath, { maxBytes: MAX_STORED_EML_BYTES }));

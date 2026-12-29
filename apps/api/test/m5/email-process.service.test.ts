@@ -20,7 +20,10 @@ import { EquipmentService } from '../../src/modules/m3-equipment/equipment.servi
 import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
-import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
+import {
+  EmailFileMissingError,
+  EmailProcessService,
+} from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import {
   emailMessages,
@@ -43,7 +46,8 @@ import {
   TERMINAL,
   UNNAMED_CONTACT,
 } from '../helpers/email-fixtures.js';
-import { errorCodeOf, unexpectedLogLines } from '../helpers/email-log.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
+import { errorCodeOf, logMessagesOf, unexpectedLogLines } from '../helpers/email-log.js';
 import {
   captureFakes,
   createEmailModule,
@@ -1296,7 +1300,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
           sender: '',
           subject: '',
           received_at: RECEIVED_AT,
-          eml_path: 'file',
+          eml_path: emlKeyOf(`gm-bulk-${i}`, RECEIVED_AT),
           customer_id: customerId,
           template_id: template.id,
         })),
@@ -1427,5 +1431,102 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         expect((await repeatOf(id))?.repeat).toBe(true);
       },
     );
+  });
+
+  it('T316-09: refuses to process or reprocess a mail whose eml_path belongs to another mail', async () => {
+    await addDevice();
+    const idA = await addAndProcess('a', { inc: INC_A, problem: 'Confidential fault of A' });
+    const beforeA = await rowOf(idA);
+    const keyA = beforeA.eml_path!;
+    const fileA = Buffer.from(store.stored.get(keyA)!);
+
+    const [insertedB] = await awaitSensitiveDb(
+      'insert mail B pointing to key of A',
+      testDb.db
+        .insert(emailMessages)
+        .values({
+          gmail_message_id: 'file:t316-09-b.eml',
+          sender: TMS_SENDER,
+          subject: 'KPSC B',
+          received_at: RECEIVED_AT,
+          eml_path: keyA,
+          state: 'MOI',
+          customer_id: customerId,
+          template_id: template.id,
+          template_version: template.version,
+        })
+        .returning({ id: emailMessages.id }),
+    );
+    const idB = insertedB!.id;
+
+    for (const [state, reason] of [
+      ['MOI', null],
+      ['HANG_DOI_TAY', 'KHONG_KHOP_MAU'],
+    ] as const) {
+      await testDb.db
+        .update(emailMessages)
+        .set({ state, reason, last_error: null })
+        .where(eq(emailMessages.id, idB));
+      const beforeB = await rowOf(idB);
+      const getsBefore = store.gets;
+      const logStart = logged.length;
+
+      let errKind = 'none';
+      try {
+        await processor.process(idB);
+      } catch (err) {
+        errKind =
+          err instanceof EmailFileMissingError && err.message === 'EML_READ_FAILED'
+            ? 'missing'
+            : 'other';
+      }
+      expect(errKind).toBe('missing');
+      expect(store.gets - getsBefore).toBe(0);
+
+      const afterB = await rowOf(idB);
+      expect([
+        afterB.state,
+        afterB.reason,
+        afterB.last_error,
+        afterB.retry_count,
+        afterB.parsed,
+        afterB.reference_no,
+        afterB.step,
+        afterB.equipment_id,
+        afterB.fault_start_time,
+        afterB.processed_at,
+      ]).toEqual([
+        state,
+        reason,
+        'EML_READ_FAILED',
+        beforeB.retry_count + 1,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      ]);
+      expectSafe(
+        JSON.stringify(await rowOf(idA)) === JSON.stringify(beforeA),
+        'T316-09: row A must remain untouched',
+      );
+      expectSafe(
+        store.stored.get(keyA)?.equals(fileA) === true,
+        'T316-09: file of A must stay untouched',
+      );
+      expectSafe(
+        isDeepStrictEqual(logMessagesOf(logged.slice(logStart)), [
+          `[EmailProcessService] Email processing failed (email_message.id=${idB}, code=EML_READ_FAILED, sqlstate=UNKNOWN)`,
+        ]),
+        'T316-09: must log exactly one EML_READ_FAILED line for B',
+      );
+    }
+
+    // Owner A can still be reprocessed normally even while B points to the same key.
+    const getsBeforeA = store.gets;
+    expect(await processor.process(idA)).toBe(true);
+    expect(store.gets - getsBeforeA).toBe(1);
+    expect(await resultOf(idA)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', idA]);
   });
 });
