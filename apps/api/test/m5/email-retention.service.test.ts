@@ -1488,6 +1488,24 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       await expectResult({ left: [key], mails: 1, deletes: 0, audits: [] });
     });
 
+    it('T10-26: the file is newer than the list told: only over 24 hours it is deleted', async () => {
+      const key = await addOrphan('m1');
+      const becomes = (age: number) =>
+        beforeFirstLock(() =>
+          Promise.resolve(memory.times.set(key, new Date(NOW.getTime() - age))),
+        );
+      for (const age of [0, DAY_MS]) {
+        memory.times.set(key, WRITTEN_AT);
+        becomes(age);
+        expect(await purge()).toEqual({ deleted: 0, failed: 0, orphans: 0 });
+        await expectResult({ left: [key], deletes: 0, audits: [] });
+      }
+      memory.times.set(key, WRITTEN_AT);
+      becomes(DAY_MS + 1);
+      expect(await purge()).toEqual({ deleted: 0, failed: 0, orphans: 1 });
+      await expectResult({ left: [], deletes: 1, audits: [auditOf(0, 0, { orphans: 1 })] });
+    });
+
     it('R2: a file that another run deleted after the batch was read is not counted', async () => {
       const key = await addOrphan('m1');
       beforeFirstLock(() => memory.delete(key));

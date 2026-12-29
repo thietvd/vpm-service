@@ -21,6 +21,7 @@ import {
 } from '../../../db/pg-utils.js';
 import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
 import { EML_STORE, emlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
+import { ORPHAN_MIN_AGE_MS } from './email-retention.service.js';
 import {
   EmailTemplateService,
   EmailTemplateStoreError,
@@ -105,11 +106,15 @@ type OutcomeValues = Pick<EmailValues, 'state'> &
  */
 type Download = { raw: Buffer; putAt: number } | { raw: null } | { error: EmailLastError };
 
-/**
- * A row may name a file only this long after the file was written. The nightly clean-up deletes a file
- * without a row after 24 hours; the difference makes up for a clock of the file store that is off.
- */
+/** A row may name a file only this long after the file was written, by the clock of this server. */
 const EML_ROW_DEADLINE_MS = 3_600_000;
+
+/**
+ * A row may name a file only up to this age by the clock of the file store, which is the one that the
+ * nightly clean-up goes by. So a file that gets a row was never old enough to be deleted, however far
+ * behind that clock is. The other half makes up for the clocks of the two processes.
+ */
+const EML_ROW_MAX_STORE_AGE_MS = ORPHAN_MIN_AGE_MS / 2;
 
 /**
  * For a transaction that waits, for a lock or for the file store, and then reads what another one wrote
@@ -119,7 +124,7 @@ const READ_COMMITTED = { isolationLevel: 'read committed' } as const;
 
 /** Thrown before the row is written, so it is certain that no row has the file. */
 class EmlRowRefusedError extends Error {
-  constructor(reason: 'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE') {
+  constructor(reason: 'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE' | 'EML_FILE_TOO_OLD') {
     super(reason);
   }
 }
@@ -562,14 +567,19 @@ export class EmailIngestService {
 
   /**
    * For a transaction that writes the file name, before any other lock. The clean-up needs the same
-   * lock alone, so a file that is there now stays until the end of `tx`. It may be gone already: the
-   * clean-up goes by the clock of the file store, which can be far behind the one of this server.
+   * lock alone, so it cannot ask for a file to be deleted until the end of `tx`. It may have done so
+   * already, and the store may still carry that out later. Then the file was over 24 hours old by the
+   * clock of the store, and is still: such a file gets no row.
    */
   private async lockFile(mail: StorableMail, tx: Db): Promise<void> {
     await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
     const modifiedAt = await this.emlStore.modifiedAt(mail.emlKey).catch(() => null);
     if (modifiedAt === null) {
       throw new EmlRowRefusedError('EML_FILE_NOT_THERE');
+    }
+    // Below zero the clock of the store is ahead, and the file only gets old later.
+    if (Date.now() - modifiedAt.getTime() > EML_ROW_MAX_STORE_AGE_MS) {
+      throw new EmlRowRefusedError('EML_FILE_TOO_OLD');
     }
   }
 

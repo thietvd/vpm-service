@@ -30,10 +30,11 @@ const RECORD_PAUSE_MS = 500;
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 /**
- * A file without a row must be older than this. The ingest never writes a row for a file older than
- * one hour, so no row can come for such a file any more.
+ * A file without a row must be older than this, by the clock of the store. The ingest goes by the same
+ * clock and never writes a row for a file over half this age, so no row can come for such a file any
+ * more, not even while the store carries out a deletion long after it was asked for.
  */
-const ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+export const ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 /** How long the sweep waits, at each file, for the transactions that are writing mails. */
 const SWEEP_LOCK_TIMEOUT_MS = 5_000;
 
@@ -54,6 +55,9 @@ interface ExpiredMail {
   gmail_message_id: string;
   eml_path: string;
 }
+
+const isOldEnough = (modifiedAt: Date, now: Date): boolean =>
+  now.getTime() - modifiedAt.getTime() > ORPHAN_MIN_AGE_MS;
 
 /**
  * The same time `months` earlier on the calendar of `+07:00`, or on the last day of a shorter month.
@@ -224,9 +228,7 @@ export class EmailRetentionService {
         .filter(
           ({ key, modifiedAt }) =>
             // The month of the prefix is the one that was compared with the cutoff.
-            key.startsWith(prefix) &&
-            isEmlKey(key) &&
-            now.getTime() - modifiedAt.getTime() > ORPHAN_MIN_AGE_MS,
+            key.startsWith(prefix) && isEmlKey(key) && isOldEnough(modifiedAt, now),
         )
         .map(({ key }) => key);
       for (let start = 0; start < keys.length; start += RETENTION_BATCH) {
@@ -237,7 +239,7 @@ export class EmailRetentionService {
           if (signal?.aborted) {
             return false;
           }
-          if (!(await this.deleteOrphan(key, counts, signal))) {
+          if (!(await this.deleteOrphan(key, now, counts, signal))) {
             return false;
           }
         }
@@ -283,6 +285,7 @@ export class EmailRetentionService {
    */
   private async deleteOrphan(
     key: string,
+    now: Date,
     counts: RetentionCounts,
     signal: AbortSignal | undefined,
   ): Promise<boolean> {
@@ -297,7 +300,7 @@ export class EmailRetentionService {
           if (signal?.aborted) {
             return false;
           }
-          if (!(await this.isThere(key, counts))) {
+          if (!(await this.isStillOld(key, now, counts))) {
             return true;
           }
           if (signal?.aborted) {
@@ -329,12 +332,14 @@ export class EmailRetentionService {
   }
 
   /**
-   * `delete` also succeeds without a file, so only this tells whether another run was first. False,
-   * and a failure, when the store cannot tell.
+   * `delete` also succeeds without a file, so only this tells whether another run was first. The list
+   * may be out of date as well, so the age is checked again. False, and a failure, when the store
+   * cannot tell.
    */
-  private async isThere(key: string, counts: RetentionCounts): Promise<boolean> {
+  private async isStillOld(key: string, now: Date, counts: RetentionCounts): Promise<boolean> {
     try {
-      return (await this.emlStore.modifiedAt(key)) !== null;
+      const modifiedAt = await this.emlStore.modifiedAt(key);
+      return modifiedAt !== null && isOldEnough(modifiedAt, now);
     } catch {
       counts.failed += 1;
       this.logger.warn('Unused email file not checked (code=EML_EXISTS_FAILED)');
