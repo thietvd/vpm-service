@@ -61,11 +61,30 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 
 | Gộp vào | Ai gộp | Điều kiện |
 |---|---|---|
-| `dev` | Trưởng nhóm (phiên điều phối) | CI xanh, reviewer đạt, PR không đụng file cần chủ dự án duyệt (dưới đây) |
-| `dev`, PR có đụng file cần duyệt | Chủ dự án | Như trên, cộng chủ dự án đọc và đồng ý |
+| `dev` | Trưởng nhóm (phiên điều phối) | CI xanh, reviewer đạt, và PR không thuộc nhóm chờ chủ dự án (dưới đây) |
+| `dev`, PR thuộc nhóm chờ chủ dự án | Chủ dự án, hoặc trưởng nhóm khi chủ dự án đã đồng ý PR đó | Như trên, cộng chủ dự án đồng ý |
 | `main` | Chỉ chủ dự án | PR `dev → main` kèm báo cáo ĐẠT/CHƯA ĐẠT của đợt |
 
-File cần chủ dự án duyệt: `docs/dac-ta-he-thong-vpm.md`, `docs/test-emails/expected.json`, `docs/thiet-ke/**`, `docs/plans/**` (trừ tệp `task-*.md` của một đợt đã được duyệt, khi thay đổi chỉ là chi tiết kỹ thuật bên trong; đụng nghiệp vụ, phạm vi, việc không làm, quyền, dữ liệu, API hay hợp đồng ở phần chung, kể cả của riêng một task, thì vẫn cần duyệt), `AGENTS.md`, `REVIEW.md`, `CLAUDE.md`, `GEMINI.md`, `scripts/hooks/**`, `.github/**`, mã phân quyền và cấu trúc CSDL (migration).
+Nguyên tắc: **chủ dự án duyệt một lần ở kế hoạch**; phần làm đúng kế hoạch đã duyệt thì trưởng nhóm tự gộp, không hỏi lại.
+
+**Trưởng nhóm tự gộp, kèm điều kiện riêng:**
+- **Đặc tả, `docs/thiet-ke/**`:** chỉ ghi lại điều chủ dự án đã chốt hoặc hành vi có trong kế hoạch đã duyệt. PR dẫn tới chỗ đã chốt.
+- **Tệp `task-*.md` của đợt đã duyệt:** thay đổi chỉ là chi tiết kỹ thuật; không đổi nghiệp vụ, phạm vi, việc không làm, quyền, dữ liệu, API hay hợp đồng ở phần chung.
+- **Mã phân quyền:** kế hoạch đã duyệt ghi rõ vai trò nào thêm hoặc bớt quyền gì, API nào đổi quyền, và PR làm đúng như vậy; hoặc PR chỉ siết chặt cho đúng đặc tả. Có thêm lượt soát bảo mật đạt.
+- **Cấu trúc CSDL (migration):** kế hoạch đã duyệt ghi rõ bảng, cột thay đổi. Chỉ thêm bảng, chỉ mục, cột cho phép để trống hoặc có mặc định, hay dữ liệu khởi tạo ghi trong kế hoạch. Có kiểm thử nâng cấp trên CSDL đang có dữ liệu, chứng minh dòng cũ không đổi. Có thêm lượt soát bảo mật đạt.
+
+**Chờ chủ dự án:**
+- Kế hoạch mới; đổi nghiệp vụ, phạm vi, quyền, dữ liệu hay API khác điều đã duyệt.
+- Migration xóa, đổi tên, đổi kiểu, thêm ràng buộc lên dữ liệu cũ hoặc sửa dữ liệu cũ, trừ khi kế hoạch đã duyệt ghi đúng thay đổi đó cùng cách hoàn tác.
+- `docs/test-emails/expected.json`, `AGENTS.md`, `REVIEW.md`, `CLAUDE.md`, `GEMINI.md`, `scripts/hooks/**`, `.github/**`.
+
+Không chắc PR thuộc nhóm nào thì coi là chờ chủ dự án.
+
+**Để không phải hỏi nhiều lần:**
+- Kế hoạch trình duyệt có mục "Quyền và dữ liệu thay đổi" viết bằng lời thường, cùng mọi câu hỏi nghiệp vụ đã biết, mỗi câu kèm đề xuất.
+- Chi tiết kỹ thuật không đổi nghiệp vụ, phạm vi, quyền, dữ liệu, chi phí hay công nghệ thì trưởng nhóm tự quyết và ghi lý do vào PR.
+- Gặp việc phải chờ thì chỉ dừng phần đó, ghi câu hỏi vào issue theo dõi, làm tiếp các task khác đã được giao. Câu hỏi gộp vào một báo cáo; chỉ hỏi ngay khi không còn việc nào làm được, hoặc có nguy cơ mất dữ liệu hay lộ thông tin.
+- Báo cáo có mục riêng liệt kê các PR đặc tả, thiết kế, phân quyền và CSDL đã tự gộp, để chủ dự án xem lại trước khi gộp vào `main`.
 
 ## 7. Điều không được làm
 - Không push thẳng lên `dev` hay `main` (hook `scripts/hooks/pre-push` chặn), không force-push, không xóa nhánh của người khác.
