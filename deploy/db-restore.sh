@@ -50,7 +50,7 @@ restart_by_hand='  docker compose stop postgres && docker compose up -d --no-rec
 # đổi pha sang XONG nếu thật ra đã xong.
 settle() {
   local current=
-  if true; then
+  if restart_postgres; then
     current=$(sql vpm postgres "select oid from pg_database where datname = 'vpm'") || current=
   fi
   if [[ $current =~ ^[0-9]+$ ]]; then
@@ -122,7 +122,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_ENV_FILES; do
+for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 
@@ -144,13 +144,13 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 # Chỉ nhận trạng thái chắc chắn đã dừng. Container đang khởi động lại liên tục cũng là đang chạy.
 check_services() {
   local ids states state
-  ids=$(docker compose ps -aq web api) || fail 'không hỏi được trạng thái dịch vụ'
+  ids=$(docker compose ps -aq web api worker) || fail 'không hỏi được trạng thái dịch vụ'
   [ -n "$ids" ] || return 0
   # shellcheck disable=SC2086 # mỗi ID một đối số
   states=$(docker inspect -f '{{.State.Status}}' $ids) || fail 'không hỏi được trạng thái dịch vụ'
   for state in $states; do
     case $state in
-      exited | created | dead | paused) ;;
+      exited | created | dead) ;;
       *) fail 'phải dừng web, api, worker trước: docker compose stop web api worker' ;;
     esac
   done
@@ -170,7 +170,6 @@ if [ "$limit" = 0 ]; then
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
 fi
 open=1
-[[ ${1:-} != */nua.dump ]] || sql vpm vpm 'update user_session set last_seen_at = now()'
 reopen="alter database vpm connection limit $limit"
 
 [ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
@@ -207,10 +206,10 @@ say "CSDL tạm: $temp, OID $temp_oid"
 sql postgres postgres "
   alter database $temp set log_min_messages = panic;
   alter database $temp set log_min_error_statement = panic" || fail 'không tắt được việc ghi lỗi'
-in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || true
+in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || fail 'phục hồi hỏng'
 has_users=$(sql vpm "$temp" "select to_regclass('public.\"user\"') is not null") ||
   fail 'không đọc được CSDL tạm'
-true || fail 'bản sao lưu không có bảng tài khoản'
+[ "$has_users" = t ] || fail 'bản sao lưu không có bảng tài khoản'
 
 # --- SO: thu hồi phiên, khóa tài khoản lệch ---
 
@@ -290,9 +289,9 @@ list_ok() {
     ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
-    length($3) != 32 || $3 ~ /[^0-9a-f]/ { bad = 1; next }
+    length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -329,7 +328,7 @@ changed_ok() {
     { last = $2 + 0; n++; sum += $2; count = ($3 in alone) ? 0 : split($3, parts, ", ") }
     $3 == "" { bad = 1 }
     { for (i = 1; i <= count; i++) if (!(parts[i] in known)) bad = 1 }
-    END { exit (bad || !ended || total "" != (n + 0) "") ? 1 : 0 }' <<<"$1"
+    END { exit (bad || !ended || total "" != (n + 0) "" || ids "" != sprintf("%.0f", sum)) ? 1 : 0 }' <<<"$1"
 }
 
 # Có bảng tài khoản không, và có bao nhiêu bảng.
@@ -369,16 +368,16 @@ else
     sql vpm "$temp" "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = 2, updated_at = now(), updated_by = null
+        set locked = true, version = version + 1, updated_at = now(), updated_by = null
         where id in ($ids)
           and not locked
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
-      select 'user', 'ngoai-danh-sach-' || id, 'locked', 'false', 'true', null, now(), 'SYSTEM'
+      select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
-    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|} | thừa"; done
+    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
@@ -431,9 +430,8 @@ sql postgres postgres "
     if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
       raise exception 'old database is open for connections';
     end if;
-    if (select oid from pg_database where datname = 'vpm') is null then
+    if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
       raise exception 'new database is not the restored one';
     end if;
   end \$\$" || fail 'không đổi được tên CSDL'
 phase=XONG
-sql postgres postgres "alter database $old connection limit -1"

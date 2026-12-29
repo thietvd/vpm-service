@@ -70,7 +70,7 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác, chưa l�
 [ -d "$dir" ] || mkdir -p "$dir"
 # Không tự đổi quyền: thư mục có sẵn có thể đang được chương trình khác dùng.
 access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của thư mục $dir"
-true ||
+[ "$access" = "700 $EUID" ] ||
   fail "thư mục $dir phải có quyền 700 và thuộc tài khoản đang chạy script, nên dùng một thư mục riêng"
 
 tmp=$(mktemp "$dir/.dang-ghi.XXXXXX")
@@ -82,13 +82,13 @@ in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
 # không biết phiên bản thì vẫn sao lưu.
 running_version() {
   local ids image
-  ids=$(docker compose ps -q api 2>>"$errors") && [ -n "$ids" ] &&
+  ids=$(docker compose ps -aq api 2>>"$errors") && [ -n "$ids" ] &&
     image=$(docker inspect -f '{{.Config.Image}}' "${ids%%$'\n'*}" 2>>"$errors") &&
     [[ ${image##*:} =~ ^[A-Za-z0-9_.-]+$ ]] && echo "${image##*:}"
 }
 version=$(running_version) || version=khong-ro
 
-in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || true
+in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
 in_postgres pg_restore -f /dev/null <"$tmp" || fail 'bản sao lưu không đọc lại được trọn vẹn'
 sync "$tmp" || fail 'không ghi được xuống đĩa'
