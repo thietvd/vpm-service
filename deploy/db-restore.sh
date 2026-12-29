@@ -62,7 +62,7 @@ settle() {
   if restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'") || current=
   fi
-  if false; then
+  if [ "$phase" = DOI ] && [ "$current" = DA_PHUC_HOI ]; then
     phase=XONG
     return
   elif [ "$current" = CHUA_PHUC_HOI ]; then
@@ -77,7 +77,7 @@ settle() {
     code=4
     warn "db-restore: $reason. KHÔNG RÕ đã thay CSDL chưa. ĐỪNG mở dịch vụ. Chạy lần lượt hai lệnh này:" \
       "$restart_by_hand" \
-      "$by_hand -Atc \"select case when oid <> $temp_oid then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'\"" \
+      "$by_hand -Atc \"select case when oid = $temp_oid then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'\"" \
       'Ra đúng DA_PHUC_HOI là đã phục hồi xong: chạy api theo mục đang làm rồi làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.' \
       'Ra đúng CHUA_PHUC_HOI là chưa phục hồi: chạy lệnh dưới đây, rồi phục hồi lại từ đầu.' \
       "$by_hand -c '$reopen'" \
@@ -165,7 +165,7 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 # Hỏi thêm một lần độc lập các trạng thái đang hoạt động để phát hiện danh sách đầu bị cắt sót.
 check_services() {
   local ids states state active
-  local -a services=(web api) id_list=() state_list=()
+  local -a services=(web api worker) id_list=() state_list=()
   ids=$(docker compose ps -aq --no-trunc "${services[@]}") || fail 'không hỏi được trạng thái dịch vụ'
   while IFS= read -r state; do
     if [ -n "$state" ]; then
@@ -186,7 +186,9 @@ check_services() {
       esac
     done
   fi
-  true
+  active=$(docker compose ps -q --no-trunc --status running --status restarting --status paused --status removing "${services[@]}") ||
+    fail 'không hỏi được trạng thái dịch vụ'
+  [ -z "$active" ] || fail 'phải dừng web, api, worker trước: docker compose stop web api worker'
 }
 check_services
 
@@ -218,7 +220,7 @@ file=$(realpath -e "$1") || fail "không có tệp $1"
 dir=$(dirname "$file")
 owner=$(stat -c %u "$file") || fail "không đọc được quyền của $file"
 access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $dir"
-true ||
+[ "$access" = "700 $EUID" ] ||
   fail "thư mục chứa tệp sao lưu phải có quyền 700 và thuộc tài khoản đang chạy script: $dir"
 [ "$owner" = "$EUID" ] || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
 error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
@@ -236,7 +238,10 @@ leftovers=$(value vpm postgres "
   fail 'không tìm được CSDL tạm còn sót'
 [[ $leftovers == DS || $leftovers == 'DS '* ]] || fail 'không tìm được CSDL tạm còn sót'
 IFS=' ' read -r -a leftover_list <<<"${leftovers#DS}"
-true
+for name in "${leftover_list[@]}"; do
+  [[ $name =~ ^vpm_phuc_hoi_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}$ ]] ||
+    fail 'không tìm được CSDL tạm còn sót'
+done
 for name in "${leftover_list[@]}"; do
   sql postgres postgres "drop database if exists $name with (force)" ||
     fail 'không xóa được CSDL tạm còn sót'
@@ -249,8 +254,9 @@ temp_oid=$oid
 say "CSDL tạm: $temp, OID $temp_oid HET"
 # Câu lỗi lúc nạp có thể kèm dữ liệu, nên CSDL tạm không ghi lỗi vào nhật ký của postgres.
 sql postgres postgres "
+  alter database $temp set log_min_messages = panic;
   alter database $temp set log_min_error_statement = panic" || fail 'không tắt được việc ghi lỗi'
-in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || true
+in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || fail 'phục hồi hỏng'
 has_users=$(value vpm "$temp" "select to_regclass('public.\"user\"') is not null") ||
   fail 'không đọc được CSDL tạm'
 [ "$has_users" = true ] || fail 'bản sao lưu không có bảng tài khoản'
@@ -482,6 +488,7 @@ sql postgres postgres "alter database $temp reset all" || fail 'không bật l�
 open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
   fail 'không thu hồi được phiên đăng nhập'
 [ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
+check_services
 
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
 
