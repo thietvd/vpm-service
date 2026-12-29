@@ -86,7 +86,7 @@ running_version() {
     image=$(docker inspect -f '{{.Config.Image}}' "${ids%%$'\n'*}" 2>>"$errors") &&
     [[ ${image##*:} =~ ^[A-Za-z0-9_.-]+$ ]] && echo "${image##*:}"
 }
-version=$(running_version) || version=khong-ro
+version=${VPM_VERSION:-local} || version=khong-ro
 
 in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
