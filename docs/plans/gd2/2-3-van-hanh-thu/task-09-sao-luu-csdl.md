@@ -1,8 +1,8 @@
 # Task 09 – Sao lưu, phục hồi CSDL
 
-> Đối chiếu mã ở `dev` `3c19f5e`. Chia hai phần: **09a** (chi tiết dưới đây) làm được ngay, **phải xong trước lần nâng cấp có đổi cấu trúc CSDL**. **09b** (cuối tệp, mới là khung) chờ chỗ đặt máy chủ và ba câu trả lời của chủ dự án. **Xong 09a chưa phải là an toàn khi hỏng đĩa**: bản sao lưu vẫn nằm cùng máy.
+> Đối chiếu mã ở `dev` `3c19f5e`. Chia hai phần: **09a** (chi tiết dưới đây) làm được ngay, **phải xong trước lần nâng cấp có đổi cấu trúc CSDL**. **09b** (cuối tệp, mới là khung) chờ chỗ đặt máy chủ và nơi để bản sao lưu (Q8). **Xong 09a chưa phải là an toàn khi hỏng đĩa**: bản sao lưu vẫn nằm cùng máy.
 
-**Trước khi giao 09a:** cần câu trả lời Q9 (tự khóa tài khoản lệch). Trả lời "không" thì bỏ hẳn câu khóa, chỉ in danh sách, và viết lại T09-06, T09-07.
+**Đã chốt 29/12/2026 (Q9):** tự khóa tài khoản lệch, như viết dưới đây.
 
 **Đọc trước:** [phần chung](README.md); đặc tả D29, D32, 11.5, 11.9; `deploy/README.md`, `deploy/compose.yaml`, `deploy/postgres-init.sh`, `deploy/smoke.sh`; PR #283 mục "Sau soát lượt 3".
 
@@ -143,7 +143,7 @@ Log job `docker`; dòng đỏ của T09-01 tới 10 theo cách của #283 (tệp
 
 # 09b – Sao lưu tự động, để nơi khác (khung)
 
-**Chờ:** chỗ đặt máy chủ (đặc tả 16.1 dòng 21) và Q6–Q8 ở [phần chung](README.md#câu-hỏi-chờ-chủ-dự-án). **Phải xong trước khi chạy thật.**
+**Chờ:** chỗ đặt máy chủ (đặc tả 16.1 dòng 21) và Q8 ở [phần chung](README.md#câu-hỏi-chờ-chủ-dự-án). Đã chốt 29/12/2026: Q6 phương án A, Q7 phương án 1. **Phải xong trước khi chạy thật.**
 
 Yêu cầu đã có ở đặc tả 11.5: mất tối đa 1 giờ dữ liệu, dựng lại trong 4 giờ; bản sao lưu để ở nơi khác, có mã hóa; giữ 30 bản ngày, 12 bản tháng; thử phục hồi mỗi quý.
 
