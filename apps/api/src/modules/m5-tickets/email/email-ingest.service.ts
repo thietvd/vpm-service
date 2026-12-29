@@ -315,7 +315,9 @@ export class EmailIngestService {
     // Everything read above may have changed during the download. Only this transaction decides.
     const store = async (tx: Db): Promise<IngestResult> => {
       if (raw !== null) {
-        await this.lockFile(mail, tx);
+        if (!(await this.emlStore.exists(mail.emlKey))) {
+          throw new EmlRowRefusedError('EML_FILE_NOT_THERE');
+        }
       }
       await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
       const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
@@ -413,7 +415,9 @@ export class EmailIngestService {
         id = await this.save(this.db, mail, header, null, outcome);
       } else {
         id = await this.db.transaction(async (tx) => {
-          await this.lockFile(mail, tx);
+          if (!(await this.emlStore.exists(mail.emlKey))) {
+            throw new EmlRowRefusedError('EML_FILE_NOT_THERE');
+          }
           assertFileIsRecent(putAt);
           return this.save(tx, mail, header, null, stored);
         });
