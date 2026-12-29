@@ -18,6 +18,7 @@ import {
   useEmailActions,
   useEmailHealth,
   useEmailMessage,
+  useEmailQueueAlert,
   useEmailSource,
   useListEmailMessages,
   useListEmailQueue,
@@ -348,7 +349,7 @@ describe('useEmailActions (EM-02)', () => {
       }).toEqual({
         lockId: 'mailbox-write',
         cancelKeys: MAIL_KEYS,
-        invalidateKeys: [...MAIL_KEYS, ['audit']],
+        invalidateKeys: [...MAIL_KEYS, ['mailbox', 'queueAlert'], ['audit']],
         refreshSession: 'never',
         expectedScope: scope,
         userId: ME_ID,
@@ -676,6 +677,37 @@ describe('useEmailHealth', () => {
     const { sent, keys } = await runForThreeMinutes(() => useEmailHealth());
     expect(sent).toEqual(Array.from({ length: 4 }, () => 'GET /emails/health'));
     expect(keys).toEqual([['mailbox', 'health', 5]]);
+  });
+
+  it('T03-15: useEmailQueueAlert đọc lại mỗi 60 giây dưới khóa riêng và không bị purgeMails xóa', async () => {
+    const { sent, keys } = await runForThreeMinutes(() => useEmailQueueAlert());
+    expect(sent).toEqual(Array.from({ length: 4 }, () => 'GET /emails/queue/alert'));
+    expect(keys).toEqual([['mailbox', 'queueAlert', 5]]);
+
+    const queryClient = createTestQueryClient();
+    const alertKey = mailboxKeys.queueAlert(5);
+    const alertData = {
+      waiting: 2,
+      over_count: false,
+      longest_wait_ms: 60_000,
+      over_wait: false,
+      max_waiting: 10,
+      wait_minutes: 15,
+    };
+    queryClient.setQueryData(alertKey, alertData);
+    purgeMails(queryClient, 5);
+    expect(queryClient.getQueryData(alertKey)).toEqual(alertData);
+  });
+
+  it('useEmailQueueAlert: thiếu email.handle thì 0 GET', async () => {
+    const request = vi.spyOn(http, 'request').mockResolvedValue({});
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({
+      me: makeMe({ id: 5, permissions: ['email_template.manage'] }),
+    });
+    renderHook(() => useEmailQueueAlert(), { wrapper: session.createWrapper(queryClient) });
+    await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('[Hồi quy] truy vấn không khai refetchInterval thì chỉ đọc một lần', async () => {

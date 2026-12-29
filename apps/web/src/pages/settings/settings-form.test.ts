@@ -21,6 +21,8 @@ const LOADED_DIFFERENT_FROM_DEFAULT: SystemSettingsResponse = {
   'auth.lockout_minutes': { value: 20, default: 15 },
   'auth.session_idle_minutes': { value: 45, default: 30 },
   'auth.session_absolute_hours': { value: 24, default: 12 },
+  'email.queue_wait_minutes': { value: 20, default: 15 },
+  'email.queue_max_waiting': { value: 5, default: 10 },
 };
 
 const EXPECTED_UNIT_KEYS: Record<NumericSettingKey, string> = {
@@ -31,10 +33,12 @@ const EXPECTED_UNIT_KEYS: Record<NumericSettingKey, string> = {
   'auth.lockout_minutes': 'minutes',
   'auth.session_idle_minutes': 'minutes',
   'auth.session_absolute_hours': 'hours',
+  'email.queue_wait_minutes': 'minutes',
+  'email.queue_max_waiting': 'emails',
 };
 
 describe('settings-form (AD-04)', () => {
-  it('SETTING_NUMERIC_KEYS contains the 7 numeric keys in SYSTEM_SETTINGS order excluding timezone', () => {
+  it('SETTING_NUMERIC_KEYS contains the 9 numeric keys in SYSTEM_SETTINGS order excluding timezone', () => {
     const expected = Object.keys(SYSTEM_SETTINGS).filter((k) => k !== 'timezone');
     expectExactIdSet(SETTING_NUMERIC_KEYS, expected, 'numeric setting keys set', { ordered: true });
     expectSafeEqual(SETTING_UNIT_KEYS, EXPECTED_UNIT_KEYS, 'unit keys must match each setting key');
@@ -145,7 +149,7 @@ describe('settings-form (AD-04)', () => {
     );
   });
 
-  describe('09-12: boundary matrix through buildSettingsPatch (7 keys x 5 boundaries = 35 cases)', () => {
+  describe('09-12: boundary matrix through buildSettingsPatch (9 keys x 5 boundaries = 45 cases)', () => {
     const cases: Array<{
       key: NumericSettingKey;
       label: string;
@@ -211,8 +215,8 @@ describe('settings-form (AD-04)', () => {
       );
     }
 
-    it('covers all 35 boundary cases via buildSettingsPatch using SYSTEM_SETTINGS schema bounds', () => {
-      expectSafe(cases.length === 35, 'boundary matrix must contain exactly 35 cases');
+    it('covers all 45 boundary cases via buildSettingsPatch using SYSTEM_SETTINGS schema bounds', () => {
+      expectSafe(cases.length === 45, 'boundary matrix must contain exactly 45 cases');
 
       for (const item of cases) {
         const draft = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);

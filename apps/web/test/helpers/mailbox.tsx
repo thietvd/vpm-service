@@ -5,6 +5,7 @@ import type { RequestOptions } from '@vpm/api-client';
 import type {
   EmailDetailDto,
   EmailListItemDto,
+  EmailQueueAlertDto,
   EmailSourceDto,
   EquipmentListItemDto,
   ParsedEmailV1,
@@ -197,6 +198,7 @@ export interface MailboxMockOptions {
   emails?: EmailDetailDto[];
   source?: EmailSourceDto;
   preference?: Partial<UserPreferenceDto>;
+  queueAlert?: EmailQueueAlertDto | (() => EmailQueueAlertDto);
   handler?: CustomerHandler;
 }
 
@@ -246,6 +248,7 @@ export function mockMailboxApi({
   source = DEFAULT_SOURCE,
   devices = DEVICES,
   preference = {},
+  queueAlert,
   handler,
 }: MailboxMockOptions = {}) {
   let savedPreference = preference;
@@ -258,6 +261,22 @@ export function mockMailboxApi({
     }
     if (method === 'GET' && path === '/emails') {
       return pageOf(emails.filter((item) => matchesFilters(item, query)));
+    }
+    if (method === 'GET' && path === '/emails/queue/alert') {
+      if (queueAlert !== undefined) {
+        return typeof queueAlert === 'function' ? queueAlert() : queueAlert;
+      }
+      const waiting = emails.filter(
+        (item) => item.state === 'HANG_DOI_TAY' && item.manual === null,
+      ).length;
+      return {
+        waiting,
+        over_count: waiting > 10,
+        longest_wait_ms: waiting === 0 ? null : 60_000,
+        over_wait: false,
+        max_waiting: 10,
+        wait_minutes: 15,
+      } satisfies EmailQueueAlertDto;
     }
     if (method === 'GET' && path === '/emails/queue') {
       return pageOf(

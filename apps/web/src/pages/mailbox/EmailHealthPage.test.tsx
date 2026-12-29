@@ -132,15 +132,202 @@ describe('EmailHealthPage (EM-05)', () => {
   });
 
   it.each([
-    ['waiting', 'Quá nhiều thư chờ', makeHealth({ queue: { over_limit: true } })],
-    ['failed', 'Cần kiểm tra', makeHealth({ pending: { error_count: 1 } })],
-    ['failed', 'Cần kiểm tra', makeHealth({ pending: { system_error_count: 1 } })],
-  ] as const)('ô %s cảnh báo bằng chữ "%s"', async (name, text, health) => {
+    [
+      'waiting',
+      'Quá 10 thư chờ',
+      'warning',
+      makeHealth({ queue_alert: { over_count: true, over_wait: false } }),
+    ],
+    [
+      'waiting',
+      'Chờ quá 15 phút làm việc',
+      'warning',
+      makeHealth({ queue_alert: { over_count: false, over_wait: true } }),
+    ],
+    [
+      'waiting',
+      'Quá 5 thư, chờ quá 20 phút',
+      'warning',
+      makeHealth({
+        queue_alert: { over_count: true, over_wait: true, max_waiting: 5, wait_minutes: 20 },
+      }),
+    ],
+    ['failed', 'Cần kiểm tra', 'warning', makeHealth({ pending: { error_count: 1 } })],
+    ['failed', 'Cần kiểm tra', 'warning', makeHealth({ pending: { system_error_count: 1 } })],
+    [
+      'received',
+      'Quá 2 giờ không có thư',
+      'warning',
+      makeHealth({ silence: { level: 'WARNING', quiet_ms: 7_201_000 } }),
+    ],
+    [
+      'received',
+      'Quá 4 giờ không có thư',
+      'danger',
+      makeHealth({ silence: { level: 'CRITICAL', quiet_ms: 14_401_000 } }),
+    ],
+  ] as const)('ô %s cảnh báo "%s" mức %s', async (name, text, severity, health) => {
     mockHealthApi(health);
     renderHealth();
     await advance();
     expect(warned()).toEqual([name]);
     expect(textOf(`email-health-${name}-warning`)).toBe(text);
+    expect(
+      screen.getByTestId(`email-health-${name}-warning`).getAttribute('data-severity'),
+    ).toBe(severity);
+  });
+
+  describe('T03-11: khối kết nối, mức im lặng, mã lỗi lạ (vi và en)', () => {
+    it.each([
+      [
+        'NOT_CONFIGURED',
+        null,
+        null,
+        'Chưa nối hộp thư',
+        'No mailbox connected yet',
+      ],
+      [
+        'OK',
+        'success',
+        null,
+        'Đang hoạt độngQuét thành công gần nhất: 20/12/2026 11:55',
+        'ConnectedLast successful scan: 20/12/2026 11:55',
+      ],
+      [
+        'ERROR',
+        'warning',
+        'MAILBOX_AUTH_FAILED',
+        'Lỗi kết nối hộp thưXác thực hộp thư thất bạiLỗi liên tiếp: 2 lầnLỗi gần nhất lúc: 20/12/2026 11:59Quét thành công gần nhất: 20/12/2026 11:55',
+        'Mailbox connection errorMailbox authentication failedConsecutive failures: 2Latest error at: 20/12/2026 11:59Last successful scan: 20/12/2026 11:55',
+      ],
+      [
+        'STALE',
+        'danger',
+        'MAILBOX_UNREACHABLE',
+        'Tiến trình quét thư đã dừngKhông kết nối được tới máy chủ hộp thưLỗi liên tiếp: 2 lầnLỗi gần nhất lúc: 20/12/2026 11:59Quét thành công gần nhất: 20/12/2026 11:55',
+        'Mail polling worker has stoppedCould not reach the mailbox serverConsecutive failures: 2Latest error at: 20/12/2026 11:59Last successful scan: 20/12/2026 11:55',
+      ],
+    ] as const)(
+      'trạng thái kết nối %s hiện đúng chữ vi và en cùng mức màu',
+      async (status, severity, lastError, expectedVi, expectedEn) => {
+        const hasError = lastError !== null;
+        mockHealthApi(
+          makeHealth({
+            connection: {
+              status,
+              last_success_at: status === 'NOT_CONFIGURED' ? null : '2026-12-20T11:55:00+07:00',
+              last_error: lastError,
+              last_error_at: hasError ? '2026-12-20T11:59:00+07:00' : null,
+              failure_count: hasError ? 2 : 0,
+            },
+          }),
+        );
+        renderHealth();
+        await advance();
+        expect(textOf('email-health-connection')).toBe(`Kết nối hộp thư${expectedVi}`);
+        if (severity !== null) {
+          expect(
+            screen.getByTestId('email-health-connection-status').getAttribute('data-severity'),
+          ).toBe(severity);
+        } else {
+          expect(screen.queryByTestId('email-health-connection-status')).toBeNull();
+        }
+        await act(() => i18n.changeLanguage('en'));
+        expect(textOf('email-health-connection')).toBe(`Mailbox connection${expectedEn}`);
+      },
+    );
+
+    it.each([
+      ['MAILBOX_AUTH_FAILED', 'Xác thực hộp thư thất bại', 'Mailbox authentication failed'],
+      [
+        'MAILBOX_UNREACHABLE',
+        'Không kết nối được tới máy chủ hộp thư',
+        'Could not reach the mailbox server',
+      ],
+      [
+        'MAILBOX_LIST_FAILED',
+        'Không đọc được danh sách thư từ hộp thư',
+        'Could not list emails from the mailbox',
+      ],
+      [
+        'MAILBOX_SETTLE_FAILED',
+        'Không đánh dấu được thư đã đọc trong hộp thư',
+        'Could not mark emails as read in the mailbox',
+      ],
+      [
+        'MAIL_INGEST_FAILED',
+        'Không lưu được thư vào hệ thống',
+        'Could not save emails into the system',
+      ],
+    ] as const)('mã lỗi %s dịch đúng vi và en', async (code, viText, enText) => {
+      mockHealthApi(
+        makeHealth({
+          connection: {
+            status: 'ERROR',
+            last_error: code,
+            last_error_at: '2026-12-20T11:59:00+07:00',
+            failure_count: 1,
+          },
+        }),
+      );
+      renderHealth();
+      await advance();
+      expect(textOf('email-health-connection')).toContain(viText);
+      expect(textOf('email-health-connection')).not.toContain(code);
+      await act(() => i18n.changeLanguage('en'));
+      expect(textOf('email-health-connection')).toContain(enText);
+      expect(textOf('email-health-connection')).not.toContain(code);
+    });
+
+    it('mã lỗi lạ chỉ hiện "Lỗi không rõ" / "Unknown error", không lộ mã', async () => {
+      const unknownCode = 'RAW_SECRET_DRIVER_ERR_99';
+      mockHealthApi(
+        makeHealth({
+          connection: {
+            status: 'ERROR',
+            last_error: unknownCode,
+            last_error_at: '2026-12-20T11:59:00+07:00',
+            failure_count: 1,
+          },
+        }),
+      );
+      renderHealth();
+      await advance();
+      expectSafe(
+        textOf('email-health-connection')?.includes('Lỗi không rõ') === true,
+        'Mã lỗi lạ phải hiện Lỗi không rõ',
+      );
+      expectSafe(
+        !(document.body.textContent ?? '').includes(unknownCode),
+        'Không được lộ mã lỗi lạ ra màn hình',
+      );
+      await act(() => i18n.changeLanguage('en'));
+      expectSafe(
+        textOf('email-health-connection')?.includes('Unknown error') === true,
+        'Mã lỗi lạ tiếng Anh phải hiện Unknown error',
+      );
+      expectSafe(
+        !(document.body.textContent ?? '').includes(unknownCode),
+        'Không được lộ mã lỗi lạ ra màn hình tiếng Anh',
+      );
+    });
+
+    it('mức im lặng WARNING và CRITICAL hiện đúng câu tiếng Anh và mức màu', async () => {
+      mockHealthApi(
+        makeHealth({
+          queue_alert: { over_count: true, over_wait: false, max_waiting: 5 },
+          silence: { level: 'CRITICAL', quiet_ms: 15_000_000 },
+        }),
+      );
+      renderHealth();
+      await advance();
+      await act(() => i18n.changeLanguage('en'));
+      expect(textOf('email-health-waiting-warning')).toBe('Over 5 waiting emails');
+      expect(textOf('email-health-received-warning')).toBe('Over 4 hours without emails');
+      expect(
+        screen.getByTestId('email-health-received-warning').getAttribute('data-severity'),
+      ).toBe('danger');
+    });
   });
 
   it.each([

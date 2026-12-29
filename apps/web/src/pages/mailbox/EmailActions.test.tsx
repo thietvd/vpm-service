@@ -1200,7 +1200,7 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
 
   it.each([
     ['hàng đợi không lọc', '/hang-doi-thu', '', 2],
-    ['hàng đợi có lọc', '/hang-doi-thu', 'Thư', 3],
+    ['hàng đợi có lọc', '/hang-doi-thu', 'Thư', 2],
     ['hộp thư', '/hop-thu', '', 1],
   ] as const)(
     'P7: đang ở %s mà nhận kết quả thì mỗi khóa đang hiện chỉ GET một lần',
@@ -1222,19 +1222,24 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
         if (result instanceof Error) page.emails.splice(0, 1);
         const active = page.queryClient
           .getQueryCache()
-          .findAll({ queryKey: ['mailbox'], type: 'active' });
+          .findAll({ queryKey: ['mailbox'], type: 'active' })
+          .filter(({ queryKey }) => queryKey[1] !== 'queueAlert');
         expect(active.length).toBe(keys);
         page.state.list = 'hold';
         const before = page.requests.length;
         await page.release('heldWrite');
         const sent = page.requests.slice(before).filter(({ method }) => method === 'GET');
+        const expectedGets = [
+          ...active.map(({ queryKey }) =>
+            canonicalJson([path === '/hop-thu' ? '/emails' : '/emails/queue', queryKey[3]]),
+          ),
+          ...(!(result instanceof Error) && path === '/hang-doi-thu'
+            ? [canonicalJson(['/emails/queue/alert', {}])]
+            : []),
+        ].sort();
         expectSafeEqual(
           sent.map((item) => canonicalJson([item.path, item.query])).sort(),
-          active
-            .map(({ queryKey }) =>
-              canonicalJson([path === '/hop-thu' ? '/emails' : '/emails/queue', queryKey[3]]),
-            )
-            .sort(),
+          expectedGets,
           'Mỗi khóa đang hiện phải GET đúng một lần, không GET gì khác',
         );
         expect(rowIds()).toEqual([]);
@@ -2183,7 +2188,7 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
     const cached = page.queryClient
       .getQueryCache()
       .findAll({ queryKey: ['mailbox'] })
-      .filter(({ state }) => state.data !== undefined)
+      .filter(({ queryKey, state }) => queryKey[1] !== 'queueAlert' && state.data !== undefined)
       .map(({ queryKey, state }) =>
         queryKey[1] === 'queue'
           ? 'danh sách'
@@ -2215,7 +2220,7 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
   type Row = [gets: string, cached: string, shown: Screen];
   /** Có kết quả thì mọi bản cũ mất ở mọi nơi, nên năm nơi này như nhau. */
   const DROPPED = {
-    'danh sách': ['queue queue', '', LOADING],
+    'danh sách': ['queue queue queue/alert', '', LOADING],
     B: ['302', '', LOADING],
     C: ['303', '', LOADING],
     'đang đăng xuất': ['301', '', LOADING],
@@ -2232,7 +2237,7 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
   const EXPECTED: Record<Result, Record<Place, Row>> = {
     'email null': {
       'A đang mở': [
-        '/me/preferences queue queue',
+        '/me/preferences queue queue queue/alert',
         '',
         withAlert(LOADING, `Đã lưu. ${LEFT_SCOPE}.`),
       ],
@@ -2248,6 +2253,7 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
       'A đang mở': ['', '', withAlert(BLANK, withRetry(NOT_FOUND_TEXT))],
       'A mở lại': ['', '', withAlert(BLANK, withRetry(NOT_FOUND_TEXT))],
       ...DROPPED,
+      'danh sách': ['queue queue', '', LOADING],
     },
     '409': {
       'A đang mở': [

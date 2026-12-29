@@ -3,6 +3,7 @@ import {
   ApiRequestError,
   getEmailHealth,
   getEmailMessage,
+  getEmailQueueAlert,
   getEmailSource,
   ignoreEmail,
   listEmailMessages,
@@ -15,6 +16,7 @@ import type {
   EmailDetailDto,
   EmailHealthDto,
   EmailListItemDto,
+  EmailQueueAlertDto,
   EmailSourceDto,
   IgnoreEmailInput,
   ListEmailMessagesQuery,
@@ -46,6 +48,7 @@ export const mailboxKeys = {
   source: (userId: number | null, id: number | null) => ['mailbox', 'source', userId, id] as const,
   queue: (userId: number | null, query?: Partial<ListEmailQueueQuery>) =>
     ['mailbox', 'queue', userId, query ?? null] as const,
+  queueAlert: (userId: number | null) => ['mailbox', 'queueAlert', userId] as const,
   health: (userId: number | null) => ['mailbox', 'health', userId] as const,
 };
 
@@ -113,6 +116,19 @@ export function useEmailHealth(enabled = true): UseQueryResult<EmailHealthDto, E
     ready,
     isReadyNow,
     queryFn: (signal) => getEmailHealth(http, signal),
+    enabled,
+    refetchInterval: HEALTH_REFRESH_MS,
+  });
+}
+
+/** Queue backlog alert for EM-02, read again every minute while the tab is open. */
+export function useEmailQueueAlert(enabled = true): UseQueryResult<EmailQueueAlertDto, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
+  return useScopedQuery<EmailQueueAlertDto>({
+    queryKey: mailboxKeys.queueAlert(userId),
+    ready,
+    isReadyNow,
+    queryFn: (signal) => getEmailQueueAlert(http, signal),
     enabled,
     refetchInterval: HEALTH_REFRESH_MS,
   });
@@ -196,7 +212,11 @@ export const MAILBOX_LOCK_ID = 'mailbox-write';
 
 export const MAILBOX_CANCEL_KEYS = MAIL_KEYS;
 
-export const MAILBOX_INVALIDATION_KEYS = [...MAIL_KEYS, ['audit']] as const;
+export const MAILBOX_INVALIDATION_KEYS = [
+  ...MAIL_KEYS,
+  ['mailbox', 'queueAlert'],
+  ['audit'],
+] as const;
 
 /** Máy chủ trả 403 hoặc 404: người dùng không còn được thấy bản ghi này. */
 export const isDeniedError = (error: unknown): error is ApiRequestError =>

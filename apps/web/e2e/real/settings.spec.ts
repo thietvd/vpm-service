@@ -24,6 +24,12 @@ const NUMERIC_KEYS = Object.keys(SYSTEM_SETTINGS).filter(
 
 const ALL_KEYS: readonly SettingKey[] = ['timezone', ...NUMERIC_KEYS];
 
+const RENDERED_KEYS: readonly SettingKey[] = [
+  'timezone',
+  ...NUMERIC_KEYS.filter((key) => !key.startsWith('auth.')),
+  ...NUMERIC_KEYS.filter((key) => key.startsWith('auth.')),
+];
+
 const EXPECTED_UNITS_VI: Record<NumericSettingKey, string> = {
   bam_don_threshold_seconds: 'giây',
   offline_max_delay_hours: 'giờ',
@@ -32,6 +38,8 @@ const EXPECTED_UNITS_VI: Record<NumericSettingKey, string> = {
   'auth.lockout_minutes': 'phút',
   'auth.session_idle_minutes': 'phút',
   'auth.session_absolute_hours': 'giờ',
+  'email.queue_wait_minutes': 'phút',
+  'email.queue_max_waiting': 'thư',
 };
 
 const SEEDED_NON_DEFAULT_PATCH = {
@@ -42,6 +50,8 @@ const SEEDED_NON_DEFAULT_PATCH = {
   'auth.lockout_minutes': 20,
   'auth.session_idle_minutes': 45,
   'auth.session_absolute_hours': 24,
+  'email.queue_wait_minutes': 20,
+  'email.queue_max_waiting': 5,
 } as const;
 
 async function readSettingKeysOnPage(page: PwPage): Promise<string[]> {
@@ -161,7 +171,9 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
     await expect(page.locator('[data-setting-key]').first()).toBeVisible();
 
     const renderedKeys = await readSettingKeysOnPage(page);
-    expectExactIdSet(renderedKeys, [...ALL_KEYS], 'AD-04 rendered setting keys', { ordered: true });
+    expectExactIdSet(renderedKeys, [...RENDERED_KEYS], 'AD-04 rendered setting keys', {
+      ordered: true,
+    });
 
     for (const key of NUMERIC_KEYS) {
       const actualVal = await readInputValue(page, key);
@@ -215,7 +227,7 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
     await page.close();
   });
 
-  test('09-11: each single save sends exact flat key, keeps other 7 keys and all defaults intact immediately after PUT, persists across reload, and writes system_setting audit row', async ({
+  test('09-11: each single save sends exact flat key, keeps other 9 keys and all defaults intact immediately after PUT, persists across reload, and writes system_setting audit row', async ({
     adminSession,
     apiCall,
   }) => {
@@ -269,7 +281,7 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
       afterFirst,
       'bam_don_threshold_seconds',
       nextBamDon,
-      'First PUT must update only bam_don_threshold_seconds and keep other 7 keys and defaults intact',
+      'First PUT must update only bam_don_threshold_seconds and keep other 9 keys and defaults intact',
     );
 
     // Second save: dotted key auth.lockout_minutes (dedicated GET /settings immediately before)
@@ -301,7 +313,7 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
       afterSecond,
       'auth.lockout_minutes',
       nextLockout,
-      'Second PUT must update only auth.lockout_minutes and keep other 7 keys and defaults intact',
+      'Second PUT must update only auth.lockout_minutes and keep other 9 keys and defaults intact',
     );
 
     // Reload page and confirm persistence
@@ -355,7 +367,7 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
     await page.close();
   });
 
-  test('09-12 [Hồi quy]: direct PUT rejects min-1, max+1, min+0.5 for all 7 numeric keys and invalid timezone with 400 VALIDATION_FAILED without mutating settings after each call', async ({
+  test('09-12 [Hồi quy]: direct PUT rejects min-1, max+1, min+0.5 for all 9 numeric keys and invalid timezone with 400 VALIDATION_FAILED without mutating settings after each call', async ({
     adminSession,
     apiCall,
   }) => {

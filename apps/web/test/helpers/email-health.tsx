@@ -29,18 +29,40 @@ type Delay = EmailHealthDto['last_24h']['delay_ms'];
 
 /** Mọi số khác nhau, để hiện nhầm trường thì ca đỏ. */
 export function makeHealth(overrides: Overrides = {}, delay: Partial<Delay> = {}): EmailHealthDto {
+  const waiting = overrides.queue?.waiting ?? 4;
   return {
     generated_at: '2026-12-20T12:00:00+07:00',
-    connection: null,
     last_received_at: '2026-12-20T11:58:00+07:00',
     templates: [],
     ...overrides,
+    connection: {
+      status: 'NOT_CONFIGURED',
+      last_success_at: null,
+      last_error: null,
+      last_error_at: null,
+      failure_count: 0,
+      ...overrides.connection,
+    },
     queue: {
-      waiting: 4,
+      waiting,
       oldest_received_at: '2026-12-20T09:15:00+07:00',
       edited: 3,
-      over_limit: false,
       ...overrides.queue,
+    },
+    queue_alert: {
+      waiting,
+      over_count: false,
+      longest_wait_ms: waiting === 0 ? null : 60_000,
+      over_wait: false,
+      max_waiting: 10,
+      wait_minutes: 15,
+      ...overrides.queue_alert,
+    },
+    silence: {
+      last_mail_at: '2026-12-20T11:58:00+07:00',
+      quiet_ms: null,
+      level: 'NONE',
+      ...overrides.silence,
     },
     pending: { new_count: 6, error_count: 0, system_error_count: 0, ...overrides.pending },
     last_24h: {

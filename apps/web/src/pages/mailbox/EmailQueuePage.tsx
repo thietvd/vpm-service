@@ -17,6 +17,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import {
   MANUAL_QUEUE_REASONS,
   type EmailListItemDto,
+  type EmailQueueAlertDto,
   type ListEmailQueueQuery,
   type ManualQueueReason,
   type Page,
@@ -32,7 +33,7 @@ import {
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
 import { ListPreferences } from '../../components/ListPreferences';
-import { mailboxKeys, useListEmailQueue } from '../../queries/mailbox';
+import { mailboxKeys, useEmailQueueAlert, useListEmailQueue } from '../../queries/mailbox';
 import { useListPreferences, useListView } from '../../queries/preferences';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
@@ -45,8 +46,6 @@ import { codeLabel, waitText } from './mailbox-format';
 import { WholeWords } from './WholeWords';
 
 const PAGE_SIZE = 50;
-/** Quá số thư chờ này thì cảnh báo (đặc tả 11.4). */
-const MAX_WAITING_MAILS = 10;
 const ALL = '__all__';
 const ALLOWED_FILTERS = { reason: MANUAL_QUEUE_REASONS } as const;
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
@@ -65,7 +64,6 @@ interface QueueView {
 const FIRST_VIEW: QueueView = { handled: false, page: 1, reason: null, q: '' };
 /** Chỉ cần `total`. */
 const COUNT_ONLY = { page: 1, page_size: 1 } as const;
-const ALL_WAITING: Partial<ListEmailQueueQuery> = { handled: false, ...COUNT_ONLY };
 
 const reasonOf = (value: unknown): ManualQueueReason | null =>
   MANUAL_QUEUE_REASONS.find((code) => code === value) ?? null;
@@ -140,12 +138,9 @@ export function EmailQueuePage() {
     otherTab,
     isQueryable && otherTabDenied.deniedError === null,
   );
-  // Không lọc thì một trong hai số ở trên đã là số thư chờ.
-  const allWaitingDenied = useDeniedQuery(mailboxKeys.queue(userId, ALL_WAITING));
-  const allWaitingQuery = useListEmailQueue(
-    ALL_WAITING,
-    isQueryable && hasFilters && allWaitingDenied.deniedError === null,
-  );
+  const alertKey = mailboxKeys.queueAlert(userId);
+  const alertDenied = useDeniedQuery(alertKey);
+  const alertQuery = useEmailQueueAlert(isQueryable && alertDenied.deniedError === null);
 
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
   const data = isQueryable ? source.data : undefined;
@@ -161,7 +156,13 @@ export function EmailQueuePage() {
   const tabTotals = handled
     ? { waiting: otherTotal, handled: currentTotal }
     : { waiting: currentTotal, handled: otherTotal };
-  const waitingTotal = hasFilters ? totalOf(allWaitingQuery, allWaitingDenied) : tabTotals.waiting;
+  const queueAlert: EmailQueueAlertDto | null =
+    isQueryable &&
+    alertDenied.deniedError === null &&
+    alertQuery.isSuccess &&
+    alertQuery.fetchStatus === 'idle'
+      ? alertQuery.data
+      : null;
 
   /** Đổi thẻ hay đổi lọc đều về trang 1. */
   const changeView = (patch: Partial<Omit<QueueView, 'page'>>) => {
@@ -171,7 +172,10 @@ export function EmailQueuePage() {
   const retryAll = () => {
     source.retry();
     otherTabDenied.retry();
-    allWaitingDenied.retry();
+    alertDenied.retry();
+    if (alertDenied.deniedError === null && alertQuery.isError) {
+      void alertQuery.refetch();
+    }
   };
   const clearFilters = () => {
     setSearchDraft('');
@@ -236,6 +240,26 @@ export function EmailQueuePage() {
     return total === null ? label : t('mailbox:queue.tabs.withTotal', { label, total });
   };
 
+  const queueAlertMessage = (() => {
+    if (queueAlert === null || (!queueAlert.over_count && !queueAlert.over_wait)) {
+      return null;
+    }
+    if (queueAlert.over_count && queueAlert.over_wait) {
+      return t('mailbox:queue.tooManyAndTooLong', {
+        count: queueAlert.waiting,
+        limit: queueAlert.max_waiting,
+        minutes: queueAlert.wait_minutes,
+      });
+    }
+    if (queueAlert.over_count) {
+      return t('mailbox:queue.tooMany', {
+        count: queueAlert.waiting,
+        limit: queueAlert.max_waiting,
+      });
+    }
+    return t('mailbox:queue.tooLong', { minutes: queueAlert.wait_minutes });
+  })();
+
   return (
     <Stack gap="lg">
       <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
@@ -254,10 +278,8 @@ export function EmailQueuePage() {
       </Group>
 
       <LeftScopeNotice />
-      {waitingTotal !== null && waitingTotal > MAX_WAITING_MAILS ? (
-        <AdminAlert variant="warning">
-          {t('mailbox:queue.tooMany', { count: waitingTotal, limit: MAX_WAITING_MAILS })}
-        </AdminAlert>
+      {queueAlertMessage !== null ? (
+        <AdminAlert variant="warning">{queueAlertMessage}</AdminAlert>
       ) : null}
 
       <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>

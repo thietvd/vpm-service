@@ -11,7 +11,7 @@ export const SETTING_NUMERIC_KEYS = Object.keys(SYSTEM_SETTINGS).filter(
   (key): key is NumericSettingKey => key !== 'timezone',
 );
 
-export type SettingsUnitKey = 'seconds' | 'hours' | 'months' | 'times' | 'minutes';
+export type SettingsUnitKey = 'seconds' | 'hours' | 'months' | 'times' | 'minutes' | 'emails';
 
 export const SETTING_UNIT_KEYS: Record<NumericSettingKey, SettingsUnitKey> = {
   bam_don_threshold_seconds: 'seconds',
@@ -21,6 +21,8 @@ export const SETTING_UNIT_KEYS: Record<NumericSettingKey, SettingsUnitKey> = {
   'auth.lockout_minutes': 'minutes',
   'auth.session_idle_minutes': 'minutes',
   'auth.session_absolute_hours': 'hours',
+  'email.queue_wait_minutes': 'minutes',
+  'email.queue_max_waiting': 'emails',
 };
 
 export type SettingsDraft = Record<NumericSettingKey, string>;
