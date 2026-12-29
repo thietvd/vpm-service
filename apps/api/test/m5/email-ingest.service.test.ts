@@ -1087,8 +1087,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         const exists = vi
           .spyOn(store, 'exists')
           .mockRejectedValueOnce(new Error(`cannot check of ${TMS_SENDER}`));
-        expect(await ingestErrorOf(() => service.ingest(oldMail(opts)))).toBe('clean');
+        const locks = await captureAdvisoryLocks(async () => {
+          expect(await ingestErrorOf(() => service.ingest(oldMail(opts)))).toBe('clean');
+        });
         expect(exists.mock.calls.length).toBe(1);
+        // No lock of the customer: the question comes first, and the file needs no second look.
+        expect(locks).toEqual([]);
         expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
         expect([store.puts, store.deletes]).toEqual([1, 1]);
         expectSafe(!logged.includes('Email file kept'), 'T10-17: the file is not in doubt');
