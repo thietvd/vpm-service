@@ -62,7 +62,7 @@ settle() {
   if restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'MOI' else 'CU' end from pg_database where datname = 'vpm'") || current=
   fi
-  if [ "$phase" = DOI ] && [ "$(sql vpm postgres "select count(*) from pg_database where datname = '$old'")" = 1 ]; then
+  if [ "$phase" = DOI ] && [ "$current" = MOI ]; then
     phase=XONG
     return
   elif [ "$current" = CU ]; then
@@ -74,6 +74,7 @@ settle() {
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã xóa CSDL tạm. Lần chạy sau tự xóa, muốn xóa ngay thì chạy:' \
         "$by_hand -c '$drop'"
   elif [ "$phase" = DOI ]; then
+    code=4
     warn "db-restore: $reason. KHÔNG RÕ đã thay CSDL chưa. ĐỪNG mở dịch vụ. Chạy lần lượt hai lệnh này:" \
       "$restart_by_hand" \
       "$by_hand -Atc \"select oid from pg_database where datname = 'vpm'\"" \
@@ -152,7 +153,7 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 check_services() {
   local ids states state
   local -a id_list=() state_list=()
-  ids=$(docker compose ps -aq web api worker) || true
+  ids=$(docker compose ps -aq web api worker) || fail 'không hỏi được trạng thái dịch vụ'
   [ -n "$ids" ] || return 0
   while IFS= read -r state; do
     if [ -n "$state" ]; then id_list+=("$state"); fi
@@ -183,6 +184,7 @@ db_owner=$(value vpm postgres "select pg_get_userbyid(datdba) from pg_database w
 # Giới hạn 0 thì API không chạy được; chủ khác `vpm` cũng chỉ có thể do một lần phục hồi bị ngắt để lại.
 need_reopen=
 if [ "$limit" = 0 ]; then
+  limit=-1
   need_reopen=1
 elif [ "$db_owner" != vpm ]; then
   need_reopen=1
@@ -227,6 +229,7 @@ temp_oid=$oid
 say "CSDL tạm: $temp, OID $temp_oid"
 # Câu lỗi lúc nạp có thể kèm dữ liệu, nên CSDL tạm không ghi lỗi vào nhật ký của postgres.
 sql postgres postgres "
+  alter database $temp set log_min_messages = panic;
   alter database $temp set log_min_error_statement = panic" || fail 'không tắt được việc ghi lỗi'
 in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || fail 'phục hồi hỏng'
 has_users=$(value vpm "$temp" "select to_regclass('public.\"user\"') is not null") ||
@@ -303,7 +306,7 @@ from \"user\" u cross join lateral (values
       where b.user_id = u.id),
     u.team_id,
     (select array_agg(t.id order by t.id)
-      from (select 0 as id, 0 as lead_user_id) t
+      from team t
       where t.lead_user_id = u.id)
   )::text)
 ) part (n, name, value)
@@ -318,7 +321,7 @@ list_ok() {
     ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
-    length($3) != 32 || $3 ~ /[^0-9a-f]/ { bad = 1; next }
+    length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
     END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
@@ -410,7 +413,7 @@ else
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
-      select 'user', 'ngoai-danh-sach-' || id, 'locked', 'false', 'true', null, now(), 'SYSTEM'
+      select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
     for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
@@ -444,7 +447,7 @@ admins=$(value vpm "$temp" "
     )") || admins=
 case $admins in
   '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
-  *) say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
+  '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
   *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
 
@@ -465,7 +468,7 @@ sql postgres postgres "
     if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
       raise exception 'old database is open for connections';
     end if;
-    if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is null then
+    if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is distinct from 'postgres' then
       raise exception 'old database is not owned by postgres';
     end if;
     if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
