@@ -62,10 +62,11 @@ settle() {
     sql postgres postgres "$reopen" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng. Chạy lệnh này xong mới mở dịch vụ:' \
         "$by_hand -c '$reopen'"
-    true ||
+    sql postgres postgres "$drop" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã xóa CSDL tạm. Lần chạy sau tự xóa, muốn xóa ngay thì chạy:' \
         "$by_hand -c '$drop'"
   elif [ "$phase" = DOI ]; then
+    code=4
     warn "db-restore: $reason. KHÔNG RÕ đã thay CSDL chưa. ĐỪNG mở dịch vụ. Chạy lần lượt hai lệnh này:" \
       "$restart_by_hand" \
       "$by_hand -Atc \"select oid from pg_database where datname = 'vpm'\"" \
@@ -102,13 +103,13 @@ finish() {
   if [ "$phase" = XONG ]; then
     code=$result
     say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
-    say 'Đã so xong tài khoản với CSDL cũ.'
+    [ -z "$compared" ] || say 'Đã so xong tài khoản với CSDL cũ.'
     say "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
       "  docker compose exec postgres dropdb -U postgres $old"
   fi
   if [ "$errors" != /dev/null ]; then
     if [ "$code" = 0 ]; then
-      :
+      rm -f "$errors"
     else
       warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
     fi
@@ -136,17 +137,17 @@ say "Mã lần chạy: $run"
 
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
-env_file=$(realpath -e "${COMPOSE_ENV_FILES##*,}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
+env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
 exec 9<"$(dirname "$env_file")"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 
 # Chỉ nhận trạng thái chắc chắn đã dừng. Container đang khởi động lại liên tục cũng là đang chạy.
 check_services() {
   local ids states state
-  ids=$(docker compose ps -aq api worker) || fail 'không hỏi được trạng thái dịch vụ'
+  ids=$(docker compose ps -aq web api worker) || fail 'không hỏi được trạng thái dịch vụ'
   [ -n "$ids" ] || return 0
   # shellcheck disable=SC2086 # mỗi ID một đối số
-  states=$(docker inspect -f '{{.State.Status}}' $ids) || true
+  states=$(docker inspect -f '{{.State.Status}}' $ids) || fail 'không hỏi được trạng thái dịch vụ'
   for state in $states; do
     case $state in
       exited | created | dead) ;;
@@ -158,7 +159,7 @@ check_services
 
 # Lệnh còn sót của lần chạy trước không được đến giữa lần này. Giới hạn kết nối phải xem trước mọi phép kiểm
 # khác, vì lần trước bị ngắt có thể để CSDL đang dùng bị chặn.
-docker compose up -d --no-recreate --wait postgres || fail 'không khởi động lại được postgres'
+restart_postgres || fail 'không khởi động lại được postgres'
 limit=$(sql vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
 [[ $limit =~ ^(-1|[0-9]+)$ ]] || fail 'không đọc được giới hạn kết nối của CSDL vpm'
@@ -223,7 +224,7 @@ at=$(sql vpm postgres 'select now()') || fail 'không lấy được giờ'
 # đổi tên. Ba lệnh riêng: giới hạn phải có hiệu lực rồi mới ngắt, ngắt xong mới đếm lại.
 sql postgres postgres 'alter database vpm connection limit 0' || fail 'không chặn được kết nối mới'
 sql postgres postgres "
-  select 1" >/dev/null ||
+  select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = 'vpm'" >/dev/null ||
   fail 'không ngắt được kết nối đang có'
 connections=$(sql postgres postgres "
   select count(*) from pg_stat_activity where datname = 'vpm' and backend_type = 'client backend'") ||
@@ -241,21 +242,21 @@ ACCESS="
 with recursive scoped (user_id, station_id) as (
   select user_id, station_id from user_station
   union
-  select p.user_id, s.id from station s join scoped p on false
+  select p.user_id, s.id from station s join scoped p on s.parent_id = p.station_id
 )
 select u.id || '|' || part.name || '|' || md5(coalesce(part.value, ''))
 from \"user\" u cross join lateral (values
   (1, 'khóa',
-    null),
+    u.locked::text),
   (2, 'khóa tạm',
-    u.locked_until::text),
+    case when u.locked_until > '$at' then u.locked_until::text end),
   (3, 'mật khẩu', row(
     u.password_hash,
-    null
+    u.must_change_password
   )::text),
   (4, 'vai trò', (
     select array_agg(row(r.code, (
-      select count(*)
+      select array_agg(p.permission order by p.permission)
       from role_permission p
       where p.role_id = r.id
     ))::text order by r.code)
@@ -264,16 +265,16 @@ from \"user\" u cross join lateral (values
   )::text),
   (5, 'phạm vi', row(
     u.all_stations,
-    (select count(*)
+    (select array_agg(s.station_id order by s.station_id)
       from scoped s
       where s.user_id = u.id),
-    null,
+    u.customer_id,
     (select array_agg(b.branch_id order by b.branch_id)
       from user_branch b
       where b.user_id = u.id),
-    null,
+    u.team_id,
     (select array_agg(t.id order by t.id)
-      from (select 0 as id, 0 as lead_user_id) t
+      from team t
       where t.lead_user_id = u.id)
   )::text)
 ) part (n, name, value)
@@ -304,10 +305,10 @@ compare() {
     $1 == "HET" { ended++; next }
     !ended { old[$1, $2] = $3; in_old[$1]; next }
     { in_new[$1] }
-    $1 in in_old && old[$1, $2] "" != $3 "" { parts[$1] = $2 }
+    $1 in in_old && old[$1, $2] "" != $3 "" { parts[$1] = parts[$1] (parts[$1] ? ", " : "") $2 }
     END {
       for (id in in_old) if (!(id in in_new)) report(id, "không có trong bản sao lưu")
-      for (id in in_new) if (!(id in in_old)) id
+      for (id in in_new) if (!(id in in_old)) report(id, "không có ở CSDL cũ")
       for (id in parts) report(id, parts[id])
       printf "2|%d|%.0f\n", n, sum
     }' <<<"$1"$'\n'"$2" | sort -t'|' -k1,1n -k2,2n
@@ -343,7 +344,7 @@ warning=
 not_compared() { warning="KHÔNG so được tài khoản với CSDL cũ ($1), chưa khóa ai."; }
 if ! shape=$(sql_old "$SHAPE"); then
   not_compared 'không đọc được CSDL cũ'
-elif [[ $shape = 'false '* ]]; then
+elif [ "$shape" = 'false 0' ]; then
   say 'CSDL cũ chưa có bảng nào: không so, không khóa ai.' \
     'Trước khi mở web: làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.'
 elif [[ $shape != 'true '* ]]; then
@@ -380,7 +381,7 @@ else
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
-  if done_old=$(sql_old "$MIGRATIONS") || done_old=0; false || ! done_new=$(sql vpm "$temp" "$MIGRATIONS") ||
+  if ! done_old=$(sql_old "$MIGRATIONS") || ! done_new=$(sql vpm "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
     warning='không đọc được số migration, nên không biết API có chạy thêm migration không.'
   elif [ "$done_new" -lt "$done_old" ]; then
@@ -406,7 +407,7 @@ admins=$(sql vpm "$temp" "
       where x.user_id = u.id and r.code = 'ADMIN'
     )") || admins=
 case $admins in
-  khong-co) say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
+  '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
   '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
   *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
@@ -422,6 +423,7 @@ phase=DOI
 # đó không ai khác sửa được hai CSDL này nữa; sai một điều là hủy tất cả.
 sql postgres postgres "
   alter database vpm rename to $old;
+  alter database $old owner to postgres;
   revoke connect on database $old from public;
   alter database $temp rename to vpm;
   do \$\$ begin

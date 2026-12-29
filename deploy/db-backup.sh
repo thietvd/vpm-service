@@ -6,7 +6,7 @@
 # Ghi vào tệp tạm, đọc lại được trọn vẹn mới đặt tên thật, nên lần sao lưu hỏng không đụng tới các bản
 # đã có. Mã thoát: 0 xong, dòng cuối là đường dẫn tệp; 1 không có bản sao lưu mới dùng được.
 set -euo pipefail
-umask 022
+umask 077
 
 reason='bị ngắt hoặc gặp lỗi ngoài dự kiến'
 complete=
@@ -28,7 +28,7 @@ fail() {
 # là tệp đã mất.
 undo_name() {
   local names
-  [ "$target" -ef "$tmp" ] && names=$(ls -A "$dir" 2>/dev/null) &&
+  [ "$target" -ef "$tmp" ] && rm -f "$target" && names=$(ls -A "$dir" 2>/dev/null) &&
     [[ $'\n'$names$'\n' != *$'\n'"${target##*/}"$'\n'* ]]
 }
 
