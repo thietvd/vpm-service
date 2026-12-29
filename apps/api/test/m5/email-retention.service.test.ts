@@ -331,15 +331,15 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       .spyOn(testDb.db, 'select')
       .mockImplementation((...args: Parameters<typeof select>) => {
         reads += 1;
-        // The setting, the first batch, then this one, which finds nothing.
-        if (reads === 3) {
+        // The setting, the first batch, its shared-key check, then this one, which finds nothing.
+        if (reads === 4) {
           stop.abort();
         }
         return select(...args);
       });
     await expectIncomplete(service.purge(NOW, stop.signal));
     spy.mockRestore();
-    expect(reads).toBe(3);
+    expect(reads).toBe(4);
     expect(await files()).toEqual([gone('m1')]);
     expect(await newAudits()).toEqual([auditOf(1, 0)]);
     expectSafe(logged.includes('Email retention stopped early'), 'the log must tell of the stop');
@@ -355,8 +355,8 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       .spyOn(testDb.db, 'select')
       .mockImplementation((...args: Parameters<typeof select>) => {
         reads += 1;
-        // The setting, the first batch, then this one.
-        if (reads === 3) {
+        // The setting, the first batch, its shared-key check, then this one.
+        if (reads === 4) {
           throw new Error('SECOND_BATCH_FAILED');
         }
         return select(...args);
@@ -645,7 +645,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         })),
       ),
     );
-    // One read of the setting and four batches. Without a limit, a loop that never ends would hang.
+    // One read of the setting, four batches, and one shared-key query per non-empty batch.
     const select = testDb.db.select.bind(testDb.db);
     let reads = 0;
     const spy = vi
@@ -660,7 +660,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     await expectIncomplete(service.purge(NOW));
     spy.mockRestore();
 
-    expect([reads, memory.deletes]).toEqual([5, 401]);
+    expect([reads, memory.deletes]).toEqual([8, 401]);
     expect(await files()).toEqual([
       ...names.slice(0, 200).map(kept),
       ...names.slice(200).map((name) => gone(name)),
@@ -786,6 +786,126 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect(await purge(NOW)).toEqual({ deleted: 0, failed: 0, orphans: 0 });
     expect(await files()).toEqual([kept('m1')]);
     expect(await newAudits()).toEqual([]);
+  });
+
+  describe('#316: shared eml_path across rows', () => {
+    const countOf = (line: string) => logged.split(line).length - 1;
+
+    it('T316-01: keeps a file shared with an unexpired row, deletes others', async () => {
+      const idA = await addMail('a');
+      await addMail('b', { received_at: NOW, eml_path: keyOf('a') });
+      await addMail('c');
+      const [beforeA, beforeB] = await rows();
+      const fileA = Buffer.from(memory.stored.get(keyOf('a'))!);
+
+      await expectIncomplete(service.purge(NOW));
+
+      const after = await rows();
+      expect(after.length).toBe(3);
+      expectSafe(
+        JSON.stringify(after[0]) === JSON.stringify(beforeA),
+        'T316-01: row A must not change any column',
+      );
+      expectSafe(
+        JSON.stringify(after[1]) === JSON.stringify(beforeB),
+        'T316-01: row B must not change any column',
+      );
+      expect(await files()).toEqual([kept('a'), kept('b'), gone('c')]);
+      expectSafe(
+        [...memory.stored.keys()].join() === keyOf('a') &&
+          memory.stored.get(keyOf('a'))?.equals(fileA) === true,
+        'T316-01: only the file of C may be deleted; file of A must stay untouched',
+      );
+      expect(memory.deletes).toBe(1);
+      expect(await newAudits()).toEqual([auditOf(1, 1)]);
+      expect(countOf(`Email file not deleted (email_message.id=${idA}, code=EML_KEY_SHARED)`)).toBe(
+        1,
+      );
+      expect(countOf('EML_KEY_MISMATCH')).toBe(0);
+      expect(countOf('Email retention finished (deleted=1, failed=1, orphans=0)')).toBe(1);
+    });
+
+    it('T316-02: two expired rows sharing A key: mismatch before shared, one error per mail', async () => {
+      const idA = await addMail('a');
+      const idB = await addMail('b', { eml_path: keyOf('a') });
+      const before = await rows();
+      const fileA = Buffer.from(memory.stored.get(keyOf('a'))!);
+
+      await expectIncomplete(service.purge(NOW));
+
+      expectSafe(
+        JSON.stringify(await rows()) === JSON.stringify(before),
+        'T316-02: neither row may change',
+      );
+      expectSafe(
+        [...memory.stored.keys()].join() === keyOf('a') &&
+          memory.stored.get(keyOf('a'))?.equals(fileA) === true,
+        'T316-02: the shared file must stay untouched',
+      );
+      expect(memory.deletes).toBe(0);
+      expect(await newAudits()).toEqual([auditOf(0, 2)]);
+      expect(countOf(`Email file not deleted (email_message.id=${idA}, code=EML_KEY_SHARED)`)).toBe(
+        1,
+      );
+      expect(
+        countOf(`Email file not deleted (email_message.id=${idB}, code=EML_KEY_MISMATCH)`),
+      ).toBe(1);
+      expect(countOf(`Email file not deleted (email_message.id=${idB}, code=EML_KEY_SHARED)`)).toBe(
+        0,
+      );
+      expect(
+        countOf(`Email file not deleted (email_message.id=${idA}, code=EML_KEY_MISMATCH)`),
+      ).toBe(0);
+      expect(countOf('Email retention finished (deleted=0, failed=2, orphans=0)')).toBe(1);
+    });
+
+    it('T316-03: asks the database once for shared keys per batch of three mails', async () => {
+      for (const name of ['m1', 'm2', 'm3']) {
+        await addMail(name);
+      }
+      const select = testDb.db.select.bind(testDb.db);
+      const projections: string[][] = [];
+      const spy = vi
+        .spyOn(testDb.db, 'select')
+        .mockImplementation((...args: Parameters<typeof select>) => {
+          const fields = args[0] as Record<string, unknown> | undefined;
+          projections.push(fields ? Object.keys(fields).sort() : []);
+          return select(...args);
+        });
+      const counts = await purge(NOW);
+      spy.mockRestore();
+
+      expect(counts).toEqual({ deleted: 3, failed: 0, orphans: 0 });
+      expect(memory.deletes).toBe(3);
+      expect(await files()).toEqual([gone('m1'), gone('m2'), gone('m3')]);
+      const sharedQueries = projections.filter(
+        (cols) => cols.length === 1 && cols[0] === 'eml_path',
+      );
+      expect([projections.length, sharedQueries.length]).toEqual([4, 1]);
+    });
+
+    it('shared-key query failure aborts the run like nextBatch failure', async () => {
+      await addMail('m1');
+      const select = testDb.db.select.bind(testDb.db);
+      let reads = 0;
+      const spy = vi
+        .spyOn(testDb.db, 'select')
+        .mockImplementation((...args: Parameters<typeof select>) => {
+          reads += 1;
+          // The setting, the first batch, then the shared-key query for that batch.
+          if (reads === 3) {
+            throw new Error('SHARED_QUERY_FAILED');
+          }
+          return select(...args);
+        });
+      const isOriginal = await failsWith(service.purge(NOW), 'SHARED_QUERY_FAILED');
+      spy.mockRestore();
+
+      expectSafe(isOriginal, 'the error of the shared-key query must leave purge');
+      expect(memory.deletes).toBe(0);
+      expect(await files()).toEqual([kept('m1')]);
+      expect(await newAudits()).toEqual([]);
+    });
   });
 
   describe('#286: files that no mail points at', () => {
