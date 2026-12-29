@@ -474,7 +474,6 @@ export class TeamsService {
         throw new ApiError(404, 'NOT_FOUND', 'Team not found');
       }
 
-      assertBaseVersion('Team', input.base_version, existingTeam.version);
 
       // Re-verify lead after lock acquisition. When pre-check skipped locking targets because an
       // incoming member failed scope pre-check, read leadRow non-locking so a valid lead still
