@@ -13,8 +13,8 @@ import {
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconListDetails, IconSearch } from '@tabler/icons-react';
-import { useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import type { ApiRequestError } from '@vpm/api-client';
+import { hashKey, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { ApiRequestError } from '@vpm/api-client';
 import {
   MANUAL_QUEUE_REASONS,
   type EmailListItemDto,
@@ -132,39 +132,72 @@ export function EmailQueuePage() {
     ...(reason !== null ? { reason } : {}),
     ...(q !== '' ? { q } : {}),
   };
+  const queryClient = useQueryClient();
+  const [forbidden, setForbidden] = useState<{
+    userId: number | null;
+    error: ApiRequestError;
+  } | null>(null);
+  const forbiddenError = forbidden?.userId === userId ? forbidden.error : null;
+  const isForbidden = forbiddenError !== null;
+  const forbiddenUserRef = useRef<{ userId: number | null; active: boolean }>({
+    userId,
+    active: false,
+  });
+
   const listQuery = { ...listFilter, handled, page, page_size: PAGE_SIZE };
   const listKey = mailboxKeys.queue(userId, listQuery);
   const denied = useDeniedQuery(listKey);
   const isDenied = denied.deniedError !== null;
-  const emailsQuery = useListEmailQueue(listQuery, isQueryable && !isDenied);
+  const emailsQuery = useListEmailQueue(listQuery, isQueryable && !isForbidden && !isDenied);
   const source = toSourceState<Page<EmailListItemDto>>(emailsQuery, denied);
   const settledList = useSettledQuery<Page<EmailListItemDto>>(listKey);
   const otherTab = { ...listFilter, handled: !handled, ...COUNT_ONLY };
-  const otherTabDenied = useDeniedQuery(mailboxKeys.queue(userId, otherTab));
+  const otherTabKey = mailboxKeys.queue(userId, otherTab);
+  const otherTabDenied = useDeniedQuery(otherTabKey);
   const otherTabQuery = useListEmailQueue(
     otherTab,
-    isQueryable && otherTabDenied.deniedError === null,
+    isQueryable && !isForbidden && otherTabDenied.deniedError === null,
   );
-  const queryClient = useQueryClient();
   const alertKey = mailboxKeys.queueAlert(userId);
   const alertDenied = useDeniedQuery(alertKey);
-  const alertQuery = useEmailQueueAlert(isQueryable && alertDenied.deniedError === null);
-  const handledAlertForbiddenRef = useRef<ApiRequestError | null>(null);
+  const alertQuery = useEmailQueueAlert(
+    isQueryable && !isForbidden && alertDenied.deniedError === null,
+  );
 
-  // API cảnh báo trả 403 nghĩa là mất `email.handle`: dọn ngay mọi dữ liệu thư và đọc lại danh sách một lần.
+  const listKeyHash = hashKey(listKey);
+  const otherTabKeyHash = hashKey(otherTabKey);
+  const alertKeyHash = hashKey(alertKey);
+
+  // Ba truy vấn cùng cần `email.handle`: bất kỳ khóa nào trả 403 thì dọn cache một lần và khóa cả màn.
   useEffect(() => {
-    const err = alertDenied.deniedError;
-    if (err === null || err.status !== 403 || handledAlertForbiddenRef.current === err) {
-      return;
+    if (forbiddenUserRef.current.userId !== userId) {
+      forbiddenUserRef.current = { userId, active: false };
     }
-    handledAlertForbiddenRef.current = err;
-    purgeMails(queryClient, userId);
-    dropEquipmentSearches(queryClient, userId);
-    void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
-  }, [alertDenied.deniedError, listKey, queryClient, userId]);
+    const watched = new Set([listKeyHash, otherTabKeyHash, alertKeyHash]);
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== 'updated' ||
+        event.action.type !== 'error' ||
+        !watched.has(event.query.queryHash)
+      ) {
+        return;
+      }
+      const error: unknown = event.action.error;
+      if (
+        error instanceof ApiRequestError &&
+        error.status === 403 &&
+        !forbiddenUserRef.current.active
+      ) {
+        forbiddenUserRef.current = { userId, active: true };
+        setForbidden({ userId, error });
+        purgeMails(queryClient, userId);
+        dropEquipmentSearches(queryClient, userId);
+      }
+    });
+  }, [alertKeyHash, listKeyHash, otherTabKeyHash, queryClient, userId]);
 
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
-  const data = isQueryable ? source.data : undefined;
+  const data = isQueryable && !isForbidden ? source.data : undefined;
   const emails = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const isPastLastPage = data !== undefined && page > totalPages;
@@ -172,16 +205,13 @@ export function EmailQueuePage() {
     setView({ ...view, page: totalPages });
   }
 
-  const currentTotal = isQueryable ? totalOf(emailsQuery, denied) : null;
-  const otherTotal = isQueryable ? totalOf(otherTabQuery, otherTabDenied) : null;
+  const currentTotal = isQueryable && !isForbidden ? totalOf(emailsQuery, denied) : null;
+  const otherTotal = isQueryable && !isForbidden ? totalOf(otherTabQuery, otherTabDenied) : null;
   const tabTotals = handled
     ? { waiting: otherTotal, handled: currentTotal }
     : { waiting: currentTotal, handled: otherTotal };
   const queueAlert: EmailQueueAlertDto | null =
-    isQueryable &&
-    alertDenied.deniedError === null &&
-    alertQuery.isSuccess &&
-    alertQuery.isFetchedAfterMount
+    isQueryable && !isForbidden && alertDenied.deniedError === null && alertQuery.isSuccess
       ? alertQuery.data
       : null;
 
@@ -191,6 +221,14 @@ export function EmailQueuePage() {
     setView((prev) => ({ ...prev, ...patch, page: 1 }));
   };
   const retryAll = () => {
+    if (isForbidden) {
+      forbiddenUserRef.current = { userId, active: false };
+      setForbidden(null);
+      denied.retry();
+      otherTabDenied.retry();
+      alertDenied.retry();
+      return;
+    }
     source.retry();
     otherTabDenied.retry();
     alertDenied.retry();
@@ -373,8 +411,8 @@ export function EmailQueuePage() {
         </Tabs.List>
         <Tabs.Panel value={activeTab} pt="lg">
           <ListStates
-            isLoading={!isQueryable || source.isPending || isPastLastPage}
-            error={isQueryable ? (denied.deniedError ?? emailsQuery.error) : null}
+            isLoading={!isQueryable || (!isForbidden && (source.isPending || isPastLastPage))}
+            error={isQueryable ? (forbiddenError ?? denied.deniedError ?? emailsQuery.error) : null}
             onRetry={retryAll}
             isEmpty={emails.length === 0}
             emptyMessage={t(`mailbox:queue.empty.${hasFilters ? 'noMatches' : activeTab}`)}

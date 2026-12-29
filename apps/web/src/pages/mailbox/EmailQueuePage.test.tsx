@@ -328,24 +328,30 @@ describe('EM-02 EmailQueuePage', SLOW, () => {
     });
 
     it.each([
-      [500, 'INTERNAL_ERROR', true],
-      [403, 'FORBIDDEN', false],
-      [404, 'NOT_FOUND', false],
-    ])('GET đếm trả %i thì không có số, không cảnh báo', async (status, code, isKept) => {
-      const { release, isOtherCached, isAlertCached, expectQueueGets } = await comeBack();
-      await release(apiError(status, code));
-      expect(tabNames()).toEqual(['Chờ xử lý (10)', 'Đã sửa']);
-      expectSafe(!pageShows(TOO_MANY), 'Không được cảnh báo theo số cũ');
-      expect(isOtherCached()).toBe(isKept);
-      expect(isAlertCached()).toBe(isKept);
-      // 403 trên API cảnh báo dọn cache và đọc lại danh sách chính một lần (B1).
-      expectQueueGets(
-        status === 403 ? [MAIN, OTHER, MAIN] : [MAIN, OTHER],
-        status === 403
-          ? 'Cảnh báo 403 phải dọn cache và đọc lại danh sách chính đúng một lần'
-          : 'Quay lại chỉ được gửi hai GET hàng đợi',
-      );
-    });
+      [500, 'INTERNAL_ERROR', true, false],
+      [403, 'FORBIDDEN', false, false],
+      [404, 'NOT_FOUND', false, false],
+    ])(
+      'GET đếm trả %i thì không có số, không cảnh báo',
+      async (status, code, isOtherKept, isAlertKept) => {
+        const { release, isOtherCached, isAlertCached, expectQueueGets } = await comeBack();
+        await release(apiError(status, code));
+        if (status === 403) {
+          // B1: bất kỳ truy vấn nào trả 403 đều khóa cả màn về trạng thái bị từ chối, 0 GET thêm.
+          expect(tabNames()).toEqual(['Chờ xử lý', 'Đã sửa']);
+          expect(rowIds()).toEqual([]);
+          expect(screen.queryByRole('alert')?.textContent).toContain(
+            'Bạn không có quyền thực hiện thao tác này.',
+          );
+        } else {
+          expect(tabNames()).toEqual(['Chờ xử lý (10)', 'Đã sửa']);
+        }
+        expectSafe(!pageShows(TOO_MANY), 'Không được cảnh báo theo số cũ');
+        expect(isOtherCached()).toBe(isOtherKept);
+        expect(isAlertCached()).toBe(isAlertKept);
+        expectQueueGets([MAIN, OTHER], 'Quay lại chỉ được gửi hai GET hàng đợi');
+      },
+    );
   });
 
   it('cảnh báo chỉ đúng chỗ xem thư chờ lâu nhất, cả khi đang ở thẻ khác hay lọc không ra thư nào', async () => {
@@ -911,7 +917,7 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('Mục 9: giữ GET cảnh báo rồi đổi phạm vi thì bỏ phản hồi muộn, không hiện và không vào cache', async () => {
+  it('Mục 9: giữ GET cảnh báo rồi đổi phạm vi thì bỏ phản hồi muộn, không hiện, không vào cache và không gọi thêm', async () => {
     const held = createDeferred<EmailQueueAlertDto>();
     const api = mockMailboxApi({
       emails: queued(1),
@@ -919,6 +925,7 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     });
     const { session, queryClient } = renderMailbox(QUEUE);
     await advance();
+    const queueBefore = api.gets('/emails/queue').length;
     expect(api.gets('/emails/queue/alert').length).toBe(1);
 
     session.bumpScopeGeneration();
@@ -929,6 +936,14 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     await advance();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(queryClient.getQueryData(mailboxKeys.queueAlert(ME_ID))).toBeUndefined();
+    expect(api.gets('/emails/queue/alert').length).toBe(1);
+    expect(api.gets('/emails/queue').length).toBe(queueBefore);
+
+    await advance(REFRESH_MS);
+    expect(api.gets('/emails/queue/alert').length).toBe(1);
+    expect(api.gets('/emails/queue').length).toBe(queueBefore);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(queryClient.getQueryData(mailboxKeys.queueAlert(ME_ID))).toBeUndefined();
   });
 
   it.each<[string, EmailActionResultDto | Error]>([
@@ -937,15 +952,25 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     ['403', apiError(403, 'FORBIDDEN')],
     ['404', apiError(404, 'NOT_FOUND')],
   ])(
-    'T03-19: giữ GET cảnh báo lần đầu, lệnh ghi trả %s, thả phản hồi cũ sau cùng -> chỉ hiện số mới, gọi lại đúng 1 lần',
+    'T03-19: giữ GET cảnh báo lần đầu, lệnh ghi trả %s, thả phản hồi cũ sau cùng -> chỉ hiện số mới, cache khớp cả 6 trường, gọi lại đúng 1 lần',
     async (_label, writeOutcome) => {
       const staleAlert = createDeferred<EmailQueueAlertDto>();
-      const freshAlert = makeAlert({
+      const staleAlertData: EmailQueueAlertDto = {
+        waiting: 12,
+        over_count: true,
+        longest_wait_ms: 1_200_000,
+        over_wait: false,
+        max_waiting: 10,
+        wait_minutes: 15,
+      };
+      const freshAlert: EmailQueueAlertDto = {
         waiting: 1,
         over_count: false,
+        longest_wait_ms: 1_800_000,
         over_wait: true,
+        max_waiting: 5,
         wait_minutes: 25,
-      });
+      };
       let alertCall = 0;
       const api = mockMailboxApi({
         emails: queued(2),
@@ -975,32 +1000,28 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         });
       });
       await advance();
-      // Đọc lại cảnh báo đúng 1 lần sau lệnh ghi; số mới đã hiện.
+      // Đọc lại cảnh báo đúng 1 lần sau lệnh ghi; số mới đã hiện và cache khớp cả 6 trường.
       expect(api.gets('/emails/queue/alert').length).toBe(2);
-      expect(screen.queryByRole('alert')?.textContent).toContain('quá 25 phút làm việc');
+      expect(screen.queryByRole('alert')?.textContent).toBe(
+        'Có thư chờ quá 25 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+      );
+      expect(queryClient.getQueryData(mailboxKeys.queueAlert(ME_ID))).toEqual(freshAlert);
 
-      // Thả phản hồi cũ (mang số 15 phút) sau cùng -> không được ghi đè số mới!
+      // Thả phản hồi cũ (khác ở cả 6 trường) sau cùng -> không được ghi đè số mới!
       await act(async () => {
-        staleAlert.resolve(
-          makeAlert({
-            waiting: 12,
-            over_count: true,
-            over_wait: true,
-            max_waiting: 10,
-            wait_minutes: 15,
-          }),
-        );
+        staleAlert.resolve(staleAlertData);
         await staleAlert.promise;
       });
       await advance();
       expect(screen.queryByRole('alert')?.textContent).toBe(
         'Có thư chờ quá 25 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
       );
+      expect(queryClient.getQueryData(mailboxKeys.queueAlert(ME_ID))).toEqual(freshAlert);
       expect(api.gets('/emails/queue/alert').length).toBe(2);
     },
   );
 
-  it('T03-19b: chính API cảnh báo trả 403 sau lệnh ghi -> không gọi lại cảnh báo nữa', async () => {
+  it('T03-19b: chính API cảnh báo trả 403 sau lệnh ghi -> khóa màn bị từ chối và không gọi lại cảnh báo nữa', async () => {
     const staleAlert = createDeferred<EmailQueueAlertDto>();
     let alertCall = 0;
     const api = mockMailboxApi({
@@ -1026,6 +1047,10 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     });
     await advance();
     expect(api.gets('/emails/queue/alert').length).toBe(2);
+    const queueCountAtDeny = api.gets('/emails/queue').length;
+    expect(screen.queryByRole('alert')?.textContent).toContain(
+      'Bạn không có quyền thực hiện thao tác này.',
+    );
 
     await act(async () => {
       staleAlert.resolve(makeAlert({ over_wait: true, wait_minutes: 15 }));
@@ -1033,24 +1058,116 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     });
     await advance(2 * REFRESH_MS);
     expect(api.gets('/emails/queue/alert').length).toBe(2);
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.gets('/emails/queue').length).toBe(queueCountAtDeny);
+    expect(queryClient.getQueryData(mailboxKeys.queueAlert(ME_ID))).toBeUndefined();
+    expect(rowIds()).toEqual([]);
   });
 
-  it('T03-21 (B1): tự tải cảnh báo trả 403 -> xóa ngay thư, máy, số đếm khỏi màn và cache, đọc lại danh sách 1 lần rồi hiện bị từ chối', async () => {
+  it.each<[string, EmailActionResultDto | Error]>([
+    ['thành công', { email: makeQueued({ version: 4 }) }],
+    ['email null', { email: null }],
+    ['403', apiError(403, 'FORBIDDEN')],
+    ['404', apiError(404, 'NOT_FOUND')],
+  ])(
+    'T03-22 (M1, B2): mở hàng đợi có cảnh báo -> mở chi tiết, giữ lệnh ghi -> quay lại không thấy số cũ -> lệnh ghi trả %s -> hiện ngay số mới sau GET đầu tiên',
+    async (_label, writeOutcome) => {
+      const oldAlert: EmailQueueAlertDto = {
+        waiting: 12,
+        over_count: true,
+        longest_wait_ms: 1_200_000,
+        over_wait: false,
+        max_waiting: 10,
+        wait_minutes: 15,
+      };
+      const freshAlert: EmailQueueAlertDto = {
+        waiting: 2,
+        over_count: false,
+        longest_wait_ms: 1_800_000,
+        over_wait: true,
+        max_waiting: 5,
+        wait_minutes: 25,
+      };
+      const heldWrite = createDeferred<EmailActionResultDto>();
+      const returnAlert = createDeferred<EmailQueueAlertDto>();
+      let alertCall = 0;
+      const api = mockMailboxApi({
+        emails: queued(2),
+        handler: ({ method, path }) => {
+          if (method === 'GET' && path === '/emails/queue/alert') {
+            alertCall += 1;
+            if (alertCall === 1) return oldAlert;
+            if (alertCall === 2) return returnAlert.promise;
+            return freshAlert;
+          }
+          if (method === 'POST' && path === '/emails/301/reprocess') {
+            return heldWrite.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { router, session, queryClient } = renderMailbox(QUEUE);
+      await advance();
+      expect(screen.queryByRole('alert')?.textContent).toBe(
+        'Đang có 12 thư chờ xử lý, nhiều hơn mức 10 thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+      );
+
+      // Mở chi tiết -> rời EM-02 thì gcTime: 0 bỏ cảnh báo cũ khỏi cache.
+      act(() => router().navigate('/hop-thu/301?tu=hang-doi'));
+      await advance();
+
+      // Gửi lệnh ghi (giữ lại) rồi quay lại hàng đợi trong lúc GET cảnh báo quay lại đang chờ.
+      const actions = renderHook(() => useEmailActions(301), {
+        wrapper: session.createWrapper(queryClient),
+      });
+      const pendingWrite = actions.result.current.reprocess({
+        expectedScope: actions.result.current.scopeGenAtRender,
+      });
+      await advance();
+
+      act(() => router().navigate('/hang-doi-thu'));
+      await advance();
+      expect(api.gets('/emails/queue/alert').length).toBe(2);
+      // Trước khi có kết quả mới: không được hiện số cũ!
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      // Lệnh ghi hoàn tất -> hủy GET quay lại, gọi GET cảnh báo mới -> hiện ngay số mới!
+      await act(async () => {
+        if (writeOutcome instanceof Error) {
+          heldWrite.reject(writeOutcome);
+        } else {
+          heldWrite.resolve(writeOutcome);
+        }
+        await pendingWrite;
+      });
+      await advance();
+      expect(api.gets('/emails/queue/alert').length).toBe(3);
+      expect(screen.queryByRole('alert')?.textContent).toBe(
+        'Có thư chờ quá 25 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+      );
+      expect(queryClient.getQueryData(mailboxKeys.queueAlert(ME_ID))).toEqual(freshAlert);
+
+      // Thả GET quay lại cũ sau cùng -> không được ghi đè số mới!
+      await act(async () => {
+        returnAlert.resolve(oldAlert);
+        await returnAlert.promise;
+      });
+      await advance();
+      expect(screen.queryByRole('alert')?.textContent).toBe(
+        'Có thư chờ quá 25 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+      );
+      expect(queryClient.getQueryData(mailboxKeys.queueAlert(ME_ID))).toEqual(freshAlert);
+    },
+  );
+
+  it('T03-21 (B1): tự tải cảnh báo trả 403 khi danh sách đang hiện -> vào ngay trạng thái bị từ chối, sạch cache, 0 GET thêm cả sau 2 chu kỳ, bấm Thử lại khôi phục đủ cả 3', async () => {
     let alertAnswer: EmailQueueAlertDto | Error = makeAlert({ over_wait: true, wait_minutes: 15 });
-    let holdListRefetch: ReturnType<typeof createDeferred<void>> | null = null;
     const api = mockMailboxApi({
       emails: [...queued(2), ...handledMails(1)],
-      handler: ({ path, query }, serve) => {
+      handler: ({ path }) => {
         if (path === '/emails/queue/alert') {
           if (alertAnswer instanceof Error) throw alertAnswer;
           return alertAnswer;
-        }
-        if (path === '/emails/queue' && holdListRefetch !== null) {
-          return holdListRefetch.promise.then(() => {
-            if (query['page_size'] === 50) throw apiError(403, 'FORBIDDEN');
-            return serve();
-          });
         }
         return NOT_HANDLED;
       },
@@ -1070,13 +1187,14 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     const queueBefore = api.gets('/emails/queue').length;
     const alertBefore = api.gets('/emails/queue/alert').length;
     alertAnswer = apiError(403, 'FORBIDDEN');
-    holdListRefetch = createDeferred<void>();
 
     await advance(REFRESH_MS);
-    // Ngay lúc GET danh sách đang bị giữ: màn và cache không còn thư, máy, số đếm nào!
+    // Ngay lập tức màn ở trạng thái bị từ chối, sạch toàn bộ cache thư/máy/số đếm, 0 GET thêm.
+    expect(screen.queryByRole('alert')?.textContent).toContain(
+      'Bạn không có quyền thực hiện thao tác này.',
+    );
     expect(rowIds()).toEqual([]);
     expect(tabNames()).toEqual(['Chờ xử lý', 'Đã sửa']);
-    expect(screen.queryByRole('alert')).toBeNull();
     expect(
       queryClient
         .getQueryCache()
@@ -1088,29 +1206,157 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         .getQueryCache()
         .findAll({ queryKey: equipmentKeys.listEquipment(ME_ID).slice(0, 3) }),
     ).toHaveLength(0);
-    // Danh sách chính được gọi lại đúng 1 lần, không gọi lại cảnh báo nữa.
-    expect(
-      api
-        .gets('/emails/queue')
-        .slice(queueBefore)
-        .map((r) => r.query),
-    ).toEqual([WAITING]);
+    expect(api.gets('/emails/queue').length).toBe(queueBefore);
     expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 1);
 
-    // Thả GET danh sách trả 403 -> màn hiện trạng thái bị từ chối.
-    await act(async () => {
-      holdListRefetch.resolve();
-      await holdListRefetch.promise;
+    // Chờ thêm 2 chu kỳ 60 giây: vẫn 0 GET thêm ở cả danh sách lẫn cảnh báo.
+    await advance(2 * REFRESH_MS);
+    expect(api.gets('/emails/queue').length).toBe(queueBefore);
+    expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 1);
+
+    // Khôi phục quyền rồi bấm Thử lại -> mở lại đủ cả ba truy vấn (danh sách, thẻ kia, cảnh báo).
+    alertAnswer = makeAlert({ over_wait: true, wait_minutes: 20 });
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
     });
     await advance();
+    expect(rowIds()).toEqual([301, 302]);
+    expect(tabNames()).toEqual(['Chờ xử lý (2)', 'Đã sửa (1)']);
+    expect(screen.queryByRole('alert')?.textContent).toBe(
+      'Có thư chờ quá 20 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+    );
+    expect(api.gets('/emails/queue').length).toBe(queueBefore + 2);
+    expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 2);
+  });
+
+  it.each(['list', 'otherTab', 'alert'] as const)(
+    'T03-23 (B1): truy vấn %s trả 403 trong khi hai truy vấn kia đang giữ, thả 200 muộn -> sạch màn và cache, phản hồi muộn bị bỏ, 0 GET thêm',
+    async (forbiddenTarget) => {
+      const heldList = createDeferred<void>();
+      const heldOther = createDeferred<void>();
+      const heldAlert = createDeferred<EmailQueueAlertDto>();
+      const api = mockMailboxApi({
+        emails: [...queued(2), ...handledMails(1)],
+        handler: ({ path, query }, serve) => {
+          if (path === '/emails/queue' && query['page_size'] === 50) {
+            if (forbiddenTarget === 'list') throw apiError(403, 'FORBIDDEN');
+            return heldList.promise.then(serve);
+          }
+          if (path === '/emails/queue' && query['page_size'] === 1) {
+            if (forbiddenTarget === 'otherTab') throw apiError(403, 'FORBIDDEN');
+            return heldOther.promise.then(serve);
+          }
+          if (path === '/emails/queue/alert') {
+            if (forbiddenTarget === 'alert') throw apiError(403, 'FORBIDDEN');
+            return heldAlert.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+      const { queryClient } = renderMailbox(QUEUE);
+      queryClient.setQueryData(mailboxKeys.detail(ME_ID, 301), makeQueued({ id: 301 }));
+      queryClient.setQueryData(
+        equipmentKeys.listEquipment(ME_ID, { customer_id: 20, terminal_no: '009' }),
+        { items: [], total: 0 },
+      );
+      await advance();
+
+      const queueAtDeny = api.gets('/emails/queue').length;
+      const alertAtDeny = api.gets('/emails/queue/alert').length;
+      expect(screen.queryByRole('alert')?.textContent).toContain(
+        'Bạn không có quyền thực hiện thao tác này.',
+      );
+      expect(rowIds()).toEqual([]);
+      expect(tabNames()).toEqual(['Chờ xử lý', 'Đã sửa']);
+      expect(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ['mailbox'] })
+          .every((q) => q.state.data === undefined),
+      ).toBe(true);
+      expect(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: equipmentKeys.listEquipment(ME_ID).slice(0, 3) }),
+      ).toHaveLength(0);
+
+      // Thả hai truy vấn đang giữ trả 200 muộn -> không hiện lại dữ liệu, không vào cache.
+      await act(async () => {
+        heldList.resolve();
+        heldOther.resolve();
+        heldAlert.resolve(makeAlert({ over_wait: true, wait_minutes: 15 }));
+        await Promise.all([heldList.promise, heldOther.promise, heldAlert.promise]);
+      });
+      await advance(2 * REFRESH_MS);
+      expect(screen.queryByRole('alert')?.textContent).toContain(
+        'Bạn không có quyền thực hiện thao tác này.',
+      );
+      expect(rowIds()).toEqual([]);
+      expect(tabNames()).toEqual(['Chờ xử lý', 'Đã sửa']);
+      expect(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ['mailbox'] })
+          .every((q) => q.state.data === undefined),
+      ).toBe(true);
+      expect(api.gets('/emails/queue').length).toBe(queueAtDeny);
+      expect(api.gets('/emails/queue/alert').length).toBe(alertAtDeny);
+    },
+  );
+
+  it('T03-23b (B1): đang có cảnh báo, đổi bộ lọc rồi danh sách trả 403 trong khi /me treo -> mất ngay cảnh báo cũ và toàn bộ cache, 0 GET thêm', async () => {
+    const hangingMe = createDeferred<never>();
+    let denyFilteredList = false;
+    const api = mockMailboxApi({
+      emails: [...queued(2), ...handledMails(1)],
+      handler: ({ path, query }) => {
+        if (path === '/me') return hangingMe.promise;
+        if (path === '/emails/queue/alert') return makeAlert({ over_wait: true, wait_minutes: 15 });
+        if (path === '/emails/queue' && denyFilteredList && query['q'] === 'loc') {
+          throw apiError(403, 'FORBIDDEN');
+        }
+        return NOT_HANDLED;
+      },
+    });
+    const { queryClient } = renderMailbox(QUEUE);
+    queryClient.setQueryData(mailboxKeys.detail(ME_ID, 301), makeQueued({ id: 301 }));
+    queryClient.setQueryData(
+      equipmentKeys.listEquipment(ME_ID, { customer_id: 20, terminal_no: '009' }),
+      { items: [], total: 0 },
+    );
+    await advance();
+    expect(rowIds()).toEqual([301, 302]);
+    expect(screen.queryByRole('alert')?.textContent).toBe(
+      'Có thư chờ quá 15 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+    );
+
+    denyFilteredList = true;
+    typeText('Tìm thư', 'loc');
+    fireEvent.submit(control('Tìm thư').form!);
+    await advance();
+
+    const queueAtDeny = api.gets('/emails/queue').length;
+    const alertAtDeny = api.gets('/emails/queue/alert').length;
     expect(screen.queryByRole('alert')?.textContent).toContain(
       'Bạn không có quyền thực hiện thao tác này.',
     );
     expect(rowIds()).toEqual([]);
+    expect(tabNames()).toEqual(['Chờ xử lý', 'Đã sửa']);
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['mailbox'] })
+        .every((q) => q.state.data === undefined),
+    ).toBe(true);
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: equipmentKeys.listEquipment(ME_ID).slice(0, 3) }),
+    ).toHaveLength(0);
 
-    // Để thêm 2 phút cũng không gọi thêm cảnh báo nào.
     await advance(2 * REFRESH_MS);
-    expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 1);
+    expect(api.gets('/emails/queue').length).toBe(queueAtDeny);
+    expect(api.gets('/emails/queue/alert').length).toBe(alertAtDeny);
   });
 
   it.each([

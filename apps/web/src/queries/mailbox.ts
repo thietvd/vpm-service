@@ -130,6 +130,7 @@ export function useEmailQueueAlert(enabled = true): UseQueryResult<EmailQueueAle
     isReadyNow,
     queryFn: (signal) => getEmailQueueAlert(http, signal),
     enabled,
+    gcTime: 0,
     refetchInterval: HEALTH_REFRESH_MS,
   });
 }

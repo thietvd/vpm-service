@@ -680,10 +680,34 @@ describe('useEmailHealth', () => {
     expect(keys).toEqual([['mailbox', 'health', 5]]);
   });
 
-  it('T03-15, Lỗi 1: useEmailQueueAlert đọc lại mỗi 60 giây dưới khóa riêng và bị purgeMails xóa như khóa thư', async () => {
+  it('T03-15, Lỗi 1: useEmailQueueAlert đọc lại mỗi 60 giây, rời màn là mất (gcTime: 0) và bị purgeMails xóa như khóa thư', async () => {
     const { sent, keys } = await runForThreeMinutes(() => useEmailQueueAlert());
     expect(sent).toEqual(Array.from({ length: 4 }, () => 'GET /emails/queue/alert'));
     expect(keys).toEqual([['mailbox', 'queueAlert', 5]]);
+
+    // Rời màn (unmount) thì gcTime: 0 xóa luôn khóa khỏi cache.
+    const unmountClient = createTestQueryClient();
+    const session = createFakeSession({
+      me: makeMe({ id: 5, permissions: ['email.handle'] }),
+    });
+    vi.spyOn(http, 'request').mockResolvedValue({
+      waiting: 2,
+      over_count: false,
+      longest_wait_ms: 60_000,
+      over_wait: false,
+      max_waiting: 10,
+      wait_minutes: 15,
+    });
+    const hook = renderHook(() => useEmailQueueAlert(), {
+      wrapper: session.createWrapper(unmountClient),
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(unmountClient.getQueryData(mailboxKeys.queueAlert(5))).toBeDefined();
+    hook.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(
+      unmountClient.getQueryCache().find({ queryKey: mailboxKeys.queueAlert(5) }),
+    ).toBeUndefined();
 
     const queryClient = createTestQueryClient();
     const alertKey = mailboxKeys.queueAlert(5);

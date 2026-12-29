@@ -2226,10 +2226,12 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
     'đang đăng xuất': ['301', '', LOADING],
     'ngoài hộp thư': ['', '', BLANK],
   } satisfies Partial<Record<Place, Row>>;
-  const KEPT = '301v3 302v3 303v3 cảnh báo danh sách';
+  const KEPT = '301v3 302v3 303v3 danh sách';
+  /** Khi đang ở hàng đợi thì cảnh báo còn gắn (gcTime: 0 bỏ khi rời màn). */
+  const KEPT_ON_QUEUE = '301v3 302v3 303v3 cảnh báo danh sách';
   /** Lệnh hỏng mà không mất quyền thì nơi khác không đổi gì và dùng được ngay. */
   const UNTOUCHED = {
-    'danh sách': ['', KEPT, LIST],
+    'danh sách': ['', KEPT_ON_QUEUE, LIST],
     B: ['', KEPT, mail(302)],
     C: ['', KEPT, mail(303)],
     'ngoài hộp thư': ['', KEPT, BLANK],

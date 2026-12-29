@@ -589,7 +589,13 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
     // +1 ms (10:00:00.001) -> STALE, over_wait true, WARNING (even though generated_at truncates to :00).
     const atPlus1ms = await read(new Date('2026-12-21T10:00:00.001+07:00'));
     expect(atPlus1ms.generated_at).toBe('2026-12-21T10:00:00+07:00');
-    expect(atPlus1ms.connection.status).toBe('STALE');
+    expect(atPlus1ms.connection).toEqual({
+      status: 'STALE',
+      last_success_at: '2026-12-21T09:50:00+07:00',
+      last_error: null,
+      last_error_at: null,
+      failure_count: 0,
+    });
     expect(atPlus1ms.queue_alert).toEqual({
       waiting: 1,
       over_count: false,
