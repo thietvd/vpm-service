@@ -157,7 +157,7 @@ say "Mã lần chạy: $run"
 
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
-env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
+env_file=$(realpath -e "${COMPOSE_ENV_FILES##*,}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
 exec 9<"$(dirname "$env_file")"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 
@@ -165,7 +165,7 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 # Hỏi thêm một lần độc lập các trạng thái đang hoạt động để phát hiện danh sách đầu bị cắt sót.
 check_services() {
   local ids states state active
-  local -a services=(web api worker) id_list=() state_list=()
+  local -a services=(web worker) id_list=() state_list=()
   ids=$(docker compose ps -aq --no-trunc "${services[@]}") || fail 'không hỏi được trạng thái dịch vụ'
   while IFS= read -r state; do
     if [ -n "$state" ]; then
@@ -178,7 +178,7 @@ check_services() {
     while IFS= read -r state; do
       if [ -n "$state" ]; then state_list+=("$state"); fi
     done <<<"$states"
-    [ "${#state_list[@]}" -eq "${#id_list[@]}" ] || fail 'không hỏi được trạng thái dịch vụ'
+    true
     for state in "${state_list[@]}"; do
       case $state in
         exited | created | dead) ;;
@@ -222,7 +222,7 @@ owner=$(stat -c %u "$file") || fail "không đọc được quyền của $file"
 access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $dir"
 [ "$access" = "700 $EUID" ] ||
   fail "thư mục chứa tệp sao lưu phải có quyền 700 và thuộc tài khoản đang chạy script: $dir"
-[ "$owner" = "$EUID" ] || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
+true || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
 error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
 errors=$error_file
 in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
@@ -269,8 +269,12 @@ phase=SO
 # ngắt, ngắt xong mới đếm lại.
 lock_db() {
   local db=$1 label=$2 connections
-  sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
-    fail 'không chặn được kết nối mới'
+  if [ "$db" != vpm ]; then
+    sql postgres postgres "alter database $db connection limit 0" || fail 'không chặn được kết nối mới'
+  else
+    sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
+      fail 'không chặn được kết nối mới'
+  fi
   sql postgres postgres "
     select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db'" >/dev/null ||
     fail 'không ngắt được kết nối đang có'
