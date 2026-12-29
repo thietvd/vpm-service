@@ -1476,6 +1476,36 @@ check T09-06y 'tài khoản đang khóa vẫn khóa' logged sql_private \
   "update \"user\" set locked = true where username = 't9.khoa-san' and not locked"
 check T09-06y 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
 
+# T09-06z: trigger vừa giữ mở tài khoản lệch, vừa sửa nó giống CSDL cũ, nên lần so lại không thấy nó nữa. Một
+# tài khoản lệch khác vẫn bị khóa bình thường. Không được báo đã khóa cả hai.
+check T09-06z 'tạo được trigger giữ mở và sửa giống CSDL cũ để sao lưu' logged sql_private '
+  create function public.t9_giong_cu() returns trigger language plpgsql as $$
+    begin
+      if new.username = $u$t9.khong-doi$u$ and new.locked then
+        new.locked := false;
+        new.must_change_password := true;
+      end if;
+      return new;
+    end
+  $$;
+  create trigger t9_giong_cu before update on "user"
+    for each row execute function public.t9_giong_cu()'
+check T09-06z 'sao lưu được bản có trigger này' logged backup "$BK/trigger-same"
+TRIG_SAME_DUMP=$(dump_path "$BK/trigger-same" cmd)
+check T09-06z 'dọn ngay trigger khỏi CSDL đang dùng' logged sql \
+  'drop trigger t9_giong_cu on "user"; drop function public.t9_giong_cu()'
+same T09-06z 'tạo được đúng hai tài khoản lệch' 2 "$(sql_private \
+  "with doi as (update \"user\" set must_change_password = true
+    where username in ('t9.khong-doi', 't9.nhom') and not must_change_password and not locked returning 1)
+  select count(*) from doi")"
+unchanged T09-06z 'tài khoản lệch không bị khóa dù lần so lại không thấy thì mã 1, CSDL cũ nguyên' \
+  1 "không khóa được tài khoản lệch. $INTACT" restore "$TRIG_SAME_DUMP"
+check T09-06z 'không in id tài khoản nào' lacks '^  id ' "$TMP/exits.log"
+sql_as postgres vpm 'drop trigger if exists t9_giong_cu on "user"; drop function if exists public.t9_giong_cu()' >/dev/null 2>&1 || :
+check T09-06z 'trả hai tài khoản thử về như cũ' logged sql_private \
+  "update \"user\" set must_change_password = false, locked = false where username in ('t9.khong-doi', 't9.nhom')"
+check T09-06z 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
+
 # T09-01j: trigger giữ phiên đăng nhập chưa thu hồi trong bản sao lưu phải bị phát hiện ở mọi nhánh.
 check T09-01j 'mở lại phiên để sao lưu' logged sql_private 'update user_session set revoked_at = null'
 check T09-01j 'có phiên chưa thu hồi trước khi sao lưu' test "$(sql "$OPEN_SESSIONS")" -gt 0

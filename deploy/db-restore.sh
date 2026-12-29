@@ -391,10 +391,16 @@ compare() {
     }' <<<"$1"$'\n'"$2"
 }
 
-# account_ids <dòng>...: các id ở đầu dòng, cách nhau bằng dấu phẩy.
+# account_ids <dòng>...: các id ở đầu dòng, mỗi id một lần, cách nhau bằng dấu phẩy.
 account_ids() {
-  local line ids=
-  for line in "$@"; do ids+=${ids:+,}${line%%|*}; done
+  local line id ids=
+  local -A seen=()
+  for line in "$@"; do
+    id=${line%%|*}
+    [ -z "${seen[$id]-}" ] || continue
+    seen[$id]=1
+    ids+=${ids:+,}$id
+  done
   printf '%s' "$ids"
 }
 
@@ -405,6 +411,21 @@ changed_ok() {
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
     { n++ }
     END { exit (bad || !ended || total "" != (n + 0) "") ? 1 : 0 }' <<<"$1"
+}
+
+# read_accounts <CSDL>: đặt `accounts` là danh sách tài khoản, hỏng nếu đọc chưa trọn vẹn.
+read_accounts() {
+  accounts=$(sql_in "$1" 'read only' "$ACCESS") && list_ok "$accounts"
+}
+
+# find_changed: so `before` với `after`, đặt `changed` là các dòng lệch. Lần so đầu và lần đọc lại sau khi
+# khóa cùng dùng hàm này.
+find_changed() {
+  local result
+  result=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
+  changed_ok "$result" || fail 'không so được trọn vẹn hai danh sách tài khoản'
+  mapfile -t changed <<<"$result"
+  unset 'changed[-1]' # dòng kết thúc
 }
 
 # Có bảng tài khoản không, và có bao nhiêu bảng.
@@ -426,15 +447,14 @@ elif [ "$shape" = 'false 0' ]; then
     'Trước khi mở web: làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.'
 elif [[ $shape != 'true '* ]]; then
   not_compared 'CSDL cũ có dữ liệu nhưng không có bảng tài khoản'
-elif ! before=$(sql_in vpm 'read only' "$ACCESS") || ! list_ok "$before"; then
+elif ! read_accounts vpm; then
   not_compared 'không đọc được trọn vẹn tài khoản ở CSDL cũ'
-elif ! after=$(sql_in "$temp" 'read only' "$ACCESS") || ! list_ok "$after"; then
+elif before=$accounts && ! read_accounts "$temp"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở bản sao lưu'
 else
-  changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
-  changed_ok "$changed" || fail 'không so được trọn vẹn hai danh sách tài khoản'
-  mapfile -t lines <<<"$changed"
-  unset 'lines[-1]' # dòng kết thúc
+  after=$accounts
+  find_changed
+  lines=("${changed[@]}")
   if [ "${#lines[@]}" -eq 0 ]; then
     say 'Không tài khoản nào khác với CSDL cũ.'
   else
@@ -453,13 +473,10 @@ else
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     # Điều phải đúng khi ghi xong: tài khoản nào cũng giống hệt CSDL cũ, hoặc đang bị khóa. Đọc lại tất cả
     # chứ không chỉ các tài khoản vừa khóa, vì trigger trong bản sao lưu có thể đổi cả tài khoản khác.
-    after=$(sql_in "$temp" 'read only' "$ACCESS") || fail 'không khóa được tài khoản lệch'
-    list_ok "$after" || fail 'không khóa được tài khoản lệch'
-    changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
-    changed_ok "$changed" || fail 'không so được trọn vẹn hai danh sách tài khoản'
-    mapfile -t recheck <<<"$changed"
-    unset 'recheck[-1]' # dòng kết thúc
-    ids=$(account_ids "${lines[@]}" "${recheck[@]}")
+    read_accounts "$temp" || fail 'không khóa được tài khoản lệch'
+    after=$accounts
+    find_changed
+    ids=$(account_ids "${lines[@]}" "${changed[@]}")
     unlocked=$(value_in "$temp" "select count(*) from \"user\" where id in ($ids) and locked is distinct from true") ||
       fail 'không khóa được tài khoản lệch'
     [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
