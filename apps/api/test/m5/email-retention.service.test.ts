@@ -6,6 +6,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { PGlite } from '@electric-sql/pglite';
 import type { TestingModule } from '@nestjs/testing';
 import {
   EMAIL_STATES,
@@ -16,6 +18,7 @@ import {
 } from '@vpm/shared';
 import { and, asc, desc, eq, gt, sql, type SQLWrapper } from 'drizzle-orm';
 import { PgDatabase, PgDialect, PgTransaction } from 'drizzle-orm/pg-core';
+import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
@@ -809,31 +812,139 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     const captureState = () =>
       captureEmailState({ db: testDb.db, store: memory, queue, logs: () => logged });
 
-    const countEmailMessageSelects = () => {
-      const session = (
-        testDb.db as unknown as {
-          session: {
-            prepareQuery: (
-              query: { sql: string; params: unknown[] },
-              ...rest: unknown[]
-            ) => unknown;
-          };
+    interface CapturedQuery {
+      readonly sql: string;
+      readonly params: readonly unknown[];
+    }
+
+    const LEADING_SQL_COMMENTS_RE = /^\s*(?:--[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/\s*)*/;
+    const SELECT_OR_WITH_RE = /^(?:select|with)\b/i;
+    const EMAIL_MESSAGE_SOURCE_RE =
+      /\b(?:from|join)\s+(?:"?public"?\s*\.\s*)?(?:"email_message"|email_message(?![a-z0-9_]))/i;
+    const GROUP_BY_EML_PATH_RE =
+      /\bgroup\s+by\s+(?:(?:"?public"?\s*\.\s*)?"?email_message"?\s*\.\s*)?"?eml_path"?\b/i;
+    const SHARED_KEY_IN_RE =
+      /\bwhere\s+(?:\(\s*)?(?:(?:"?public"?\s*\.\s*)?"?email_message"?\s*\.\s*)?"?eml_path"?\s+in\s*\(([^)]+)\)(?:\s*\))?\s+group\s+by\b/i;
+
+    const isEmailMessageSelect = (sqlText: string): boolean => {
+      const normalized = sqlText.replace(LEADING_SQL_COMMENTS_RE, '');
+      return SELECT_OR_WITH_RE.test(normalized) && EMAIL_MESSAGE_SOURCE_RE.test(normalized);
+    };
+
+    const extractSharedKeyInParams = (query: CapturedQuery): string[] | null => {
+      const match = SHARED_KEY_IN_RE.exec(query.sql);
+      if (!match) {
+        return null;
+      }
+      const placeholders = match[1]!
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      const values: string[] = [];
+      for (const token of placeholders) {
+        const paramMatch = /^\$(\d+)$/.exec(token);
+        if (!paramMatch) {
+          return null;
         }
-      ).session;
-      let selects = 0;
-      const origPrepare = session.prepareQuery.bind(session);
-      const spy = vi
-        .spyOn(session, 'prepareQuery')
-        .mockImplementation((query: { sql: string; params: unknown[] }, ...rest: unknown[]) => {
-          if (/^\s*select\b[\s\S]*\bfrom\s+"?email_message"?\b/i.test(query.sql)) {
-            selects += 1;
-          }
-          return origPrepare(query, ...rest);
-        });
-      return {
-        total: () => selects,
-        restore: () => spy.mockRestore(),
+        const value = query.params[Number(paramMatch[1]) - 1];
+        if (typeof value !== 'string') {
+          return null;
+        }
+        values.push(value);
+      }
+      return values;
+    };
+
+    const captureEmailMessageSelects = () => {
+      const selects: CapturedQuery[] = [];
+      const record = (sqlText: string, params: readonly unknown[] = []) => {
+        if (isEmailMessageSelect(sqlText)) {
+          selects.push({ sql: sqlText, params: [...params] });
+        }
       };
+      const client = (testDb.db as unknown as { $client?: unknown }).$client;
+      if (client instanceof PGlite) {
+        const origQuery = client.query.bind(client);
+        const querySpy = vi.spyOn(client, 'query').mockImplementation((text, params, options) => {
+          record(text, params ?? []);
+          return origQuery(text, params, options);
+        });
+        const origExec = client.exec.bind(client);
+        const execSpy = vi.spyOn(client, 'exec').mockImplementation((text, options) => {
+          record(text, []);
+          return origExec(text, options);
+        });
+        const origTransaction = client.transaction.bind(client);
+        const txSpy = vi.spyOn(client, 'transaction').mockImplementation((callback) =>
+          origTransaction((tx) => {
+            const origTxQuery = tx.query.bind(tx);
+            const origTxExec = tx.exec.bind(tx);
+            const origTxSql = tx.sql.bind(tx);
+            tx.query = ((text, params, options) => {
+              record(text, params ?? []);
+              return origTxQuery(text, params, options);
+            }) as typeof tx.query;
+            tx.exec = (text, options) => {
+              record(text, []);
+              return origTxExec(text, options);
+            };
+            tx.sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+              const text = strings.reduce(
+                (acc, part, idx) => (idx === 0 ? part : `${acc}$${idx}${part}`),
+                '',
+              );
+              record(text, values);
+              return origTxSql(strings, ...values);
+            }) as typeof tx.sql;
+            return callback(tx);
+          }),
+        );
+        return {
+          all: (): readonly CapturedQuery[] => selects,
+          restore: () => {
+            txSpy.mockRestore();
+            execSpy.mockRestore();
+            querySpy.mockRestore();
+          },
+        };
+      }
+      if (client instanceof pg.Pool) {
+        const clientProto = pg.Client.prototype as unknown as Record<
+          'query',
+          (this: pg.Client, ...args: unknown[]) => unknown
+        >;
+        const origQuery = clientProto.query;
+        const querySpy = vi.spyOn(clientProto, 'query').mockImplementation(function (
+          this: pg.Client,
+          ...args: unknown[]
+        ) {
+          const [config, values] = args;
+          const sqlText =
+            typeof config === 'string'
+              ? config
+              : typeof config === 'object' &&
+                  config !== null &&
+                  'text' in config &&
+                  typeof config.text === 'string'
+                ? config.text
+                : '';
+          const params: readonly unknown[] = Array.isArray(values)
+            ? values
+            : typeof config === 'object' &&
+                config !== null &&
+                'values' in config &&
+                Array.isArray(config.values)
+              ? config.values
+              : [];
+          record(sqlText, params);
+          return origQuery.apply(this, args);
+        });
+        return {
+          all: (): readonly CapturedQuery[] => selects,
+          restore: () => querySpy.mockRestore(),
+        };
+      }
+      throw new Error('Unsupported test database client for query capture');
     };
 
     it('T316-01: keeps a file shared with an unexpired row, deletes others', async () => {
@@ -921,16 +1032,27 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         expect(memory.puts).toBe(putsBeforeOutside);
         const before = await captureState();
 
-        const selects = countEmailMessageSelects();
+        const captured = captureEmailMessageSelects();
         try {
           await expectIncomplete(service.purge(NOW));
         } finally {
-          selects.restore();
+          captured.restore();
         }
 
         const after = await captureState();
+        const emailSelects = captured.all();
         // 1: first nextBatch, 2: sharedKeys for the batch, 3: empty nextBatch.
-        expect(selects.total()).toBe(3);
+        expect(emailSelects.length).toBe(3);
+        const sharedQueries = emailSelects.filter((q) => GROUP_BY_EML_PATH_RE.test(q.sql));
+        expectSafe(sharedQueries.length === 1, 'T316-03: expected exactly 1 shared-key query');
+        const inParams = extractSharedKeyInParams(sharedQueries[0]!);
+        const expectedBatchKeys = [keyOf('m1'), keyOf('m2'), keyOf('m3')].sort();
+        expectSafe(
+          inParams !== null &&
+            inParams.length === 3 &&
+            isDeepStrictEqual([...inParams].sort(), expectedBatchKeys),
+          'T316-03: shared-key query must filter eml_path by IN with the exact three keys of the batch',
+        );
         const deletedNames = (['m1', 'm2', 'm3'] as const).filter((name) => name !== sharedName);
         const updatedRows = Object.fromEntries(
           deletedNames.map((name) => [
@@ -969,16 +1091,16 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       const id2 = await addMail('bad2', { eml_path: 'eml/2026/12/other-2.bin' });
       const before = await captureState();
 
-      const selects = countEmailMessageSelects();
+      const captured = captureEmailMessageSelects();
       try {
         await expectIncomplete(service.purge(NOW));
       } finally {
-        selects.restore();
+        captured.restore();
       }
 
       const after = await captureState();
       // 1: first nextBatch, 2: empty nextBatch (0 sharedKeys queries).
-      expect(selects.total()).toBe(2);
+      expect(captured.all().length).toBe(2);
       expectEmailStateChanges(
         before,
         after,

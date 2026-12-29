@@ -25,7 +25,7 @@ import {
   mailSourceStates,
   type EmailManualEditV1,
 } from '../../src/modules/m5-tickets/email/schema.js';
-import { emlKeyOf } from '../../src/storage/eml-store.js';
+import { emlKeyOf, isEmlKeyOf } from '../../src/storage/eml-store.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -183,11 +183,34 @@ describe('Email tables', { timeout: 60_000 }, () => {
   it('#275: a mail has a file or the time its file was deleted, never both', async () => {
     const receivedAt = new Date('2026-12-05T01:00:00.000Z');
     const eml_deleted_at = new Date('2028-12-26T03:00:00.000Z');
-    const nextPath = () => emlKeyOf(`file:schema-${seq + 1}.eml`, receivedAt);
-    for (const values of [{}, { eml_path: nextPath() }, { eml_deleted_at }]) {
-      expect(await pgErrorOf(() => insertMessage(values))).toBe('no error');
+    const withOwnKey = () => {
+      const gmail_message_id = `file:schema-${seq + 1}.eml`;
+      return { gmail_message_id, eml_path: emlKeyOf(gmail_message_id, receivedAt) };
+    };
+    const validCases: Array<() => Partial<typeof emailMessages.$inferInsert>> = [
+      () => ({}),
+      () => withOwnKey(),
+      () => ({ eml_deleted_at }),
+    ];
+    for (const makeValues of validCases) {
+      const values = makeValues();
+      const [row] = await awaitSensitiveDb(
+        'insert message for eml_deleted_at check',
+        insertMessage(values).returning({
+          gmail_message_id: emailMessages.gmail_message_id,
+          eml_path: emailMessages.eml_path,
+        }),
+      );
+      if (values.eml_path !== undefined) {
+        expectSafe(
+          row !== undefined &&
+            row.eml_path !== null &&
+            isEmlKeyOf(row.eml_path, row.gmail_message_id),
+          '#275: eml_path must belong to the inserted row gmail_message_id',
+        );
+      }
     }
-    expect(await pgErrorOf(() => insertMessage({ eml_path: nextPath(), eml_deleted_at }))).toBe(
+    expect(await pgErrorOf(() => insertMessage({ ...withOwnKey(), eml_deleted_at }))).toBe(
       '23514 email_message_eml_deleted_at_check',
     );
   });
