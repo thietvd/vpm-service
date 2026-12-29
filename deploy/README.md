@@ -373,14 +373,19 @@ docker compose exec api node apps/api/dist/cli/create-admin.js \
 
 ```bash
 OLD_DB=''
-ROLES='select r.code, p.permission from role r left join role_permission p on p.role_id = r.id order by 1, 2'
+ROLES="with rows as (select r.code, p.permission from role r left join role_permission p on p.role_id = r.id) select code, permission from (select 0 as o, code, permission from rows union all select 1, 'HET', count(*)::text from rows) t order by o, code, permission"
+ROLE_OK='ended { bad = 1; next } $1 == "HET" && NF == 2 && $2 ~ /^[0-9]+$/ { ended = 1; total = $2; next } { n++ } END { exit (bad || !ended || n == 0 || total "" != (n + 0) "") ? 1 : 0 }'
 : "${OLD_DB:?}" &&
   ROLE_DIR=$(mktemp -d) &&
   docker compose exec -T postgres psql -U postgres -d "$OLD_DB" -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/cu" &&
   docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/moi" &&
-  test -s "$ROLE_DIR/cu" &&
-  diff "$ROLE_DIR/cu" "$ROLE_DIR/moi" &&
-  echo 'Quyền các vai trò giống nhau.'
+  if awk -F'|' "$ROLE_OK" "$ROLE_DIR/cu" && awk -F'|' "$ROLE_OK" "$ROLE_DIR/moi"; then
+    diff "$ROLE_DIR/cu" "$ROLE_DIR/moi" &&
+      echo 'Quyền các vai trò giống nhau.'
+  else
+    echo 'Không so được: đọc chưa trọn, chạy lại.' >&2
+    false
+  fi
 ```
 
 **Bước 3. Có phải khóa hết không?** Chỉ được bỏ bước 4 khi thấy đủ ba điều: `db-restore.sh` có in `Đã so xong tài khoản với CSDL cũ.`; mọi lần chạy script đó trước lần này đều thoát mã 1; bước 2 in `Quyền các vai trò giống nhau.` Thiếu một điều thì làm bước 4, trừ khi đã tự kiểm được trạng thái khóa, mật khẩu, vai trò, phạm vi của mọi tài khoản bằng cách khác.
@@ -448,7 +453,7 @@ Xem mã thoát bằng `echo $?` ngay sau khối lệnh.
 
 **Phục hồi xong rồi mà chạy lại thì script so với CSDL vừa phục hồi**, nên mã 0 và dòng "Đã so xong" của lần sau không thay được phần kiểm tài khoản mà lần trước đòi.
 
-**Khi thoát mã 4, hoặc bị giết giữa chừng.** Không còn thấy dòng `CSDL tạm: …, OID …` mà script đã in thì không kết luận theo tên CSDL: giữ nguyên, không mở dịch vụ, hỏi người phụ trách. Còn thấy thì điền số OID đó vào khối dưới đây để khởi động lại `postgres` (dừng hẳn mọi lệnh chạy muộn) và kiểm tra:
+**Khi thoát mã 4, hoặc bị giết giữa chừng.** Chỉ chép số OID từ dòng `CSDL tạm: …, OID … HET` **kết thúc bằng `HET`**; dòng thiếu `HET` thì coi như không thấy. Không thấy dòng đó thì không kết luận theo tên CSDL: giữ nguyên, không mở dịch vụ, hỏi người phụ trách. Còn thấy thì điền số OID đó vào khối dưới đây để khởi động lại `postgres` (dừng hẳn mọi lệnh chạy muộn) và kiểm tra:
 
 ```bash
 OID=''
@@ -473,7 +478,7 @@ OID=''
     docker compose exec postgres psql -U postgres -c 'alter database vpm owner to vpm'
     ```
 
-  - **Giới hạn (`datconnlimit`) khác `0`:** giữ nguyên. **Đang là `0`:** đặt lại đúng số ở dòng `Giới hạn kết nối của CSDL vpm: <số>` mà script đã in (không thấy dòng đó thì dùng `-1`), rồi phục hồi lại từ đầu:
+  - **Giới hạn (`datconnlimit`) khác `0`:** giữ nguyên. **Đang là `0`:** chỉ chép số từ dòng `Giới hạn kết nối của CSDL vpm: <số> HET` **kết thúc bằng `HET`**; không thấy dòng đó thì dùng `-1`, còn **thấy dòng mà thiếu `HET`** thì dừng, không đặt lại, hỏi người phụ trách. Đủ rõ thì đặt lại rồi phục hồi lại từ đầu:
 
     ```bash
     LIMIT=''
@@ -482,7 +487,7 @@ OID=''
 
 - **Ra chữ khác, thiếu chữ, không ra gì, hoặc lệnh báo lỗi:** giữ nguyên, không mở dịch vụ, hỏi người phụ trách.
 
-API báo `too many connections for database "vpm"`, hoặc `db-backup.sh` hỏng mà tệp lỗi có câu đó, khi không có lần phục hồi nào đang chạy: CSDL còn bị chặn từ một lần phục hồi bị ngắt. Khởi động lại `postgres` và kiểm tra bằng khối `OID` ở trên nếu không rõ đã đổi CSDL chưa; khi chắc chắn chưa đổi thì xem `datconnlimit` và `owner`, trả chủ bằng lệnh riêng nếu khác `vpm`, giữ nguyên giới hạn nếu khác `0`, chỉ đặt lại giới hạn khi đang là `0` (đúng số script đã in, không thấy dòng đó thì `-1`).
+API báo `too many connections for database "vpm"`, hoặc `db-backup.sh` hỏng mà tệp lỗi có câu đó, khi không có lần phục hồi nào đang chạy: CSDL còn bị chặn từ một lần phục hồi bị ngắt. Khởi động lại `postgres` và kiểm tra bằng khối `OID` ở trên nếu không rõ đã đổi CSDL chưa; khi chắc chắn chưa đổi thì xem `datconnlimit` và `owner`, trả chủ bằng lệnh riêng nếu khác `vpm`, giữ nguyên giới hạn nếu khác `0`, chỉ đặt lại giới hạn khi đang là `0` (chỉ chép số từ dòng kết thúc bằng `HET` mà script đã in; không thấy dòng đó thì `-1`, thấy dòng mà thiếu `HET` thì dừng, hỏi người phụ trách).
 
 Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh bản sao lưu. Tệp này **có thể chứa dữ liệu thật**: không gửi đi, xem xong thì xóa.
 
