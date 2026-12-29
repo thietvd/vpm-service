@@ -1,4 +1,5 @@
 import { readHeaders } from '@vpm/email-parser';
+import { ENCRYPTION_OVERHEAD_BYTES } from '../../../common/crypto.js';
 import type { IngestResult } from './email-ingest.service.js';
 
 export interface SourceMail {
@@ -8,8 +9,20 @@ export interface SourceMail {
   receivedAt: Date;
   /** Every byte up to and including the first blank line. */
   headerBlock: Buffer;
-  /** Downloads the whole message, so it is only called for mail that will be stored. */
-  fetchRaw(): Promise<Buffer>;
+  /**
+   * Downloads the whole message, so it is only called for mail that will be stored. Rejects with
+   * `MailTooLargeError` as soon as the message is known to be longer than `maxBytes`, and never holds
+   * more than that in memory.
+   */
+  fetchRaw(maxBytes: number): Promise<Buffer>;
+}
+
+/** The message is over the limit, so another download would end the same way. */
+export class MailTooLargeError extends Error {
+  constructor() {
+    super('MAIL_TOO_LARGE');
+    this.name = 'MailTooLargeError';
+  }
 }
 
 /** `THAT_BAI`: `ingest` threw an error or took too long. */
@@ -64,8 +77,11 @@ export async function readHeadersOrNull(
   }
 }
 
-/** The largest stored file that is read back: the store decrypts all of it, in memory. */
+/** The largest message that is downloaded and stored: all of it is held in memory. */
 export const MAX_EML_BYTES = 50_000_000;
+
+/** The file of the largest message. The store compares the limit with the encrypted file. */
+export const MAX_STORED_EML_BYTES = MAX_EML_BYTES + ENCRYPTION_OVERHEAD_BYTES;
 
 /** A forged `Date` can name a year that the ISO text sent to PostgreSQL cannot express. */
 export function storableDate(value: Date | null): Date | null {

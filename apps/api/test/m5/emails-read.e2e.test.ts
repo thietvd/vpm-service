@@ -26,6 +26,7 @@ import { ApiError } from '../../src/common/errors.js';
 import { Slots } from '../../src/common/slots.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
+import { MAX_STORED_EML_BYTES } from '../../src/modules/m5-tickets/email/mail-source.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
 import { NOTHING_CORRECTED } from '../helpers/email-visibility-mails.js';
@@ -451,8 +452,12 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         () => {},
       ],
       [
-        'the file has more than 50 000 000 bytes',
-        () => addSource('huge', Buffer.concat([emlOf('text/plain', PRIVATE)], 50_000_001)),
+        'the file is one byte over the limit for reading',
+        () =>
+          addSource(
+            'huge',
+            Buffer.concat([emlOf('text/plain', PRIVATE)], MAX_STORED_EML_BYTES + 1),
+          ),
         () => {},
       ],
     ])('T02-11: 503 and nothing of the mail when %s', async (_name, add, breakStore) => {
@@ -477,8 +482,8 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       expectSafe(unexpectedLogLines(output) === 0, 'T02-11: the log may hold only id and code');
     });
 
-    it('reads a file of exactly 50 000 000 bytes', async () => {
-      const eml = Buffer.concat([emlOf('text/plain', 'x\r\n')], 50_000_000);
+    it('reads a file of exactly the limit for reading', async () => {
+      const eml = Buffer.concat([emlOf('text/plain', 'x\r\n')], MAX_STORED_EML_BYTES);
       const id = await addSource('largest', eml);
       expect((await read<EmailSourceDto>(`/${id}/source`)).truncated).toBe(true);
     });

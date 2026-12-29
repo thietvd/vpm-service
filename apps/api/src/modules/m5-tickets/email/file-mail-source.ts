@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  MailTooLargeError,
   readHeadersOrNull,
   storableDate,
   type MailSource,
@@ -62,7 +63,8 @@ export class FileMailSource implements MailSource {
       receivedAt: storableDate(read?.headers.date ?? null) ?? (await stat(file)).mtime,
       headerBlock,
       // The same bytes as `headerBlock`, even when the file changes later.
-      fetchRaw: () => Promise.resolve(raw),
+      fetchRaw: (maxBytes) =>
+        raw.byteLength > maxBytes ? Promise.reject(new MailTooLargeError()) : Promise.resolve(raw),
     };
   }
 }
