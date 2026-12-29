@@ -1,12 +1,15 @@
-import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../src/common/errors.js';
 import type { WriteCaller } from '../../src/common/request-context.js';
 import type { Env } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
 import { ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
-import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
+import {
+  CallerVerificationService,
+  type VerifyCallerOptions,
+} from '../../src/modules/m1-platform/core/caller-verification.service.js';
 import { PermissionService } from '../../src/modules/m1-platform/core/permission.service.js';
 import { ScopeService } from '../../src/modules/m1-platform/core/scope.service.js';
 import { SessionService } from '../../src/modules/m1-platform/core/session.service.js';
@@ -25,6 +28,7 @@ import {
   capturePerTxSql,
   captureTxSql,
   expectWriterVerificationSql,
+  rowLocksOf,
 } from '../helpers/writer-verification.js';
 
 function captureSessionSql(tx: Db): string[] {
@@ -52,7 +56,7 @@ function makeCaller(userId: number, sessionId: string): WriteCaller {
   };
 }
 
-describe('CallerVerificationService.verifyWriterInTx', () => {
+describe('CallerVerificationService.verifyWriterInTx and verifyInTx', () => {
   let testDb: TestDb;
   let sessionService: SessionService;
   let verifier: CallerVerificationService;
@@ -316,5 +320,165 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
       });
     });
     expectWriterVerificationSql(writerTrace);
+  });
+
+  describe('verifyInTx with isTargetVisible (#160)', () => {
+    let caller: WriteCaller;
+    let callerId: number;
+    let targetId: number;
+
+    beforeAll(async () => {
+      // The target gets the lower id: ascending order must put it before the caller.
+      const target = await insertTestUser(testDb.db, { username: 'vw.visible.target' });
+      targetId = target.id;
+      await sessionService.create(target.id, '127.0.0.1', 'vitest', 'WEB');
+      const admin = await insertTestUser(testDb.db, {
+        username: 'vw.visible.caller',
+        all_stations: true,
+      });
+      await assignRolesToUser(testDb.db, admin.id, ['ADMIN']);
+      const session = await sessionService.create(admin.id, '127.0.0.1', 'vitest', 'WEB');
+      callerId = admin.id;
+      caller = makeCaller(admin.id, session.sessionId);
+    });
+
+    async function traceVerify(opts?: VerifyCallerOptions) {
+      let lockedIds: number[] = [];
+      const [trace] = await capturePerTxSql(testDb.db, () =>
+        verifier.runAdminTx(testDb.db, async (tx) => {
+          const { lockedUsers } = await verifier.verifyInTx(tx, caller, ['user.manage'], opts);
+          lockedIds = [...lockedUsers.keys()];
+        }),
+      );
+      return { ...trace!, lockedIds };
+    }
+
+    function visibilityProbe(visible: boolean) {
+      return vi.fn(async (tx: Db) => {
+        await tx.execute(sql`SELECT 160 AS visibility_probe`);
+        return visible;
+      });
+    }
+
+    it.each([true, false])(
+      'T160-05: asks isTargetVisible once, after RBAC_ADMIN and before any row lock (visible=%s)',
+      async (visible) => {
+        const isTargetVisible = visibilityProbe(visible);
+        const { queries, advisoryKeys } = await traceVerify({
+          targetUserId: targetId,
+          revokeTargetSessions: true,
+          isTargetVisible,
+        });
+
+        expect(isTargetVisible.mock.calls.length).toBe(1);
+        expect(advisoryKeys).toEqual([ADVISORY_LOCKS.RBAC_ADMIN]);
+        const advisoryIdx = queries.findIndex((q) => /pg_advisory_xact_lock\(/i.test(q));
+        const probeIdx = queries.findIndex((q) => q.includes('visibility_probe'));
+        const firstRowLockIdx = queries.findIndex((q) => rowLocksOf(q).length > 0);
+        expect(advisoryIdx).toBeGreaterThanOrEqual(0);
+        expect(probeIdx).toBeGreaterThan(advisoryIdx);
+        expect(firstRowLockIdx).toBeGreaterThan(probeIdx);
+      },
+    );
+
+    it('T160-05: an invisible target takes the same locks as no target at all', async () => {
+      const invisible = await traceVerify({
+        targetUserId: targetId,
+        revokeTargetSessions: true,
+        isTargetVisible: visibilityProbe(false),
+      });
+      const withoutTarget = await traceVerify();
+
+      expect(invisible.rowLocks).toEqual([
+        { table: 'user', strength: 'share', ids: [callerId] },
+        { table: 'user_session', strength: 'update', ids: [callerId] },
+      ]);
+      expect(invisible.rowLocks).toEqual(withoutTarget.rowLocks);
+      expect(invisible.lockedIds).toEqual([callerId]);
+    });
+
+    it('[Hồi quy] a visible target, or one without isTargetVisible, is locked with its sessions', async () => {
+      const target = { targetUserId: targetId, revokeTargetSessions: true };
+      const visible = await traceVerify({ ...target, isTargetVisible: visibilityProbe(true) });
+      const unchecked = await traceVerify(target);
+
+      expect(visible.rowLocks).toEqual([
+        { table: 'user', strength: 'update', ids: [targetId, callerId] },
+        { table: 'user_session', strength: 'update', ids: [callerId, targetId] },
+      ]);
+      expect(unchecked.rowLocks).toEqual(visible.rowLocks);
+      expect(visible.lockedIds).toEqual([targetId, callerId]);
+    });
+
+    it.each([
+      ['FOR UPDATE', 'update'],
+      ['FOR NO KEY UPDATE', 'no key update'],
+      ['FOR SHARE', 'share'],
+      ['FOR KEY SHARE', 'key share'],
+    ])('T160-05: the lock set shows a target session locked %s', async (clause, strength) => {
+      const run = (table: string) =>
+        traceVerify({
+          targetUserId: targetId,
+          isTargetVisible: async (tx) => {
+            await tx.execute(
+              sql`SELECT id FROM ${sql.raw(table)} WHERE user_id = ${targetId} ${sql.raw(clause)}`,
+            );
+            return false;
+          },
+        });
+
+      const targetLock = { table: 'user_session', strength, ids: [targetId] };
+      expect((await run('user_session')).rowLocks[0]).toEqual(targetLock);
+      expect((await run('"user_session"')).rowLocks[0]).toEqual(targetLock);
+    });
+  });
+});
+
+describe('rowLocksOf', () => {
+  it.each([
+    ['a plain read', 'select "id" from "user" where "id" = $1', []],
+    ['an unquoted table', 'SELECT id FROM user_session WHERE user_id = $1 FOR UPDATE', ['update']],
+    ['a schema', 'select 1 from "public"."user_session" for no key update', ['no key update']],
+    [
+      'words inside a string',
+      "select 'x for share' from user_session for key share",
+      ['key share'],
+    ],
+    ['no WHERE, SKIP LOCKED', 'select 1 from only user_session s for share skip locked', ['share']],
+    [
+      'an alias in OF',
+      'select 1 from "user" u join user_session s on true for share of s',
+      ['share'],
+    ],
+    ['a subquery', 'with x as (select 1 from user_session for share) select 1 from x', ['share']],
+  ])('reads %s', (_name, query, strengths) => {
+    expect(rowLocksOf(query, [7])).toEqual(
+      strengths.map((strength) => ({ table: 'user_session', strength, ids: [7] })),
+    );
+  });
+
+  it('names every table of a join without OF, but not those of a subquery', () => {
+    const query =
+      'select 1 from "user" inner join "team" on (true) where "user"."id" in (select user_id from user_role) for update';
+    expect(rowLocksOf(query).map((lock) => lock.table)).toEqual(['user', 'team']);
+  });
+
+  it('keeps integer parameters only', () => {
+    const params = [3, '4', 5.5, Number.NaN, 2 ** 60, null, true, 6];
+    expect(rowLocksOf('select 1 from "user" for update', params)[0]?.ids).toEqual([3, 6]);
+  });
+
+  it.each([
+    'select 1 for update',
+    'select 1 from (select marker_160 from "user") x for update',
+    'select 1 from "user" for update of marker_160',
+  ])('throws a fixed message for a lock on an unknown table: %#', (query) => {
+    let message = '';
+    try {
+      rowLocksOf(query, ['marker_160']);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toBe('A query locks rows of a table that rowLocksOf does not recognise');
   });
 });
