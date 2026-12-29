@@ -99,7 +99,7 @@ DOMAIN=''
    OLD=''
    OLD_VERSION=''
    if git fetch &&
-     IMAGE=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q api)") &&
+     IMAGE=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -aq api)") &&
      COMMIT=$(git rev-parse --verify --quiet "${IMAGE##*:}^{commit}") &&
      [ "${COMMIT#"${IMAGE##*:}"}" != "$COMMIT" ]; then
      OLD=$COMMIT
@@ -110,7 +110,7 @@ DOMAIN=''
    fi
    ```
 
-   Chép lại dòng `OLD=… OLD_VERSION=…` vừa in, lúc quay lại bản trước cần dùng. Làm các bước sau trong cùng phiên; mở phiên khác thì dán lại dòng đó trước.
+   Chép lại dòng `OLD=… OLD_VERSION=…` vừa in, lúc quay lại bản trước cần dùng. Làm các bước sau trong cùng phiên; phải mở phiên khác thì xem mục "Làm tiếp ở phiên mới".
 
 2. **Kiểm bản mới có đổi cấu trúc CSDL không.** `OLD` có sẵn từ bước 1, `NEW` là mã commit bản mới:
 
@@ -177,6 +177,34 @@ DOMAIN=''
 
 4. Làm mục "Kiểm sau khi chạy". Không đạt, hoặc bước 3 dừng giữa chừng mà không sửa được, thì quay lại bản trước.
 
+## Làm tiếp ở phiên mới
+
+Đang nâng cấp, quay lại hoặc phục hồi mà phải mở phiên khác thì **đừng dùng khối ba biến ở "Cài lần đầu"**: khối đó lấy phiên bản theo mã đang mở, có thể không phải bản cần chạy. Dùng khối này:
+
+```bash
+RUN_COMMIT=''
+RUN_VERSION=''
+: "${RUN_COMMIT:?}" "${RUN_VERSION:?}" &&
+  export COMPOSE_FILE=deploy/compose.yaml COMPOSE_ENV_FILES=/etc/vpm/vpm.env VPM_VERSION="$RUN_VERSION" &&
+  git checkout "$RUN_COMMIT"
+```
+
+| Sắp làm | `RUN_COMMIT` | `RUN_VERSION` |
+|---|---|---|
+| Nâng cấp bước 2, hoặc khối đầu của bước 3A, 3B | `OLD` | `OLD_VERSION` |
+| Nâng cấp bước 3B, các khối sau khi đã sao lưu | `NEW` | Thẻ ảnh của bản mới, xem `docker image ls vpm-server` |
+| Khối có `db-restore.sh` | `OLD` | `OLD_VERSION`. Khối đó tự chuyển sang mã mới nhất |
+| Mọi khối sau khi đã phục hồi | `OLD` | `OLD_VERSION` |
+
+`OLD`, `OLD_VERSION`, `NEW` là các giá trị đã chép lại ở "Nâng cấp"; điền lại cả các biến này nếu khối sắp chạy có dùng.
+
+### Khi chưa lấy được mã mới nhất
+
+Các khối phục hồi chạy `git fetch` rồi `git checkout origin/main` trước khi gọi script:
+
+- `git fetch` hỏng vì mất mạng: bỏ dòng đó rồi chạy lại. `origin/main` khi đó là bản mới nhất đã tải về máy; không có `deploy/db-restore.sh` thì phải có mạng mới làm tiếp được.
+- Báo thiếu biến môi trường: bản mới nhất cần thêm biến. Bổ sung theo bảng "Biến môi trường" của bản đó, giá trị chỉ dùng để chạy lệnh, rồi chạy lại.
+
 ## Quay lại bản trước
 
 ### Cấu trúc CSDL không đổi
@@ -200,16 +228,18 @@ Xong thì làm mục "Kiểm sau khi chạy".
 
 Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao lưu ở bước 3B rồi mới chạy bản cũ. **Mọi dữ liệu ghi sau lúc sao lưu sẽ mất.** Chưa mở `web` thì không mất gì. **Đã mở `web` cho người dùng thì phải hỏi chủ dự án trước.**
 
-1. **Phục hồi khi mã đang mở vẫn là bản mới**, chưa `git checkout` bản cũ. `DUMP` là đường dẫn tệp đã chép lại:
+1. **Phục hồi bằng script của bản mã mới nhất.** Bản cũ có thể chưa có script này. `DUMP` là đường dẫn tệp đã chép lại:
 
    ```bash
    DUMP=''
    : "${DUMP:?}" &&
      docker compose stop web worker api &&
+     git fetch &&
+     git checkout origin/main &&
      bash deploy/db-restore.sh "$DUMP"
    ```
 
-   Xem mã thoát ở mục "Mã thoát". Mã 3 chấp nhận được khi chưa mở `web`, vì chưa ai đổi được tài khoản.
+   Xem mã thoát ở mục "Mã thoát". Thường là mã 3, vì bản sao lưu thiếu migration của bản mới.
 
 2. **Chạy bản cũ**, `web` vẫn dừng:
 
@@ -222,13 +252,15 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
      docker compose up -d --no-build --wait api
    ```
 
-3. Script báo không còn quản trị nào thì tạo quản trị phục hồi như bước 2 của mục "Phục hồi vì sự cố". Rồi chạy nốt, và làm mục "Kiểm sau khi chạy":
+3. **Đã mở `web` ở bản mới thì làm mục "Kiểm tài khoản trước khi mở `web`"**, dù mã thoát là 0 hay 3. Chưa mở `web` thì bỏ qua được, vì chưa ai đổi được tài khoản; chỉ khi script báo không còn quản trị nào mới cần làm bước 1 của mục đó.
+
+4. Chạy nốt, rồi làm mục "Kiểm sau khi chạy":
 
    ```bash
    docker compose up -d --no-build --wait
    ```
 
-**Bản mới có đổi quyền của một vai trò thì mọi người thuộc vai trò đó sẽ bị khóa** sau khi phục hồi, dù không ai sửa tài khoản của họ. Quản trị mở khóa từng người ở màn "Người dùng và vai trò". Vai trò `ADMIN` không bị ảnh hưởng vì quyền của vai trò này không nằm trong bảng quyền.
+**Bản mới có đổi quyền của một vai trò thì mọi người thuộc vai trò đó sẽ bị khóa** sau khi phục hồi, dù không ai sửa tài khoản của họ. Mở khóa như bước 5 của mục "Kiểm tài khoản trước khi mở `web`". Vai trò `ADMIN` không bị ảnh hưởng vì quyền của vai trò này không nằm trong bảng quyền.
 
 ## Sao lưu CSDL
 
@@ -237,7 +269,7 @@ BACKUP_DIR=''
 bash deploy/db-backup.sh "${BACKUP_DIR:?}"
 ```
 
-`BACKUP_DIR` là thư mục riêng ngoài kho mã, ví dụ `/var/backups/vpm`. Chưa có thì script tạo với quyền `700`; có sẵn mà quyền khác `700` thì script từ chối. Không phải dừng dịch vụ. Xong thì dòng cuối là đường dẫn tệp `vpm-<ngày giờ>-<phiên bản đang chạy>.dump`, đã được đọc lại trọn vẹn.
+`BACKUP_DIR` là thư mục riêng ngoài kho mã, ví dụ `/var/backups/vpm`. Chưa có thì script tạo với quyền `700`; có sẵn mà quyền khác `700`, hoặc thuộc tài khoản khác, thì script từ chối. Sao lưu và phục hồi bằng cùng một tài khoản của máy chủ. Không phải dừng dịch vụ. Xong thì dòng cuối là đường dẫn tệp `vpm-<ngày giờ>-<phiên bản đang chạy>.dump`, đã được đọc lại trọn vẹn.
 
 - **Chưa an toàn khi hỏng đĩa:** bản sao lưu vẫn nằm cùng máy.
 - Bản sao lưu có dữ liệu cá nhân. Không gửi đi, không đổi quyền cho người khác đọc, xóa khi không cần.
@@ -250,61 +282,56 @@ CSDL quay về đúng lúc sao lưu, **mọi dữ liệu ghi sau lúc đó sẽ 
 
 Người đã bị khóa hay bớt quyền sau lúc sao lưu sẽ có lại quyền theo bản cũ. Vì vậy script **khóa mọi tài khoản khác với CSDL cũ** và in `id` cùng phần bị khác: khóa, khóa tạm, mật khẩu, vai trò, phạm vi.
 
-1. **Dừng dịch vụ, sao lưu hiện trạng rồi phục hồi.** CSDL hiện tại hỏng tới mức không sao lưu được thì bỏ dòng `db-backup.sh`:
+Trong lúc script chạy, CSDL đang dùng bị chặn kết nối. Đừng tự mở `psql` bằng tài khoản `postgres` lúc này: tài khoản đó không bị chặn, và thay đổi ghi vào sẽ mất.
+
+1. **Xác định bản cần chạy** bằng khối ở bước 1 của mục "Nâng cấp", chép lại dòng `OLD=… OLD_VERSION=…`. Bản này **không được cũ hơn phiên bản trong tên tệp sao lưu**, vì mã cũ không chạy được với cấu trúc CSDL mới hơn. Cũ hơn, hoặc khối báo không xác định được vì container `api` không còn, thì làm bước 2 dưới đây rồi chuyển sang bước 3 của mục "Dựng lại trên máy mới".
+
+2. **Dừng dịch vụ, sao lưu hiện trạng rồi phục hồi** bằng script của bản mã mới nhất:
 
    ```bash
    BACKUP_DIR=''
    DUMP=''
    : "${BACKUP_DIR:?}" "${DUMP:?}" &&
      docker compose stop web worker api &&
+     git fetch &&
+     git checkout origin/main &&
      bash deploy/db-backup.sh "$BACKUP_DIR" &&
      bash deploy/db-restore.sh "$DUMP"
    ```
 
-   Xem mã thoát ở mục "Mã thoát". Chép lại danh sách tài khoản script in ra.
-
-2. **Chạy `api`, chưa mở `web`:**
+   CSDL hỏng tới mức không sao lưu được hiện trạng thì dùng khối này:
 
    ```bash
-   docker compose up -d --no-build --wait api
+   DUMP=''
+   : "${DUMP:?}" &&
+     docker compose stop web worker api &&
+     git fetch &&
+     git checkout origin/main &&
+     bash deploy/db-restore.sh "$DUMP"
    ```
 
-   Script báo không còn quản trị nào đăng nhập được thì tạo quản trị phục hồi với **tên mới**. Lệnh in mật khẩu tạm một lần:
+   Xem mã thoát ở mục "Mã thoát". Chép lại danh sách tài khoản script in ra. Khối dừng trước khi tới script thì xem mục "Khi chưa lấy được mã mới nhất".
+
+3. **Chạy `api` đúng bản cần chạy, chưa mở `web`:**
 
    ```bash
-   RESCUE=''
-   docker compose exec api node apps/api/dist/cli/create-admin.js \
-     --username "${RESCUE:?}" --full-name 'Quan tri phuc hoi'
+   OLD=''
+   OLD_VERSION=''
+   : "${OLD:?}" "${OLD_VERSION:?}" &&
+     git checkout "$OLD" &&
+     export VPM_VERSION="$OLD_VERSION" &&
+     docker compose up -d --no-build --wait api
    ```
 
-3. **Chỉ khi mã thoát là 3:** script không so được nên chưa khóa ai. Tự kiểm mọi tài khoản rồi mới đi tiếp. Không kiểm được thì tạo quản trị phục hồi như trên rồi khóa hết những người còn lại. `RESCUE` là tên quản trị phục hồi, sai tên thì lệnh không khóa ai và in `INSERT 0 0`:
+4. **Mã thoát là 3 thì làm mục "Kiểm tài khoản trước khi mở `web`".** Mã 0 thì chỉ khi script báo không còn quản trị nào mới cần làm bước 1 của mục đó.
 
-   ```bash
-   RESCUE=''
-   docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -v rescue="${RESCUE:?}" <<'SQL'
-   with newly_locked as (
-     update "user"
-     set locked = true, version = version + 1, updated_at = now(), updated_by = null
-     where username <> lower(:'rescue')
-       and not locked
-       and exists (select from "user" where username = lower(:'rescue') and not locked)
-     returning id
-   )
-   insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
-   select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
-   from newly_locked;
-   SQL
-   ```
-
-4. **Mở `web`:**
+5. **Mở `web`.** Quản trị xử lý từng tài khoản trong danh sách như bước 5 của mục "Kiểm tài khoản trước khi mở `web`":
 
    ```bash
    docker compose up -d --no-build --wait web
    ```
 
-   Quản trị đăng nhập, xem từng tài khoản trong danh sách, chỉnh lại vai trò và phạm vi, cấp lại mật khẩu rồi **mới mở khóa**. Tài khoản ghi "không có trong bản sao lưu" thì phải tạo lại. Xong thì khóa tài khoản phục hồi nếu không dùng nữa.
-
-5. **Chạy `worker`**, rồi làm mục "Kiểm sau khi chạy":
+6. **Chạy `worker`**, rồi làm mục "Kiểm sau khi chạy":
 
    ```bash
    docker compose up -d --no-build --wait
@@ -312,7 +339,76 @@ Người đã bị khóa hay bớt quyền sau lúc sao lưu sẽ có lại quy�
 
 **Thư nhận sau lúc sao lưu** không còn trong CSDL, mà hộp thư có thể đã đánh dấu là đã đọc nên hệ thống không tự đọc lại. Hiện chưa có cách đọc lại từ một thời điểm; phần này thuộc việc nối hộp thư (Task 07). Kho S3 không cần làm gì: hệ thống tự dọn mỗi đêm.
 
-CSDL trước khi phục hồi được giữ với tên `vpm_truoc_<ngày giờ>`, chỉ tài khoản `postgres` nối được. CSDL này cũng có dữ liệu cá nhân và chiếm chỗ trên đĩa: khi chắc chắn không cần nữa thì xóa bằng lệnh mà script in ra.
+CSDL trước khi phục hồi được giữ với tên `vpm_truoc_<mã lần chạy>`, chỉ tài khoản `postgres` nối được. CSDL này cũng có dữ liệu cá nhân và chiếm chỗ trên đĩa: khi chắc chắn không cần nữa thì xóa bằng lệnh mà script in ra.
+
+## Kiểm tài khoản trước khi mở `web`
+
+**Phải làm khi:** `db-restore.sh` thoát mã 3; dựng lại trên máy mới; quay lại bản trước sau khi đã mở `web` ở bản mới. Ngoại lệ duy nhất là quay lại bản trước khi chưa mở `web`.
+
+Lúc bắt đầu: `api` đã chạy xong bằng `up --wait`, nghĩa là đã chạy hết migration; `web` còn dừng.
+
+**Bước 1. Tạo quản trị phục hồi** với tên chưa ai dùng. Lệnh in `id` và mật khẩu tạm một lần, chép lại cả hai:
+
+```bash
+RESCUE=''
+docker compose exec api node apps/api/dist/cli/create-admin.js \
+  --username "${RESCUE:?}" --full-name 'Quan tri phuc hoi'
+```
+
+**Bước 2. So quyền của từng vai trò** với CSDL cũ. `OLD_DB` là tên `vpm_truoc_…` script đã in. Dòng bắt đầu bằng `>` là quyền chỉ có ở CSDL đang dùng, `<` là chỉ có ở CSDL cũ. Máy mới không có CSDL cũ để so thì sang thẳng bước 4:
+
+```bash
+OLD_DB=''
+ROLES='select r.code, p.permission from role r left join role_permission p on p.role_id = r.id order by 1, 2'
+: "${OLD_DB:?}" &&
+  BEFORE=$(docker compose exec -T postgres psql -U postgres -d "$OLD_DB" -v ON_ERROR_STOP=1 -Atc "$ROLES") &&
+  AFTER=$(docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -Atc "$ROLES") &&
+  diff <(echo "$BEFORE") <(echo "$AFTER") &&
+  echo 'Quyền các vai trò giống nhau.'
+```
+
+**Bước 3. Có phải khóa hết không?** Bỏ qua bước 4 chỉ khi đủ cả hai điều: script **không** in câu "KHÔNG so được tài khoản", và bước 2 in "giống nhau". Thiếu một điều thì làm bước 4, trừ khi đã tự kiểm được trạng thái khóa, mật khẩu, vai trò, phạm vi của mọi tài khoản bằng cách khác.
+
+**Bước 4. Khóa mọi người trừ quản trị phục hồi.** `RESCUE_ID` là `id` ở bước 1. Thấy `COMMIT` là xong. Thấy `ERROR` là chưa khóa ai: sửa `RESCUE_ID` rồi chạy lại, **không mở `web`**:
+
+```bash
+RESCUE_ID=''
+docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -v rescue="${RESCUE_ID:?}" <<'SQL'
+begin;
+select set_config('vpm.rescue', :'rescue', true);
+do $$
+declare
+  rescue integer := current_setting('vpm.rescue')::integer;
+begin
+  if not exists (
+    select from "user" u join user_role x on x.user_id = u.id join role r on r.id = x.role_id
+    where u.id = rescue and not u.locked and r.code = 'ADMIN'
+  ) then
+    raise exception 'id % không phải quản trị đang mở, chưa khóa ai', rescue;
+  end if;
+  with newly_locked as (
+    update "user"
+    set locked = true, version = version + 1, updated_at = now(), updated_by = null
+    where id <> rescue and not locked
+    returning id
+  )
+  insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
+  select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
+  from newly_locked;
+  if (select array_agg(id) from "user" where not locked) is distinct from array[rescue] then
+    raise exception 'còn người khác chưa bị khóa, đã hủy hết';
+  end if;
+end $$;
+commit;
+SQL
+```
+
+**Bước 5. Mở `web`, sửa rồi mới mở khóa.** Mở `web` theo mục đang làm dở, đăng nhập bằng quản trị phục hồi, rồi:
+
+1. Sửa quyền các vai trò khác nhau ở bước 2.
+2. Với **từng người** đang bị khóa: xem và chỉnh vai trò, phạm vi, cấp lại mật khẩu, rồi mới mở khóa. Không mở khóa hàng loạt.
+3. Tài khoản script ghi "không có trong bản sao lưu" thì tạo lại.
+4. Xong thì khóa tài khoản phục hồi nếu không dùng nữa.
 
 ## Mã thoát của hai script
 
@@ -320,35 +416,83 @@ Xem mã thoát bằng `echo $?` ngay sau khối lệnh.
 
 | Script | Mã | Nghĩa | Làm gì |
 |---|---|---|---|
-| `db-backup.sh` | 0 | Xong, dòng cuối là đường dẫn tệp | – |
-| `db-backup.sh` | 1 | Không có tệp mới, các bản cũ vẫn nguyên | Đọc câu lỗi, sửa rồi chạy lại |
-| `db-restore.sh` | 0 | Đã phục hồi, đã khóa các tài khoản khác với CSDL cũ (CSDL cũ trống thì không khóa ai) | Làm bước kế tiếp |
-| `db-restore.sh` | 1 | Chưa phục hồi, CSDL đang dùng vẫn nguyên | Đọc câu lỗi, sửa rồi chạy lại |
-| `db-restore.sh` | 3 | Đã phục hồi nhưng **không so được tài khoản, chưa khóa ai** | Không mở `web` trước khi làm bước 3 của "Phục hồi vì sự cố" |
-| `db-restore.sh` | 4 | Mất kết nối lúc đổi tên, **không rõ đã đổi hay chưa** | Không mở dịch vụ nào. Xem danh sách CSDL như dưới đây |
-| Cả hai | Khác | Bị ngắt giữa chừng (ví dụ Ctrl-C) | `db-restore.sh`: xem danh sách CSDL như dưới đây. `db-backup.sh`: chạy lại |
+| `db-backup.sh` | 0 | Xong, dòng cuối là đường dẫn tệp. Không thấy đường dẫn thì tệp mới nhất trong thư mục là bản vừa xong | – |
+| `db-backup.sh` | 1 | Không có bản sao lưu mới dùng được, các bản cũ vẫn nguyên. Script báo tệp nào còn lại thì đừng dùng tệp đó | Đọc câu lỗi, sửa rồi chạy lại |
+| `db-restore.sh` | 0 | Đã phục hồi, đã khóa các tài khoản khác với CSDL cũ. Máy mới có CSDL trống thì không so, không khóa ai | Làm bước kế tiếp của mục đang làm |
+| `db-restore.sh` | 1 | Chưa phục hồi, CSDL đang dùng vẫn nguyên và dùng được. CSDL tạm có thể còn sót, lần chạy sau tự xóa. Còn thứ gì chưa trả lại được thì script in lệnh để chạy tay | Chạy các lệnh script in ra nếu có, đọc câu lỗi, sửa rồi chạy lại |
+| `db-restore.sh` | 3 | Đã phục hồi nhưng **chưa chắc về tài khoản**: không so được, hoặc API sẽ chạy thêm migration có thể cấp lại quyền đã thu | Làm mục "Kiểm tài khoản trước khi mở `web`" |
+| `db-restore.sh` | 4 | **Không rõ đã đổi CSDL hay chưa** | Không mở dịch vụ, không chạy lại. Làm như dưới đây |
+| Cả hai | Khác | Bị giết hoặc máy tắt giữa chừng | `db-restore.sh`: làm như mã 4. `db-backup.sh`: chạy lại |
+
+**Phục hồi xong rồi mà chạy lại thì script so với CSDL vừa phục hồi**, nên mã 0 của lần sau không thay được phần kiểm tài khoản mà lần trước đòi.
+
+**Khi thoát mã 4.** `RUN` là mã lần chạy, ở dòng đầu script in ra. Xóa CSDL tạm của lần đó:
 
 ```bash
-docker compose exec postgres psql -U postgres -lqt
+RUN=''
+docker compose exec postgres psql -U postgres -c "drop database vpm_phuc_hoi_${RUN:?} with (force)"
 ```
 
-Có `vpm_truoc_<ngày giờ của lần vừa chạy>` là đã phục hồi xong: đi tiếp, và coi như mã 3 nếu không còn thấy danh sách tài khoản script đã in. Không có tên đó là chưa đổi gì: chạy lại script được, CSDL tạm `vpm_phuc_hoi` còn sót sẽ tự bị xóa.
+- **Xóa được:** chắc chắn chưa đổi và không đổi được nữa. Bỏ chặn kết nối bằng khối dưới đây, rồi phục hồi lại từ đầu. Script có in giới hạn khác `-1` thì dùng lệnh của script.
+
+  ```bash
+  docker compose exec postgres psql -U postgres -c 'alter database vpm connection limit -1'
+  ```
+
+- **Báo không có CSDL đó:** xem danh sách CSDL bằng khối dưới đây. Có `vpm_truoc_<mã lần chạy>` là đã phục hồi xong: làm tiếp theo mã 0 hoặc 3 mà script đã nêu; không còn thấy câu đó thì coi là mã 3.
+
+  ```bash
+  docker compose exec postgres psql -U postgres -lqt
+  ```
+
+- **Mọi trường hợp khác**, kể cả lệnh báo lỗi kết nối: giữ nguyên, không mở dịch vụ, hỏi người phụ trách.
+
+API báo `too many connections for database "vpm"` mà không có lần phục hồi nào đang chạy thì CSDL còn bị chặn từ một lần bị ngắt: làm như mã 4 với lần đó.
 
 Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh bản sao lưu. Tệp này **có thể chứa dữ liệu thật**: không gửi đi, xem xong thì xóa.
 
 ## Dựng lại trên máy mới
 
-1. Chuẩn bị máy như mục "Cần có", lấy mã đúng phiên bản ghi trong tên tệp sao lưu, tạo tệp biến môi trường với **đúng `DATA_KEYS` cũ** và đúng bucket cũ. Bản cũ còn chạy ở máy khác thì không dùng chung bucket.
-2. Chép tệp sao lưu vào một thư mục riêng quyền `700`, đặt ba biến của phiên làm việc, rồi phục hồi **trước khi chạy `api` lần đầu**. Script tự chạy `postgres`:
+1. Chuẩn bị máy như mục "Cần có", lấy mã về, tạo tệp biến môi trường với **đúng `DATA_KEYS` cũ** và đúng bucket cũ. Bản cũ còn chạy ở máy khác thì không dùng chung bucket. Đặt ba biến như ở "Cài lần đầu", nhưng **chưa dựng ảnh và chưa chạy `api`**.
+
+2. Chép tệp sao lưu vào một thư mục riêng quyền `700`, thư mục và tệp đều thuộc tài khoản đang dùng. **Phục hồi bằng script của bản mã mới nhất**; script tự chạy `postgres`:
 
    ```bash
    DUMP=''
    : "${DUMP:?}" &&
-     docker compose build &&
+     docker compose stop web worker api &&
+     git fetch &&
+     git checkout origin/main &&
      bash deploy/db-restore.sh "$DUMP"
    ```
 
-3. CSDL trên máy mới còn trống nên script **không so và không khóa ai**. Người bị khóa hay bớt quyền sau lúc sao lưu sẽ có lại quyền: làm từ bước 2 của mục "Phục hồi vì sự cố", xử lý như mã thoát 3.
+3. **Tìm phiên bản cần chạy.** Đó là phần cuối tên tệp sao lưu, `vpm-<ngày giờ>-<phiên bản>.dump`. Tên ghi `khong-ro` thì tìm bản mới nhất có đúng số migration như CSDL vừa phục hồi:
+
+   ```bash
+   COUNT=$(docker compose exec -T postgres psql -U vpm -d vpm -Atc 'select count(*) from drizzle.__drizzle_migrations') &&
+     for COMMIT in $(git rev-list --first-parent origin/main); do
+       JOURNAL=$(git show "$COMMIT:apps/api/src/migrations/meta/_journal.json") || break
+       [ "$(grep -c '"idx"' <<<"$JOURNAL")" != "$COUNT" ] || { echo "RUN_COMMIT='$COMMIT'"; break; }
+     done
+   ```
+
+   Không in ra `RUN_COMMIT` thì dùng `origin/main`: bản mới nhất tự chạy các migration còn thiếu.
+
+4. **Dựng và chạy `api` đúng bản đó**, chưa mở `web`:
+
+   ```bash
+   RUN_COMMIT=''
+   : "${RUN_COMMIT:?}" &&
+     git checkout "$RUN_COMMIT" &&
+     VPM_VERSION=$(git rev-parse --short HEAD) &&
+     export VPM_VERSION &&
+     docker compose build &&
+     docker compose up -d --no-build --wait api
+   ```
+
+5. **Làm mục "Kiểm tài khoản trước khi mở `web`"**, dù mã thoát là 0. CSDL trên máy mới còn trống nên script không so và không khóa ai: người bị khóa hay bớt quyền sau lúc sao lưu sẽ có lại quyền.
+
+6. Mở `web` và chạy `worker` như bước 5, 6 của mục "Phục hồi vì sự cố".
 
 ## Những điều không nên làm
 

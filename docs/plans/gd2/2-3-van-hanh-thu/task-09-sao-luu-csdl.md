@@ -37,12 +37,18 @@ Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu 
 
 | | `db-backup.sh <thư mục>` | `db-restore.sh <tệp .dump>` |
 |---|---|---|
-| Điều kiện | `postgres` đang chạy. Dịch vụ khác chạy hay dừng đều được | `web`, `api`, `worker` đã dừng; nếu không thì từ chối |
+| Điều kiện | `postgres` đang chạy. Dịch vụ khác chạy hay dừng đều được | `web`, `api`, `worker` đã dừng; nếu không thì từ chối. Kiểm lại ngay trước khi đổi tên |
 | Đầu ra màn hình | Dòng cuối là đường dẫn tệp | Danh sách tài khoản lệch, tên CSDL cũ được giữ |
 | Tệp | `vpm-<YYYYMMDD-HHMMSS>-<phiên bản>.dump`, quyền `600`, thư mục `700` | – |
-| Mã thoát 0 | Tệp đọc lại được trọn vẹn | Xong, và đã so được tài khoản hoặc CSDL cũ trống |
-| Mã thoát 1 | Không có tệp mới, bản cũ nguyên vẹn | CSDL đang dùng nguyên vẹn, CSDL tạm đã xóa |
-| Mã thoát 3 | – | Đã phục hồi nhưng **không so được** tài khoản |
+| Mã thoát 0 | Tệp đọc lại được trọn vẹn | Xong, và đã so được tài khoản, hoặc CSDL cũ không có bảng nào |
+| Mã thoát 1 | Không có bản sao lưu mới dùng được, bản cũ nguyên vẹn. Tệp nào không gỡ được thì nêu tên | CSDL đang dùng nguyên vẹn và dùng được. CSDL tạm có thể còn sót, lần chạy sau tự xóa. Còn sót, hoặc chưa trả lại được giới hạn kết nối, thì câu báo phải nói ra |
+| Mã thoát 3 | – | Đã phục hồi nhưng phải kiểm tài khoản trước khi mở `web`: **không so được** tài khoản (kể cả CSDL cũ mất bảng `user` mà còn bảng khác); hoặc bản sao lưu có ít migration hơn CSDL cũ, hay không đọc được số migration, vì API chạy sau có thể cấp lại quyền đã thu. Trường hợp sau vẫn khóa tài khoản lệch |
+| Mã thoát 4 | – | Không rõ đã đổi tên CSDL chưa |
+
+**Sửa sau soát lượt 1 của PR #322 (29/12/2026)**, thắng các dòng khác trong tệp này:
+- **Tên có mã lần chạy** `<YYYYMMDD_HHMMSS>_<8 ký tự ngẫu nhiên>`: CSDL tạm `vpm_phuc_hoi_<mã>`, CSDL cũ `vpm_truoc_<mã>`. Lệnh đến muộn của lần trước chỉ đụng được CSDL mang mã của nó.
+- **Giới hạn kết nối:** trước khi đọc CSDL cũ để so thì `alter database vpm connection limit 0` và ngắt mọi kết nối, để không ai ghi được từ lúc so tới lúc đổi tên. Mã 1 thì trả lại giới hạn cũ. CSDL cũ giữ giới hạn 0 sau khi đổi tên.
+- **Ngoại lệ dùng `postgres`:** đọc CSDL cũ để so thì nối bằng `postgres`, trong giao dịch chỉ đọc, vì `vpm` đã bị chặn. Đọc giờ và danh sách CSDL thì dùng `vpm`.
 
 Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-phuc-hoi.*` quyền `600`, màn hình chỉ có đường dẫn. Xong việc mà không lỗi thì xóa tệp này.
 
