@@ -28,7 +28,7 @@ fail() {
 # là tệp đã mất.
 undo_name() {
   local names
-  [ "$target" -ef "$tmp" ] && rm -f "$target" && names=$(ls -A "$dir" 2>/dev/null) &&
+  [ "$target" -ef "$tmp" ] && names=$(ls -A "$dir" 2>/dev/null) &&
     [[ $'\n'$names$'\n' != *$'\n'"${target##*/}"$'\n'* ]]
 }
 

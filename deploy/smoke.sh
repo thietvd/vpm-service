@@ -181,7 +181,7 @@ header_of() {
 
 # sql_loud <vai trò> <CSDL> <câu lệnh>. `sql_as` thì giấu câu lỗi, vì câu lỗi có thể kèm dữ liệu.
 sql_loud() { "${COMPOSE[@]}" exec -T postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3"; }
-sql_as() { sql_loud "$@" 2>>"$TMP/sql.err"; }
+sql_as() { sql_loud "$@"; }
 sql() { sql_as vpm vpm "$1"; }
 sql_admin() { sql_as postgres vpm "$1"; }
 # sql_private <câu lệnh>: như `sql`, nhưng câu hỏng cũng không vào nhật ký `postgres`, là thứ job in ra khi
