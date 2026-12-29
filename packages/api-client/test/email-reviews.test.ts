@@ -115,11 +115,7 @@ describe('email review endpoints (@vpm/api-client)', () => {
     );
     expectSame(
       sent.map(({ url }) => Object.fromEntries(url.searchParams)),
-      [
-        { line: 'CDM', from: '2026-12-01', to: '2026-12-09' },
-        { line: 'CRS' },
-        {},
-      ],
+      [{ line: 'CDM', from: '2026-12-01', to: '2026-12-09' }, { line: 'CRS' }, {}],
       'each request sends only defined filters',
     );
     expect(sent.map(({ init }) => init?.method)).toEqual(['GET', 'GET', 'GET']);

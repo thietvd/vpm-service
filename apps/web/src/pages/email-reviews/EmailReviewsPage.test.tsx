@@ -171,7 +171,8 @@ describe('EmailReviewsPage (EM-03)', () => {
       await settle();
       expect(api.reviewGets().length).toBe(getsBefore);
       expect(
-        within(screen.getByTestId('review-field-501-tower')).getByRole('radio', { name: 'Sai' })
+        within(screen.getByTestId('review-field-501-tower'))
+          .getByRole('radio', { name: 'Sai' })
           .getAttribute('aria-checked'),
       ).toBe('true');
 
@@ -203,9 +204,11 @@ describe('EmailReviewsPage (EM-03)', () => {
         '409 EMAIL_READING_CHANGED phải tải lại danh sách',
       );
       expect(
-        within(screen.getByTestId('review-field-501-reference_no')).getByRole('radio', {
-          name: 'Đúng',
-        }).getAttribute('aria-checked'),
+        within(screen.getByTestId('review-field-501-reference_no'))
+          .getByRole('radio', {
+            name: 'Đúng',
+          })
+          .getAttribute('aria-checked'),
       ).toBe('false');
       expectSafe(
         (document.body.textContent ?? '').includes('Thư vừa được phân tích lại'),
@@ -268,11 +271,17 @@ describe('EmailReviewsPage (EM-03)', () => {
     });
 
     it('T05-05f: 429 or network failure keeps selections, shows error, and does not retry', async () => {
+      let putAttempt = 0;
       const items = [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })];
       const api = mockEmailReviewsApi({
         items,
-        handler: (req) =>
-          req.method === 'PUT' ? Promise.reject(apiError(429, 'RATE_LIMITED')) : NOT_HANDLED,
+        handler: (req) => {
+          if (req.method !== 'PUT') return NOT_HANDLED;
+          putAttempt += 1;
+          return putAttempt === 1
+            ? Promise.reject(apiError(429, 'RATE_LIMITED'))
+            : Promise.reject(new TypeError('Failed to fetch'));
+        },
       });
       renderEmailReviews();
       await waitForCards([501]);
@@ -282,13 +291,29 @@ describe('EmailReviewsPage (EM-03)', () => {
       fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
 
       await waitForSafe(
-        () => (cardScope(501).queryByRole('alert')?.textContent ?? '').includes('thao tác quá nhanh'),
+        () =>
+          (cardScope(501).queryByRole('alert')?.textContent ?? '').includes('thao tác quá nhanh'),
         'Phải hiện câu lỗi 429 trên thẻ',
       );
       await settle();
       expect(api.puts().length).toBe(1);
       expect(
-        within(screen.getByTestId('review-field-501-contact')).getByRole('radio', { name: 'Sai' })
+        within(screen.getByTestId('review-field-501-contact'))
+          .getByRole('radio', { name: 'Sai' })
+          .getAttribute('aria-checked'),
+      ).toBe('true');
+
+      // Manual retry hitting network failure also keeps selections, shows generic error, and does not auto-retry.
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(
+        () => (cardScope(501).queryByRole('alert')?.textContent ?? '').includes('kết nối'),
+        'Phải hiện câu lỗi mất mạng trên thẻ',
+      );
+      await settle();
+      expect(api.puts().length).toBe(2);
+      expect(
+        within(screen.getByTestId('review-field-501-contact'))
+          .getByRole('radio', { name: 'Sai' })
           .getAttribute('aria-checked'),
       ).toBe('true');
     });
@@ -342,11 +367,13 @@ describe('EmailReviewsPage (EM-03)', () => {
     await waitForCards([500, 501]);
 
     expect(
-      within(screen.getByTestId('review-field-501-tower')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-501-tower'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
     expect(
-      within(screen.getByTestId('review-field-500-tower')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-500-tower'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('false');
 
@@ -364,6 +391,36 @@ describe('EmailReviewsPage (EM-03)', () => {
       (document.body.textContent ?? '').includes('Kết quả đọc thư vừa thay đổi'),
       'Phải hiện câu báo khi reading_hash đổi',
     );
+
+    // If only review.version changes while reading_hash stays the same -> keep draft and enter STALE_VERSION conflict.
+    pickFieldAnswer(500, 'tower', false);
+    const bumpedReview = {
+      version: 2,
+      stale: true,
+      correct: allCorrect(),
+      note: null,
+      reviewed_by: { id: 9, full_name: 'Điều Phối Khác' },
+      reviewed_at: '2026-12-29T10:05:00+07:00',
+    };
+    queryClient.setQueryData(
+      queryClient.getQueryCache().findAll({ queryKey: ['emailReviews', 'list'] })[0]!.queryKey,
+      {
+        total: 2,
+        items: [
+          makeReviewItem({ id: 500, reading_hash: REVIEW_HASH_2, review: bumpedReview }),
+          items[1],
+        ],
+      },
+    );
+    await waitForSafe(
+      () => cardScope(500).queryByRole('button', { name: 'Tải bản mới' }) !== null,
+      'Chỉ khác review.version phải giữ nháp và chuyển pha xung đột STALE_VERSION',
+    );
+    expect(
+      within(screen.getByTestId('review-field-500-tower'))
+        .getByRole('radio', { name: 'Sai' })
+        .getAttribute('aria-checked'),
+    ).toBe('true');
   });
 
   it('T05-07: double-click Save sends one PUT; slow save on A does not lock, clear, or steal focus from B', async () => {
@@ -413,7 +470,8 @@ describe('EmailReviewsPage (EM-03)', () => {
 
     await waitForCards([502]);
     expect(
-      within(screen.getByTestId('review-field-502-tower')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-502-tower'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
     expectSafe(
@@ -430,8 +488,8 @@ describe('EmailReviewsPage (EM-03)', () => {
 
     // Invalid date range shows error on field and triggers 0 GETs.
     const getsBeforeInvalid = api.reviewGets().length;
-    const fromInput = screen.getByLabelText('Từ ngày') as HTMLInputElement;
-    const toInput = screen.getByLabelText('Đến ngày') as HTMLInputElement;
+    const fromInput = screen.getByLabelText<HTMLInputElement>('Từ ngày');
+    const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
     fireEvent.change(fromInput, { target: { value: '2026-12-30' } });
     fireEvent.change(toInput, { target: { value: '2026-12-20' } });
     await settle();
@@ -460,7 +518,8 @@ describe('EmailReviewsPage (EM-03)', () => {
 
     expect(api.reviewGets().length).toBe(getsBeforeSwitch);
     expect(
-      within(screen.getByTestId('review-field-501-tower')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-501-tower'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
 
@@ -513,7 +572,11 @@ describe('EmailReviewsPage (EM-03)', () => {
     const api = mockEmailReviewsApi({
       items,
       handler: (req) => {
-        if (req.method === 'GET' && req.path === '/emails/reviews' && req.query['status'] === 'DONE') {
+        if (
+          req.method === 'GET' &&
+          req.path === '/emails/reviews' &&
+          req.query['status'] === 'DONE'
+        ) {
           doneGetCount += 1;
           if (doneGetCount === 2) {
             return slowDoneReload.promise;
@@ -575,7 +638,8 @@ describe('EmailReviewsPage (EM-03)', () => {
     });
     await settle();
     expect(
-      within(screen.getByTestId('review-field-501-tower')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-501-tower'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
   });
@@ -601,7 +665,10 @@ describe('EmailReviewsPage (EM-03)', () => {
     // Changing tab/filter afterwards must NOT open discard dialog.
     const getsBefore = api.reviewGets().length;
     fireEvent.click(screen.getByTestId('review-tab-DONE'));
-    await waitForSafe(() => api.reviewGets().length > getsBefore, 'Đổi thẻ phải đi thẳng không hỏi');
+    await waitForSafe(
+      () => api.reviewGets().length > getsBefore,
+      'Đổi thẻ phải đi thẳng không hỏi',
+    );
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -633,9 +700,14 @@ describe('EmailReviewsPage (EM-03)', () => {
     items.length = 0;
     await queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
     await settle();
-    expectExactIdSet(cardIds(), [501], 'Thẻ xung đột vẫn phải còn sau khi danh sách tải lại hết thư');
+    expectExactIdSet(
+      cardIds(),
+      [501],
+      'Thẻ xung đột vẫn phải còn sau khi danh sách tải lại hết thư',
+    );
     expect(
-      within(screen.getByTestId('review-field-501-equipment')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-501-equipment'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
 
@@ -735,7 +807,7 @@ describe('EmailReviewsPage (EM-03)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('T05-18b: PUT 403 clears email text, drafts, cache, and summary panel', async () => {
+  it('T05-05h / T05-18b: PUT 403 clears email text, drafts, cache, and summary panel', async () => {
     const items = [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })];
     mockEmailReviewsApi({
       items,
@@ -859,7 +931,11 @@ describe('EmailReviewsPage (EM-03)', () => {
     const api = mockEmailReviewsApi({
       items,
       handler: (req) => {
-        if (req.method === 'GET' && req.path === '/emails/reviews' && req.query['status'] === 'DONE') {
+        if (
+          req.method === 'GET' &&
+          req.path === '/emails/reviews' &&
+          req.query['status'] === 'DONE'
+        ) {
           doneGetCount += 1;
           if (doneGetCount === 2) {
             return staleReload.promise;
@@ -885,7 +961,8 @@ describe('EmailReviewsPage (EM-03)', () => {
 
     // Card must STILL show v2 (tower = Sai), not revert to v1!
     expect(
-      within(screen.getByTestId('review-field-501-tower')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-501-tower'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
 
@@ -928,31 +1005,12 @@ describe('EmailReviewsPage (EM-03)', () => {
     await waitForSafe(() => screen.queryByRole('dialog') === null, 'Bấm Ở lại phải đóng hộp');
     expect(router().pathname).toBe('/kiem-tra-doc-thu');
     expect(
-      within(screen.getByTestId('review-field-501-tower')).getByRole('radio', { name: 'Sai' })
+      within(screen.getByTestId('review-field-501-tower'))
+        .getByRole('radio', { name: 'Sai' })
         .getAttribute('aria-checked'),
     ).toBe('true');
 
-    // Forced password change (same userId, so drafts stay owned) must leave without prompting!
-    act(() => {
-      session.update({
-        me: makeMe({
-          id: 5,
-          roles: ['COORD'],
-          permissions: ['email.handle'],
-          must_change_password: true,
-        }),
-      });
-    });
-    act(() => {
-      router().navigate('/tai-khoan');
-    });
-    await waitForSafe(
-      () => router().pathname === '/tai-khoan',
-      'Buộc đổi mật khẩu khi còn nháp phải đi thẳng không hỏi',
-    );
-    expect(screen.queryByRole('dialog')).toBeNull();
-
-    // Expire session while draft still exists -> must redirect to /dang-nhap WITHOUT prompting!
+    // Expire session while still on EM-03 with an active draft -> must redirect to /dang-nhap WITHOUT prompting!
     act(() => {
       session.update({ status: 'anonymous', me: null });
     });
@@ -979,5 +1037,32 @@ describe('EmailReviewsPage (EM-03)', () => {
     );
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
     await waitForSafe(() => router().pathname === '/tai-khoan', 'Chọn Bỏ phải đi tới trang đích');
+  });
+
+  it('T05-20c: forced password change while draft exists leaves without prompting', async () => {
+    const items = [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })];
+    mockEmailReviewsApi({ items });
+    const { router, session } = renderEmailReviews();
+    await waitForCards([501]);
+
+    pickFieldAnswer(501, 'tower', false);
+    act(() => {
+      session.update({
+        me: makeMe({
+          id: 5,
+          roles: ['COORD'],
+          permissions: ['email.handle'],
+          must_change_password: true,
+        }),
+      });
+    });
+    act(() => {
+      router().navigate('/tai-khoan');
+    });
+    await waitForSafe(
+      () => router().pathname === '/tai-khoan',
+      'Buộc đổi mật khẩu khi còn nháp phải đi thẳng không hỏi',
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

@@ -90,10 +90,7 @@ export function toReviewInput(
  * Formats a field's accuracy rounded down to one decimal digit using exact counts.
  * Returns "–" when nothing has been reviewed.
  */
-export function formatReviewRate(
-  lng: string,
-  field: { correct: number; wrong: number },
-): string {
+export function formatReviewRate(lng: string, field: { correct: number; wrong: number }): string {
   const pct = reviewRatePercent(field.correct, field.wrong);
   if (pct === null) {
     return '–';

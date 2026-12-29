@@ -100,9 +100,7 @@ interface JustSavedEntry {
 }
 
 type PageNotice =
-  | { kind: 'readingChanged' }
-  | { kind: 'removedFromPage' }
-  | { kind: 'error'; error: unknown };
+  { kind: 'readingChanged' } | { kind: 'removedFromPage' } | { kind: 'error'; error: unknown };
 
 type PendingIntent =
   | { kind: 'line'; line: ReviewLine }
@@ -115,8 +113,7 @@ type FocusTarget = { kind: 'card'; id: number } | { kind: 'tab'; status: ReviewS
 const is403 = (error: unknown): error is ApiRequestError =>
   error instanceof ApiRequestError && error.status === 403;
 
-const isLine = (value: unknown): value is ReviewLine =>
-  REVIEW_LINES.some((code) => code === value);
+const isLine = (value: unknown): value is ReviewLine => REVIEW_LINES.some((code) => code === value);
 
 const isStatus = (value: unknown): value is ReviewStatus =>
   REVIEW_STATUSES.some((code) => code === value);
@@ -136,7 +133,11 @@ function dateErrorText(
 export function EmailReviewsPage() {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const queryClient = useQueryClient();
-  const { ready: sessionReady, userId, isReadyNow } = useSessionReady({
+  const {
+    ready: sessionReady,
+    userId,
+    isReadyNow,
+  } = useSessionReady({
     permission: 'email.handle',
   });
   const { getScopeGeneration } = useSession();
@@ -248,11 +249,9 @@ export function EmailReviewsPage() {
     }
   }, [blocker, hasAnyDraft, sessionReady]);
 
-  useEffect(() => {
-    if (pendingIntent !== null && (!hasAnyDraft || !sessionReady)) {
-      setPendingIntent(null);
-    }
-  }, [pendingIntent, hasAnyDraft, sessionReady]);
+  if (pendingIntent !== null && (!hasAnyDraft || !sessionReady)) {
+    setPendingIntent(null);
+  }
 
   const applyIntent = (intent: PendingIntent) => {
     setNotice(null);
@@ -387,12 +386,7 @@ export function EmailReviewsPage() {
             >
               {t('mailbox:reviews.discard.stay')}
             </Button>
-            <Button
-              type="button"
-              color="red"
-              className="vpm-touch-control"
-              onClick={handleDiscard}
-            >
+            <Button type="button" color="red" className="vpm-touch-control" onClick={handleDiscard}>
               {t('mailbox:reviews.discard.confirm')}
             </Button>
           </Group>
@@ -527,7 +521,7 @@ function EmailReviewsBody({
   }, []);
 
   // Any 403 on list or summary puts the whole screen in denied state and clears all data/drafts.
-  useEffect(() => {
+  useLayoutEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
       if (
         event.type !== 'updated' ||
@@ -633,6 +627,23 @@ function EmailReviewsBody({
 
     const effectiveById = new Map(effectiveItems.map((item) => [item.email.id, item]));
     let nextNotice: PageNotice | null = null;
+    for (const [idStr, entry] of Object.entries(draftsRef.current)) {
+      const id = Number(idStr);
+      if (entry.ownerKey !== ownerKey) {
+        continue;
+      }
+      if (savingRef.current.has(id) || entry.problem === 'STALE_VERSION') {
+        continue;
+      }
+      const fresh = effectiveById.get(id);
+      if (fresh === undefined) {
+        nextNotice = { kind: 'removedFromPage' };
+        continue;
+      }
+      if (fresh.reading_hash !== entry.draft.reading_hash) {
+        nextNotice = { kind: 'readingChanged' };
+      }
+    }
     setDrafts((prev) => {
       let changed = false;
       const next: Record<number, DraftEntry> = {};
@@ -647,14 +658,8 @@ function EmailReviewsBody({
           continue;
         }
         const fresh = effectiveById.get(id);
-        if (fresh === undefined) {
+        if (fresh === undefined || fresh.reading_hash !== entry.draft.reading_hash) {
           changed = true;
-          nextNotice = { kind: 'removedFromPage' };
-          continue;
-        }
-        if (fresh.reading_hash !== entry.draft.reading_hash) {
-          changed = true;
-          nextNotice = { kind: 'readingChanged' };
           continue;
         }
         if ((fresh.review?.version ?? 0) !== entry.draft.base_version) {
@@ -679,6 +684,7 @@ function EmailReviewsBody({
     setJustSaved,
     setDrafts,
     setNotice,
+    draftsRef,
     savingRef,
   ]);
 
@@ -780,9 +786,10 @@ function EmailReviewsBody({
 
   const handleMarkAllCorrect = useCallback(
     (item: EmailReviewItemDto) => {
-      const allTrue = Object.fromEntries(
-        REVIEW_FIELDS.map((field) => [field, true]),
-      ) as Record<ReviewField, boolean>;
+      const allTrue = Object.fromEntries(REVIEW_FIELDS.map((field) => [field, true])) as Record<
+        ReviewField,
+        boolean
+      >;
       updateDraft(item, (current) => ({ ...current, correct: allTrue }));
     },
     [updateDraft],

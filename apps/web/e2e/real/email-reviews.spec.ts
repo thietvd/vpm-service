@@ -209,13 +209,19 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
 
       // Review first mail: all correct.
       const card1 = page.getByTestId(`review-card-${firstId}`);
-      await clickSafely(card1.getByRole('button', { name: 'Đánh dấu đúng hết' }), 'Đánh dấu đúng hết');
+      await clickSafely(
+        card1.getByRole('button', { name: 'Đánh dấu đúng hết' }),
+        'Đánh dấu đúng hết',
+      );
       await clickSafely(card1.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu thư 1');
       await expectCount(page.locator('[data-testid^="review-card-"]'), 1, 'Còn một thư chưa kiểm');
 
       // Review second mail: all correct except tower = Sai.
       const card2 = page.getByTestId(`review-card-${secondId}`);
-      await clickSafely(card2.getByRole('button', { name: 'Đánh dấu đúng hết' }), 'Đánh dấu đúng hết');
+      await clickSafely(
+        card2.getByRole('button', { name: 'Đánh dấu đúng hết' }),
+        'Đánh dấu đúng hết',
+      );
       await clickSafely(
         page.getByTestId(`review-field-${secondId}-tower`).getByRole('radio', { name: 'Sai' }),
         'Chọn Sai cho trường Tháp',
@@ -249,7 +255,12 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
       // Verify all three tabs match API ID sets.
       for (const status of REVIEW_STATUSES) {
         await clickSafely(page.getByTestId(`review-tab-${status}`), `Chuyển thẻ ${status}`);
-        await page.waitForLoadState('networkidle');
+        const firstPage = await listReviewsViaApi(apiCall, session, period, status, 1);
+        await expectCount(
+          page.locator('[data-testid^="review-card-"]'),
+          firstPage.items.length,
+          `Số thẻ trên trang đầu của ${status}`,
+        );
         await expectUiIdsMatchApi(
           (pageNo) => listReviewsViaApi(apiCall, session, period, status, pageNo),
           () => readCardIds(page),
@@ -289,13 +300,19 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
 
       // First coordinator saves the mail.
       const card1 = page1.getByTestId(`review-card-${targetId}`);
-      await clickSafely(card1.getByRole('button', { name: 'Đánh dấu đúng hết' }), 'Đánh dấu đúng hết');
+      await clickSafely(
+        card1.getByRole('button', { name: 'Đánh dấu đúng hết' }),
+        'Đánh dấu đúng hết',
+      );
       await clickSafely(card1.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu phiên 1');
       await expectCount(page1.locator('[data-testid^="review-card-"]'), 1, 'Thư rời phiên 1');
 
       // Second coordinator marks tower = Sai and tries to save -> 409 STALE_VERSION!
       const card2 = page2.getByTestId(`review-card-${targetId}`);
-      await clickSafely(card2.getByRole('button', { name: 'Đánh dấu đúng hết' }), 'Đánh dấu đúng hết');
+      await clickSafely(
+        card2.getByRole('button', { name: 'Đánh dấu đúng hết' }),
+        'Đánh dấu đúng hết',
+      );
       const towerWrong = page2
         .getByTestId(`review-field-${targetId}-tower`)
         .getByRole('radio', { name: 'Sai' });

@@ -13,8 +13,7 @@ export interface ReviewSummaryProps {
 
 export function ReviewSummary({ summary }: ReviewSummaryProps) {
   const { t, i18n } = useTranslation(['mailbox']);
-  const verdict =
-    summary.meets_target === null ? 'empty' : summary.meets_target ? 'pass' : 'fail';
+  const verdict = summary.meets_target === null ? 'empty' : summary.meets_target ? 'pass' : 'fail';
 
   const verdictStyle =
     verdict === 'pass'

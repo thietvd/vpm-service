@@ -27,10 +27,7 @@ import { formatUserDateTime } from '../users/user-helpers';
 import type { ReviewDraft } from './review-draft';
 
 export type ReviewProblem =
-  | null
-  | 'STALE_VERSION'
-  | { missing: ReviewField[] }
-  | { error: unknown };
+  null | 'STALE_VERSION' | { missing: ReviewField[] } | { error: unknown };
 
 export interface ReviewCardProps {
   item: EmailReviewItemDto;
@@ -58,11 +55,7 @@ const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize 
 const REQUIRED_SET = new Set<ReviewField>(REQUIRED_REVIEW_FIELDS);
 const TEXT_WRAP = { overflowWrap: 'anywhere' as const, whiteSpace: 'pre-wrap' as const };
 
-function readingFieldValue(
-  t: TFunction,
-  item: EmailReviewItemDto,
-  field: ReviewField,
-): string {
+function readingFieldValue(t: TFunction, item: EmailReviewItemDto, field: ReviewField): string {
   const dash = t('mailbox:emptyValue');
   const { reading } = item;
   switch (field) {
@@ -118,7 +111,9 @@ export function ReviewCard({
 }: ReviewCardProps) {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const write = useEmailReviewWrite(item.email.id);
-  const radioRefs = useRef<Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>>({});
+  const radioRefs = useRef<
+    Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>
+  >({});
 
   const dash = t('mailbox:emptyValue');
   const isConflict = problem === 'STALE_VERSION';
@@ -186,24 +181,22 @@ export function ReviewCard({
               </Text>
             ) : null}
           </Stack>
-          {item.email.has_source ? (
-            <Button
-              type="button"
-              variant="default"
-              className="vpm-touch-control"
-              aria-expanded={isSourceOpen}
-              leftSection={
-                isSourceOpen ? (
-                  <IconEyeOff size={16} aria-hidden="true" />
-                ) : (
-                  <IconEye size={16} aria-hidden="true" />
-                )
-              }
-              onClick={() => onToggleSource(item.email.id)}
-            >
-              {t(`mailbox:detail.source.${isSourceOpen ? 'hide' : 'show'}`)}
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            variant="default"
+            className="vpm-touch-control"
+            aria-expanded={isSourceOpen}
+            leftSection={
+              isSourceOpen ? (
+                <IconEyeOff size={16} aria-hidden="true" />
+              ) : (
+                <IconEye size={16} aria-hidden="true" />
+              )
+            }
+            onClick={() => onToggleSource(item.email.id)}
+          >
+            {t(`mailbox:detail.source.${isSourceOpen ? 'hide' : 'show'}`)}
+          </Button>
         </Group>
 
         {item.review?.stale ? (

@@ -18,13 +18,7 @@ import {
 } from '@vpm/shared';
 import { useEffect, type ComponentType } from 'react';
 import { I18nextProvider } from 'react-i18next';
-import {
-  createMemoryRouter,
-  Outlet,
-  RouterProvider,
-  useLocation,
-  useNavigate,
-} from 'react-router';
+import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from 'react-router';
 import { vi } from 'vitest';
 import { http } from '../../src/api/http';
 import i18n from '../../src/i18n';
@@ -77,14 +71,12 @@ export function makeReviewItem(
     reading_hash?: string;
     reading?: Partial<EmailReviewItemDto['reading']>;
     review?: EmailReviewItemDto['review'];
-    has_source?: boolean;
   } = {},
 ): EmailReviewItemDto {
   const id = overrides.id ?? 501;
   const email = makeEmail({
     id,
     subject: overrides.subject ?? `${REVIEW_CANARY_SUBJECT} #${id}`,
-    has_source: overrides.has_source ?? true,
   });
   return {
     email: {
@@ -102,9 +94,6 @@ export function makeReviewItem(
       equipment: email.equipment,
       equipment_from: email.equipment_from,
       has_manual_edit: email.has_manual_edit,
-      has_source: email.has_source,
-      source_deleted_at: email.source_deleted_at,
-      version: email.version,
     },
     reading: {
       reference_no: `INC000000000${id}`,
@@ -265,13 +254,12 @@ export function mockEmailReviewsApi({
       requests.filter((r) => r.method === 'GET' && r.path === '/emails/reviews/summary'),
     reviewGets: () =>
       requests.filter((r) => r.method === 'GET' && r.path.startsWith('/emails/reviews')),
-    puts: () => requests.filter((r) => r.method === 'PUT' && /^\/emails\/\d+\/review$/.test(r.path)),
+    puts: () =>
+      requests.filter((r) => r.method === 'PUT' && /^\/emails\/\d+\/review$/.test(r.path)),
   };
 }
 
-export function reviewSession(
-  permissions: Permission[] = ['email.handle'],
-): FakeSessionController {
+export function reviewSession(permissions: Permission[] = ['email.handle']): FakeSessionController {
   return createFakeSession({
     me: makeMe({ id: ME_ID, roles: ['COORD'], permissions }),
   });
