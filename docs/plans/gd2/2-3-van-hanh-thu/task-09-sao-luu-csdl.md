@@ -63,6 +63,13 @@ Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu 
 - **Giá trị đọc từ PostgreSQL có dấu kết thúc**, thiếu dấu là không đọc được. OID so ngay trong PostgreSQL.
 - **Một luật bỏ kiểm tài khoản:** mã 0, có dòng `Đã so xong tài khoản với CSDL cũ.`, và mọi lần chạy trước đều mã 1. Không có ngoại lệ khác.
 
+**Sửa sau soát lượt 4 của PR #322 (30/12/2026)**, thắng các đoạn trên:
+- **CSDL tạm** cũng thuộc `postgres`, giới hạn 0 từ đầu pha 3 tới lúc đổi tên; giao dịch đổi tên mới trả chủ `vpm` và giới hạn của CSDL cũ.
+- **Mọi đầu ra** dùng để quyết định đều có dấu kết thúc hoặc được hỏi lại độc lập. Người vận hành so bằng từ, không so số.
+- **Giới hạn kết nối đã biết** được giữ, kể cả khi chạy tay.
+
+**Sửa sau soát lượt 5 của PR #322 (30/12/2026)**: số và danh sách người vận hành chép lại có `HET`; khóa tài khoản và thu hồi phiên được đọc lại trước khi đổi tên, sai thì mã 1.
+
 Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-phuc-hoi.*` quyền `600`, màn hình chỉ có đường dẫn. Xong việc mà không lỗi thì xóa tệp này.
 
 **`db-backup.sh`:** khóa → kiểm thư mục → `pg_dump -Fc` vào tệp tạm cùng thư mục → đọc lại toàn bộ bằng `pg_restore -f /dev/null` → `sync` → đặt tên bằng `ln -T` (từ chối khi tên đã có) → xóa tệp tạm.

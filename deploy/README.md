@@ -290,7 +290,7 @@ CSDL quay về đúng lúc sao lưu, **mọi dữ liệu ghi sau lúc đó sẽ 
 
 Người đã bị khóa hay bớt quyền sau lúc sao lưu sẽ có lại quyền theo bản cũ. Vì vậy script **khóa mọi tài khoản khác với CSDL cũ** và in `id` cùng phần bị khác: khóa, khóa tạm, mật khẩu, vai trò, phạm vi.
 
-Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi hỏng giữa chừng, để không còn lệnh cũ nào chạy muộn. Trong lúc script chạy, CSDL đang dùng tạm chuyển chủ sang `postgres` và bị chặn kết nối. Đừng tự mở `psql` bằng tài khoản `postgres` lúc này: tài khoản đó không bị chặn, và thay đổi ghi vào sẽ mất.
+Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi hỏng giữa chừng, để không còn lệnh cũ nào chạy muộn. Trong lúc script chạy, cả CSDL đang dùng lẫn CSDL tạm đều tạm chuyển chủ sang `postgres` và bị chặn kết nối. Đừng tự mở `psql` bằng tài khoản `postgres` lúc này: tài khoản đó không bị chặn, và thay đổi ghi vào sẽ mất.
 
 1. **Xác định bản cần chạy** bằng khối ở bước 1 của mục "Nâng cấp", chép lại dòng `OLD=… OLD_VERSION=…`. Bản này **không được cũ hơn phiên bản trong tên tệp sao lưu**, vì mã cũ không chạy được với cấu trúc CSDL mới hơn. Cũ hơn, hoặc khối báo không xác định được vì container `api` không còn, thì làm bước 2 dưới đây rồi chuyển sang bước 3 của mục "Dựng lại trên máy mới".
 
@@ -373,14 +373,19 @@ docker compose exec api node apps/api/dist/cli/create-admin.js \
 
 ```bash
 OLD_DB=''
-ROLES='select r.code, p.permission from role r left join role_permission p on p.role_id = r.id order by 1, 2'
+ROLES="with rows as (select r.code, p.permission from role r left join role_permission p on p.role_id = r.id) select code, permission from (select 0 as o, code, permission from rows union all select 1, 'HET', count(*)::text from rows) t order by o, code, permission"
+ROLE_OK='ended { bad = 1; next } $1 == "HET" && NF == 2 && $2 ~ /^[0-9]+$/ { ended = 1; total = $2; next } { n++ } END { exit (bad || !ended || n == 0 || total "" != (n + 0) "") ? 1 : 0 }'
 : "${OLD_DB:?}" &&
   ROLE_DIR=$(mktemp -d) &&
   docker compose exec -T postgres psql -U postgres -d "$OLD_DB" -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/cu" &&
   docker compose exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -Atc "$ROLES" >"$ROLE_DIR/moi" &&
-  test -s "$ROLE_DIR/cu" &&
-  diff "$ROLE_DIR/cu" "$ROLE_DIR/moi" &&
-  echo 'Quyền các vai trò giống nhau.'
+  if awk -F'|' "$ROLE_OK" "$ROLE_DIR/cu" && awk -F'|' "$ROLE_OK" "$ROLE_DIR/moi"; then
+    diff "$ROLE_DIR/cu" "$ROLE_DIR/moi" &&
+      echo 'Quyền các vai trò giống nhau.'
+  else
+    echo 'Không so được: đọc chưa trọn, chạy lại.' >&2
+    false
+  fi
 ```
 
 **Bước 3. Có phải khóa hết không?** Chỉ được bỏ bước 4 khi thấy đủ ba điều: `db-restore.sh` có in `Đã so xong tài khoản với CSDL cũ.`; mọi lần chạy script đó trước lần này đều thoát mã 1; bước 2 in `Quyền các vai trò giống nhau.` Thiếu một điều thì làm bước 4, trừ khi đã tự kiểm được trạng thái khóa, mật khẩu, vai trò, phạm vi của mọi tài khoản bằng cách khác.
@@ -448,28 +453,41 @@ Xem mã thoát bằng `echo $?` ngay sau khối lệnh.
 
 **Phục hồi xong rồi mà chạy lại thì script so với CSDL vừa phục hồi**, nên mã 0 và dòng "Đã so xong" của lần sau không thay được phần kiểm tài khoản mà lần trước đòi.
 
-**Khi thoát mã 4, hoặc bị giết giữa chừng.** Khởi động lại `postgres` trước, để không còn lệnh nào của lần đó chạy muộn, rồi xem các CSDL:
+**Khi thoát mã 4, hoặc bị giết giữa chừng.** Chỉ chép số OID từ dòng `CSDL tạm: …, OID … HET` **kết thúc bằng `HET`**; dòng thiếu `HET` thì coi như không thấy. Không thấy dòng đó thì không kết luận theo tên CSDL: giữ nguyên, không mở dịch vụ, hỏi người phụ trách. Còn thấy thì điền số OID đó vào khối dưới đây để khởi động lại `postgres` (dừng hẳn mọi lệnh chạy muộn) và kiểm tra:
 
 ```bash
-docker compose stop postgres &&
+OID=''
+: "${OID:?}" &&
+  docker compose stop postgres &&
   docker compose up -d --no-recreate --wait postgres &&
   docker compose exec postgres psql -U postgres \
-    -c "select oid, datname, datconnlimit, pg_get_userbyid(datdba) as owner from pg_database where datname like 'vpm%' order by oid"
+    -Atc "select case when oid = $OID then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'"
 ```
 
-So `oid` của `vpm` với OID ở dòng `CSDL tạm: …, OID …` mà script đã in:
-
-- **Bằng nhau:** đã phục hồi xong. Chạy `api` theo bước của mục đang làm (quay lại bản trước / phục hồi vì sự cố / dựng lại trên máy mới) **rồi** mới làm mục "Kiểm tài khoản trước khi mở `web`".
-- **Khác nhau:** chưa phục hồi. Trả lại chủ CSDL và bỏ chặn kết nối bằng khối dưới đây, rồi phục hồi lại từ đầu. Script có in giới hạn khác `-1` thì dùng lệnh của script.
+- **Ra đúng `DA_PHUC_HOI`:** đã phục hồi xong. Chạy `api` theo bước của mục đang làm (quay lại bản trước / phục hồi vì sự cố / dựng lại trên máy mới) **rồi** mới làm mục "Kiểm tài khoản trước khi mở `web`".
+- **Ra đúng `CHUA_PHUC_HOI`:** chưa phục hồi. Xem giới hạn kết nối và chủ của các CSDL bằng lệnh dưới đây (mỗi dòng phải có cột cuối là `HET`; thiếu `HET` hoặc lệnh báo lỗi thì giữ nguyên, không mở dịch vụ, hỏi người phụ trách):
 
   ```bash
-  docker compose exec postgres psql -U postgres -c 'alter database vpm owner to vpm; alter database vpm connection limit -1'
+  docker compose exec postgres psql -U postgres \
+    -c "select oid, datname, datconnlimit, pg_get_userbyid(datdba) as owner, 'HET' from pg_database where datname like 'vpm%' order by oid"
   ```
 
-- **Không còn thấy dòng đó:** không kết luận theo tên CSDL. Giữ nguyên, không mở dịch vụ, hỏi người phụ trách.
-- **Lệnh báo lỗi:** giữ nguyên, không mở dịch vụ, hỏi người phụ trách.
+  - **Chủ (`owner`) khác `vpm`:** trả lại chủ bằng lệnh riêng:
 
-API báo `too many connections for database "vpm"`, hoặc `db-backup.sh` hỏng mà tệp lỗi có câu đó, khi không có lần phục hồi nào đang chạy: CSDL còn bị chặn từ một lần phục hồi bị ngắt. Làm như trên.
+    ```bash
+    docker compose exec postgres psql -U postgres -c 'alter database vpm owner to vpm'
+    ```
+
+  - **Giới hạn (`datconnlimit`) khác `0`:** giữ nguyên. **Đang là `0`:** chỉ chép số từ dòng `Giới hạn kết nối của CSDL vpm: <số> HET` **kết thúc bằng `HET`**; không thấy dòng đó thì dùng `-1`, còn **thấy dòng mà thiếu `HET`** thì dừng, không đặt lại, hỏi người phụ trách. Đủ rõ thì đặt lại rồi phục hồi lại từ đầu:
+
+    ```bash
+    LIMIT=''
+    docker compose exec postgres psql -U postgres -c "alter database vpm connection limit ${LIMIT:?}"
+    ```
+
+- **Ra chữ khác, thiếu chữ, không ra gì, hoặc lệnh báo lỗi:** giữ nguyên, không mở dịch vụ, hỏi người phụ trách.
+
+API báo `too many connections for database "vpm"`, hoặc `db-backup.sh` hỏng mà tệp lỗi có câu đó, khi không có lần phục hồi nào đang chạy: CSDL còn bị chặn từ một lần phục hồi bị ngắt. Khởi động lại `postgres` và kiểm tra bằng khối `OID` ở trên nếu không rõ đã đổi CSDL chưa; khi chắc chắn chưa đổi thì xem `datconnlimit` và `owner`, trả chủ bằng lệnh riêng nếu khác `vpm`, giữ nguyên giới hạn nếu khác `0`, chỉ đặt lại giới hạn khi đang là `0` (chỉ chép số từ dòng kết thúc bằng `HET` mà script đã in; không thấy dòng đó thì `-1`, thấy dòng mà thiếu `HET` thì dừng, hỏi người phụ trách).
 
 Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh bản sao lưu. Tệp này **có thể chứa dữ liệu thật**: không gửi đi, xem xong thì xóa.
 
