@@ -109,6 +109,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | `audit.json`, `pages/audit/audit-entities.ts`, `AuditLogPage.test.tsx` | 01, 04 |
 | `e2e/real/phan-quyen-gd1.spec.ts` | 03, 05 |
 | `docs/thiet-ke/bo-doc-email.md` | 01 (§12.1, §14), 02 (§4, §12.1), 04 (§10, §12.1), 10 (§12.3, §14) |
+| `email-health.service.ts`, `docs/dac-ta-he-thong-vpm.md` | 03, 11a. Lượt đọc mới của Task 03 cũng phải kiểm phiên như mục F của Task 11 |
 | `deploy/README.md` | 06, 09a, 10 (một câu ở quyền S3) |
 
 ## Giao việc
@@ -118,6 +119,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | 02, 04 | Theo mốc 04/01/2027 của đợt 2.1, `high` | Codex `gpt-6.3-astra`, `high` | Bất đồng bộ; phạm vi dữ liệu |
 | 01 | như trên, `high` | Codex `gpt-6.3-astra`, `high` | Xóa dữ liệu thật, không lấy lại được |
 | 09a, 10 | như trên, `high` | Codex `gpt-6.3-astra`, `high`; 09a thêm một lượt soát bảo mật | Phục hồi sai là mất dữ liệu; xóa nhầm không lấy lại được |
+| 11a, 11b | như trên, `high` | Codex `gpt-6.3-astra`, `high`, thêm một lượt soát bảo mật | Đăng nhập, phiên; bất đồng bộ |
 | 03, 05 | như trên, `high` | Codex `gpt-6.2-sol`, `medium` | Giao diện và e2e |
 | 06 | như trên, `high` | Codex `gpt-6.2-sol`, `medium`, thêm một lượt soát bảo mật | Máy làm việc không có Docker, chỉ kiểm được ở CI |
 
