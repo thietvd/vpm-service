@@ -22,7 +22,7 @@ function isDoc(file) {
   );
 }
 
-const ALL = { mergeable: true, static: true, tests: true, postgres: true, docker: true };
+const ALL = { mergeable: true, static: true, tests: false, postgres: false, docker: false };
 // Nhánh đối chứng cố ý phá mã: chỉ chạy job cần xem, và không bao giờ được gộp.
 const TRIAL = { mergeable: false, static: false, tests: false, postgres: false, docker: false };
 

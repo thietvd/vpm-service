@@ -25,3 +25,4 @@ bootstrap(logger).catch((err: unknown) => {
   logger.error(sanitizeForLog(err));
   process.exit(1);
 });
+// thử
