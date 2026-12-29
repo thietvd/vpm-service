@@ -1284,6 +1284,16 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     });
 
     describe.runIf(HAS_POSTGRES)('PostgreSQL', () => {
+      /** A fixed label: the error of a query would hold keys. */
+      const purgeResultOf = (retention: EmailRetentionService, now: Date) =>
+        retention.purge(now).then(
+          () => 'complete',
+          (err: unknown) =>
+            err instanceof Error && err.message === 'EMAIL_RETENTION_INCOMPLETE'
+              ? err.message
+              : 'another error',
+        );
+
       /** Runs `action` once, after the row is written and before its transaction commits. */
       const beforeCommit = (kind: string, action: () => Promise<unknown>) => {
         if (kind === 'readable') {
@@ -1307,16 +1317,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           let swept = 'not run';
           let during: unknown;
           const sweep = async () => {
-            swept = await moduleRef
-              .get(EmailRetentionService)
-              .purge(LATER)
-              .then(
-                () => 'complete',
-                (err: unknown) =>
-                  err instanceof Error && err.message === 'EMAIL_RETENTION_INCOMPLETE'
-                    ? err.message
-                    : 'another error',
-              );
+            swept = await purgeResultOf(moduleRef.get(EmailRetentionService), LATER);
             during = { files: store.stored.size, deletes: store.deletes };
           };
           beforeCommit(name, sweep);
@@ -1476,15 +1477,9 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
             store.duringPut = async (key) => {
               store.duringPut = null;
               store.modifiedAt.set(key, new Date(START.getTime() - 25 * HOUR_MS));
-              swept = retentionThrough(sweeper.db)
-                .purge(START)
-                .then(
-                  () => 'complete',
-                  (err: unknown) =>
-                    err instanceof Error && err.message === 'EMAIL_RETENTION_INCOMPLETE'
-                      ? err.message
-                      : 'another error',
-                );
+              swept = purgeResultOf(retentionThrough(sweeper.db), START)
+                // It may end without asking. The run must not be held in its place.
+                .finally(held.release);
               await Promise.race([held.asked, swept]);
               // Only the sweep holds this lock now.
               ended = extractRows(
@@ -1524,7 +1519,8 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           try {
             slow = ingestThrough(pool.db)
               .ingest(mailOf('m1', opts))
-              .catch(() => 'failed');
+              .catch(() => 'failed')
+              .finally(held.release);
             await Promise.race([held.asked, slow]);
             const stored = mailOf(otherId, opts);
             const first = await service.ingest(stored);
