@@ -1071,7 +1071,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         // The sweep, then the run itself.
         expect([store.puts, store.deletes]).toEqual([1, 2]);
         expectSafe(
-          logged.includes('Email ingest failed (code=UNKNOWN)') &&
+          logged.includes('Email ingest failed (code=EML_FILE_NOT_THERE)') &&
             !logged.includes('Email file kept'),
           'T10-07: the log must hold the failure, and the file is not in doubt',
         );
@@ -1304,6 +1304,147 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           expect(store.stored.size).toBe(0);
         },
       );
+
+      it.each(kinds)(
+        'T316-05: adds the key only right before put, not while downloading (%s)',
+        async (_name, opts, jobs) => {
+          const { keys } = moduleRef.get(EmlFilesInUse);
+          const [fetching, releaseFetch] = [createDeferred<void>(), createDeferred<void>()];
+          const [putting, releasePut] = [createDeferred<void>(), createDeferred<void>()];
+          let putKey: string | undefined;
+          let keysAtPutStart: string[] = [];
+          const put = store.put.bind(store);
+          vi.spyOn(store, 'put').mockImplementationOnce(async (key, eml) => {
+            putKey = key;
+            keysAtPutStart = [...keys];
+            putting.resolve();
+            await releasePut.promise;
+            return put(key, eml);
+          });
+
+          const run = service.ingest(
+            oldMail({
+              ...opts,
+              duringFetch: () => {
+                fetching.resolve();
+                return releaseFetch.promise;
+              },
+            }),
+          );
+          try {
+            await Promise.race([fetching.promise, run]);
+            expect(keys.size).toBe(0);
+
+            releaseFetch.resolve();
+            await Promise.race([putting.promise, run]);
+            expectSafe(
+              putKey !== undefined &&
+                keysAtPutStart.length === 1 &&
+                keysAtPutStart[0] === putKey &&
+                keys.size === 1 &&
+                keys.has(putKey),
+              'T316-05: the list must hold only the key being written as soon as put starts',
+            );
+
+            releasePut.resolve();
+            expect((await run).outcome).toBe('DA_LUU');
+          } finally {
+            releaseFetch.resolve();
+            releasePut.resolve();
+            await run.catch(() => {});
+          }
+          expect(keys.size).toBe(0);
+          expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+          expect([store.puts, store.deletes]).toEqual([1, 0]);
+        },
+      );
+
+      it.each(kinds)(
+        'T316-06: a failed put that left a file keeps its key in use until the run ends (%s)',
+        async (_name, opts) => {
+          const { keys } = moduleRef.get(EmlFilesInUse);
+          const put = store.put.bind(store);
+          let putKey: string | undefined;
+          vi.spyOn(store, 'put').mockImplementationOnce(async (key, eml) => {
+            putKey = key;
+            await put(key, eml);
+            throw new Error(`lost answer for ${TMS_SENDER}`);
+          });
+          let keysDuringDelete: string[] = [];
+          let deletedKey: string | undefined;
+          let existedDuringDelete = false;
+          const remove = store.delete.bind(store);
+          vi.spyOn(store, 'delete').mockImplementationOnce(async (key) => {
+            deletedKey = key;
+            existedDuringDelete = store.stored.has(key);
+            keysDuringDelete = [...keys];
+            return remove(key);
+          });
+
+          const result = await service.ingest(oldMail(opts));
+          expect(result.outcome).toBe('LOI');
+          expectSafe(
+            putKey !== undefined &&
+              deletedKey === putKey &&
+              existedDuringDelete &&
+              keysDuringDelete.length === 1 &&
+              keysDuringDelete[0] === putKey,
+            'T316-06: the key must stay in use while the run deletes its own file',
+          );
+          expect(keys.size).toBe(0);
+          expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
+          expect([store.puts, store.deletes]).toEqual([1, 1]);
+        },
+      );
+    });
+
+    describe('T316-04: distinct log codes for refused rows and database errors', () => {
+      const countOf = (line: string) => logged.split(line).length - 1;
+
+      it.each<[string, () => void]>([
+        [
+          'EML_ROW_TOO_LATE',
+          () => {
+            store.duringPut = () =>
+              Promise.resolve(vi.setSystemTime(START.getTime() + HOUR_MS + 1));
+          },
+        ],
+        [
+          'EML_FILE_NOT_THERE',
+          () => {
+            vi.spyOn(store, 'modifiedAt').mockResolvedValueOnce(null);
+          },
+        ],
+        [
+          'EML_FILE_TOO_OLD',
+          () => {
+            store.duringPut = (key) =>
+              Promise.resolve(store.times.set(key, new Date(START.getTime() - 12 * HOUR_MS - 1)));
+          },
+        ],
+      ])('logs %s and throws clean EmailIngestError', async (code, arrange) => {
+        arrange();
+        expect(await ingestErrorOf(() => service.ingest(oldMail({})))).toBe('clean');
+        expect(countOf(`Email ingest failed (code=${code})`)).toBe(1);
+        expect(countOf('Email ingest failed (code=UNKNOWN)')).toBe(0);
+        expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
+        expect([store.puts, store.deletes]).toEqual([1, 1]);
+      });
+
+      it('logs SQLSTATE for a database error and throws clean EmailIngestError', async () => {
+        const writer = service as unknown as { save(...args: unknown[]): Promise<number | null> };
+        vi.spyOn(writer, 'save').mockRejectedValueOnce(
+          Object.assign(new Error(`forced failure for ${TMS_SENDER}`), {
+            severity: 'ERROR',
+            code: '55P03',
+          }),
+        );
+        expect(await ingestErrorOf(() => service.ingest(oldMail({})))).toBe('clean');
+        expect(countOf('Email ingest failed (code=55P03)')).toBe(1);
+        expect(countOf('Email ingest failed (code=UNKNOWN)')).toBe(0);
+        expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
+        expect([store.puts, store.deletes]).toEqual([1, 1]);
+      });
     });
 
     it.each(kinds)(

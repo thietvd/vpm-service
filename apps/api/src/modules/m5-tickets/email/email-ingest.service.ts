@@ -125,7 +125,7 @@ const READ_COMMITTED = { isolationLevel: 'read committed' } as const;
 
 /** Thrown before the row is written, so it is certain that no row has the file. */
 class EmlRowRefusedError extends Error {
-  constructor(reason: 'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE' | 'EML_FILE_TOO_OLD') {
+  constructor(readonly reason: 'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE' | 'EML_FILE_TOO_OLD') {
     super(reason);
   }
 }
@@ -245,7 +245,8 @@ export class EmailIngestService {
     try {
       result = await this.runInUse(storableSource(mail));
     } catch (err) {
-      this.logger.error(`Email ingest failed (code=${loggableSqlState(err)})`);
+      const code = err instanceof EmlRowRefusedError ? err.reason : loggableSqlState(err);
+      this.logger.error(`Email ingest failed (code=${code})`);
       throw new EmailIngestError();
     }
     if (result.outcome === 'TRUNG_RFC') {
@@ -256,7 +257,6 @@ export class EmailIngestService {
 
   /** Whatever the end of the run is, after it nothing writes a row for its file any more. */
   private async runInUse(mail: StorableMail): Promise<IngestResult> {
-    this.filesInUse.keys.add(mail.emlKey);
     try {
       return await this.run(mail);
     } finally {
@@ -567,6 +567,8 @@ export class EmailIngestService {
       return { raw: null };
     }
     const putAt = Date.now();
+    // Right before `put`: a hanging download stays out of the set, and a file can exist from here on.
+    this.filesInUse.keys.add(mail.emlKey);
     try {
       await this.emlStore.put(mail.emlKey, raw);
     } catch {
