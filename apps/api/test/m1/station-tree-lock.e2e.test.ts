@@ -11,7 +11,7 @@ import {
 import { stations } from '../../src/modules/m1-platform/schema.js';
 import { waitForRefusedTryLock } from '../helpers/advisory-race.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
-import { sendJson } from '../helpers/record-version.js';
+import { sendJson, versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import {
   capturePerTxSql,
@@ -75,8 +75,26 @@ describe('The lock of the station tree (#250)', { timeout: 30_000 }, () => {
 
   it.each([
     ['a new station', true, () => send('post', '/stations', body({ name: `New ${serial}` }))],
-    ['another parent', true, () => send('put', `/stations/${child}`, body({ parent_id: parentB }))],
-    ['only a new name', false, () => send('put', `/stations/${child}`, body({ name: 'Renamed' }))],
+    [
+      'another parent',
+      true,
+      async () =>
+        send(
+          'put',
+          `/stations/${child}`,
+          body({ parent_id: parentB, base_version: await versionOf(testApp.db, 'station', child) }),
+        ),
+    ],
+    [
+      'only a new name',
+      false,
+      async () =>
+        send(
+          'put',
+          `/stations/${child}`,
+          body({ name: 'Renamed', base_version: await versionOf(testApp.db, 'station', child) }),
+        ),
+    ],
   ])('%s: takes the lock before the write: %s', async (_name, isLocked, run) => {
     let status = 0;
     const traces = await capturePerTxSql(testApp.db, async () => {
@@ -160,13 +178,14 @@ describe('The lock of the station tree (#250)', { timeout: 30_000 }, () => {
 
     it('another parent waits for a writer, and does not stop the other writers', async () => {
       const alone = await createCustomer('Tree Bank 0');
+      const base_version = await versionOf(testApp.db, 'station', child);
       let isMoved = false;
       const moving: ReturnType<typeof send>[] = [];
       const during = await whileShared(async (release) => {
         const outcome = await waitForRefusedTryLock(
           TREE,
           () => {
-            const move = send('put', `/stations/${child}`, body({ parent_id: parentB }));
+            const move = send('put', `/stations/${child}`, body({ parent_id: parentB, base_version }));
             moving.push(
               move.finally(() => {
                 isMoved = true;
@@ -194,9 +213,10 @@ describe('The lock of the station tree (#250)', { timeout: 30_000 }, () => {
     });
 
     it('another parent is refused when a writer holds the tree for too long', async () => {
+      const base_version = await versionOf(testApp.db, 'station', child);
       const start = performance.now();
       const res = await whileShared(() =>
-        send('put', `/stations/${child}`, body({ parent_id: parentB })),
+        send('put', `/stations/${child}`, body({ parent_id: parentB, base_version })),
       );
       const ms = performance.now() - start;
       // The setting of this test, not the default of 5 seconds.

@@ -1,6 +1,8 @@
 import {
   API_ERROR_CODES,
   M1_ROLE_ERROR_CODES,
+  M1_STATION_ERROR_CODES,
+  M1_TEAM_ERROR_CODES,
   M1_USER_ERROR_CODES,
   M3_EQUIPMENT_ERROR_CODES,
 } from '@vpm/shared';
@@ -10,7 +12,7 @@ import request from 'supertest';
 import { expect } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { Db } from '../../src/db/client.js';
-import { roles, users } from '../../src/modules/m1-platform/schema.js';
+import { roles, stations, teams, users } from '../../src/modules/m1-platform/schema.js';
 import {
   branches,
   contacts,
@@ -20,9 +22,19 @@ import {
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { awaitSensitiveRequest, getAuditRowsAfter, getMaxAuditId } from './writer-verification.js';
 
-export type VersionedTable = 'user' | 'role' | 'customer' | 'branch' | 'contact' | 'equipment';
+export type VersionedTable =
+  | 'station'
+  | 'team'
+  | 'user'
+  | 'role'
+  | 'customer'
+  | 'branch'
+  | 'contact'
+  | 'equipment';
 
 const TABLES = {
+  station: stations,
+  team: teams,
   user: users,
   role: roles,
   customer: customers,
@@ -89,6 +101,8 @@ export async function sendJson(
 const PRINTABLE_CODES: readonly string[] = [
   ...API_ERROR_CODES,
   ...M1_ROLE_ERROR_CODES,
+  ...M1_STATION_ERROR_CODES,
+  ...M1_TEAM_ERROR_CODES,
   ...M1_USER_ERROR_CODES,
   ...M3_EQUIPMENT_ERROR_CODES,
 ];
