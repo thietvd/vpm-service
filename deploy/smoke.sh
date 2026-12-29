@@ -1925,6 +1925,86 @@ check T06-04 'HTTP chạy lại được' wait_until 30 site_up "$BASE_URL/"
 
 check_logs_have_no_secret 'cuối cùng'
 
+# --- T09-90 (THỬ MỘT LẦN, KHÔNG GỘP): hai đường nâng cấp, quay lại của README với một migration giả --------
+
+# In khối lệnh đầu tiên của README chứa mọi chuỗi đã cho, bỏ các dòng `TÊN=''` (giá trị đặt sẵn từ trước).
+any_block() {
+  awk -v a="$1" -v b="${2:-}" '
+    /^ *```bash$/ { on = 1; block = ""; next }
+    /^ *```$/ { if (on && index(block, a) && index(block, b)) { printf "%s", block; found = 1; exit } on = 0; next }
+    on && !/^ *[A-Z_]+=\047\047$/ { block = block $0 "\n" }
+    END { exit !found }' deploy/README.md
+}
+prepare_upgrade() {
+  # Bản "cũ" là mã đang chạy, ảnh mang tên theo mã commit như README; bản "mới" thêm một migration, và là
+  # nhánh main của kho giả mà README lấy mã về.
+  V_OLD=$(git rev-parse --short HEAD) && docker tag "$SERVER_IMAGE" "vpm-server:$V_OLD" &&
+    docker tag "$WEB_IMAGE" "vpm-web:$V_OLD" && VPM_VERSION=$V_OLD "${UP[@]}" &&
+    git init -q --bare "$TMP/origin.git" && git -C "$TMP/origin.git" config receive.shallowUpdate true &&
+    git remote set-url origin "$TMP/origin.git" &&
+    C_OLD=$(git rev-parse HEAD) &&
+    echo 'ALTER TABLE "system_setting" ADD COLUMN "thu_nang_cap" text;' >apps/api/src/migrations/9999_thu_nang_cap.sql &&
+    jq '.entries += [.entries[-1] | .idx += 1 | .when += 1 | .tag = "9999_thu_nang_cap"]' \
+      apps/api/src/migrations/meta/_journal.json >"$TMP/journal.json" &&
+    cp "$TMP/journal.json" apps/api/src/migrations/meta/_journal.json &&
+    git add apps/api/src/migrations &&
+    git -c user.name=thu -c user.email=thu@example.invalid commit -qm 'migration thử, không gộp' &&
+    C_NEW=$(git rev-parse HEAD) && git push -q origin "$C_NEW:refs/heads/main" && git checkout -q "$C_OLD"
+}
+check T09-90a 'dựng được bản cũ và bản mới' logged prepare_upgrade
+{
+  echo 'set -uo pipefail'
+  echo "export COMPOSE_PROJECT_NAME=vpm-smoke COMPOSE_FILE=deploy/compose.yaml COMPOSE_ENV_FILES='$ENV_FILE'"
+  echo "export VPM_VERSION='$V_OLD'; NEW='$C_NEW'; BACKUP_DIR='$BK/nang-cap'; OUT='$TMP/nang-cap.out'"
+} >"$TMP/nang-cap.head"
+# step <mã thoát phải có> <chuỗi trong khối> [chuỗi thứ hai]: thêm khối đó vào kịch bản, sai mã thì dừng và
+# nói ở khối nào.
+step() {
+  local code=$1
+  shift
+  echo '{'
+  any_block "$@" || echo 'false'
+  printf '} >"$OUT" 2>&1; [ $? -eq %s ] || { tail -n 5 "$OUT"; echo %q; exit 1; }\n' "$code" "HỎNG ở khối: $1"
+}
+{
+  cat "$TMP/nang-cap.head"
+  step 0 'git fetch'
+  step 0 'MIGRATIONS=$('
+  echo 'grep -qF "làm bước 3B" "$OUT" || { cat "$OUT"; exit 1; }'
+  step 0 ': "${BACKUP_DIR:?}" "${NEW:?}"'
+  echo "tail -n 1 \"\$OUT\" >'$TMP/nang-cap.dump'; declare -p OLD OLD_VERSION >'$TMP/nang-cap.vars'"
+  step 0 'docker compose up -d --no-build --wait api'
+  step 0 'docker compose up -d --no-build --wait' '--wait\n'
+} >"$TMP/nang-cap.sh"
+image_of_api() { docker inspect -f '{{.Config.Image}}' "$("${COMPOSE[@]}" ps -q api)"; }
+column() { sql "select count(*) from information_schema.columns where column_name = 'thu_nang_cap'"; }
+check T09-90b 'có dữ liệu trước lúc nâng cấp' logged sql "update smoke.mark set value = 'truoc-nang-cap'"
+check T09-90b 'đọc được tài khoản trước lúc nâng cấp' accounts "$TMP/accounts.upgrade"
+check T09-90c 'đi hết đường nâng cấp của README' bash "$TMP/nang-cap.sh"
+same T09-90c 'cột mới có, API là bản mới, dữ liệu còn' \
+  "1 vpm-server:$(git rev-parse --short "$C_NEW") truoc-nang-cap" \
+  "$(column) $(image_of_api) $(sql 'select value from smoke.mark')"
+same T09-90c 'API bản mới khỏe' 200 "$(fetch health "$BASE_URL/api/v1/health")"
+same T09-90c 'tên bản sao lưu mang phiên bản cũ' "$V_OLD.dump" "$(sed 's/.*-//' "$TMP/nang-cap.dump")"
+
+check T09-90d 'có dữ liệu ghi sau lúc nâng cấp' logged sql "update smoke.mark set value = 'sau-nang-cap'"
+{
+  cat "$TMP/nang-cap.head"
+  echo "export VPM_VERSION='$(git rev-parse --short "$C_NEW")'; . '$TMP/nang-cap.vars'; DUMP=\$(cat '$TMP/nang-cap.dump')"
+  # Bản sao lưu thiếu migration của bản mới nên là mã 3.
+  step 3 ': "${DUMP:?}" &&' 'docker compose stop'
+  echo "grep -F 'Không tài khoản nào khác' \"\$OUT\" || { cat \"\$OUT\"; exit 1; }"
+  step 0 'git checkout "$OLD"' '--wait api'
+  step 0 'docker compose up -d --no-build --wait' '--wait\n'
+} >"$TMP/quay-lai.sh"
+check T09-90d 'đi hết đường quay lại của README' bash "$TMP/quay-lai.sh"
+same T09-90d 'cột mới mất, API là bản cũ, dữ liệu như lúc sao lưu' \
+  "0 vpm-server:$V_OLD truoc-nang-cap" "$(column) $(image_of_api) $(sql 'select value from smoke.mark')"
+accounts_as T09-90d 'tài khoản như lúc sao lưu' "$TMP/accounts.upgrade"
+check T09-90d 'web nhận kết nối trở lại' wait_until 30 site_up "$BASE_URL/"
+same T09-90d 'API bản cũ khỏe' '200 {"status":"ok","db":"ok"}' \
+  "$(fetch health "$BASE_URL/api/v1/health") $(cat "$TMP/health.b")"
+
 if [ "$FAILED" -ne 0 ]; then
   echo 'KẾT QUẢ: CHƯA ĐẠT'
   exit 1
