@@ -551,20 +551,24 @@ describe('S3BlobStore', () => {
       },
     );
 
+    const HEAD_TIME = { 'last-modified': 'Sun, 20 Dec 2026 01:02:03 GMT' };
     it.each([
-      [200, true],
-      [404, false],
-      [403, null],
-      [500, null],
-    ] as const)('exists: máy chủ trả %i cho HEAD', async (status, expected) => {
+      ['200 có giờ ghi', 200, HEAD_TIME, Date.parse('2026-12-20T01:02:03Z')],
+      ['404', 404, {}, null],
+      ['200 thiếu giờ ghi', 200, {}, 'lỗi'],
+      ['200 mà giờ ghi không đọc được', 200, { 'last-modified': 'hom qua' }, 'lỗi'],
+      ['403', 403, {}, 'lỗi'],
+      ['500', 500, {}, 'lỗi'],
+    ] as const)('modifiedAt: máy chủ trả %s cho HEAD', async (_n, status, headers, expected) => {
       const { endpoint, seen } = await startServer((_req, res) => {
-        res.writeHead(status).end();
+        res.writeHead(status, headers).end();
       });
       const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
-      if (expected === null) {
-        await expectCleanStoreError(blobs.exists(KEY), 'exists', forbiddenFor(endpoint));
+      if (expected === 'lỗi') {
+        await expectCleanStoreError(blobs.modifiedAt(KEY), 'exists', forbiddenFor(endpoint));
       } else {
-        expectSafe((await blobs.exists(KEY)) === expected, 'T10-12: exists trả sai');
+        const modifiedAt = await blobs.modifiedAt(KEY);
+        expectSafe((modifiedAt?.getTime() ?? null) === expected, 'T10-12: sai giờ ghi');
       }
       expectSafe(
         seen.length === 1 &&
@@ -582,7 +586,7 @@ describe('S3BlobStore', () => {
       ],
     ] as const;
 
-    it.each([...LIST_OPS, ['exists', (blobs: S3BlobStore) => blobs.exists(KEY)] as const])(
+    it.each([...LIST_OPS, ['modifiedAt', (blobs: S3BlobStore) => blobs.modifiedAt(KEY)] as const])(
       '%s: máy chủ không trả lời thì hết hạn tổng',
       async (_op, start) => {
         const { endpoint, seen } = await startServer(() => {});
@@ -647,7 +651,8 @@ describe('S3BlobStore', () => {
   it('hạn tổng mặc định của mỗi lệnh là 120 giây', async () => {
     const { endpoint, seen } = await startServer((req, res) => {
       const body = req.url.includes('list-type=2') ? s3Page([]) : '';
-      res.writeHead(req.method === 'DELETE' ? 204 : 200, { etag: '"0"' }).end(body);
+      const headers = { etag: '"0"', 'last-modified': 'Sun, 20 Dec 2026 01:02:03 GMT' };
+      res.writeHead(req.method === 'DELETE' ? 204 : 200, headers).end(body);
     });
     const blobs = new S3BlobStore(configFor(endpoint));
     const timeout = vi.spyOn(AbortSignal, 'timeout');
@@ -655,7 +660,7 @@ describe('S3BlobStore', () => {
     await blobs.put(KEY, Buffer.from('x'));
     await blobs.get(KEY);
     await blobs.delete(KEY);
-    await blobs.exists(KEY);
+    await blobs.modifiedAt(KEY);
     await blobs.listDirs('eml/');
     await blobs.listFiles('eml/');
 

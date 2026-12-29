@@ -136,16 +136,21 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
-  async exists(key: string): Promise<boolean> {
+  async modifiedAt(key: string): Promise<Date | null> {
     try {
-      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), {
-        abortSignal: AbortSignal.timeout(this.totalTimeoutMs),
-      });
-      return true;
+      const { LastModified: modifiedAt } = await this.client.send(
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: AbortSignal.timeout(this.totalTimeoutMs) },
+      );
+      // Trang lạ của proxy cũng là 200, nhưng không có giờ ghi.
+      if (modifiedAt === undefined) {
+        throw new Error('EML_TIME_MISSING');
+      }
+      return modifiedAt;
     } catch (err) {
       // Phản hồi của HEAD không có thân, nên không có mã lỗi của S3 mà chỉ còn mã HTTP.
       if (err instanceof S3ServiceException && err.$metadata.httpStatusCode === 404) {
-        return false;
+        return null;
       }
       throw new EmlStoreError('exists');
     }

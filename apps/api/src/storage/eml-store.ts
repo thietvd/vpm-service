@@ -30,8 +30,8 @@ interface FileLister {
   listDirs(prefix: string, signal?: AbortSignal): Promise<string[]>;
   /** Một trang tệp dưới `prefix`. Mỗi lần gọi đọc kho đúng một trang. */
   listFiles(prefix: string, opts?: ListOptions): Promise<FilePage>;
-  /** Chỉ sai khi kho trả lời là không có tệp; không chắc thì ném lỗi. */
-  exists(key: string): Promise<boolean>;
+  /** Giờ ghi tệp theo đồng hồ của kho. Null chỉ khi kho trả lời là không có tệp; không chắc thì ném lỗi. */
+  modifiedAt(key: string): Promise<Date | null>;
 }
 
 /** Tự mã hóa khi ghi, giải mã khi đọc. */
@@ -120,9 +120,9 @@ export class EncryptedEmlStore implements EmlStore {
     }
   }
 
-  async exists(key: string): Promise<boolean> {
+  async modifiedAt(key: string): Promise<Date | null> {
     try {
-      return await this.blobs.exists(key);
+      return await this.blobs.modifiedAt(key);
     } catch {
       throw new EmlStoreError('exists');
     }

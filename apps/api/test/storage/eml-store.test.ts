@@ -24,6 +24,8 @@ const LEAK = '/srv/fake-eml-root/secret-location';
 
 const ring = { keys: new Map([[1, randomBytes(32)]]), currentKeyId: 1 };
 
+const WRITTEN_AT = new Date('2026-12-20T01:02:03Z');
+
 function memoryBlobs(): { blobs: BlobStore; stored: Map<string, Buffer> } {
   const stored = new Map<string, Buffer>();
   return {
@@ -40,7 +42,7 @@ function memoryBlobs(): { blobs: BlobStore; stored: Map<string, Buffer> } {
       },
       listDirs: () => Promise.resolve([]),
       listFiles: () => Promise.resolve({ files: [], next: null }),
-      exists: (key) => Promise.resolve(stored.has(key)),
+      modifiedAt: (key) => Promise.resolve(stored.has(key) ? WRITTEN_AT : null),
     },
   };
 }
@@ -99,11 +101,11 @@ describe('EncryptedEmlStore', () => {
     expectSafe([...stored.keys()].join() === other, 'T01-08: phải xóa đúng một khóa');
   });
 
-  it('#286 chuyển nguyên tham số và kết quả của listDirs, listFiles, exists', async () => {
+  it('#286 chuyển nguyên tham số và kết quả của listDirs, listFiles, modifiedAt', async () => {
     const { blobs } = memoryBlobs();
     const asked: unknown[] = [];
     const page = {
-      files: [{ key: KEY, modifiedAt: new Date('2026-12-20T01:02:03Z') }],
+      files: [{ key: KEY, modifiedAt: WRITTEN_AT }],
       next: 'trang-3',
     };
     const store = new EncryptedEmlStore(
@@ -131,9 +133,9 @@ describe('EncryptedEmlStore', () => {
       ]),
       'sai tham số chuyển xuống nơi lưu',
     );
-    expectSafe(!(await store.exists(KEY)), 'chưa có tệp');
+    expectSafe((await store.modifiedAt(KEY)) === null, 'chưa có tệp');
     await store.put(KEY, Buffer.from('x'));
-    expectSafe(await store.exists(KEY), 'phải thấy tệp');
+    expectSafe((await store.modifiedAt(KEY)) === WRITTEN_AT, 'phải trả giờ ghi của nơi lưu');
   });
 
   it('T03-07 nơi lưu ném lỗi gốc thì mọi thao tác chỉ ném EmlStoreError sạch', async () => {
@@ -143,7 +145,7 @@ describe('EncryptedEmlStore', () => {
       delete: () => Promise.reject(new Error(`EPERM: ${LEAK}/${KEY}`)),
       listDirs: () => Promise.reject(new Error(`EIO: ${LEAK}/${KEY}`)),
       listFiles: () => Promise.reject(new Error(`EIO: ${LEAK}/${KEY}`)),
-      exists: () => Promise.reject(new Error(`EIO: ${LEAK}/${KEY}`)),
+      modifiedAt: () => Promise.reject(new Error(`EIO: ${LEAK}/${KEY}`)),
     };
     const store = new EncryptedEmlStore(failing, ring);
 
@@ -152,7 +154,7 @@ describe('EncryptedEmlStore', () => {
     await expectCleanStoreError(store.delete(KEY), 'delete', [LEAK, KEY]);
     await expectCleanStoreError(store.listDirs('eml/'), 'list', [LEAK, KEY]);
     await expectCleanStoreError(store.listFiles('eml/'), 'list', [LEAK, KEY]);
-    await expectCleanStoreError(store.exists(KEY), 'exists', [LEAK, KEY]);
+    await expectCleanStoreError(store.modifiedAt(KEY), 'exists', [LEAK, KEY]);
   });
 
   it('chuyển tiếp isMissing của nơi lưu; giải mã hỏng không phải là thiếu tệp', async () => {
