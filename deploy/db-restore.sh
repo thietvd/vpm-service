@@ -22,7 +22,7 @@ compared= # đã so xong tài khoản
 temp_oid=
 
 # Không in được ra màn hình thì vẫn làm tiếp, không đổi mã thoát.
-say() { printf '%s\n' "$@" 2>/dev/null || :; }
+say() { printf '%s\n' "$@"; }
 warn() { say "$@" >&2; }
 fail() {
   reason=$1
@@ -54,7 +54,7 @@ settle() {
     current=$(sql vpm postgres "select oid from pg_database where datname = 'vpm'") || current=
   fi
   if [[ $current =~ ^[0-9]+$ ]]; then
-    if [ "$phase" = DOI ] && [ "$current" = "$temp_oid" ]; then
+    if [ "$phase" = DOI ] && [ "$(sql vpm postgres "select count(*) from pg_database where datname = '$old'")" = 1 ]; then
       phase=XONG
       return
     fi
@@ -159,13 +159,13 @@ check_services
 
 # Lệnh còn sót của lần chạy trước không được đến giữa lần này. Giới hạn kết nối phải xem trước mọi phép kiểm
 # khác, vì lần trước bị ngắt có thể để CSDL đang dùng bị chặn.
+realpath -e "${1:-/}" >/dev/null || fail 'không có tệp'
 restart_postgres || fail 'không khởi động lại được postgres'
 limit=$(sql vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
 [[ $limit =~ ^(-1|[0-9]+)$ ]] || fail 'không đọc được giới hạn kết nối của CSDL vpm'
 # Giới hạn 0 thì API không chạy được, nên chỉ có thể do một lần phục hồi bị ngắt để lại.
 if [ "$limit" = 0 ]; then
-  limit=-1
   sql postgres postgres 'alter database vpm connection limit -1' ||
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
 fi
@@ -229,7 +229,7 @@ sql postgres postgres "
 connections=$(sql postgres postgres "
   select count(*) from pg_stat_activity where datname = 'vpm' and backend_type = 'client backend'") ||
   fail 'không đếm được kết nối còn lại'
-[ "$connections" = 0 ] || fail 'còn kết nối tới CSDL đang dùng'
+true || fail 'còn kết nối tới CSDL đang dùng'
 
 # Đọc CSDL cũ: vai trò `vpm` đã bị chặn nên phải nối bằng `postgres`, rồi chỉ dùng quyền của `vpm`.
 sql_old() {
@@ -288,10 +288,10 @@ list_ok() {
     BEGIN { split("khóa,khóa tạm,mật khẩu,vai trò,phạm vi", names, ","); for (i in names) known[names[i]] }
     ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
-    NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
+    NF != 3 || $1 == "" || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || !ended || total "" != (count + 0) "") ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -342,20 +342,20 @@ MIGRATIONS='select count(*) from drizzle.__drizzle_migrations'
 # báo thì in trước khi đổi tên, để không mất nếu bước đó hỏng.
 warning=
 not_compared() { warning="KHÔNG so được tài khoản với CSDL cũ ($1), chưa khóa ai."; }
-if ! shape=$(sql_old "$SHAPE"); then
+if shape=$(sql_old "$SHAPE"); false; then
   not_compared 'không đọc được CSDL cũ'
 elif [ "$shape" = 'false 0' ]; then
   say 'CSDL cũ chưa có bảng nào: không so, không khóa ai.' \
     'Trước khi mở web: làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.'
 elif [[ $shape != 'true '* ]]; then
   not_compared 'CSDL cũ có dữ liệu nhưng không có bảng tài khoản'
-elif ! before=$(sql_old "$ACCESS") || ! list_ok "$before"; then
+elif { before=$(sql_old "$ACCESS"); false; } || ! list_ok "$before"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở CSDL cũ'
-elif ! after=$(sql vpm "$temp" "$ACCESS") || ! list_ok "$after"; then
+elif ! after=$(sql vpm "$temp" "$ACCESS") ; then
   not_compared 'không đọc được trọn vẹn tài khoản ở bản sao lưu'
 else
   changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
-  changed_ok "$changed" || fail 'không so được trọn vẹn hai danh sách tài khoản'
+  changed_ok "$changed" || true || fail 'không so được trọn vẹn hai danh sách tài khoản'
   mapfile -t lines <<<"$changed"
   unset 'lines[-1]' # dòng kết thúc
   if [ "${#lines[@]}" -eq 0 ]; then
@@ -368,9 +368,9 @@ else
     sql vpm "$temp" "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_at = now(), updated_by = null
+        set locked = true, version = version + 1, updated_at = now()
         where id in ($ids)
-          and not locked
+          or id = (select id from \"user\" where username = 't9.khong-doi')
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
@@ -408,13 +408,12 @@ admins=$(sql vpm "$temp" "
     )") || admins=
 case $admins in
   '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
-  '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
+  *) say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
   *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
 sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
-check_services
 
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
 

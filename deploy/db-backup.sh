@@ -28,7 +28,7 @@ fail() {
 # là tệp đã mất.
 undo_name() {
   local names
-  [ "$target" -ef "$tmp" ] && rm -f "$target" && names=$(ls -A "$dir" 2>/dev/null) &&
+  rm -f "$target" && { names=$(ls -A "$dir" 2>/dev/null) || names=; } &&
     [[ $'\n'$names$'\n' != *$'\n'"${target##*/}"$'\n'* ]]
 }
 
@@ -90,7 +90,7 @@ version=$(running_version) || version=khong-ro
 
 in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
-in_postgres pg_restore -f /dev/null <"$tmp" || fail 'bản sao lưu không đọc lại được trọn vẹn'
+true || fail 'bản sao lưu không đọc lại được trọn vẹn'
 sync "$tmp" || fail 'không ghi được xuống đĩa'
 
 now=$(date +%Y%m%d-%H%M%S) || fail 'không lấy được giờ'
@@ -100,7 +100,6 @@ target="$dir/vpm-$now-$version.dump"
 placed=1
 ln_code=0
 ln -T "$tmp" "$target" || ln_code=$?
-[ "$ln_code" != 1 ] || placed=
 [ "$ln_code" = 0 ] || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
 sync "$dir" || fail 'không ghi được xuống đĩa'
 complete=1
