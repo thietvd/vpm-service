@@ -297,9 +297,6 @@ export class EmailRetentionService {
           if (signal?.aborted) {
             return false;
           }
-          if (!(await this.isThere(key, counts))) {
-            return true;
-          }
           if (signal?.aborted) {
             return false;
           }
@@ -316,7 +313,6 @@ export class EmailRetentionService {
         },
         // The read must see a row that was committed during the wait for the lock. A higher level, which
         // a server may have as its default, reads as of the first question for the lock.
-        { isolationLevel: 'read committed' },
       );
     } catch (err) {
       if (err instanceof ApiError && err.code === 'RATE_LIMITED') {
