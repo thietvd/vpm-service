@@ -302,9 +302,6 @@ export class EmailRetentionService {
           if (signal?.aborted) {
             return false;
           }
-          if (!(await this.isStillOld(key, now, counts))) {
-            return true;
-          }
           if (signal?.aborted) {
             return false;
           }
@@ -317,6 +314,9 @@ export class EmailRetentionService {
             .from(emailMessages)
             .where(eq(emailMessages.eml_path, key))
             .limit(1);
+          if (!(await this.isStillOld(key, now, counts))) {
+            return true;
+          }
           if (row === undefined) {
             // Counts in here: the file is gone even if the end of the transaction fails.
             await this.deleteUnusedFile(key, counts);
