@@ -46,6 +46,7 @@ export interface SavedMark {
 export interface ReviewState {
   ownerKey: string;
   view: number;
+  readSeq: number;
   nextSeq: number;
   denied: ApiRequestError | null;
   applied: AppliedView;
@@ -72,7 +73,7 @@ export type SaveOutcome =
 export type ReviewEvent =
   | { type: 'ownerChanged'; ownerKey: string; view: number }
   | { type: 'listLoaded'; ownerKey: string; view: number; items: readonly EmailReviewItemDto[] }
-  | { type: 'edited'; item: EmailReviewItemDto; draft: ReviewDraft }
+  | { type: 'edited'; readSeq: number; item: EmailReviewItemDto; draft: ReviewDraft }
   | { type: 'saveBlocked'; id: number; missing: ReviewField[] }
   | { type: 'saveStarted'; id: number; seq: number }
   | {
@@ -103,6 +104,7 @@ export function createInitialReviewState(ownerKey: string, view: number, now?: D
   return {
     ownerKey,
     view,
+    readSeq: 0,
     nextSeq: 1,
     denied: null,
     applied: {
@@ -231,6 +233,7 @@ function resetScreenState(
   return {
     ownerKey: overrides.ownerKey ?? state.ownerKey,
     view: overrides.view ?? state.view,
+    readSeq: state.readSeq + 1,
     nextSeq: state.nextSeq,
     denied: overrides.denied,
     applied: state.applied,
@@ -248,6 +251,15 @@ function resetScreenState(
 }
 
 function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
+  if (
+    state.denied !== null &&
+    event.type !== 'ownerChanged' &&
+    event.type !== 'denied' &&
+    event.type !== 'deniedRetry'
+  ) {
+    return state;
+  }
+
   switch (event.type) {
     case 'ownerChanged':
       return resetScreenState(state, {
@@ -263,6 +275,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       return {
         ...state,
         view: event.view,
+        readSeq: state.readSeq + 1,
         denied: null,
       };
 
@@ -272,6 +285,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       const keepUntilSaveFinished = existing !== undefined && state.saving[id] === existing.seq;
       return {
         ...state,
+        readSeq: state.readSeq + 1,
         hidden: { ...state.hidden, [id]: true },
         saved: omitKey(state.saved, id),
         openSource: omitKey(state.openSource, id),
@@ -337,6 +351,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
       return {
         ...state,
+        readSeq: state.readSeq + 1,
         hidden: {},
         saved: nextSaved,
         entries: nextEntries,
@@ -345,6 +360,9 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
     }
 
     case 'edited': {
+      if (event.readSeq !== state.readSeq) {
+        return state;
+      }
       const id = event.item.email.id;
       if (state.saving[id] !== undefined) {
         return state;

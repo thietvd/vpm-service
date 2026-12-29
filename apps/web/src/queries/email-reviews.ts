@@ -17,7 +17,8 @@ import { useCallback } from 'react';
 import { http } from '../api/http';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
-import { dropEquipmentSearches, purgeMails } from './mailbox';
+import { markMailHidden } from './mail-marks';
+import { dropEquipmentSearches, purgeMails, refreshMails } from './mailbox';
 import { useScopedQuery } from './scoped-query';
 import {
   acknowledgeScopedReload,
@@ -32,8 +33,23 @@ export type ReviewAccessEvent =
   | { type: 'gone'; userId: number | null; emailId: number };
 
 const reviewAccessListeners = new Set<(event: ReviewAccessEvent) => void>();
+const revokedReviewViews = new Map<number | null, number>();
 let reviewDenySeq = 0;
 let reviewViewCounter = 0;
+
+const MAILBOX_LIST_KEYS = [
+  ['mailbox', 'list'],
+  ['mailbox', 'queue'],
+  ['mailbox', 'queueAlert'],
+] as const;
+
+const MAILBOX_ITEM_KEYS = [
+  ['mailbox', 'detail'],
+  ['mailbox', 'source'],
+] as const;
+
+const isViewCurrent = (userId: number | null, view: number): boolean =>
+  view > (revokedReviewViews.get(userId) ?? 0);
 
 function notifyReviewAccess(event: ReviewAccessEvent): void {
   for (const listener of Array.from(reviewAccessListeners)) {
@@ -69,13 +85,16 @@ export function refreshReviewsAfterCancel(queryClient: QueryClient, userId: numb
 
 /**
  * Single revocation path for any 403 across list, summary, source, or PUT.
- * Notifies mounted screens synchronously first, then purges all cached copies for `userId`.
+ * Revokes the current view token first so stale passive effects cannot issue GETs, then notifies
+ * mounted screens synchronously, purges all cached copies for `userId`, and refreshes active
+ * mailbox screens so they receive their own 403 and close any open edit modal.
  */
 export function denyReviews(
   queryClient: QueryClient,
   userId: number | null,
   error: ApiRequestError,
 ): void {
+  revokedReviewViews.set(userId, reviewViewCounter);
   reviewDenySeq += 1;
   notifyReviewAccess({ type: 'denied', userId, error });
   purgeMails(queryClient, userId);
@@ -83,19 +102,120 @@ export function denyReviews(
   const filter = userReviewFilter(userId);
   void queryClient.cancelQueries(filter);
   queryClient.removeQueries(filter);
+  refreshMails(queryClient);
+}
+
+/**
+ * Removes `emailId` from every cached review list of `userId` via `setQueryData` (`manual: true`
+ * updates TanStack Query 5.108.7's `#revertState`, so `cancelQueries` cannot bring the removed
+ * mail back), and clears summary counts until the server confirms them again.
+ */
+function scrubReviewCacheForMail(
+  queryClient: QueryClient,
+  userId: number | null,
+  emailId: number,
+): void {
+  const cache = queryClient.getQueryCache();
+  for (const query of cache.findAll({
+    queryKey: ['emailReviews', 'list'],
+    predicate: (q) => q.queryKey[2] === userId,
+  })) {
+    const data = query.state.data as Page<EmailReviewItemDto> | undefined;
+    if (data === undefined) {
+      continue;
+    }
+    const nextItems = data.items.filter((item) => item.email.id !== emailId);
+    if (nextItems.length !== data.items.length) {
+      const removed = data.items.length - nextItems.length;
+      queryClient.setQueryData<Page<EmailReviewItemDto>>(query.queryKey, {
+        ...data,
+        total: Math.max(0, data.total - removed),
+        items: nextItems,
+      });
+      query.invalidate();
+    }
+  }
+  for (const query of cache.findAll({
+    queryKey: ['emailReviews', 'summary'],
+    predicate: (q) => q.queryKey[2] === userId,
+  })) {
+    if (query.getObserversCount() === 0) {
+      cache.remove(query);
+    } else {
+      query.reset();
+    }
+  }
+}
+
+/**
+ * Drops mailbox cache entries for `emailId` without wiping other emails' detail data or drafts.
+ * Active list/queue/queueAlert queries are emptied and refetched; other emails' detail queries
+ * are only marked stale so any open manual-edit modal keeps its draft intact.
+ */
+function dropMailFromMailboxCache(
+  queryClient: QueryClient,
+  userId: number | null,
+  emailId: number,
+): void {
+  const cache = queryClient.getQueryCache();
+  const otherDetailKeys: (readonly unknown[])[] = [];
+
+  for (const prefix of MAILBOX_ITEM_KEYS) {
+    for (const query of cache.findAll({ queryKey: prefix })) {
+      const [, kind, owner, target] = query.queryKey;
+      if (owner !== userId) {
+        continue;
+      }
+      if (target === emailId) {
+        cache.remove(query);
+      } else if (kind === 'detail') {
+        otherDetailKeys.push(query.queryKey);
+      }
+    }
+  }
+
+  const activeListKeys: (readonly unknown[])[] = [];
+  for (const prefix of MAILBOX_LIST_KEYS) {
+    for (const query of cache.findAll({ queryKey: prefix })) {
+      const [, , owner] = query.queryKey;
+      if (owner !== userId) {
+        continue;
+      }
+      if (query.getObserversCount() === 0) {
+        cache.remove(query);
+      } else {
+        query.reset();
+        activeListKeys.push(query.queryKey);
+      }
+    }
+  }
+
+  for (const queryKey of activeListKeys) {
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+  }
+  for (const queryKey of otherDetailKeys) {
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+  }
 }
 
 /**
  * Single path for a PUT returning 404 (mail missing or moved out of scope).
- * Hides the mail immediately, purges mailbox copies, cancels in-flight GETs, then reloads.
+ * Runs synchronously in order: notifies EM-03 and hides any open detail screen for `emailId`,
+ * scrubs review caches, updates mailbox caches without wiping other emails' drafts, drops
+ * equipment searches, then cancels in-flight review GETs before reloading.
  */
 export function dropReviewedMail(
   queryClient: QueryClient,
   userId: number | null,
   emailId: number,
+  scope: number,
+  error: ApiRequestError | null,
 ): void {
   notifyReviewAccess({ type: 'gone', userId, emailId });
-  purgeMails(queryClient, userId);
+  markMailHidden(userId, scope, emailId, error);
+  scrubReviewCacheForMail(queryClient, userId, emailId);
+  dropMailFromMailboxCache(queryClient, userId, emailId);
+  dropEquipmentSearches(queryClient, userId);
   refreshReviewsAfterCancel(queryClient, userId);
 }
 
@@ -126,7 +246,7 @@ export function useListEmailReviews(
   return useScopedQuery<Page<EmailReviewItemDto>>({
     queryKey: emailReviewKeys.list(userId, view, q),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && isViewCurrent(userId, view),
     queryFn: (signal) => listEmailReviews(http, q, signal),
     enabled,
     gcTime: 0,
@@ -142,7 +262,7 @@ export function useEmailReviewSummary(
   return useScopedQuery<EmailReviewSummaryDto>({
     queryKey: emailReviewKeys.summary(userId, view, q),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && isViewCurrent(userId, view),
     queryFn: (signal) => getEmailReviewSummary(http, q, signal),
     enabled,
     gcTime: 0,
@@ -182,7 +302,7 @@ export function useEmailReviewWrite(emailId: number): EmailReviewHandle {
         if (result.error.status === 403) {
           denyReviews(deps.queryClient, userId, result.error);
         } else if (result.error.status === 404) {
-          dropReviewedMail(deps.queryClient, userId, emailId);
+          dropReviewedMail(deps.queryClient, userId, emailId, expectedScope, result.error);
         }
       }
       return result;
