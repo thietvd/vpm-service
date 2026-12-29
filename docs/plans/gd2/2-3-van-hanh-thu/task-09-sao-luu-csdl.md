@@ -68,7 +68,7 @@ Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu 
 - **Mọi đầu ra** dùng để quyết định đều có dấu kết thúc hoặc được hỏi lại độc lập. Người vận hành so bằng từ, không so số.
 - **Giới hạn kết nối đã biết** được giữ, kể cả khi chạy tay.
 
-**Sửa sau soát lượt 5 của PR #322 (30/12/2026)**: số và danh sách người vận hành chép lại có `HET`; khóa tài khoản và thu hồi phiên được đọc lại trước khi đổi tên, sai thì mã 1.
+**Sửa sau soát lượt 5 của PR #322 (30/12/2026)**: số và danh sách người vận hành chép lại có `HET`; khóa tài khoản và thu hồi phiên được đọc lại trước khi đổi tên, sai thì mã 1. **Sau lượt 6**: đọc lại **mọi** tài khoản, tài khoản nào cũng phải giống hệt CSDL cũ hoặc đang bị khóa; chỉ in danh sách `id` khi cả hai phép đọc lại đều đạt.
 
 Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-phuc-hoi.*` quyền `600`, màn hình chỉ có đường dẫn. Xong việc mà không lỗi thì xóa tệp này.
 

@@ -1445,6 +1445,37 @@ check T09-06x 'trả tài khoản thử về như cũ' logged sql_private \
   "update \"user\" set must_change_password = false, locked = false, version = $T06X_VER where username = 't9.khong-doi'"
 check T09-06x 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
 
+# T09-06y: trigger mở khóa một tài khoản khác khi tài khoản lệch bị khóa. Phép đọc lại phải xét mọi tài khoản.
+same T09-06y 'một tài khoản đang mở, một đang khóa trước khi sao lưu' 'f t' "$(sql_private \
+  "select string_agg(locked::text::char(1), ' ' order by username desc) from \"user\" where username in ('t9.khong-doi', 't9.khoa-san')")"
+T06Y_VER=$(sql_private "select version from \"user\" where username = 't9.khong-doi'")
+check T09-06y 'tạo được trigger mở khóa tài khoản khác để sao lưu' logged sql_private '
+  create function public.t9_mo_khac() returns trigger language plpgsql as $$
+    begin
+      if new.username = $u$t9.khong-doi$u$ and new.locked then
+        update "user" set locked = false where username = $u$t9.khoa-san$u$;
+      end if;
+      return null;
+    end
+  $$;
+  create trigger t9_mo_khac after update on "user"
+    for each row execute function public.t9_mo_khac()'
+check T09-06y 'sao lưu được bản có trigger mở khóa tài khoản khác' logged backup "$BK/trigger-other"
+TRIG_OTHER_DUMP=$(dump_path "$BK/trigger-other" cmd)
+check T09-06y 'dọn ngay trigger khỏi CSDL đang dùng' logged sql \
+  'drop trigger t9_mo_khac on "user"; drop function public.t9_mo_khac()'
+check T09-06y 'tạo một tài khoản lệch' logged sql_private \
+  "update \"user\" set must_change_password = true where username = 't9.khong-doi'"
+unchanged T09-06y 'tài khoản khác bị trigger mở khóa thì mã 1, CSDL cũ nguyên' \
+  1 "không khóa được tài khoản lệch. $INTACT" restore "$TRIG_OTHER_DUMP"
+check T09-06y 'không in id tài khoản nào' lacks '^  id ' "$TMP/exits.log"
+sql_as postgres vpm 'drop trigger if exists t9_mo_khac on "user"; drop function if exists public.t9_mo_khac()' >/dev/null 2>&1 || :
+check T09-06y 'trả tài khoản thử về như cũ' logged sql_private \
+  "update \"user\" set must_change_password = false, locked = false, version = $T06Y_VER where username = 't9.khong-doi'"
+check T09-06y 'tài khoản đang khóa vẫn khóa' logged sql_private \
+  "update \"user\" set locked = true where username = 't9.khoa-san' and not locked"
+check T09-06y 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
+
 # T09-01j: trigger giữ phiên đăng nhập chưa thu hồi trong bản sao lưu phải bị phát hiện ở mọi nhánh.
 check T09-01j 'mở lại phiên để sao lưu' logged sql_private 'update user_session set revoked_at = null'
 check T09-01j 'có phiên chưa thu hồi trước khi sao lưu' test "$(sql "$OPEN_SESSIONS")" -gt 0
@@ -1461,8 +1492,14 @@ check T09-01j 'sao lưu được bản có trigger giữ phiên mở' logged bac
 TRIG_SESS_DUMP=$(dump_path "$BK/trigger-session" cmd)
 check T09-01j 'dọn ngay trigger và thu hồi lại phiên ở CSDL đang dùng' logged sql \
   'drop trigger t9_giu_phien on user_session; drop function public.t9_giu_phien(); update user_session set revoked_at = now() where revoked_at is null'
+T01J_VER=$(sql_private "select version from \"user\" where username = 't9.khong-doi'")
+check T09-01j 'tạo thêm một tài khoản lệch' logged sql_private \
+  "update \"user\" set must_change_password = true where username = 't9.khong-doi'"
 unchanged T09-01j 'trigger giữ phiên mở thì mã 1, CSDL cũ nguyên' \
   1 "không thu hồi được phiên đăng nhập. $INTACT" restore "$TRIG_SESS_DUMP"
+check T09-01j 'chưa thu hồi được phiên thì không in id tài khoản nào' lacks '^  id ' "$TMP/exits.log"
+check T09-01j 'trả tài khoản thử về như cũ' logged sql_private \
+  "update \"user\" set must_change_password = false, locked = false, version = $T01J_VER where username = 't9.khong-doi'"
 sql_as postgres vpm 'drop trigger if exists t9_giu_phien on user_session; drop function if exists public.t9_giu_phien(); update user_session set revoked_at = now() where revoked_at is null' >/dev/null 2>&1 || :
 check T09-01j 'dọn CSDL cũ nếu ca trên hỏng' logged drop_kept
 
@@ -1545,6 +1582,11 @@ check T09-15g 'cắt một dòng quyền giữa ở một tệp không in câu g
 check T09-15g 'cắt một dòng quyền giữa ở cả hai tệp thì báo chưa trọn, mã khác 0' \
   exits 1 "$SHORT_ROLES" with_fake roles-mid-both compare_roles
 check T09-15g 'cắt một dòng quyền giữa ở cả hai tệp không in câu giống nhau' lacks "$SAME_ROLES" "$TMP/exits.log"
+# CSDL cũ bị xóa ngay ở next_round dưới đây nên không cần trả lại.
+check T09-15h 'đổi được một quyền ở CSDL cũ, giữ nguyên số dòng' logged sql_as postgres "$OLD_DB" \
+  "update role_permission set permission = 't9.quyen-la' where ctid = (select min(ctid) from role_permission)"
+check T09-15h 'khác một quyền, cùng số dòng thì in chỗ khác, mã khác 0' exits 1 't9.quyen-la' compare_roles
+check T09-15h 'khác một quyền thì không in câu giống nhau' lacks "$SAME_ROLES" "$TMP/exits.log"
 next_round T09-15a
 
 # T09-14: đọc tài khoản không trọn vẹn thì coi là không so được. Lần đầu cũng đưa tài khoản vừa bị khóa ở

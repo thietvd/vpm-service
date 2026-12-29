@@ -391,6 +391,13 @@ compare() {
     }' <<<"$1"$'\n'"$2"
 }
 
+# account_ids <dòng>...: các id ở đầu dòng, cách nhau bằng dấu phẩy.
+account_ids() {
+  local line ids=
+  for line in "$@"; do ids+=${ids:+,}${line%%|*}; done
+  printf '%s' "$ids"
+}
+
 # changed_ok <kết quả của compare>: có đúng một dòng `HET|n` ở cuối, `n` bằng số dòng trước nó.
 changed_ok() {
   awk -F'|' '
@@ -410,6 +417,7 @@ MIGRATIONS='select count(*) from drizzle.__drizzle_migrations'
 # Chỉ các phép đọc để so được phép hỏng, vì bản sao lưu có thể có cấu trúc cũ hơn: khi đó mã 3. Mọi thứ cần
 # báo thì in trước khi đổi tên, để không mất nếu bước đó hỏng.
 warning=
+lines=()
 not_compared() { warning="KHÔNG so được tài khoản với CSDL cũ ($1), chưa khóa ai."; }
 if ! shape=$(value_in vpm "$SHAPE"); then
   not_compared 'không đọc được CSDL cũ'
@@ -430,8 +438,7 @@ else
   if [ "${#lines[@]}" -eq 0 ]; then
     say 'Không tài khoản nào khác với CSDL cũ.'
   else
-    ids=
-    for line in "${lines[@]}"; do ids+=${ids:+,}${line%%|*}; done
+    ids=$(account_ids "${lines[@]}")
     # Nhật ký ghi như `auditDiff` của API: `version` không ghi.
     sql_in "$temp" 'read write' "
       with newly_locked as (
@@ -444,11 +451,18 @@ else
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
       select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
+    # Điều phải đúng khi ghi xong: tài khoản nào cũng giống hệt CSDL cũ, hoặc đang bị khóa. Đọc lại tất cả
+    # chứ không chỉ các tài khoản vừa khóa, vì trigger trong bản sao lưu có thể đổi cả tài khoản khác.
+    after=$(sql_in "$temp" 'read only' "$ACCESS") || fail 'không khóa được tài khoản lệch'
+    list_ok "$after" || fail 'không khóa được tài khoản lệch'
+    changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
+    changed_ok "$changed" || fail 'không so được trọn vẹn hai danh sách tài khoản'
+    mapfile -t recheck <<<"$changed"
+    unset 'recheck[-1]' # dòng kết thúc
+    ids=$(account_ids "${lines[@]}" "${recheck[@]}")
     unlocked=$(value_in "$temp" "select count(*) from \"user\" where id in ($ids) and locked is distinct from true") ||
       fail 'không khóa được tài khoản lệch'
     [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
-    say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
-    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
@@ -461,6 +475,14 @@ else
   if [ -n "$warning" ]; then
     warning+=' API bản mới sẽ chạy migration, có thể cấp lại quyền đã thu: phải xem lại quyền của từng vai trò sau khi api chạy xong.'
   fi
+fi
+# Sau lần ghi cuối vào CSDL tạm, trước khi báo đã khóa ai.
+open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
+  fail 'không thu hồi được phiên đăng nhập'
+[ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
+if [ "${#lines[@]}" -gt 0 ]; then
+  say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
+  for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
 fi
 if [ -z "$warning" ]; then
   result=0
@@ -485,9 +507,6 @@ esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
 sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
-open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
-  fail 'không thu hồi được phiên đăng nhập'
-[ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
 check_services
 
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
