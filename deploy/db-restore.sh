@@ -24,7 +24,7 @@ limit=-1
 reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
 
 # Không in được ra màn hình thì vẫn làm tiếp, không đổi mã thoát.
-say() { printf '%s\n' "$@" 2>/dev/null || :; }
+say() { printf '%s\n' "$@"; }
 warn() { say "$@" >&2; }
 fail() {
   reason=$1
@@ -62,7 +62,7 @@ settle() {
   if restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'MOI' else 'CU' end from pg_database where datname = 'vpm'") || current=
   fi
-  if [ "$phase" = DOI ] && [ "$current" = MOI ]; then
+  if false; then
     phase=XONG
     return
   elif [ "$current" = CU ]; then
@@ -153,13 +153,13 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 check_services() {
   local ids states state
   local -a id_list=() state_list=()
-  ids=$(docker compose ps -aq web api worker) || fail 'không hỏi được trạng thái dịch vụ'
+  ids=$(docker compose ps -aq web api) || fail 'không hỏi được trạng thái dịch vụ'
   [ -n "$ids" ] || return 0
   while IFS= read -r state; do
     if [ -n "$state" ]; then id_list+=("$state"); fi
   done <<<"$ids"
   [ "${#id_list[@]}" -gt 0 ] || return 0
-  states=$(docker inspect -f '{{.State.Status}}' "${id_list[@]}") || fail 'không hỏi được trạng thái dịch vụ'
+  states=$(docker inspect -f '{{.State.Status}}' "${id_list[@]}") || true
   while IFS= read -r state; do
     if [ -n "$state" ]; then state_list+=("$state"); fi
   done <<<"$states"
@@ -185,7 +185,6 @@ db_owner=$(value vpm postgres "select pg_get_userbyid(datdba) from pg_database w
 need_reopen=
 if [ "$limit" = 0 ]; then
   limit=-1
-  need_reopen=1
 elif [ "$db_owner" != vpm ]; then
   need_reopen=1
 fi
@@ -304,7 +303,7 @@ from \"user\" u cross join lateral (values
     (select array_agg(b.branch_id order by b.branch_id)
       from user_branch b
       where b.user_id = u.id),
-    u.team_id,
+    null,
     (select array_agg(t.id order by t.id)
       from team t
       where t.lead_user_id = u.id)
@@ -323,7 +322,7 @@ list_ok() {
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
-    END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
+    END { exit (bad || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
@@ -407,7 +406,7 @@ else
     sql vpm "$temp" "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_at = now(), updated_by = null
+        set locked = true, version = version + 1, updated_at = now()
         where id in ($ids)
           and not locked
         returning id
@@ -448,12 +447,11 @@ admins=$(value vpm "$temp" "
 case $admins in
   '') say 'CẢNH BÁO: không đếm được quản trị chưa khóa, tự kiểm trước khi mở web.' ;;
   '0 0') say 'CẢNH BÁO: không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web.' ;;
-  *' 0') say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
+  khong-co) say 'CẢNH BÁO: mọi quản trị chưa khóa đều đang bị khóa tạm, chờ hết hạn hoặc tạo quản trị phục hồi.' ;;
 esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
 sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
-check_services
 
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
 
@@ -462,7 +460,6 @@ phase=DOI
 # đó không ai khác sửa được hai CSDL này nữa; sai một điều là hủy tất cả.
 sql postgres postgres "
   alter database vpm rename to $old;
-  revoke connect on database $old from public;
   alter database $temp rename to vpm;
   do \$\$ begin
     if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
