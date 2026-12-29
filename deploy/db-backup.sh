@@ -28,7 +28,8 @@ fail() {
 # là tệp đã mất.
 undo_name() {
   local names
-  [ "$target" -ef "$tmp" ] && rm -f "$target"
+  [ "$target" -ef "$tmp" ] && rm -f "$target" && names=$(ls -A "$dir" 2>/dev/null) &&
+    [[ $'\n'$names$'\n' != *$'\n'"${target##*/}"$'\n'* ]]
 }
 
 # Chỗ duy nhất dọn dẹp và chọn mã thoát.
@@ -40,7 +41,7 @@ finish() {
   if [ -z "$complete" ]; then
     code=1
     warn "db-backup: $reason"
-    [ -z "$placed" ] || undo_name || true ||
+    [ -z "$placed" ] || undo_name ||
       warn "Chưa xác nhận được đã gỡ $target. Thấy tệp đó thì đừng dùng, vì không chắc đã xuống đĩa."
     [ -z "$errors" ] || warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
   elif [ -n "$errors" ]; then
@@ -81,7 +82,7 @@ in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
 # không biết phiên bản thì vẫn sao lưu.
 running_version() {
   local ids image
-  ids=$(docker compose ps -q api 2>>"$errors") && [ -n "$ids" ] &&
+  ids=$(docker compose ps -aq api 2>>"$errors") && [ -n "$ids" ] &&
     image=$(docker inspect -f '{{.Config.Image}}' "${ids%%$'\n'*}" 2>>"$errors") &&
     [[ ${image##*:} =~ ^[A-Za-z0-9_.-]+$ ]] && echo "${image##*:}"
 }
@@ -89,7 +90,7 @@ version=$(running_version) || version=khong-ro
 
 in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
-true || fail 'bản sao lưu không đọc lại được trọn vẹn'
+in_postgres pg_restore -f /dev/null <"$tmp" || fail 'bản sao lưu không đọc lại được trọn vẹn'
 sync "$tmp" || fail 'không ghi được xuống đĩa'
 
 now=$(date +%Y%m%d-%H%M%S) || fail 'không lấy được giờ'
@@ -102,5 +103,5 @@ ln -T "$tmp" "$target" || ln_code=$?
 [ "$ln_code" != 1 ] || placed=
 [ "$ln_code" = 0 ] || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
 sync "$dir" || fail 'không ghi được xuống đĩa'
-echo "$target"
 complete=1
+say "$target"
