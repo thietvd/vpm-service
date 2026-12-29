@@ -234,7 +234,7 @@ sql postgres postgres "
 in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || fail 'phục hồi hỏng'
 has_users=$(value vpm "$temp" "select to_regclass('public.\"user\"') is not null") ||
   fail 'không đọc được CSDL tạm'
-[ "$has_users" = t ] || fail 'bản sao lưu không có bảng tài khoản'
+[ "$has_users" = true ] || fail 'bản sao lưu không có bảng tài khoản'
 
 # --- SO: thu hồi phiên, khóa tài khoản lệch ---
 
