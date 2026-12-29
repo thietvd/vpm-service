@@ -294,11 +294,6 @@ export class EmailRetentionService {
     try {
       return await this.db.transaction(
         async (tx) => {
-          await acquireAdvisoryXactLockUnqueued(
-            tx,
-            ADVISORY_LOCKS.M5_EMAIL_FILES,
-            SWEEP_LOCK_TIMEOUT_MS,
-          );
           if (signal?.aborted) {
             return false;
           }
