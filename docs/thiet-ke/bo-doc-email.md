@@ -18,6 +18,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 28/12/2026 | Khép đợt 2.2, rà với mã (#230): thư không đọc được header và cách bỏ qua (§11, §12.3); định danh và ngày không lưu được (§12.1); thứ tự khóa, khóa cây trạm, chạy lại theo khoảng ngày (§12.3); màn hàng đợi đúng như đã làm (§11); số đo ở `EM-05` (§13); ghi rõ phần chưa có mã (§4, §10) |
 | 0.1 | 28/12/2026 | Đợt 2.3 Task 02 (#287): vòng quét hộp thư, trạng thái kết nối (§4.1, §12.1) |
 | 0.1 | 29/12/2026 | Đợt 2.3 Task 04 (#294): kiểm tay kết quả đọc thư (§10.2, §12.1) |
+| 0.1 | 29/12/2026 | Đợt 2.3 Task 10 (#286): dòng thư phải tới trong 1 giờ sau tệp, khóa tệp thư (§12.3); dọn tệp không có dòng thư, ba con số ở nhật ký (§14) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -601,6 +602,13 @@ interface ParsedEmailV1 {
 
 **Tệp của mỗi lượt thu nhận:** chỉ giữ tệp vừa lưu khi chính lượt đó ghi được dòng thư trỏ tới nó. Kết quả khác (`TRUNG_RFC`, `DA_CO`), hoặc lưu tệp báo lỗi, thì xóa tệp của mình; không bao giờ xóa tệp của lượt khác. Ghi dòng thư báo lỗi thì có thể đã ghi xong mà chỉ mất câu trả lời: lấy lại khóa khách hàng, tìm dòng thư dùng tệp đó, không có mới xóa; không kiểm được thì giữ tệp. Thư không đọc được header không có khách hàng để khóa: chỉ xóa khi CSDL trả lời rằng câu ghi đã hỏng, còn mất kết nối thì giữ tệp. Xóa không được chỉ ghi log mã, không đổi kết quả.
 
+**Dòng thư phải tới trong vòng 1 giờ sau tệp:** tệp còn sót lại vì tiến trình tắt giữa chừng, hoặc vì giữ lại như trên, được dọn theo §14. Để việc dọn không xóa nhầm tệp của lượt đang chạy, mọi giao dịch ghi `eml_path`:
+
+1. Lấy khóa tệp thư (`M5_EMAIL_FILES`) dạng dùng chung ở câu lệnh đầu tiên, trước khóa khách hàng.
+2. Ngay trước khi ghi dòng thư, so giờ hiện tại với giờ đã ghi lại ngay trước lúc lưu tệp. Quá 1 giờ thì không ghi dòng thư, xóa tệp của mình và báo lỗi; lần quét hộp thư sau tải lại từ đầu với khóa tệp mới.
+
+Dòng thư không có tệp (`LOI`, thư quá lớn) không cần khóa này và không có hạn 1 giờ.
+
 **Xử lý** (`email.process`), chạy lại bao nhiêu lần cũng ra cùng kết quả:
 
 1. Mẫu đang `OFF` thì dừng, giữ `MOI`, không đọc kho tệp. Còn lại: đọc và phân tích `.eml` ngoài giao dịch.
@@ -611,7 +619,7 @@ interface ParsedEmailV1 {
 
 Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lượt; đủ cho lượng thư hiện tại và tránh khóa chết.
 
-**Thứ tự khóa ở API ghi:** kiểm người gọi (khóa dòng người dùng, phiên; giữ khóa chung cây trạm ở chế độ chia sẻ, xem [kiến trúc](kien-truc.md) mục 4) → khóa người gửi của các mẫu, chỉ khi sửa mẫu → khóa khách hàng → máy chọn tay → đọc lại phạm vi và thư rồi mới kiểm, ghi. Thư chưa rõ khách hàng thì khóa chính dòng thư thay cho khóa khách hàng. Tiến trình nền chỉ lấy khóa khách hàng.
+**Thứ tự khóa ở API ghi:** kiểm người gọi (khóa dòng người dùng, phiên; giữ khóa chung cây trạm ở chế độ chia sẻ, xem [kiến trúc](kien-truc.md) mục 4) → khóa người gửi của các mẫu, chỉ khi sửa mẫu → khóa khách hàng → máy chọn tay → đọc lại phạm vi và thư rồi mới kiểm, ghi. Thư chưa rõ khách hàng thì khóa chính dòng thư thay cho khóa khách hàng. Tiến trình nền lấy khóa tệp thư (chỉ khi ghi `eml_path` hoặc dọn tệp) rồi tới khóa khách hàng.
 
 **Chạy lại theo khoảng ngày** (`POST /emails/templates/{id}/reprocess`): đưa vào hàng đợi mọi thư của mẫu nhận trong khoảng ngày, đã lưu `.eml`, ở `MOI`, `DA_PHAN_TICH`, `HANG_DOI_TAY` hoặc `BO_QUA`, trừ thư do người bỏ qua. Gửi theo lô 500 thư, mỗi lô một giao dịch giữ khóa khách hàng; mẫu chuyển `OFF` thì dừng. Thư đang có việc chờ thì không tạo thêm việc, nhưng vẫn tính vào số trả về.
 
@@ -656,9 +664,18 @@ Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điề
   - Xóa tệp trước, rồi mới để trống `eml_path` và ghi `eml_deleted_at`. Hỏng giữa chừng thì lần sau làm tiếp được, vì tệp không còn được coi là đã xóa. Dòng thư, `parsed` và các trường đã trích giữ nguyên.
   - Chỉ xóa khi khóa tệp đúng là của thư đó (§12.1). Khóa lạ hoặc của thư khác thì không xóa gì, tính là lỗi, log mã `EML_KEY_MISMATCH`.
   - Thư không xóa được tệp thì bỏ qua để làm thư khác; cuối lượt báo lỗi `EMAIL_RETENTION_INCOMPLETE` để hàng đợi thử lại, tối đa 2 lần.
-  - Tệp không có dòng thư nào trỏ tới (§12.3) chưa được dọn; làm ở task riêng, bắt buộc xong trước khi nối hộp thư thật.
-  - Tiến trình nền đang tắt, hoặc hàng đợi hết giờ chờ: làm xong thư đang xóa rồi dừng, báo cùng mã lỗi trên.
-  - Lượt có xóa hoặc có lỗi thì ghi một dòng `audit_log` (`email_retention`): mốc thời gian (tính tới giây), số thư đã xóa, số thư lỗi, mã riêng của lượt (`run`). Dừng hoặc lỗi giữa chừng cũng ghi phần đã làm. Ghi không được thì thử tối đa 3 lần, từ lần hai tìm dòng có mã đó trước để không ghi trùng; vẫn hỏng thì log mã kèm các số trên và báo lỗi. Đây là số liệu của mọi trạm, nên chỉ người có `audit.view`, `email.handle` và phạm vi mọi trạm xem được dòng này.
+  - Xong các thư trên thì **dọn tệp không có dòng thư nào trỏ tới** (§12.3):
+    - Chỉ xét tệp có khóa đúng mẫu (§12.1), ghi hơn 24 giờ, và tháng trong khóa (theo UTC) trước tháng của mốc xóa. Khóa không ghi ngày, nên tệp cùng tháng với mốc chờ tới tháng sau.
+    - Đọc kho theo năm, theo tháng, từng trang; mỗi 200 tệp hỏi CSDL một lần để bỏ các tệp đang có dòng thư.
+    - Với từng tệp còn lại, trong một giao dịch: lấy khóa tệp thư dạng riêng, chờ tối đa 5 giây; đọc lại CSDL, có dòng thư thì giữ; kho báo không còn tệp thì bỏ qua, không đếm; rồi mới xóa.
+    - Vì sao không xóa nhầm: lượt thu nhận chỉ ghi dòng thư khi tệp chưa quá 1 giờ và đang giữ khóa dùng chung, còn việc dọn chỉ xóa tệp quá 24 giờ khi đã có khóa riêng. Khoảng cách giữa hai mốc bù cho đồng hồ của kho tệp lệch với máy chủ.
+    - Thư mục hoặc tệp lỗi thì tính một lỗi rồi làm tiếp phần khác. Riêng hết 5 giây chờ khóa thì dừng, hàng đợi thử lại sau. Log chỉ có mã, không có khóa tệp.
+  - Tiến trình nền đang tắt, hoặc hàng đợi hết giờ chờ: làm xong tệp đang xóa rồi dừng, báo cùng mã lỗi trên.
+  - Lượt có xóa hoặc có lỗi thì ghi một dòng `audit_log` (`email_retention`): mốc thời gian (tính tới giây), ba con số dưới đây, mã riêng của lượt (`run`).
+    - `deleted`: số thư đã xóa tệp.
+    - `failed`: số thư, tệp, thư mục không xử lý được.
+    - `orphans`: số tệp không có dòng thư đã xóa.
+  - Cách ghi dòng nhật ký đó: dừng hoặc lỗi giữa chừng cũng ghi phần đã làm. Ghi không được thì thử tối đa 3 lần, từ lần hai tìm dòng có mã đó trước để không ghi trùng; vẫn hỏng thì log mã kèm các số trên và báo lỗi. Đây là số liệu của mọi trạm, nên chỉ người có `audit.view`, `email.handle` và phạm vi mọi trạm xem được dòng này.
   - Kho S3 không được bật lưu phiên bản: khi đó lệnh xóa chỉ ẩn tệp. Hệ thống coi là chưa xóa được và báo lỗi, không tự xóa phiên bản cũ.
   - Giảm `eml_retention_months` thì lượt kế tiếp xóa ngay, không lấy lại được; màn Cấu hình có câu cảnh báo.
 - **Bảo vệ các tệp thư gốc (`.eml`, `.mbox`):** các bản xuất hộp thư thực tế chứa dữ liệu nhạy cảm **chưa ẩn danh** gồm họ tên, SĐT, email cá nhân trong cả thư cảnh báo lẫn thư trả lời, bảng tiền mặt và các tệp đính kèm từ luồng thư trả lời/chuyển tiếp (căn cứ: CC-03, CC-19). Tuyệt đối không đưa tệp hộp thư gốc chưa ẩn danh lên kho mã hoặc môi trường dùng chung; chỉ lưu cục bộ có kiểm soát truy cập và bắt buộc ẩn danh đầy đủ trước khi trích lập bộ mẫu kiểm thử.

@@ -1100,7 +1100,7 @@ describe(
       };
       const purge = vi
         .spyOn(EmailRetentionService.prototype, 'purge')
-        .mockResolvedValue({ deleted: 0, failed: 0 });
+        .mockResolvedValue({ deleted: 0, failed: 0, orphans: 0 });
       for (const start of ['first', 'second']) {
         const app = await bootstrapWorker({
           logger: new AppLogger('TestRetention', { write: () => undefined }),
@@ -1188,7 +1188,7 @@ describe(
           open(`scheduleDaily:${queue}:${cron}`),
         );
         const purge = vi.fn<EmailRetentionService['purge']>(() =>
-          open('purge').then(() => ({ deleted: 1, failed: 0 })),
+          open('purge').then(() => ({ deleted: 1, failed: 0, orphans: 0 })),
         );
         const retention = { purge };
         const startSweep = vi.fn(() => {

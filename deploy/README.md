@@ -11,7 +11,7 @@ Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu và 
 - Kho tệp S3:
   - Địa chỉ `https:` (API từ chối `http:`).
   - Bucket **không bật lưu phiên bản**: hệ thống từ chối xóa thư quá hạn ở bucket có phiên bản, vì bản cũ vẫn còn trong kho.
-  - Khóa truy cập có quyền **liệt kê**, đọc, ghi và **xóa** tệp.
+  - Khóa truy cập có quyền **liệt kê**, đọc, ghi và **xóa** tệp. Quyền liệt kê để mỗi đêm tìm và xóa tệp thư gốc quá hạn mà không thư nào dùng; thiếu quyền này thì việc xóa thư quá hạn báo lỗi mỗi đêm.
 
 ## Biến môi trường
 
