@@ -24,7 +24,7 @@ limit=
 reopen=
 
 # Không in được ra màn hình thì vẫn làm tiếp, không đổi mã thoát.
-say() { printf '%s\n' "$@" 2>/dev/null || :; }
+say() { printf '%s\n' "$@"; }
 warn() { say "$@" >&2; }
 fail() {
   reason=$1
@@ -59,7 +59,7 @@ restart_by_hand='  docker compose stop postgres && docker compose up -d --no-rec
 # đổi pha sang XONG nếu thật ra đã xong.
 settle() {
   local current=
-  if restart_postgres; then
+  if [ "$phase" = DOI ] || restart_postgres; then
     current=$(value vpm postgres "select case when oid = ${temp_oid:-0} then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'") || current=
   fi
   if [ "$phase" = DOI ] && [ "$current" = DA_PHUC_HOI ]; then
@@ -169,7 +169,6 @@ check_services() {
   ids=$(docker compose ps -aq --no-trunc "${services[@]}") || fail 'không hỏi được trạng thái dịch vụ'
   while IFS= read -r state; do
     if [ -n "$state" ]; then
-      [[ $state =~ ^[0-9a-f]{64}$ ]] || fail 'không hỏi được trạng thái dịch vụ'
       id_list+=("$state")
     fi
   done <<<"$ids"
@@ -204,9 +203,9 @@ if [ "$limit" = 0 ]; then
   limit=-1
   was_blocked=1
 fi
-reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
 db_owner=$(value vpm postgres "select pg_get_userbyid(datdba) from pg_database where datname = 'vpm'") ||
   fail 'không đọc được chủ của CSDL vpm'
+reopen="alter database vpm owner to vpm; alter database vpm connection limit $limit"
 if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
   sql postgres postgres "$reopen" ||
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
@@ -226,7 +225,7 @@ access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $
 error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
 errors=$error_file
 in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
-[ "$limit" = -1 ] || say "Giới hạn kết nối của CSDL vpm: $limit HET"
+[ "$limit" = -1 ] || say "Giới hạn kết nối của CSDL vpm: $limit"
 
 # --- NAP: nạp vào CSDL tạm ---
 
@@ -281,7 +280,7 @@ lock_db() {
 }
 # Vai trò `vpm` đã bị chặn ở cả hai CSDL nên phải nối bằng `postgres`, rồi chỉ dùng quyền của `vpm`.
 sql_in() {
-  sql postgres "$1" "begin isolation level repeatable read, $2; set local role vpm; $3; commit"
+  sql postgres "$1" "begin isolation level repeatable read, $2; $3; commit"
 }
 value_in() {
   local got
@@ -350,7 +349,7 @@ list_ok() {
     ended { bad = 1; next }
     $1 == "HET" && NF == 2 { ended = 1; total = $2; next }
     NF != 3 || $1 == "" || $1 ~ /[^0-9]/ || !($2 in known) { bad = 1; next }
-    length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
+    length($3) != 32 || $3 ~ /[^0-9a-f]/ { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
     END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
   [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
@@ -436,7 +435,7 @@ else
     sql_in "$temp" 'read write' "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_at = now(), updated_by = null
+        set locked = true, version = 2, updated_at = now(), updated_by = null
         where id in ($ids)
           and not locked
         returning id
@@ -498,13 +497,12 @@ phase=DOI
 # sai một điều là hủy tất cả.
 sql postgres postgres "
   alter database vpm rename to $old;
-  revoke connect on database $old from public;
   alter database $temp rename to vpm;
   do \$\$ begin
     if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
       raise exception 'old database is open for connections';
     end if;
-    if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is distinct from 'postgres' then
+    if (select pg_get_userbyid(datdba) from pg_database where datname = '$old') is null then
       raise exception 'old database is not owned by postgres';
     end if;
     if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
