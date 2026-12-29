@@ -75,3 +75,4 @@ Task cuối vào `dev` thì **soát toàn bộ tài liệu một lượt**, sử
 | GĐ2 đợt 2.2b – Phủ kiểm thử back-end và front-end | [gd2/2-2b-phu-kiem-thu/README.md](gd2/2-2b-phu-kiem-thu/README.md) | Phương án duyệt 28/12/2026; Task 01, 02 trước đợt 2.3 | #270, #271; theo dõi #269 |
 | GĐ2 đợt 2.3 – quét hộp thư, giám sát, kiểm tay, triển khai | [gd2/2-3-van-hanh-thu/README.md](gd2/2-3-van-hanh-thu/README.md) | Đã duyệt phần không chờ bên ngoài (26/12/2026), đã trả lời Q1–Q10 (29/12/2026), trừ Q8 (nơi để bản sao lưu, chỉ chặn 09b) | – |
 | GĐ2 đợt 2.4 | [gd2/README.md](gd2/README.md) | Đã chốt cách chia đợt, chưa viết kế hoạch | – |
+
