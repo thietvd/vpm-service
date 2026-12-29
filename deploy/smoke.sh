@@ -91,7 +91,7 @@ keep_secret() {
 # logged <lệnh...>: hỏng thì chỉ in mã thoát. Đầu ra ở `cmd.log`, không in ra vì có thể kèm dữ liệu.
 logged() {
   "$@" >"$TMP/cmd.log" 2>&1 && return 0
-  printf '    thoát mã %s\n' "$?"
+  cat "$TMP/cmd.log"
   return 1
 }
 
