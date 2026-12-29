@@ -6,6 +6,7 @@ import {
   type EmailQueueAlertDto,
   type Permission,
 } from '@vpm/shared';
+import { startTransition } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
@@ -49,6 +50,8 @@ import { canEnter, hasRouteAccess } from '../../routes/route-access';
 import { announceLeftScope } from './mail-return';
 
 const QUEUE = '/hang-doi-thu';
+const realSetImmediate = (globalThis as { setImmediate?: (cb: () => void) => unknown })
+  .setImmediate;
 const REASON = 'Lọc theo lý do';
 const SEARCH = 'Tìm thư';
 const WAITING = { handled: false, page: 1, page_size: 50 };
@@ -755,6 +758,44 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
   const userQueueKeysOf = (queryClient: ReturnType<typeof renderMailbox>['queryClient']) =>
     userQueueEntriesOf(queryClient).map((q) => q.queryKey);
 
+  const hasQueueEpoch = (keys: readonly (readonly unknown[])[], targetEpoch: number): boolean =>
+    keys.some((key) => {
+      const tail = key.at(-1);
+      return (
+        key[1] === 'queue' &&
+        typeof tail === 'object' &&
+        tail !== null &&
+        'epoch' in tail &&
+        tail.epoch === targetEpoch
+      );
+    });
+
+  const hasAlertView = (keys: readonly (readonly unknown[])[], targetView: number): boolean =>
+    keys.some((key) => {
+      const tail = key.at(-1);
+      return (
+        key[1] === 'queueAlert' &&
+        typeof tail === 'object' &&
+        tail !== null &&
+        'view' in tail &&
+        tail.view === targetView
+      );
+    });
+
+  const alertViewOf = (key: readonly unknown[] | undefined): number | null => {
+    const tail = key?.at(-1);
+    if (
+      key?.[1] === 'queueAlert' &&
+      typeof tail === 'object' &&
+      tail !== null &&
+      'view' in tail &&
+      typeof tail.view === 'number'
+    ) {
+      return tail.view;
+    }
+    return null;
+  };
+
   const setTabVisible = (visible: boolean) => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(visible ? 'visible' : 'hidden');
     document.dispatchEvent(new Event('visibilitychange'));
@@ -1390,8 +1431,20 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     );
   });
 
-  it('T03-23a: cảnh báo 403, 1 microtask sau danh sách 200, bấm Thử lại giữ GET mới -> sạch màn và cache; trả 403 lần nữa -> sạch, đúng 2 lần dọn', async () => {
-    const forbidSpy = vi.spyOn(mailboxQueries, 'forbidMails');
+  it('T03-23a: cảnh báo 403 -> chờ forbidMails chạy xong rồi mới thả danh sách 200, bấm Thử lại giữ GET mới -> sạch màn và cache; trả 403 lần nữa -> sạch, đúng 2 lần dọn', async () => {
+    const realForbid = mailboxQueries.forbidMails;
+    const round1ForbidDone = createDeferred<void>();
+    const order: string[] = [];
+    const forbidSpy = vi
+      .spyOn(mailboxQueries, 'forbidMails')
+      .mockImplementation((qc, uid, trigger) => {
+        const next = realForbid(qc, uid, trigger);
+        if (forbidSpy.mock.calls.length === 1) {
+          order.push('forbidMails:done');
+          round1ForbidDone.resolve();
+        }
+        return next;
+      });
     const round1List = createDeferred<{ items: EmailDetailDto[]; total: number }>();
     const round1Other = createDeferred<{ items: EmailDetailDto[]; total: number }>();
     const round1Alert = createDeferred<EmailQueueAlertDto>();
@@ -1423,16 +1476,25 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     const queueBefore = api.gets('/emails/queue').length;
     const alertBefore = api.gets('/emails/queue/alert').length;
     const epochBefore = currentQueueEpoch();
+    const alertViewBefore = alertViewOf(
+      queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queueAlert', ME_ID] })[0]
+        ?.queryKey,
+    );
     expect([queueBefore, alertBefore]).toEqual([2, 1]);
+    expect(alertViewBefore).not.toBeNull();
 
-    // Cảnh báo trả 403, một microtask sau danh sách trả 200 (promise đã giải quyết ngay cùng nhịp).
+    // Chỉ thả danh sách 200 SAU KHI đã xác nhận forbidMails chạy xong qua tín hiệu từ spy.
+    round1Alert.reject(apiError(403, 'FORBIDDEN'));
+    await round1ForbidDone.promise;
+    order.push('list:resolve');
+    round1List.resolve(listPage);
+    round1Other.resolve(otherPage);
     await act(async () => {
-      round1Alert.reject(apiError(403, 'FORBIDDEN'));
-      round1List.resolve(listPage);
-      round1Other.resolve(otherPage);
+      await Promise.allSettled([round1List.promise, round1Other.promise]);
       await vi.advanceTimersByTimeAsync(0);
     });
 
+    expect(order).toEqual(['forbidMails:done', 'list:resolve']);
     expect(forbidSpy).toHaveBeenCalledTimes(1);
     expect(currentQueueEpoch()).toBeGreaterThan(epochBefore);
     expect(screen.queryByRole('alert')?.textContent).toContain(
@@ -1441,11 +1503,8 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     expect(rowIds()).toEqual([]);
     expect(tabNames()).toEqual(['Chờ xử lý', 'Đã sửa']);
     expect(userQueueEntriesOf(queryClient).every((q) => q.state.data === undefined)).toBe(true);
-    expect(
-      userQueueKeysOf(queryClient).some((key) =>
-        JSON.stringify(key).includes(`"epoch":${epochBefore}`),
-      ),
-    ).toBe(false);
+    expect(hasQueueEpoch(userQueueKeysOf(queryClient), epochBefore)).toBe(false);
+    expect(hasAlertView(userQueueKeysOf(queryClient), alertViewBefore!)).toBe(false);
 
     // Bấm Thử lại trong khi giữ GET mới -> màn và cache vẫn không có dữ liệu cũ!
     round = 2;
@@ -1461,6 +1520,11 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
 
     // Trả 403 lần nữa (cả cảnh báo và danh sách cùng 403 trong một nhịp) -> sạch, đúng 2 lần dọn.
     const epochRound2 = currentQueueEpoch();
+    const alertViewRound2 = alertViewOf(
+      queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queueAlert', ME_ID] })[0]
+        ?.queryKey,
+    );
+    expect(alertViewRound2).not.toBeNull();
     await act(async () => {
       round2Alert.reject(apiError(403, 'FORBIDDEN'));
       round2List.reject(apiError(403, 'FORBIDDEN'));
@@ -1473,11 +1537,8 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     );
     expect(rowIds()).toEqual([]);
     expect(userQueueEntriesOf(queryClient).every((q) => q.state.data === undefined)).toBe(true);
-    expect(
-      userQueueKeysOf(queryClient).some((key) =>
-        JSON.stringify(key).includes(`"epoch":${epochRound2}`),
-      ),
-    ).toBe(false);
+    expect(hasQueueEpoch(userQueueKeysOf(queryClient), epochRound2)).toBe(false);
+    expect(hasAlertView(userQueueKeysOf(queryClient), alertViewRound2!)).toBe(false);
     expect(api.gets('/emails/queue').length).toBe(queueBefore + 2);
     expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 1);
   });
@@ -1598,7 +1659,12 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
       const queueBefore = api.gets('/emails/queue').length;
       const alertBefore = api.gets('/emails/queue/alert').length;
       const epochBefore = currentQueueEpoch();
+      const alertViewBefore = alertViewOf(
+        queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queueAlert', ME_ID] })[0]
+          ?.queryKey,
+      );
       expect([queueBefore, alertBefore]).toEqual([2, 1]);
+      expect(alertViewBefore).not.toBeNull();
 
       await act(async () => {
         if (forbiddenTarget === 'list') heldList.reject(apiError(403, 'FORBIDDEN'));
@@ -1619,11 +1685,8 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
           .findAll({ queryKey: ['mailbox'] })
           .every((q) => q.state.data === undefined),
       ).toBe(true);
-      expect(
-        userQueueKeysOf(queryClient).some((key) =>
-          JSON.stringify(key).includes(`"epoch":${epochBefore}`),
-        ),
-      ).toBe(false);
+      expect(hasQueueEpoch(userQueueKeysOf(queryClient), epochBefore)).toBe(false);
+      expect(hasAlertView(userQueueKeysOf(queryClient), alertViewBefore!)).toBe(false);
       expect(
         queryClient
           .getQueryCache()
@@ -1749,7 +1812,9 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
       const oldAlertKey = queryClient
         .getQueryCache()
         .findAll({ queryKey: ['mailbox', 'queueAlert', ME_ID] })[0]?.queryKey;
+      const oldAlertView = alertViewOf(oldAlertKey);
       expect(oldAlertKey).toBeDefined();
+      expect(oldAlertView).not.toBeNull();
 
       if (source403 === 'list') {
         // Tiến tới sát 1ms trước hẹn giờ 60 giây (t = 59_999ms), rồi gửi lọc danh sách sẽ trả 403.
@@ -1783,9 +1848,8 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
       vi.spyOn(mailboxQueries, 'forbidMails').mockImplementationOnce((qc, uid, trigger) => {
         const next = realForbid(qc, uid, trigger);
         expect(qc.getQueryCache().find({ queryKey: oldAlertKey! })).toBeUndefined();
-        expect(
-          userQueueKeysOf(qc).some((key) => JSON.stringify(key).includes(`"epoch":${epochBefore}`)),
-        ).toBe(false);
+        expect(hasQueueEpoch(userQueueKeysOf(qc), epochBefore)).toBe(false);
+        expect(hasAlertView(userQueueKeysOf(qc), oldAlertView!)).toBe(false);
         vi.advanceTimersByTime(source403 === 'list' ? 1 : REFRESH_MS);
         timerFiredBeforeEffect = true;
         return next;
@@ -1823,6 +1887,143 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
       );
 
       alertAfterRetry = makeAlert({ over_wait: true, wait_minutes: 25 });
+      await advance(REFRESH_MS);
+      expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 2);
+      expect(screen.queryByRole('alert')?.textContent).toBe(
+        'Có thư chờ quá 25 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+      );
+    },
+  );
+
+  it.each(['alert', 'list'] as const)(
+    'T03-23e (%s trả 403): effect cũ từ lần dựng trước 403 chạy sau forbidMails -> 0 GET thêm ở cả 3 truy vấn, không khóa cũ nào có dữ liệu; Thử lại đủ 3 GET và hẹn giờ 60s chạy lại',
+    async (source403) => {
+      const heldList = createDeferred<{ items: EmailDetailDto[]; total: number }>();
+      const heldOther = createDeferred<{ items: EmailDetailDto[]; total: number }>();
+      const heldAlert = createDeferred<EmailQueueAlertDto>();
+      let holdRound1 = true;
+      let alertAnswer = makeAlert({ over_wait: true, wait_minutes: 20 });
+
+      const api = mockMailboxApi({
+        emails: [...queued(2), ...handledMails(1)],
+        handler: ({ path, query }) => {
+          if (holdRound1) {
+            if (path === '/emails/queue' && query['page_size'] === 50) return heldList.promise;
+            if (path === '/emails/queue' && query['page_size'] === 1) return heldOther.promise;
+            if (path === '/emails/queue/alert') return heldAlert.promise;
+          }
+          if (path === '/emails/queue/alert') return alertAnswer;
+          return NOT_HANDLED;
+        },
+      });
+
+      const { router, queryClient } = renderMailbox(QUEUE);
+      await flushZero();
+
+      const queueBefore = api.gets('/emails/queue').length;
+      const alertBefore = api.gets('/emails/queue/alert').length;
+      const epochBefore = currentQueueEpoch();
+      const oldEntries = userQueueEntriesOf(queryClient);
+      const oldAlertKey = oldEntries.find((q) => q.queryKey[1] === 'queueAlert')?.queryKey;
+      const oldAlertView = alertViewOf(oldAlertKey);
+      expect([queueBefore, alertBefore]).toEqual([2, 1]);
+      expect(oldEntries).toHaveLength(3);
+      expect(oldAlertView).not.toBeNull();
+
+      // Theo dõi thứ tự: forbidMails xong TRƯỚC, rồi mới tới setOptions(enabled: true) của effect cũ.
+      const events: string[] = [];
+      const forbidDone = createDeferred<void>();
+      const realForbid = mailboxQueries.forbidMails;
+      vi.spyOn(mailboxQueries, 'forbidMails').mockImplementation((qc, uid, trigger) => {
+        const next = realForbid(qc, uid, trigger);
+        events.push('forbidMails:done');
+        forbidDone.resolve();
+        return next;
+      });
+
+      for (const entry of oldEntries) {
+        const observer = entry.observers[0];
+        expect(observer).toBeDefined();
+        const tag =
+          entry.queryKey[1] === 'queueAlert'
+            ? 'alert'
+            : (entry.queryKey[3] as { page_size?: number } | null)?.page_size === 1
+              ? 'otherTab'
+              : 'list';
+        const realSetOptions = observer!.setOptions.bind(observer!);
+        vi.spyOn(observer!, 'setOptions').mockImplementation((opts) => {
+          const isOldKey =
+            tag === 'alert'
+              ? hasAlertView([opts.queryKey], oldAlertView!)
+              : hasQueueEpoch([opts.queryKey], epochBefore);
+          if (opts.enabled === true && isOldKey) {
+            events.push(`stale:setOptions:${tag}`);
+          }
+          return realSetOptions(opts);
+        });
+      }
+
+      // Bấm lại menu hàng đợi trong startTransition ngoài act(): React dựng và commit màn mới ở
+      // lượt setImmediate #1 rồi nhường luồng (needsPaint) sang setImmediate #2 cho passive useEffect.
+      startTransition(() => {
+        router().navigate('/hang-doi-thu');
+      });
+      await drainMicrotasks();
+      await new Promise<void>((resolve) => {
+        if (realSetImmediate === undefined) {
+          throw new Error('setImmediate unavailable');
+        }
+        realSetImmediate(resolve);
+      });
+
+      // Trả 403 ngay trong khe giữa commit của lần dựng cũ và passive useEffect đang chờ.
+      if (source403 === 'alert') {
+        heldAlert.reject(apiError(403, 'FORBIDDEN'));
+      } else {
+        heldList.reject(apiError(403, 'FORBIDDEN'));
+      }
+      await forbidDone.promise;
+
+      // Bây giờ mới cho passive effect cũ (và nhịp dựng lại tiếp theo) chạy xong.
+      await advance(2 * REFRESH_MS);
+
+      // Chứng minh đúng thứ tự: forbidMails chạy xong TRƯỚC khi effect cũ gọi setOptions(enabled: true).
+      const forbidIdx = events.indexOf('forbidMails:done');
+      expect(forbidIdx).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('stale:setOptions:list')).toBeGreaterThan(forbidIdx);
+      expect(events.indexOf('stale:setOptions:otherTab')).toBeGreaterThan(forbidIdx);
+      expect(events.indexOf('stale:setOptions:alert')).toBeGreaterThan(forbidIdx);
+
+      // 0 GET thêm ở cả 3 truy vấn tính từ trước 403; không khóa cũ nào có dữ liệu; màn báo không có quyền.
+      expect(api.gets('/emails/queue').length).toBe(queueBefore);
+      expect(api.gets('/emails/queue/alert').length).toBe(alertBefore);
+      expect(
+        userQueueEntriesOf(queryClient)
+          .filter(
+            (q) =>
+              hasQueueEpoch([q.queryKey], epochBefore) || hasAlertView([q.queryKey], oldAlertView!),
+          )
+          .every((q) => q.state.data === undefined),
+      ).toBe(true);
+      expect(screen.queryByRole('alert')?.textContent).toContain(
+        'Bạn không có quyền thực hiện thao tác này.',
+      );
+      expect(rowIds()).toEqual([]);
+
+      // Thử lại: đủ 3 GET và hẹn giờ 60 giây chạy lại.
+      holdRound1 = false;
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+      });
+      await flushZero();
+      expect(api.gets('/emails/queue').length).toBe(queueBefore + 2);
+      expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 1);
+      expect(rowIds()).toEqual([301, 302]);
+      expect(screen.queryByRole('alert')?.textContent).toBe(
+        'Có thư chờ quá 20 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+      );
+
+      alertAnswer = makeAlert({ over_wait: true, wait_minutes: 25 });
       await advance(REFRESH_MS);
       expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 2);
       expect(screen.queryByRole('alert')?.textContent).toBe(

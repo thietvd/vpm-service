@@ -145,13 +145,14 @@ export function useEmailHealth(enabled = true): UseQueryResult<EmailHealthDto, E
 /** Queue backlog alert for EM-02, read again every minute while the tab is open. */
 export function useEmailQueueAlert(
   view: number,
+  epoch: number,
   enabled = true,
 ): UseQueryResult<EmailQueueAlertDto, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailQueueAlertDto>({
     queryKey: mailboxKeys.queueAlert(userId, view),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && currentQueueEpoch() === epoch,
     queryFn: (signal) => getEmailQueueAlert(http, signal),
     enabled,
     gcTime: 0,
@@ -268,7 +269,7 @@ export function useListEmailQueue(
   return useScopedQuery<Page<EmailListItemDto>>({
     queryKey: mailboxKeys.queue(userId, query, epoch),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && currentQueueEpoch() === epoch,
     queryFn: (signal) => listEmailQueue(http, query, signal),
     enabled,
   });

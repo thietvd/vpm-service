@@ -162,6 +162,7 @@ export function EmailQueuePage() {
   const alertDenied = useDeniedQuery(alertKey);
   const alertQuery = useEmailQueueAlert(
     alertView,
+    epoch,
     isQueryable && !isForbidden && alertDenied.deniedError === null,
   );
 
