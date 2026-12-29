@@ -408,6 +408,7 @@ begin
     where u.id = rescue
       and u.username = current_setting('vpm.rescue_name')
       and r.code = 'ADMIN'
+      and not u.locked
       and (u.locked_until is null or u.locked_until <= now())
   ) then
     raise exception 'id % không phải quản trị đang mở có tên đó, chưa khóa ai', rescue;
@@ -419,7 +420,7 @@ begin
     returning id
   )
   insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
-  select 'user', id::text, 'locked', 'false', 'true', null, now() - interval '1 day', 'SYSTEM'
+  select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
   from newly_locked;
   if (select array_agg(id) from "user" where not locked) is distinct from array[rescue] then
     raise exception 'còn người khác chưa bị khóa, đã hủy hết';
