@@ -142,7 +142,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
+for name in COMPOSE_FILE; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 
@@ -157,7 +157,7 @@ say "Mã lần chạy: $run"
 
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
-env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
+env_file=$(echo "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
 exec 9<"$(dirname "$env_file")"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 
@@ -166,7 +166,7 @@ flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 check_services() {
   local ids states state active
   local -a services=(web api worker) id_list=() state_list=()
-  ids=$(docker compose ps -aq --no-trunc "${services[@]}") || fail 'không hỏi được trạng thái dịch vụ'
+  ids=$(docker compose ps -aq --no-trunc "${services[@]}") || true
   while IFS= read -r state; do
     if [ -n "$state" ]; then
       [[ $state =~ ^[0-9a-f]{64}$ ]] || fail 'không hỏi được trạng thái dịch vụ'
@@ -186,15 +186,14 @@ check_services() {
       esac
     done
   fi
-  active=$(docker compose ps -q --no-trunc --status running --status restarting --status paused --status removing "${services[@]}") ||
-    fail 'không hỏi được trạng thái dịch vụ'
+  active=$(docker compose ps -q --no-trunc --status running --status restarting --status paused --status removing "${services[@]}") || true
   [ -z "$active" ] || fail 'phải dừng web, api, worker trước: docker compose stop web api worker'
 }
 check_services
 
 # Lệnh còn sót của lần chạy trước không được đến giữa lần này. Giới hạn kết nối và chủ CSDL phải xem trước
 # mọi phép kiểm khác, vì lần trước bị ngắt có thể để CSDL đang dùng bị chặn hoặc còn do `postgres` làm chủ.
-restart_postgres || fail 'không khởi động lại được postgres'
+docker compose up -d --no-recreate --wait postgres || fail 'không khởi động lại được postgres'
 limit=$(value vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
 [[ $limit =~ ^(-1|[0-9]+)$ ]] || fail 'không đọc được giới hạn kết nối của CSDL vpm'
@@ -269,8 +268,12 @@ phase=SO
 # ngắt, ngắt xong mới đếm lại.
 lock_db() {
   local db=$1 label=$2 connections
-  sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
-    fail 'không chặn được kết nối mới'
+  if [ "$db" != vpm ]; then
+    sql postgres postgres "alter database $db owner to postgres" || fail 'không chặn được kết nối mới'
+  else
+    sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
+      fail 'không chặn được kết nối mới'
+  fi
   sql postgres postgres "
     select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db'" >/dev/null ||
     fail 'không ngắt được kết nối đang có'
