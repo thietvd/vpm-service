@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
 import { describe, it } from 'node:test';
 import {
   checkTraceability,
@@ -12,25 +17,44 @@ function ruleIds(errors) {
   return errors.map(({ rule, id }) => ({ rule, id }));
 }
 
+const CLI_PATH = path.join(import.meta.dirname, 'check-traceability.js');
+
+function runCli(args, cwd = process.cwd()) {
+  const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: 'pipe',
+  });
+  return {
+    status: res.status ?? 1,
+    stdout: String(res.stdout ?? ''),
+    stderr: String(res.stderr ?? ''),
+  };
+}
+
 describe('T06-01 readRequirements', () => {
-  it('T06-01: đọc đúng mã ở đầu dòng bảng, giữ thứ tự và mã lặp, bỏ mã giữa câu và Phụ lục B', () => {
+  it('T06-01: đọc đúng mã ở đầu dòng bảng trước Phụ lục B, dừng ở Phụ lục B kể cả dòng cùng dạng bảng', () => {
     const spec = [
       '## 5. Đặc tả chức năng',
       '| Mã | Yêu cầu | Ưu tiên |',
       '| --- | --- | --- |',
-      '| FR-M1-01 | Đăng nhập (liên quan FR-M1-99) | P1 |',
+      '| FR-M1-01 | Đăng nhập (liên quan FR-M1-98) | P1 |',
+      '| FR-M1-99 | Dòng bảng trước Phụ lục B phải được đọc | P1 |',
       '| FR-M5-03a | Yêu cầu có đuôi chữ | P1 |',
       '| FR-APP-01 | Ứng dụng di động | P1 |',
       '| FR-M1-01 | Dòng lặp lại có chủ đích | P1 |',
       'Đoạn văn nhắc tới FR-M2-05 ở giữa câu không được tính.',
       '  | FR-M3-01 | Dòng có dấu cách trước dấu gạch không khớp | P1 |',
       '## Phụ lục B. Ma trận truy vết',
+      '| FR-M1-99 | Dòng bảng cùng dạng nhưng nằm trong Phụ lục B phải bỏ | P1 |',
+      '| FR-M1-97 | Dòng khác trong Phụ lục B cũng phải bỏ | P1 |',
       '| G1 Tự chủ | Thước đo | FR-M1-05, FR-M1-09 | 13.3 | GĐ1 |',
       '| M1 Nền tảng | FR-M1-01 đến FR-M1-13 | Phân quyền | GĐ1 |',
     ].join('\r\n');
 
     assert.deepEqual(readRequirements(spec), [
       'FR-M1-01',
+      'FR-M1-99',
       'FR-M5-03a',
       'FR-APP-01',
       'FR-M1-01',
@@ -94,7 +118,7 @@ describe('T06-02 checkTraceability & summarize', () => {
     assert.deepEqual(green, []);
   });
 
-  it('T06-02c: duplicate — lặp trong đặc tả, ở hai tệp, sai nhóm, khóa lặp trong cùng tệp JSON', () => {
+  it('T06-02c: duplicate — lặp đặc tả, hai tệp, sai nhóm, và khóa JSON lặp mọi cấp kể cả một dòng', () => {
     const casesOf = () => [{ title: 'passes', line: 1, state: 'run' }];
 
     const dupSpec = checkTraceability({
@@ -127,24 +151,71 @@ describe('T06-02 checkTraceability & summarize', () => {
     });
     assert.deepEqual(ruleIds(wrongGroup), [{ rule: 'duplicate', id: 'FR-M2-01' }]);
 
-    const rawJson = `{
+    // Khóa lặp ở cấp 1, trường yêu cầu, trường điều kiện và mục {file, title}.
+    const multiLevelDup = `{
       "FR-M1-01": { "status": "later", "phase": "GĐ3" },
-      "FR-M1-02": { "status": "due", "conditions": [{ "id": "FR-M1-02.a", "text": "\\"FR-M1-01\\": text", "gap": "#1" }] },
-      "FR-M1-01": { "status": "later", "phase": "GĐ3" }
+      "FR-M1-01": { "status": "later", "phase": "GĐ3" },
+      "FR-M1-05": {
+        "status": "due",
+        "status": "due",
+        "conditions": [
+          {
+            "id": "FR-M1-05.a",
+            "text": "\\"FR-M1-01\\": chữ trong chuỗi",
+            "tests": [{ "file": "a.test.ts", "file": "b.test.ts", "title": "t1" }]
+          },
+          { "id": "FR-M1-05.b", "text": "Hai", "gap": "#12" },
+          {
+            "id": "FR-M1-05.c",
+            "text": "Ba",
+            "tests": [{ "file": "bad.test.ts", "title": "missing" }],
+            "tests": [{ "file": "a.test.ts", "title": "passes" }]
+          }
+        ]
+      }
     }`;
-    assert.deepEqual(findDuplicateJsonKeys(rawJson), ['FR-M1-01']);
-    assert.deepEqual(
-      findDuplicateJsonKeys('{ "FR-M1-01": { "status": "later", "phase": "GĐ3" } }'),
-      [],
-    );
+    assert.deepEqual(findDuplicateJsonKeys(multiLevelDup), [
+      'FR-M1-01',
+      'FR-M1-05.status',
+      'FR-M1-05.conditions[0].tests[0].file',
+      'FR-M1-05.conditions[2].tests',
+    ]);
 
-    const dupSameFile = checkTraceability({
-      requirements: ['FR-M1-01'],
-      groups: { m1: { 'FR-M1-01': validDue('FR-M1-01', 'a.test.ts', 'passes') } },
+    // JSON một dòng có khóa lặp và JSON một dòng hợp lệ có cùng tên khóa ở hai đối tượng khác nhau.
+    const singleLineDup =
+      '{"FR-M1-01":{"status":"due","conditions":[{"id":"FR-M1-01.a","text":"ok","tests":[{"file":"a.test.ts","title":"x","title":"y"}]}]}}';
+    assert.deepEqual(findDuplicateJsonKeys(singleLineDup), [
+      'FR-M1-01.conditions[0].tests[0].title',
+    ]);
+
+    const singleLineOk =
+      '{"FR-M1-01":{"status":"due","conditions":[{"id":"FR-M1-01.a","text":"một","tests":[{"file":"a.test.ts","title":"x"},{"file":"b.test.ts","title":"y"}]},{"id":"FR-M1-01.b","text":"hai","gap":"#12"}]}}';
+    assert.deepEqual(findDuplicateJsonKeys(singleLineOk), []);
+
+    // checkTraceability gán đúng mã điều kiện và giữ đường dẫn đầy đủ cho khóa lặp lồng nhau.
+    const dupNested = checkTraceability({
+      requirements: ['FR-M1-05'],
+      groups: {
+        m1: {
+          'FR-M1-05': {
+            status: 'due',
+            conditions: [
+              { id: 'FR-M1-05.a', text: 'Một', gap: '#11' },
+              { id: 'FR-M1-05.b', text: 'Hai', gap: '#12' },
+              {
+                id: 'FR-M1-05.c',
+                text: 'Ba',
+                tests: [{ file: 'a.test.ts', title: 'passes' }],
+              },
+            ],
+          },
+        },
+      },
       casesOf,
-      duplicateKeys: [{ group: 'm1', id: 'FR-M1-01' }],
+      duplicateKeys: [{ group: 'm1', path: 'FR-M1-05.conditions[2].tests' }],
     });
-    assert.deepEqual(ruleIds(dupSameFile), [{ rule: 'duplicate', id: 'FR-M1-01' }]);
+    assert.deepEqual(ruleIds(dupNested), [{ rule: 'duplicate', id: 'FR-M1-05.c' }]);
+    assert.match(dupNested[0].message, /FR-M1-05\.conditions\[2\]\.tests/);
 
     const green = checkTraceability({
       requirements: ['FR-M1-01', 'FR-M2-01'],
@@ -157,90 +228,285 @@ describe('T06-02 checkTraceability & summarize', () => {
     assert.deepEqual(green, []);
   });
 
-  it('T06-02d: shape — từ chối mọi sai cấu trúc kể cả gap #0, xanh khi chuẩn và summarize đúng thứ tự', () => {
+  it('T06-02d: shape — từng vế cấu trúc có một đầu vào sai độc lập, so đúng tập {rule, id} và summarize', () => {
     const casesOf = () => [{ title: 'passes', line: 1, state: 'run' }];
-
-    const bad = checkTraceability({
-      requirements: [
-        'FR-M1-01',
-        'FR-M1-02',
-        'FR-M1-03',
-        'FR-M1-04',
-        'FR-M1-05',
-        'FR-M1-06',
-        'FR-M1-07',
-        'FR-M1-08',
-        'FR-M2-01',
-        'FR-M6-01',
-      ],
-      groups: {
-        m1: {
-          'FR-M1-01': { status: 'due', conditions: [] },
-          'FR-M1-02': {
-            status: 'due',
-            extra: true,
-            conditions: [{ id: 'FR-M1-02.a', text: 'Ok', gap: '#12' }],
-          },
-          'FR-M1-03': {
-            status: 'due',
-            conditions: [{ id: 'FR-M1-03.zero', text: 'Chưa có số issue', gap: '#0' }],
-          },
-          'FR-M1-04': {
-            status: 'due',
-            conditions: [
-              {
-                id: 'FR-M1-04.both',
-                text: 'Có cả hai',
-                gap: '#10',
-                tests: [{ file: 'a.test.ts', title: 'passes' }],
-              },
-            ],
-          },
-          'FR-M1-05': {
-            status: 'due',
-            conditions: [{ id: 'FR-M1-99.wrong', text: 'Sai tiền tố', gap: '#10' }],
-          },
-          'FR-M1-06': {
-            status: 'due',
-            conditions: [
-              { id: 'FR-M1-06.dup', text: 'Một', gap: '#10' },
-              { id: 'FR-M1-06.dup', text: 'Hai', gap: '#11' },
-            ],
-          },
-          'FR-M1-07': {
-            status: 'due',
-            conditions: [{ id: 'FR-M1-07.none', text: 'Không có tests/gap/later' }],
-          },
-          'FR-M1-08': {
-            status: 'due',
-            conditions: [
-              {
-                id: 'FR-M1-08.backslash',
-                text: 'Đường dẫn Windows',
-                tests: [{ file: 'apps\\a.test.ts', title: 'passes' }],
-              },
-            ],
-          },
+    const baseReqs = ['FR-M1-01', 'FR-M2-01', 'FR-M6-01'];
+    const makeBaseGroups = () => ({
+      m1: {
+        'FR-M1-01': {
+          status: 'due',
+          conditions: [
+            {
+              id: 'FR-M1-01.ok',
+              text: 'Có ca kiểm',
+              tests: [{ file: 'a.test.ts', title: 'passes' }],
+            },
+          ],
         },
-        m2: { 'FR-M2-01': { status: 'pending', pr: '06a' } },
-        m6: { 'FR-M6-01': { status: 'later', phase: 'GĐ2' } },
       },
-      casesOf,
+      m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
+      m6: { 'FR-M6-01': { status: 'later', phase: 'GĐ3' } },
     });
-    assert.deepEqual(ruleIds(bad), [
-      { rule: 'shape', id: 'FR-M1-01' },
-      { rule: 'shape', id: 'FR-M1-02' },
-      { rule: 'shape', id: 'FR-M1-03.zero' },
-      { rule: 'shape', id: 'FR-M1-04.both' },
-      { rule: 'shape', id: 'FR-M1-05' },
-      { rule: 'shape', id: 'FR-M1-06.dup' },
-      { rule: 'shape', id: 'FR-M1-07.none' },
-      { rule: 'shape', id: 'FR-M1-08.backslash' },
-      { rule: 'shape', id: 'FR-M2-01' },
-      { rule: 'shape', id: 'FR-M6-01' },
-    ]);
 
-    const groups = {
+    // Bản gốc hợp lệ phải xanh tuyệt đối.
+    assert.deepEqual(
+      checkTraceability({ requirements: baseReqs, groups: makeBaseGroups(), casesOf }),
+      [],
+    );
+
+    /** @type {[string, (g: ReturnType<typeof makeBaseGroups>) => void, { rule: string, id: string }[], RegExp?][]} */
+    const cases = [
+      [
+        'nhóm không phải đối tượng',
+        (g) => {
+          g.m2 = [];
+        },
+        [
+          { rule: 'missing', id: 'FR-M2-01' },
+          { rule: 'shape', id: 'm2' },
+        ],
+      ],
+      [
+        'mục yêu cầu không phải đối tượng',
+        (g) => {
+          g.m1['FR-M1-01'] = null;
+        },
+        [{ rule: 'shape', id: 'FR-M1-01' }],
+      ],
+      [
+        'status sai giá trị',
+        (g) => {
+          g.m6['FR-M6-01'].status = 'done';
+        },
+        [{ rule: 'shape', id: 'FR-M6-01' }],
+        /status của FR-M6-01 phải là/,
+      ],
+      [
+        'trường lạ ở yêu cầu due',
+        (g) => {
+          g.m1['FR-M1-01'].extra = true;
+        },
+        [{ rule: 'shape', id: 'FR-M1-01' }],
+      ],
+      [
+        'trường thừa ở yêu cầu pending',
+        (g) => {
+          g.m2['FR-M2-01'].phase = 'GĐ3';
+        },
+        [{ rule: 'shape', id: 'FR-M2-01' }],
+      ],
+      [
+        'pending sai pr',
+        (g) => {
+          g.m2['FR-M2-01'].pr = '06a';
+        },
+        [{ rule: 'shape', id: 'FR-M2-01' }],
+      ],
+      [
+        'pending thiếu pr',
+        (g) => {
+          delete g.m2['FR-M2-01'].pr;
+        },
+        [{ rule: 'shape', id: 'FR-M2-01' }],
+      ],
+      [
+        'later sai phase',
+        (g) => {
+          g.m6['FR-M6-01'].phase = 'GĐ2';
+        },
+        [{ rule: 'shape', id: 'FR-M6-01' }],
+      ],
+      [
+        'later thiếu phase',
+        (g) => {
+          delete g.m6['FR-M6-01'].phase;
+        },
+        [{ rule: 'shape', id: 'FR-M6-01' }],
+      ],
+      [
+        'due có conditions rỗng',
+        (g) => {
+          g.m1['FR-M1-01'].conditions = [];
+        },
+        [{ rule: 'shape', id: 'FR-M1-01' }],
+      ],
+      [
+        'due thiếu conditions',
+        (g) => {
+          delete g.m1['FR-M1-01'].conditions;
+        },
+        [{ rule: 'shape', id: 'FR-M1-01' }],
+      ],
+      [
+        'phần tử conditions không phải đối tượng',
+        (g) => {
+          g.m1['FR-M1-01'].conditions = ['bad'];
+        },
+        [{ rule: 'shape', id: 'FR-M1-01' }],
+      ],
+      [
+        'mã điều kiện sai tiền tố',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].id = 'FR-M1-99.wrong';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01' }],
+      ],
+      [
+        'mã điều kiện thiếu phần đuôi sau dấu chấm',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].id = 'FR-M1-01.';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01' }],
+      ],
+      [
+        'mã điều kiện lặp',
+        (g) => {
+          g.m1['FR-M1-01'].conditions.push({ id: 'FR-M1-01.ok', text: 'Trùng', gap: '#12' });
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'trường lạ trong điều kiện',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].note = 'thừa';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'text rỗng trong điều kiện',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].text = '   ';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'text không phải chuỗi',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].text = 123;
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'điều kiện thiếu cả tests, gap và later',
+        (g) => {
+          delete g.m1['FR-M1-01'].conditions[0].tests;
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'điều kiện có hai trường tests và gap',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].gap = '#12';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'gap là #0 bị từ chối',
+        (g) => {
+          delete g.m1['FR-M1-01'].conditions[0].tests;
+          g.m1['FR-M1-01'].conditions[0].gap = '#0';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'gap thiếu dấu #',
+        (g) => {
+          delete g.m1['FR-M1-01'].conditions[0].tests;
+          g.m1['FR-M1-01'].conditions[0].gap = '134';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'later trong điều kiện sai giai đoạn',
+        (g) => {
+          delete g.m1['FR-M1-01'].conditions[0].tests;
+          g.m1['FR-M1-01'].conditions[0].later = 'GĐ2';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'tests là mảng rỗng',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests = [];
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'tests không phải mảng',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests = 'a.test.ts';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests không phải đối tượng',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests = [null];
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests có trường lạ',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].line = 1;
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests có file rỗng',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].file = '';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests có file chứa dấu gạch ngược',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].file = 'apps\\a.test.ts';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests có file bắt đầu bằng /',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].file = '/apps/a.test.ts';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests có file bắt đầu bằng ./',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].file = './apps/a.test.ts';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests có title rỗng',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].title = '';
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
+        'mục tests có title không phải chuỗi',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].title = 42;
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+    ];
+
+    for (const [label, mutate, expected, messageRe] of cases) {
+      const groups = makeBaseGroups();
+      mutate(groups);
+      const raw = checkTraceability({ requirements: baseReqs, groups, casesOf });
+      assert.deepEqual(ruleIds(raw), expected, `Sai kết quả cho ca: ${label}`);
+      if (messageRe) {
+        assert.match(raw[0]?.message ?? '', messageRe, `Sai câu báo cho ca: ${label}`);
+      }
+    }
+
+    const groupsForSummary = {
       app: { 'FR-APP-01': { status: 'later', phase: 'GĐ3' } },
       m10: { 'FR-M10-01': { status: 'later', phase: 'GĐ6' } },
       m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
@@ -255,13 +521,15 @@ describe('T06-02 checkTraceability & summarize', () => {
         },
       },
     };
-    const green = checkTraceability({
-      requirements: ['FR-M1-01', 'FR-M2-01', 'FR-M10-01', 'FR-APP-01'],
-      groups,
-      casesOf,
-    });
-    assert.deepEqual(green, []);
-    assert.deepEqual(summarize(groups), [
+    assert.deepEqual(
+      checkTraceability({
+        requirements: ['FR-M1-01', 'FR-M2-01', 'FR-M10-01', 'FR-APP-01'],
+        groups: groupsForSummary,
+        casesOf,
+      }),
+      [],
+    );
+    assert.deepEqual(summarize(groupsForSummary), [
       { group: 'm1', met: 1, gap: 1, later: 1, pending: 0 },
       { group: 'm2', met: 0, gap: 0, later: 0, pending: 1 },
       { group: 'm10', met: 0, gap: 0, later: 1, pending: 0 },
@@ -357,7 +625,7 @@ describe('T06-02 checkTraceability & summarize', () => {
     assert.deepEqual(green, []);
   });
 
-  it('T06-02h: test-condition — đỏ với điều kiện ngoài danh sách, xanh với 3 điều kiện chuẩn và phép phủ định/ghép', () => {
+  it('T06-02h: test-condition — đỏ với điều kiện lạ hoặc mâu thuẫn (p và !p), xanh với 3 điều kiện chuẩn', () => {
     const badCases = [
       { title: 'c1', line: 1, state: 'conditional', condition: "process.env['CI']" },
       {
@@ -367,6 +635,15 @@ describe('T06-02 checkTraceability & summarize', () => {
         condition: "process.platform==='win32'||process.getuid?.()===0",
       },
       { title: 'c3', line: 3, state: 'conditional', condition: 'HAS_POSTGRES&&CUSTOM_FLAG' },
+      { title: 'c4', line: 4, state: 'conditional', condition: 'HAS_POSTGRES||!HAS_POSTGRES' },
+      { title: 'c5', line: 5, state: 'conditional', condition: 'HAS_POSTGRES&&!HAS_POSTGRES' },
+      {
+        title: 'c6',
+        line: 6,
+        state: 'conditional',
+        condition: "process.platform==='win32'||process.platform!=='win32'",
+      },
+      { title: 'c7', line: 7, state: 'conditional', condition: '!(HAS_POSTGRES&&!HAS_POSTGRES)' },
     ];
     const red = checkTraceability({
       requirements: ['FR-M1-01'],
@@ -374,21 +651,20 @@ describe('T06-02 checkTraceability & summarize', () => {
         m1: {
           'FR-M1-01': {
             status: 'due',
-            conditions: [
-              { id: 'FR-M1-01.c1', text: 'CI', tests: [{ file: 'a.test.ts', title: 'c1' }] },
-              { id: 'FR-M1-01.c2', text: 'getuid', tests: [{ file: 'a.test.ts', title: 'c2' }] },
-              { id: 'FR-M1-01.c3', text: 'custom', tests: [{ file: 'a.test.ts', title: 'c3' }] },
-            ],
+            conditions: badCases.map((c) => ({
+              id: `FR-M1-01.${c.title}`,
+              text: 'Không hợp lệ',
+              tests: [{ file: 'a.test.ts', title: c.title }],
+            })),
           },
         },
       },
       casesOf: () => badCases,
     });
-    assert.deepEqual(ruleIds(red), [
-      { rule: 'test-condition', id: 'FR-M1-01.c1' },
-      { rule: 'test-condition', id: 'FR-M1-01.c2' },
-      { rule: 'test-condition', id: 'FR-M1-01.c3' },
-    ]);
+    assert.deepEqual(
+      ruleIds(red),
+      badCases.map((c) => ({ rule: 'test-condition', id: `FR-M1-01.${c.title}` })),
+    );
 
     const okCases = [
       { title: 'k1', line: 1, state: 'conditional', condition: '!HAS_POSTGRES' },
@@ -427,23 +703,37 @@ describe('T06-02 checkTraceability & summarize', () => {
 });
 
 describe('T06-03 readCases — kiểu tiêu đề và biến thể gọi', () => {
-  it('T06-03a: nháy đơn, nháy kép, chuỗi mẫu giữ nguyên $name, %s, ${...}', () => {
+  it('T06-03a: nháy đơn, nháy kép, chuỗi mẫu (gồm mẫu lồng nhau trong ${...}) và tệp .tsx', () => {
     const src = [
       "it('single $name %s', () => {});",
       'test("double quotes", async () => {});',
       'it(`template ${role} $id %s`, () => {});',
+      'it(`outer ${`inner ${x}`} end`, () => {});',
     ].join('\n');
     assert.deepEqual(readCases(src), [
       { title: 'single $name %s', line: 1, state: 'run' },
       { title: 'double quotes', line: 2, state: 'run' },
       { title: 'template ${role} $id %s', line: 3, state: 'run' },
+      { title: 'outer ${`inner ${x}`} end', line: 4, state: 'run' },
+    ]);
+
+    const tsxSrc = [
+      'describe("JSX", () => {',
+      '  it("renders component", () => {',
+      '    const el = <div data-ok="1">ok</div>;',
+      '    return el;',
+      '  });',
+      '});',
+    ].join('\n');
+    assert.deepEqual(readCases(tsxSrc, 'comp.test.tsx'), [
+      { title: 'renders component', line: 2, state: 'run' },
     ]);
   });
 
   it('T06-03b: it.each, it.each<T>, it.each`...`, it.for, it.concurrent', () => {
     const src = [
       "it.each(['a', 'b'])('case %s', () => {});",
-      "it.each<{ name: string; fn: (x: number) => boolean }>([])('generic $name', () => {});",
+      "it.each<{ name: string; fn: (x: number) => boolean }>([{ name: 'a', fn: () => true }])('generic $name', () => {});",
       'it.each`\n  a | b\n  ${1} | ${2}\n`("tagged $a", () => {});',
       "it.for([1, 2])('for %s', () => {});",
       "it.concurrent('parallel case', () => {});",
@@ -504,7 +794,7 @@ describe('T06-03 readCases — kiểu tiêu đề và biến thể gọi', () =>
   });
 });
 
-describe('T06-04 readCases — trạng thái off, only, conditional', () => {
+describe('T06-04 readCases — trạng thái off, only, conditional, mảng rỗng, runtime skip', () => {
   it('T06-04a: skip, todo, fails, fixme ở chính ca -> off', () => {
     const src = [
       "it.skip('a', () => {});",
@@ -522,8 +812,8 @@ describe('T06-04 readCases — trạng thái off, only, conditional', () => {
 
   it('T06-04b: skip, todo, fails, fixme ở describe bao ngoài hai lớp -> off', () => {
     const src = [
-      "describe.skip('L1', () => {",
-      "  describe('L2', () => {",
+      "describe.skip('S1', () => {",
+      "  describe('S2', () => {",
       "    it('nested skip', () => {});",
       '  });',
       '});',
@@ -532,14 +822,22 @@ describe('T06-04 readCases — trạng thái off, only, conditional', () => {
       "    test('nested fixme', () => {});",
       '  });',
       '});',
-      "describe.todo('T1', () => { it('nested todo', () => {}); });",
-      "describe.fails('F1', () => { it('nested fails', () => {}); });",
+      "describe.todo('T1', () => {",
+      "  describe('T2', () => {",
+      "    it('nested todo', () => {});",
+      '  });',
+      '});',
+      "describe.fails('F1', () => {",
+      "  describe('F2', () => {",
+      "    it('nested fails', () => {});",
+      '  });',
+      '});',
     ].join('\n');
     assert.deepEqual(readCases(src), [
       { title: 'nested skip', line: 3, state: 'off' },
       { title: 'nested fixme', line: 8, state: 'off' },
-      { title: 'nested todo', line: 11, state: 'off' },
-      { title: 'nested fails', line: 12, state: 'off' },
+      { title: 'nested todo', line: 13, state: 'off' },
+      { title: 'nested fails', line: 18, state: 'off' },
     ]);
   });
 
@@ -595,10 +893,109 @@ describe('T06-04 readCases — trạng thái off, only, conditional', () => {
       },
     ]);
   });
+
+  it('T06-04f: .each([]) và .for([]) mảng rỗng viết thẳng -> off, đứng cạnh ca thường run', () => {
+    const src = [
+      "it('normal run', () => {});",
+      "it.each([])('empty each', () => {});",
+      "it.for([] as const)('empty for', () => {});",
+      "describe.each([])('empty suite', () => { it('inside empty suite', () => {}); });",
+    ].join('\n');
+    const parsed = readCases(src);
+    assert.deepEqual(parsed, [
+      { title: 'normal run', line: 1, state: 'run' },
+      { title: 'empty each', line: 2, state: 'off' },
+      { title: 'empty for', line: 3, state: 'off' },
+      { title: 'inside empty suite', line: 4, state: 'off' },
+    ]);
+
+    const errors = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: {
+        m1: {
+          'FR-M1-01': {
+            status: 'due',
+            conditions: [
+              { id: 'FR-M1-01.ok', text: 'Chạy thật', tests: [{ file: 'a.test.ts', title: 'normal run' }] },
+              { id: 'FR-M1-01.e1', text: 'Mảng rỗng each', tests: [{ file: 'a.test.ts', title: 'empty each' }] },
+              { id: 'FR-M1-01.e2', text: 'Mảng rỗng for', tests: [{ file: 'a.test.ts', title: 'empty for' }] },
+              { id: 'FR-M1-01.e3', text: 'Describe rỗng', tests: [{ file: 'a.test.ts', title: 'inside empty suite' }] },
+            ],
+          },
+        },
+      },
+      casesOf: () => parsed,
+    });
+    assert.deepEqual(ruleIds(errors), [
+      { rule: 'test-off', id: 'FR-M1-01.e1' },
+      { rule: 'test-off', id: 'FR-M1-01.e2' },
+      { rule: 'test-off', id: 'FR-M1-01.e3' },
+    ]);
+  });
+
+  it('T06-04g: test.skip/fixme/fail trong thân ca -> off khi rỗng/true, conditional khi có điều kiện', () => {
+    const src = [
+      "test('normal body', () => { expect(1).toBe(1); });",
+      "test('body skip empty', () => { test.skip(); });",
+      "test('body skip true', () => { test.skip(true, 'broken'); });",
+      "test('body fixme', () => { test.fixme(); });",
+      "test('body fail', () => { test.fail(); });",
+      "test('body skip allowed cond', () => { test.skip(process.platform === 'win32', 'unix'); });",
+      "test('body skip unknown cond', () => { test.skip(customFlag, 'custom'); });",
+    ].join('\n');
+    const parsed = readCases(src);
+    assert.deepEqual(parsed, [
+      { title: 'normal body', line: 1, state: 'run' },
+      { title: 'body skip empty', line: 2, state: 'off' },
+      { title: 'body skip true', line: 3, state: 'off' },
+      { title: 'body fixme', line: 4, state: 'off' },
+      { title: 'body fail', line: 5, state: 'off' },
+      {
+        title: 'body skip allowed cond',
+        line: 6,
+        state: 'conditional',
+        condition: "process.platform==='win32'",
+      },
+      {
+        title: 'body skip unknown cond',
+        line: 7,
+        state: 'conditional',
+        condition: 'customFlag',
+      },
+    ]);
+
+    const errors = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: {
+        m1: {
+          'FR-M1-01': {
+            status: 'due',
+            conditions: [
+              { id: 'FR-M1-01.ok1', text: 'Thường', tests: [{ file: 'a.spec.ts', title: 'normal body' }] },
+              { id: 'FR-M1-01.ok2', text: 'Win32', tests: [{ file: 'a.spec.ts', title: 'body skip allowed cond' }] },
+              { id: 'FR-M1-01.off1', text: 'Skip rỗng', tests: [{ file: 'a.spec.ts', title: 'body skip empty' }] },
+              { id: 'FR-M1-01.off2', text: 'Skip true', tests: [{ file: 'a.spec.ts', title: 'body skip true' }] },
+              { id: 'FR-M1-01.off3', text: 'Fixme', tests: [{ file: 'a.spec.ts', title: 'body fixme' }] },
+              { id: 'FR-M1-01.off4', text: 'Fail', tests: [{ file: 'a.spec.ts', title: 'body fail' }] },
+              { id: 'FR-M1-01.cond', text: 'Điều kiện lạ', tests: [{ file: 'a.spec.ts', title: 'body skip unknown cond' }] },
+            ],
+          },
+        },
+      },
+      casesOf: () => parsed,
+    });
+    assert.deepEqual(ruleIds(errors), [
+      { rule: 'test-off', id: 'FR-M1-01.off1' },
+      { rule: 'test-off', id: 'FR-M1-01.off2' },
+      { rule: 'test-off', id: 'FR-M1-01.off3' },
+      { rule: 'test-off', id: 'FR-M1-01.off4' },
+      { rule: 'test-condition', id: 'FR-M1-01.cond' },
+    ]);
+  });
 });
 
-describe('T06-05 readCases — bỏ qua chú thích và chuỗi khác', () => {
-  it('T06-05: không nhận ca nằm trong chú thích dòng, chú thích khối hoặc chuỗi', () => {
+describe('T06-05 readCases — chỉ nhận ca được đăng ký, bỏ chú thích, chuỗi và hàm không gọi', () => {
+  it('T06-05a: không nhận ca nằm trong chú thích dòng, chú thích khối hoặc chuỗi', () => {
     const src = [
       "// it('commented line', () => {});",
       "/* test('commented block', () => {}); */",
@@ -607,5 +1004,165 @@ describe('T06-05 readCases — bỏ qua chú thích và chuỗi khác', () => {
       "it('only real case', () => {});",
     ].join('\n');
     assert.deepEqual(readCases(src), [{ title: 'only real case', line: 5, state: 'run' }]);
+  });
+
+  it('T06-05b: nhận ca trong cấp tệp/describe/for/if/forEach, bỏ ca trong hàm phụ không đăng ký', () => {
+    const src = [
+      "it('top level', () => {});",
+      'if (true) {',
+      "  for (const x of ['a']) {",
+      "    it('in if-for', () => {});",
+      '  }',
+      '}',
+      "['x'].forEach(() => {",
+      "  it('in forEach', () => {});",
+      '});',
+      'function deadHelper() {',
+      "  it('inside dead function', () => {});",
+      '}',
+      'const arrowHelper = () => {',
+      "  test('inside dead arrow', () => {});",
+      '};',
+      "someWrapper(() => { it('inside arbitrary call', () => {}); });",
+      "it('outer test', () => { it('nested inside test', () => {}); });",
+    ].join('\n');
+
+    const parsed = readCases(src);
+    assert.deepEqual(parsed, [
+      { title: 'top level', line: 1, state: 'run' },
+      { title: 'in if-for', line: 4, state: 'run' },
+      { title: 'in forEach', line: 8, state: 'run' },
+      { title: 'outer test', line: 17, state: 'run' },
+    ]);
+
+    const errors = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: {
+        m1: {
+          'FR-M1-01': {
+            status: 'due',
+            conditions: [
+              { id: 'FR-M1-01.ok', text: 'Được đăng ký', tests: [{ file: 'a.test.ts', title: 'in forEach' }] },
+              { id: 'FR-M1-01.dead1', text: 'Trong hàm phụ', tests: [{ file: 'a.test.ts', title: 'inside dead function' }] },
+              { id: 'FR-M1-01.dead2', text: 'Trong arrow', tests: [{ file: 'a.test.ts', title: 'inside dead arrow' }] },
+              { id: 'FR-M1-01.dead3', text: 'Trong lời gọi lạ', tests: [{ file: 'a.test.ts', title: 'inside arbitrary call' }] },
+              { id: 'FR-M1-01.dead4', text: 'Lồng trong it', tests: [{ file: 'a.test.ts', title: 'nested inside test' }] },
+            ],
+          },
+        },
+      },
+      casesOf: () => parsed,
+    });
+    assert.deepEqual(ruleIds(errors), [
+      { rule: 'test-missing', id: 'FR-M1-01.dead1' },
+      { rule: 'test-missing', id: 'FR-M1-01.dead2' },
+      { rule: 'test-missing', id: 'FR-M1-01.dead3' },
+      { rule: 'test-missing', id: 'FR-M1-01.dead4' },
+    ]);
+  });
+});
+
+describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và lỗi I/O', () => {
+  it('T06-06-cli: từ chối thư mục, tệp .ts thường có it(...), tệp thiếu bằng test-missing; --spec sai thoát 1 (thường) và thoát 0 (--report)', () => {
+    const parentDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-cli-'));
+    try {
+      const workDir = path.join(parentDir, 'repo');
+      mkdirSync(workDir);
+      writeFileSync(path.join(parentDir, 'escape.test.ts'), "it('escaped', () => {});\n");
+
+      const specFile = path.join(workDir, 'spec.md');
+      writeFileSync(specFile, '| FR-M1-01 | Kiểm CLI | P1 |\n');
+
+      // Dựng tệp thật trong thư mục làm việc tạm: 1 tệp kiểm thử thật, 1 tệp .ts thường có it(...), 1 thư mục tên .test.ts.
+      writeFileSync(path.join(workDir, 'real.test.ts'), "it('real test', () => {});\n");
+      writeFileSync(path.join(workDir, 'plain.ts'), "it('looks like test', () => {});\n");
+      mkdirSync(path.join(workDir, 'dir.test.ts'));
+      mkdirSync(path.join(workDir, 'some-dir'));
+
+      const dataDir = path.join(workDir, 'traceability');
+      mkdirSync(dataDir);
+      writeFileSync(
+        path.join(dataDir, 'm1.json'),
+        JSON.stringify(
+          {
+            'FR-M1-01': {
+              status: 'due',
+              conditions: [
+                {
+                  id: 'FR-M1-01.ok',
+                  text: 'Ca thật',
+                  tests: [{ file: 'real.test.ts', title: 'real test' }],
+                },
+                {
+                  id: 'FR-M1-01.dir',
+                  text: 'Trỏ thư mục thường',
+                  tests: [{ file: 'some-dir', title: 'anything' }],
+                },
+                {
+                  id: 'FR-M1-01.dir-named-test',
+                  text: 'Trỏ thư mục mang đuôi .test.ts',
+                  tests: [{ file: 'dir.test.ts', title: 'anything' }],
+                },
+                {
+                  id: 'FR-M1-01.nontest',
+                  text: 'Trỏ tệp .ts thường có it(...)',
+                  tests: [{ file: 'plain.ts', title: 'looks like test' }],
+                },
+                {
+                  id: 'FR-M1-01.outside',
+                  text: 'Trỏ tệp kiểm thử ngoài kho',
+                  tests: [{ file: '../escape.test.ts', title: 'escaped' }],
+                },
+                {
+                  id: 'FR-M1-01.missing',
+                  text: 'Trỏ tệp không tồn tại',
+                  tests: [{ file: 'missing.test.ts', title: 'anything' }],
+                },
+              ],
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const res = runCli(['--spec', specFile, '--dir', dataDir], workDir);
+      assert.equal(res.status, 1);
+      const lines = res.stderr
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => line.split(' ').slice(0, 2).join(' '));
+      assert.deepEqual(lines, [
+        'FR-M1-01.dir test-missing',
+        'FR-M1-01.dir-named-test test-missing',
+        'FR-M1-01.nontest test-missing',
+        'FR-M1-01.outside test-missing',
+        'FR-M1-01.missing test-missing',
+      ]);
+
+      // Khóa lặp lồng nhau trong tệp JSON thật được CLI bắt và báo đường dẫn.
+      const dupDir = path.join(workDir, 'dup-dir');
+      mkdirSync(dupDir);
+      writeFileSync(
+        path.join(dupDir, 'm1.json'),
+        '{"FR-M1-01":{"status":"due","conditions":[{"id":"FR-M1-01.a","text":"ok","tests":[{"file":"missing.test.ts","title":"x"}],"tests":[{"file":"real.test.ts","title":"real test"}]}]}}',
+      );
+      const dupRes = runCli(['--spec', specFile, '--dir', dupDir], workDir);
+      assert.equal(dupRes.status, 1);
+      assert.match(dupRes.stderr, /^FR-M1-01\.a duplicate .*FR-M1-01\.conditions\[0\]\.tests/m);
+
+      // --spec sai: chế độ thường thoát 1, --report in câu báo và thoát 0.
+      const badSpec = path.join(workDir, 'missing-spec.md');
+      const normalBad = runCli(['--spec', badSpec, '--dir', dataDir], workDir);
+      assert.equal(normalBad.status, 1);
+      assert.match(normalBad.stderr, /^spec input /m);
+
+      const reportBad = runCli(['--report', '--spec', badSpec, '--dir', dataDir], workDir);
+      assert.equal(reportBad.status, 0);
+      assert.match(reportBad.stderr, /^spec input /m);
+      assert.match(reportBad.stdout, /Nhóm\s+\| Đạt/);
+    } finally {
+      rmSync(parentDir, { recursive: true, force: true });
+    }
   });
 });
