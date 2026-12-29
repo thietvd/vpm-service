@@ -62,6 +62,16 @@ describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
       'email.queue_max_waiting': 1000,
     });
 
+    expect(
+      systemSettingsPatchSchema.parse({
+        'email.queue_wait_minutes': 1,
+        'email.queue_max_waiting': 1,
+      }),
+    ).toEqual({
+      'email.queue_wait_minutes': 1,
+      'email.queue_max_waiting': 1,
+    });
+
     expect(() => systemSettingsPatchSchema.parse({ timezone: 'UTC' })).toThrow();
     expect(() => systemSettingsPatchSchema.parse({ bam_don_threshold_seconds: 0 })).toThrow();
     expect(() => systemSettingsPatchSchema.parse({ bam_don_threshold_seconds: 3601 })).toThrow();

@@ -10,7 +10,12 @@ import type { WriteCaller } from '../../src/common/request-context.js';
 import type { Db } from '../../src/db/client.js';
 import { rolePermissions } from '../../src/modules/m1-platform/schema.js';
 import { EmailHealthService } from '../../src/modules/m5-tickets/email/email-health.service.js';
-import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
+import { MailSourceStateService } from '../../src/modules/m5-tickets/email/mail-source-state.service.js';
+import {
+  emailMessages,
+  emailTemplates,
+  mailSourceStates,
+} from '../../src/modules/m5-tickets/email/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { sendJson, type ApiResult } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -106,6 +111,7 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
   beforeEach(async () => {
     await db.delete(emailMessages);
     await db.delete(emailTemplates);
+    await db.delete(mailSourceStates);
   });
 
   afterEach(() => {
@@ -519,6 +525,96 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
       await addRate(code, 1, 2);
     }
     expect(await countQueries()).toBe(forOne);
+  });
+
+  it('T03-20: EmailHealthService.get keeps millisecond precision for connection, queue_alert and silence, and reads mail_source_state once', async () => {
+    const template = await addTemplate('ms-precision');
+    const sourceState = testApp.app.get(MailSourceStateService, { strict: false });
+    const getStateSpy = vi.spyOn(sourceState, 'get');
+
+    // Monday 2026-12-21: default calendar Mon-Fri 08:30-18:00 (+07:00), silence window 08:00-21:00.
+    // Source started at 08:00:00.000; last_started_at updated to 09:50:00.000; succeeded at 09:50:00.000.
+    await sourceState.markStarted('imap-ms', new Date('2026-12-21T08:00:00.000+07:00'));
+    await sourceState.markStarted('imap-ms', new Date('2026-12-21T09:50:00.000+07:00'));
+    await sourceState.markSuccess('imap-ms', new Date('2026-12-21T09:50:00.000+07:00'));
+
+    // One waiting mail at 09:45:00.000 (15m before 10:00:00.000).
+    // One processed mail at 08:00:00.000 (120m before 10:00:00.000, 240m before 12:00:00.000).
+    await db.insert(emailMessages).values([
+      {
+        gmail_message_id: 'file:t03-20-waiting',
+        sender: 'sender@example.com',
+        subject: 'Waiting',
+        received_at: new Date('2026-12-21T09:45:00.000+07:00'),
+        state: 'HANG_DOI_TAY',
+        reason: 'KHONG_KHOP_MAU',
+        template_id: null,
+      },
+      {
+        gmail_message_id: 'file:t03-20-silence',
+        sender: 'sender@example.com',
+        subject: 'Processed',
+        received_at: new Date('2026-12-21T08:00:00.000+07:00'),
+        state: 'DA_PHAN_TICH',
+        reason: null,
+        template_id: template,
+      },
+    ]);
+
+    // Exactly at 10:00:00.000 -> 10m (OK), 15m (over_wait false), 120m (NONE).
+    const atExact = await read(new Date('2026-12-21T10:00:00.000+07:00'));
+    expect(getStateSpy).toHaveBeenCalledTimes(1);
+    expect(atExact.generated_at).toBe('2026-12-21T10:00:00+07:00');
+    expect(atExact.connection).toEqual({
+      status: 'OK',
+      last_success_at: '2026-12-21T09:50:00+07:00',
+      last_error: null,
+      last_error_at: null,
+      failure_count: 0,
+    });
+    expect(atExact.queue_alert).toEqual({
+      waiting: 1,
+      over_count: false,
+      longest_wait_ms: 15 * 60_000,
+      over_wait: false,
+      max_waiting: 10,
+      wait_minutes: 15,
+    });
+    expect(atExact.silence).toEqual({
+      last_mail_at: '2026-12-21T08:00:00+07:00',
+      quiet_ms: 120 * 60_000,
+      level: 'NONE',
+    });
+
+    // +1 ms (10:00:00.001) -> STALE, over_wait true, WARNING (even though generated_at truncates to :00).
+    const atPlus1ms = await read(new Date('2026-12-21T10:00:00.001+07:00'));
+    expect(atPlus1ms.generated_at).toBe('2026-12-21T10:00:00+07:00');
+    expect(atPlus1ms.connection.status).toBe('STALE');
+    expect(atPlus1ms.queue_alert).toEqual({
+      waiting: 1,
+      over_count: false,
+      longest_wait_ms: 15 * 60_000 + 1,
+      over_wait: true,
+      max_waiting: 10,
+      wait_minutes: 15,
+    });
+    expect(atPlus1ms.silence).toEqual({
+      last_mail_at: '2026-12-21T08:00:00+07:00',
+      quiet_ms: 120 * 60_000 + 1,
+      level: 'WARNING',
+    });
+
+    // Silence 240m exact (12:00:00.000) -> WARNING; +1 ms (12:00:00.001) -> CRITICAL.
+    expect((await read(new Date('2026-12-21T12:00:00.000+07:00'))).silence).toEqual({
+      last_mail_at: '2026-12-21T08:00:00+07:00',
+      quiet_ms: 240 * 60_000,
+      level: 'WARNING',
+    });
+    expect((await read(new Date('2026-12-21T12:00:00.001+07:00'))).silence).toEqual({
+      last_mail_at: '2026-12-21T08:00:00+07:00',
+      quiet_ms: 240 * 60_000 + 1,
+      level: 'CRITICAL',
+    });
   });
 
   it('reports a database failure by its code only', async () => {

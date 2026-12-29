@@ -22,6 +22,7 @@ import { DB } from '../../../db/db.module.js';
 import { PermissionService } from '../../m1-platform/core/permission.service.js';
 import { EmailAlertService } from './email-alert.service.js';
 import { withSafeErrors } from './email-template.service.js';
+import { MailSourceStateService } from './mail-source-state.service.js';
 import { emailMessages, emailTemplates } from './schema.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -71,6 +72,7 @@ export class EmailHealthService {
     @Inject(DB) private readonly db: Db,
     private readonly permissionService: PermissionService,
     private readonly alerts: EmailAlertService,
+    private readonly mailSourceState: MailSourceStateService,
   ) {}
 
   async get(caller: WriteCaller, at: Date = new Date()): Promise<EmailHealthDto> {
@@ -84,13 +86,14 @@ export class EmailHealthService {
           if (!permissions.includes('email_template.manage')) {
             throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
           }
+          const sourceState = await this.mailSourceState.get(tx);
           return {
             generated_at: toVnIso(now),
-            connection: await this.alerts.connection(tx, now),
+            connection: await this.alerts.connection(tx, at, sourceState),
             last_received_at: await this.readLastReceivedAt(tx),
             ...(await this.readBacklog(tx)),
-            queue_alert: await this.alerts.queueAlert(tx, undefined, now),
-            silence: await this.alerts.silence(tx, now),
+            queue_alert: await this.alerts.queueAlert(tx, undefined, at),
+            silence: await this.alerts.silence(tx, at, sourceState),
             last_24h: await this.readLastDay(now, tx),
             templates: await this.readTemplates(now, tx),
           };

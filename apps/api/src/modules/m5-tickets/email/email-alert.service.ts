@@ -17,7 +17,7 @@ import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.servic
 import { CalendarsService } from '../../m4-sla-config/calendars.service.js';
 import { EmailVisibilityService } from './email-visibility.service.js';
 import { MailSourceStateService } from './mail-source-state.service.js';
-import { emailMessages } from './schema.js';
+import { emailMessages, type MailSourceStateRow } from './schema.js';
 
 const MINUTE_MS = 60_000;
 /** Twice the longest polling backoff (5 minutes). */
@@ -125,8 +125,12 @@ export class EmailAlertService {
     };
   }
 
-  async connection(tx: Db, now: Date): Promise<MailConnectionDto> {
-    const row = await this.mailSourceState.get(tx);
+  async connection(
+    tx: Db,
+    now: Date,
+    sourceState?: MailSourceStateRow | null,
+  ): Promise<MailConnectionDto> {
+    const row = sourceState === undefined ? await this.mailSourceState.get(tx) : sourceState;
     if (row === null) {
       return {
         status: 'NOT_CONFIGURED',
@@ -153,15 +157,20 @@ export class EmailAlertService {
     };
   }
 
-  async silence(tx: Db, now: Date): Promise<EmailHealthDto['silence']> {
-    const sourceState = await this.mailSourceState.get(tx);
+  async silence(
+    tx: Db,
+    now: Date,
+    sourceState?: MailSourceStateRow | null,
+  ): Promise<EmailHealthDto['silence']> {
+    const resolvedState =
+      sourceState === undefined ? await this.mailSourceState.get(tx) : sourceState;
     const [row] = await tx
       .select({ at: max(m.received_at) })
       .from(m)
       .where(and(isNotNull(m.template_id), ne(m.state, 'BO_QUA')));
     const lastMailAt = row?.at ?? null;
 
-    if (sourceState === null) {
+    if (resolvedState === null) {
       return {
         last_mail_at: toNullableIso(lastMailAt),
         quiet_ms: null,
@@ -170,9 +179,9 @@ export class EmailAlertService {
     }
 
     const since =
-      lastMailAt !== null && lastMailAt.getTime() > sourceState.first_started_at.getTime()
+      lastMailAt !== null && lastMailAt.getTime() > resolvedState.first_started_at.getTime()
         ? lastMailAt
-        : sourceState.first_started_at;
+        : resolvedState.first_started_at;
     const quietMs = workingMillisBetween(SILENCE_CALENDAR, since, now);
     let level: MailSilenceLevel = 'NONE';
     if (quietMs > SILENCE_CRITICAL_MS) {

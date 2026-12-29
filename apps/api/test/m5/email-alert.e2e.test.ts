@@ -27,7 +27,6 @@ import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { createCustomRole } from '../helpers/writer-verification.js';
 
 const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
 const SYSTEM_ACTOR = { userId: null, source: 'SYSTEM' as const };
 const EFFECTIVE_PAST = new Date('2026-01-01T00:00:00+07:00');
 
@@ -61,10 +60,12 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
   let testApp: TestApp;
   let db: Db;
   let customerId: number;
+  let customer2Id: number;
   let stationA: number;
   let stationB: number;
   let eqA1: number;
   let eqA2: number;
+  let eqACustomer2: number;
   let eqB1: number;
   let templateId: number;
   let coordA: LoggedInTestUser;
@@ -76,6 +77,7 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     db = testApp.db;
 
     customerId = (await insertTestCustomer(db, { name: 'Alert Bank' })).id;
+    customer2Id = (await insertTestCustomer(db, { name: 'Alert Bank Two' })).id;
 
     const addStation = async (name: string) => {
       const [row] = await db.insert(stations).values({ name, type: 'OPT' }).returning({
@@ -86,11 +88,11 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     stationA = await addStation('Alert Station A');
     stationB = await addStation('Alert Station B');
 
-    const addDevice = async (stationId: number, serial: string) => {
+    const addDevice = async (stationId: number, serial: string, ownerCustomerId = customerId) => {
       const [row] = await db
         .insert(equipment)
         .values({
-          customer_id: customerId,
+          customer_id: ownerCustomerId,
           station_id: stationId,
           serial_no: serial,
           equipment_type: 'I60XL',
@@ -100,6 +102,7 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     };
     eqA1 = await addDevice(stationA, 'SN-ALERT-A1');
     eqA2 = await addDevice(stationA, 'SN-ALERT-A2');
+    eqACustomer2 = await addDevice(stationA, 'SN-ALERT-A-C2', customer2Id);
     eqB1 = await addDevice(stationB, 'SN-ALERT-B1');
 
     const [tpl] = await db
@@ -371,20 +374,24 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     });
 
     // Case 3: mail has no device and no head device -> falls back to customer calendar (14:00-16:00).
+    // Received 13:40, checked 14:10 -> customer calendar gives 10m (not over), whereas default calendar
+    // (08:30-18:00) would give 30m (over_wait: true).
     await db.delete(emailMessages);
-    await addMail({ receivedAt: new Date('2026-12-21T14:10:00+07:00'), equipmentId: null });
+    await addMail({ receivedAt: new Date('2026-12-21T13:40:00+07:00'), equipmentId: null });
+    const resolveSpy = vi.spyOn(calendarsService(), 'resolve');
+    const case3Now = new Date('2026-12-21T14:10:00+07:00');
     expect(
-      await inReadTx((tx) =>
-        alertService().queueAlert(tx, undefined, new Date('2026-12-21T14:35:00+07:00')),
-      ),
+      await inReadTx((tx) => alertService().queueAlert(tx, undefined, case3Now)),
     ).toEqual({
       waiting: 1,
       over_count: false,
-      longest_wait_ms: 25 * MINUTE,
-      over_wait: true,
+      longest_wait_ms: 10 * MINUTE,
+      over_wait: false,
       max_waiting: 10,
       wait_minutes: 15,
     });
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledWith(customerId, null, case3Now, expect.anything());
   });
 
   it('T03-04: respects email.queue_max_waiting, email.queue_wait_minutes, and skips edited mails', async () => {
@@ -493,6 +500,38 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     expect(resolveSpy).toHaveBeenCalledWith(customerId, stationA, now, expect.anything());
   });
 
+  it('T03-06b: two customers at the same station with different calendars resolve twice and pick the longer wait', async () => {
+    // Customer 1 at station A: 08:30-18:00 (mail received 17:55 -> 5m working time by 19:00).
+    // Customer 2 at station A: 08:00-22:00 (mail received 18:30 -> 30m working time by 19:00).
+    await addCalendar({ customerId, stationId: stationA, weekday: ['08:30', '18:00'] });
+    await addCalendar({ customerId: customer2Id, stationId: stationA, weekday: ['08:00', '22:00'] });
+
+    await addMail({
+      receivedAt: new Date('2026-12-21T17:55:00+07:00'),
+      customerId,
+      equipmentId: eqA1,
+    });
+    await addMail({
+      receivedAt: new Date('2026-12-21T18:30:00+07:00'),
+      customerId: customer2Id,
+      equipmentId: eqACustomer2,
+    });
+
+    const now = new Date('2026-12-21T19:00:00+07:00');
+    const resolveSpy = vi.spyOn(calendarsService(), 'resolve');
+    expect(await inReadTx((tx) => alertService().queueAlert(tx, undefined, now))).toEqual({
+      waiting: 2,
+      over_count: false,
+      longest_wait_ms: 30 * MINUTE,
+      over_wait: true,
+      max_waiting: 10,
+      wait_minutes: 15,
+    });
+    expect(resolveSpy).toHaveBeenCalledTimes(2);
+    expect(resolveSpy).toHaveBeenCalledWith(customerId, stationA, now, expect.anything());
+    expect(resolveSpy).toHaveBeenCalledWith(customer2Id, stationA, now, expect.anything());
+  });
+
   it('T03-07: connection status follows precedence table, 10m boundary, and STALE beats ERROR', async () => {
     const now = new Date('2026-12-21T10:00:00.000+07:00');
 
@@ -585,7 +624,52 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     }
   });
 
-  it('T03-09: silence ignores BO_QUA and template-less mails, uses first_started_at when none, NONE when NOT_CONFIGURED', async () => {
+  it('T03-09a: silence ignores a newer BO_QUA mail and keeps the earlier qualifying mail', async () => {
+    await sourceStateService().markStarted('imap-main', new Date('2026-12-21T08:00:00+07:00'));
+    await addMail({
+      receivedAt: new Date('2026-12-21T08:30:00+07:00'),
+      state: 'DA_PHAN_TICH',
+      templateId,
+    });
+    await addMail({
+      receivedAt: new Date('2026-12-21T09:50:00+07:00'),
+      state: 'BO_QUA',
+      reason: 'RE_FW',
+      templateId,
+    });
+
+    expect(
+      await inReadTx((tx) => alertService().silence(tx, new Date('2026-12-21T10:30:01+07:00'))),
+    ).toEqual({
+      last_mail_at: '2026-12-21T08:30:00+07:00',
+      quiet_ms: 120 * MINUTE + 1000,
+      level: 'WARNING',
+    });
+  });
+
+  it('T03-09b: silence ignores a newer template-less mail and keeps the earlier qualifying mail', async () => {
+    await sourceStateService().markStarted('imap-main', new Date('2026-12-21T08:00:00+07:00'));
+    await addMail({
+      receivedAt: new Date('2026-12-21T08:30:00+07:00'),
+      state: 'DA_PHAN_TICH',
+      templateId,
+    });
+    await addMail({
+      receivedAt: new Date('2026-12-21T09:55:00+07:00'),
+      state: 'MOI',
+      templateId: null,
+    });
+
+    expect(
+      await inReadTx((tx) => alertService().silence(tx, new Date('2026-12-21T10:30:01+07:00'))),
+    ).toEqual({
+      last_mail_at: '2026-12-21T08:30:00+07:00',
+      quiet_ms: 120 * MINUTE + 1000,
+      level: 'WARNING',
+    });
+  });
+
+  it('T03-09c: silence with empty email_message counts from first_started_at; NOT_CONFIGURED stays NONE', async () => {
     // When NOT_CONFIGURED, even with an old qualifying mail -> quiet_ms null, level NONE.
     await addMail({
       receivedAt: new Date('2026-12-21T08:00:00+07:00'),
@@ -599,21 +683,9 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
       level: 'NONE',
     });
 
-    // Only BO_QUA and template_id=null mails exist -> none qualify -> counts from first_started_at.
+    // Completely empty email_message table, source started at 08:00 -> WARNING at 10:00:01.
     await db.delete(emailMessages);
     await sourceStateService().markStarted('imap-main', new Date('2026-12-21T08:00:00+07:00'));
-    await addMail({
-      receivedAt: new Date('2026-12-21T09:50:00+07:00'),
-      state: 'BO_QUA',
-      reason: 'RE_FW',
-      templateId,
-    });
-    await addMail({
-      receivedAt: new Date('2026-12-21T09:55:00+07:00'),
-      state: 'MOI',
-      templateId: null,
-    });
-
     expect(
       await inReadTx((tx) => alertService().silence(tx, new Date('2026-12-21T10:00:01+07:00'))),
     ).toEqual({
@@ -654,54 +726,14 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     });
   });
 
-  it('T03-16: scoped COORD waiting equals GET /emails/queue?handled=false total, excluding station B and head-at-B', async () => {
-    const now = new Date();
-    const tenMinAgo = new Date(now.getTime() - 10 * MINUTE);
-    const twoHoursAgo = new Date(now.getTime() - 2 * HOUR);
-
-    // Visible: station A mail
-    await addMail({ receivedAt: tenMinAgo, equipmentId: eqA1 });
-    // Hidden: station B mail (much older)
-    await addMail({ receivedAt: twoHoursAgo, equipmentId: eqB1 });
-    // Hidden: mail without device whose head assignment is at station B (much older)
-    const headB = await addMail({
-      receivedAt: twoHoursAgo,
-      state: 'DA_PHAN_TICH',
-      equipmentId: eqB1,
-    });
-    await addMail({ receivedAt: twoHoursAgo, equipmentId: null, headEmailId: headB });
-    // Visible: mail without any device (unmatched)
-    await addMail({ receivedAt: tenMinAgo, equipmentId: null });
-    // Excluded from waiting: station A mail already edited
-    await addMail({ receivedAt: twoHoursAgo, equipmentId: eqA1, edited: true });
-
-    const queueRes = await sendJson(
-      testApp.app.getHttpServer(),
-      coordA,
-      'get',
-      '/emails/queue?handled=false',
-    );
-    expect(queueRes.status).toBe(200);
-    const queuePage = queueRes.body as Page<EmailListItemDto>;
-    expect(queuePage.total).toBe(2);
-
-    const alertRes = await sendJson(
-      testApp.app.getHttpServer(),
-      coordA,
-      'get',
-      '/emails/queue/alert',
-    );
-    expect(alertRes.status).toBe(200);
-    const alert = alertRes.body as EmailQueueAlertDto;
-    expect(alert.waiting).toBe(queuePage.total);
-    expect(alert.waiting).toBe(2);
-    expect(alert.over_count).toBe(false);
-    // Also verify with fixed now that station B and head-at-B wait times never leak into longest_wait_ms.
+  it('T03-16: scoped COORD waiting equals GET /emails/queue?handled=false total and HTTP response matches all 6 fields', async () => {
     const fixedNow = new Date('2026-12-21T10:00:00+07:00');
-    await db.delete(emailMessages);
+    // Visible: station A mail (10m waiting)
     await addMail({ receivedAt: new Date('2026-12-21T09:50:00+07:00'), equipmentId: eqA1 });
+    // Hidden: station B mail (90m waiting — must not leak into count or longest_wait_ms)
     await addMail({ receivedAt: new Date('2026-12-21T08:30:00+07:00'), equipmentId: eqB1 });
-    const fixedHeadB = await addMail({
+    // Hidden: mail without device whose head assignment is at station B (90m waiting)
+    const headB = await addMail({
       receivedAt: new Date('2026-12-21T08:30:00+07:00'),
       state: 'DA_PHAN_TICH',
       equipmentId: eqB1,
@@ -709,20 +741,49 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     await addMail({
       receivedAt: new Date('2026-12-21T08:30:00+07:00'),
       equipmentId: null,
-      headEmailId: fixedHeadB,
+      headEmailId: headB,
     });
+    // Visible: mail without any device (5m waiting)
     await addMail({ receivedAt: new Date('2026-12-21T09:55:00+07:00'), equipmentId: null });
-
-    expect(
-      await inReadTx((tx) => alertService().queueAlert(tx, scopeOf([stationA]), fixedNow)),
-    ).toEqual({
-      waiting: 2,
-      over_count: false,
-      longest_wait_ms: 10 * MINUTE,
-      over_wait: false,
-      max_waiting: 10,
-      wait_minutes: 15,
+    // Excluded from waiting: station A mail already edited (90m ago)
+    await addMail({
+      receivedAt: new Date('2026-12-21T08:30:00+07:00'),
+      equipmentId: eqA1,
+      edited: true,
     });
+
+    vi.useFakeTimers({ toFake: ['Date'], now: fixedNow });
+    try {
+      const queueRes = await sendJson(
+        testApp.app.getHttpServer(),
+        coordA,
+        'get',
+        '/emails/queue?handled=false',
+      );
+      expect(queueRes.status).toBe(200);
+      const queuePage = queueRes.body as Page<EmailListItemDto>;
+      expect(queuePage.total).toBe(2);
+
+      const alertRes = await sendJson(
+        testApp.app.getHttpServer(),
+        coordA,
+        'get',
+        '/emails/queue/alert',
+      );
+      expect(alertRes.status).toBe(200);
+      const alert = alertRes.body as EmailQueueAlertDto;
+      expect(alert.waiting).toBe(queuePage.total);
+      expect(alert).toEqual({
+        waiting: 2,
+        over_count: false,
+        longest_wait_ms: 10 * MINUTE,
+        over_wait: false,
+        max_waiting: 10,
+        wait_minutes: 15,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('T03-17: revoking email.handle after guard passes returns 403 with no alert data', async () => {
