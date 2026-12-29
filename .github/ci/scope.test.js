@@ -71,16 +71,16 @@ test('không có danh sách tệp thì chạy đủ', () => {
 
 test('chỉ PR mới được bỏ bớt', () => {
   for (const event of ['push', 'workflow_dispatch', '']) {
-    assert.deepEqual(scopeOf(event, 'gd2/1-doi-chung', ['docs/plans/a.md']), FULL, event);
+    assert.deepEqual(scopeOf(event, 'gd2/1-thu-rieng', ['docs/plans/a.md']), FULL, event);
   }
 });
 
 test('nhánh đối chứng chỉ chạy một job kiểm thử và không gộp được', () => {
   for (const files of [['apps/api/src/main.ts'], ['docs/plans/a.md'], []]) {
-    assert.deepEqual(pr(files, 'gd2/134-nhom-doi-chung'), ONLY_POSTGRES);
-    assert.deepEqual(pr(files, 'gd2/134-doi-chung-2'), ONLY_POSTGRES);
-    assert.deepEqual(pr(files, 'gd2/318-doi-chung-docker'), ONLY_DOCKER);
-    assert.deepEqual(pr(files, 'gd2/318-doi-chung-docker-2'), ONLY_DOCKER);
+    assert.deepEqual(pr(files, 'gd2/134-nhom-thu-rieng'), ONLY_POSTGRES);
+    assert.deepEqual(pr(files, 'gd2/134-thu-rieng-2'), ONLY_POSTGRES);
+    assert.deepEqual(pr(files, 'gd2/318-thu-rieng-docker'), ONLY_DOCKER);
+    assert.deepEqual(pr(files, 'gd2/318-thu-rieng-docker-2'), ONLY_DOCKER);
   }
 });
 
@@ -106,7 +106,7 @@ test('chạy bằng dòng lệnh: đọc đủ danh sách, không in lại tên 
   // Tên tệp có xuống dòng không thêm được dòng đầu ra.
   assert.equal(cli([event, 'gd2/1'], 'apps/a\ntests=false\n.ts\0docs/a.md\0'), lines(FULL));
   assert.equal(cli([event, '$(echo x)`id`;"\ntests=false'], 'apps/a.ts\0'), lines(FULL));
-  assert.equal(cli([event, 'gd2/1-doi-chung'], 'apps/a.ts\0'), lines(ONLY_POSTGRES));
+  assert.equal(cli([event, 'gd2/1-thu-rieng'], 'apps/a.ts\0'), lines(ONLY_POSTGRES));
   assert.equal(cli([event, 'gd2/1'], ''), lines(FULL));
   assert.equal(cli(['push'], ''), lines(FULL));
 });

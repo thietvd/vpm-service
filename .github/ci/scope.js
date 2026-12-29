@@ -30,8 +30,8 @@ const TRIAL = { mergeable: false, static: false, tests: false, postgres: false, 
 export function scopeOf(event, branch, files) {
   // Lượt chạy sau khi gộp luôn chạy đủ.
   if (event !== 'pull_request') return ALL;
-  if (branch.includes('doi-chung-docker')) return { ...TRIAL, docker: true };
-  if (branch.includes('doi-chung')) return { ...TRIAL, postgres: true };
+  if (branch.includes('thu-rieng-docker')) return { ...TRIAL, docker: true };
+  if (branch.includes('thu-rieng')) return { ...TRIAL, postgres: true };
   if (files.length > 0 && files.every(isDoc)) {
     return { ...ALL, tests: false, postgres: false, docker: false };
   }
