@@ -848,6 +848,7 @@ own_by_other() {
 check T09-10l 'có bản sao lưu thuộc tài khoản khác' logged own_by_other
 unchanged T09-10l 'từ chối phục hồi tệp của tài khoản khác' \
   1 'phải thuộc tài khoản đang chạy' restore "$TMP/chu-khac/a.dump"
+next_round T09-10l
 unchanged T09-10d 'sao lưu nêu tên COMPOSE_FILE khi thiếu' 1 'thiếu biến COMPOSE_FILE,' \
   "${DB_ENV[@]}" COMPOSE_FILE= bash deploy/db-backup.sh "$BK/khong-tao"
 unchanged T09-10e 'sao lưu nêu tên COMPOSE_ENV_FILES khi thiếu' 1 'thiếu biến COMPOSE_ENV_FILES,' \
@@ -887,7 +888,6 @@ same T09-18b 'lệnh của lần trước không chạy nữa' 'postgres:-1 vpm:
 
 # T09-03: một bản mã khác của cùng bản cài, chỉ chung tệp biến môi trường. Bản sao lưu đưa vào là bản tốt,
 # nên khóa không có tác dụng thì CSDL bị thay thật.
-next_round T09-03b
 cp -r deploy "$TMP/ban-khac/"
 ln -s "$ENV_FILE" "$TMP/env-khac/lien-ket.env"
 echo '# không có biến nào' >"$TMP/env-khac/phu.env"
@@ -1050,6 +1050,7 @@ unchanged T09-13k 'CSDL tạm bị thay bằng CSDL khác cùng tên thì không
 unchanged T09-13j 'không ngắt được kết nối có từ trước thì không so, không đổi tên' \
   1 "còn kết nối tới CSDL đang dùng. $INTACT" with_fake held-alive restore "$DUMP"
 check T09-13j 'đúng là đã có kết nối đó' test -e "$TMP/gia/held-alive.held"
+next_round T09-13j
 check T09-13i 'có kết nối từ trước thì ngắt rồi phục hồi được' \
   exits 0 "$RESTORED_MESSAGE" with_fake held restore "$DUMP"
 check T09-13i 'đúng là đã có kết nối đó' test -e "$TMP/gia/held.held"
@@ -1067,6 +1068,7 @@ unchanged T09-14m 'kết quả so sai một id thì không đổi tên' 1 "$CUT"
 check T09-13d 'vai trò vpm nối lại được' logged sql 'select 1'
 check T09-13d 'trả tài khoản về như cũ' logged sql_private \
   "update \"user\" set must_change_password = false where username = 't9.khong-doi'"
+next_round T09-14m
 
 check T09-13e 'mất liên lạc sau khi chặn thì nói rõ là chưa xác nhận được' \
   exits 1 'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng và đã xóa CSDL tạm' \
@@ -1087,6 +1089,7 @@ after_kill() {
   check "$id" "giả lần trước bị giết: $label" logged sql_admin "$BLOCK"
   check "$id" "lần sau hỏng: $label" exits 1 "$message" "$@"
   same "$id" "đã bỏ chặn, CSDL như trước: $label" "$CHANGED" "$(db_state)"
+  next_round "$id"
 }
 echo 'không phải bản sao lưu' >"$BK/cat/rac.dump"
 : >"$BK/cat/trong.dump"
