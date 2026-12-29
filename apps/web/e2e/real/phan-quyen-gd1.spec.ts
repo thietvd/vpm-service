@@ -251,7 +251,7 @@ const CONTRACTS: Record<ScreenCode, Omit<ScreenContract, 'code'>> = {
     tab: { vi: 'Hàng đợi thư', en: 'Mail queue' },
     heading: { vi: 'Hàng đợi thư', en: 'Mail queue' },
     ready: (page, d) => page.getByTestId(`email-row-${d.emailId}`),
-    must: ['/emails/queue'],
+    must: ['/emails/queue', '/emails/queue/alert'],
     mayRead: [],
   },
   'EM-03': {
@@ -721,6 +721,10 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     expect(problems(ok, { ...ok, method: 'PUT' })).toEqual(['ghi ở /customers/:id']);
     expect(problems(ok, { ...ok, path: '/la/chuoi-danh-dau' })).toEqual(['thừa đường lạ']);
     expect(matchesApi('/emails/:id', '/emails/queue'), ':id không được nuốt queue').toBe(false);
+    expect(
+      matchesApi('/emails/:id', '/emails/queue/alert'),
+      ':id không được nuốt queue/alert',
+    ).toBe(false);
 
     const { data } = await seedScreens(apiCall, adminSession, seedEmails);
     await checkRole(adminSession, ADMIN_VIEW, data, apiCall, withLiveServers);

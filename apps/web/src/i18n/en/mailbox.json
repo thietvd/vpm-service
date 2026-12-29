@@ -139,8 +139,11 @@
       "handled": "Corrected",
       "withTotal": "{{label}} ({{total}})"
     },
-    "tooMany_one": "{{count}} email is waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
-    "tooMany_other": "{{count}} emails are waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooMany_one": "{{count}} email is waiting, over the {{limit}}-email limit. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooMany_other": "{{count}} emails are waiting, over the {{limit}}-email limit. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooLong": "An email has waited over the {{minutes}}-minute working-time limit. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooManyAndTooLong_one": "{{count}} email is waiting (over the {{limit}}-email limit) and an email has waited over the {{minutes}}-minute working-time limit. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooManyAndTooLong_other": "{{count}} emails are waiting (over the {{limit}}-email limit) and an email has waited over the {{minutes}}-minute working-time limit. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
     "columns": {
       "waiting": "Waiting time",
       "reason": "Reason",
@@ -344,7 +347,9 @@
       "oldest": "Oldest waiting since: {{time}}",
       "none": "No emails are waiting",
       "edited": "Edited by hand: {{value}}",
-      "warning": "Too many waiting emails"
+      "overCount": "Over the {{limit}}-email limit",
+      "overWait": "Over the {{minutes}}-minute working-time limit",
+      "overBoth": "Over the {{limit}}-email and {{minutes}}-minute working-time limits"
     },
     "failed": {
       "label": "Failed emails",
@@ -363,11 +368,31 @@
       "label": "Emails received in 24 hours",
       "skipped": "Ignored: {{value}}",
       "last": "Latest email at: {{time}}",
-      "never": "No emails received yet"
+      "never": "No emails received yet",
+      "silenceWarning": "Over 2 hours without emails",
+      "silenceCritical": "Over 4 hours without emails"
     },
     "connection": {
       "title": "Mailbox connection",
-      "none": "No mailbox connected yet"
+      "status": {
+        "NOT_CONFIGURED": "No mailbox connected yet",
+        "OK": "Connected",
+        "ERROR": "Mailbox connection error",
+        "STALE": "Mail polling worker has stopped"
+      },
+      "lastSuccess": "Last successful scan: {{time}}",
+      "noSuccessYet": "No successful scan yet",
+      "lastErrorAt": "Latest error at: {{time}}",
+      "failureCount_one": "Consecutive failures: {{count}}",
+      "failureCount_other": "Consecutive failures: {{count}}",
+      "errors": {
+        "MAILBOX_AUTH_FAILED": "Mailbox authentication failed",
+        "MAILBOX_UNREACHABLE": "Could not reach the mailbox server",
+        "MAILBOX_LIST_FAILED": "Could not list emails from the mailbox",
+        "MAILBOX_SETTLE_FAILED": "Could not mark emails as read in the mailbox",
+        "MAIL_INGEST_FAILED": "Could not save emails into the system",
+        "unknown": "Unknown error"
+      }
     },
     "templates": {
       "title": "By email template",

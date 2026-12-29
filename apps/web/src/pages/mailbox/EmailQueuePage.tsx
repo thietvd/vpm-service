@@ -13,10 +13,12 @@ import {
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconListDetails, IconSearch } from '@tabler/icons-react';
-import type { UseQueryResult } from '@tanstack/react-query';
+import { hashKey, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { ApiRequestError } from '@vpm/api-client';
 import {
   MANUAL_QUEUE_REASONS,
   type EmailListItemDto,
+  type EmailQueueAlertDto,
   type ListEmailQueueQuery,
   type ManualQueueReason,
   type Page,
@@ -32,7 +34,14 @@ import {
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
 import { ListPreferences } from '../../components/ListPreferences';
-import { mailboxKeys, useListEmailQueue } from '../../queries/mailbox';
+import {
+  currentQueueEpoch,
+  forbidMails,
+  mailboxKeys,
+  nextQueueView,
+  useEmailQueueAlert,
+  useListEmailQueue,
+} from '../../queries/mailbox';
 import { useListPreferences, useListView } from '../../queries/preferences';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
@@ -45,8 +54,6 @@ import { codeLabel, waitText } from './mailbox-format';
 import { WholeWords } from './WholeWords';
 
 const PAGE_SIZE = 50;
-/** Quá số thư chờ này thì cảnh báo (đặc tả 11.4). */
-const MAX_WAITING_MAILS = 10;
 const ALL = '__all__';
 const ALLOWED_FILTERS = { reason: MANUAL_QUEUE_REASONS } as const;
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
@@ -65,7 +72,6 @@ interface QueueView {
 const FIRST_VIEW: QueueView = { handled: false, page: 1, reason: null, q: '' };
 /** Chỉ cần `total`. */
 const COUNT_ONLY = { page: 1, page_size: 1 } as const;
-const ALL_WAITING: Partial<ListEmailQueueQuery> = { handled: false, ...COUNT_ONLY };
 
 const reasonOf = (value: unknown): ManualQueueReason | null =>
   MANUAL_QUEUE_REASONS.find((code) => code === value) ?? null;
@@ -127,28 +133,68 @@ export function EmailQueuePage() {
     ...(reason !== null ? { reason } : {}),
     ...(q !== '' ? { q } : {}),
   };
+  const queryClient = useQueryClient();
+  const [epoch, setEpoch] = useState(currentQueueEpoch);
+  const [alertView, setAlertView] = useState(nextQueueView);
+  const [forbidden, setForbidden] = useState<{
+    userId: number | null;
+    error: ApiRequestError;
+  } | null>(null);
+  const forbiddenError = forbidden?.userId === userId ? forbidden.error : null;
+  const isForbidden = forbiddenError !== null;
+
   const listQuery = { ...listFilter, handled, page, page_size: PAGE_SIZE };
-  const listKey = mailboxKeys.queue(userId, listQuery);
+  const listKey = mailboxKeys.queue(userId, listQuery, epoch);
   const denied = useDeniedQuery(listKey);
   const isDenied = denied.deniedError !== null;
-  const emailsQuery = useListEmailQueue(listQuery, isQueryable && !isDenied);
+  const emailsQuery = useListEmailQueue(listQuery, epoch, isQueryable && !isForbidden && !isDenied);
   const source = toSourceState<Page<EmailListItemDto>>(emailsQuery, denied);
   const settledList = useSettledQuery<Page<EmailListItemDto>>(listKey);
   const otherTab = { ...listFilter, handled: !handled, ...COUNT_ONLY };
-  const otherTabDenied = useDeniedQuery(mailboxKeys.queue(userId, otherTab));
+  const otherTabKey = mailboxKeys.queue(userId, otherTab, epoch);
+  const otherTabDenied = useDeniedQuery(otherTabKey);
   const otherTabQuery = useListEmailQueue(
     otherTab,
-    isQueryable && otherTabDenied.deniedError === null,
+    epoch,
+    isQueryable && !isForbidden && otherTabDenied.deniedError === null,
   );
-  // Không lọc thì một trong hai số ở trên đã là số thư chờ.
-  const allWaitingDenied = useDeniedQuery(mailboxKeys.queue(userId, ALL_WAITING));
-  const allWaitingQuery = useListEmailQueue(
-    ALL_WAITING,
-    isQueryable && hasFilters && allWaitingDenied.deniedError === null,
+  const alertKey = mailboxKeys.queueAlert(userId, alertView);
+  const alertDenied = useDeniedQuery(alertKey);
+  const alertQuery = useEmailQueueAlert(
+    alertView,
+    epoch,
+    isQueryable && !isForbidden && alertDenied.deniedError === null,
   );
 
+  const listKeyHash = hashKey(listKey);
+  const otherTabKeyHash = hashKey(otherTabKey);
+  const alertKeyHash = hashKey(alertKey);
+
+  // Ba truy vấn cùng cần `email.handle`: bỏ qua sự kiện mang mã khác mã hiện tại; đúng mã thì dọn
+  // dứt điểm một lần, chuyển sang mã lượt mới và khóa cả màn trong cùng nhịp.
+  useEffect(() => {
+    const watched = new Set([listKeyHash, otherTabKeyHash, alertKeyHash]);
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== 'updated' ||
+        event.action.type !== 'error' ||
+        !watched.has(event.query.queryHash) ||
+        currentQueueEpoch() !== epoch
+      ) {
+        return;
+      }
+      const error: unknown = event.action.error;
+      if (error instanceof ApiRequestError && error.status === 403) {
+        const nextEpoch = forbidMails(queryClient, userId, event.query);
+        setEpoch(nextEpoch);
+        setAlertView(nextQueueView());
+        setForbidden({ userId, error });
+      }
+    });
+  }, [alertKeyHash, epoch, listKeyHash, otherTabKeyHash, queryClient, userId]);
+
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
-  const data = isQueryable ? source.data : undefined;
+  const data = isQueryable && !isForbidden ? source.data : undefined;
   const emails = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const isPastLastPage = data !== undefined && page > totalPages;
@@ -156,12 +202,15 @@ export function EmailQueuePage() {
     setView({ ...view, page: totalPages });
   }
 
-  const currentTotal = isQueryable ? totalOf(emailsQuery, denied) : null;
-  const otherTotal = isQueryable ? totalOf(otherTabQuery, otherTabDenied) : null;
+  const currentTotal = isQueryable && !isForbidden ? totalOf(emailsQuery, denied) : null;
+  const otherTotal = isQueryable && !isForbidden ? totalOf(otherTabQuery, otherTabDenied) : null;
   const tabTotals = handled
     ? { waiting: otherTotal, handled: currentTotal }
     : { waiting: currentTotal, handled: otherTotal };
-  const waitingTotal = hasFilters ? totalOf(allWaitingQuery, allWaitingDenied) : tabTotals.waiting;
+  const queueAlert: EmailQueueAlertDto | null =
+    isQueryable && !isForbidden && alertDenied.deniedError === null && alertQuery.isSuccess
+      ? alertQuery.data
+      : null;
 
   /** Đổi thẻ hay đổi lọc đều về trang 1. */
   const changeView = (patch: Partial<Omit<QueueView, 'page'>>) => {
@@ -169,9 +218,19 @@ export function EmailQueuePage() {
     setView((prev) => ({ ...prev, ...patch, page: 1 }));
   };
   const retryAll = () => {
+    if (isForbidden) {
+      setForbidden(null);
+      denied.retry();
+      otherTabDenied.retry();
+      alertDenied.retry();
+      return;
+    }
     source.retry();
     otherTabDenied.retry();
-    allWaitingDenied.retry();
+    alertDenied.retry();
+    if (alertDenied.deniedError === null && alertQuery.isError) {
+      void alertQuery.refetch();
+    }
   };
   const clearFilters = () => {
     setSearchDraft('');
@@ -236,6 +295,26 @@ export function EmailQueuePage() {
     return total === null ? label : t('mailbox:queue.tabs.withTotal', { label, total });
   };
 
+  const queueAlertMessage = (() => {
+    if (queueAlert === null || (!queueAlert.over_count && !queueAlert.over_wait)) {
+      return null;
+    }
+    if (queueAlert.over_count && queueAlert.over_wait) {
+      return t('mailbox:queue.tooManyAndTooLong', {
+        count: queueAlert.waiting,
+        limit: queueAlert.max_waiting,
+        minutes: queueAlert.wait_minutes,
+      });
+    }
+    if (queueAlert.over_count) {
+      return t('mailbox:queue.tooMany', {
+        count: queueAlert.waiting,
+        limit: queueAlert.max_waiting,
+      });
+    }
+    return t('mailbox:queue.tooLong', { minutes: queueAlert.wait_minutes });
+  })();
+
   return (
     <Stack gap="lg">
       <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
@@ -254,10 +333,8 @@ export function EmailQueuePage() {
       </Group>
 
       <LeftScopeNotice />
-      {waitingTotal !== null && waitingTotal > MAX_WAITING_MAILS ? (
-        <AdminAlert variant="warning">
-          {t('mailbox:queue.tooMany', { count: waitingTotal, limit: MAX_WAITING_MAILS })}
-        </AdminAlert>
+      {queueAlertMessage !== null ? (
+        <AdminAlert variant="warning">{queueAlertMessage}</AdminAlert>
       ) : null}
 
       <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
@@ -330,8 +407,8 @@ export function EmailQueuePage() {
         </Tabs.List>
         <Tabs.Panel value={activeTab} pt="lg">
           <ListStates
-            isLoading={!isQueryable || source.isPending || isPastLastPage}
-            error={isQueryable ? (denied.deniedError ?? emailsQuery.error) : null}
+            isLoading={!isQueryable || (!isForbidden && (source.isPending || isPastLastPage))}
+            error={isQueryable ? (forbiddenError ?? denied.deniedError ?? emailsQuery.error) : null}
             onRetry={retryAll}
             isEmpty={emails.length === 0}
             emptyMessage={t(`mailbox:queue.empty.${hasFilters ? 'noMatches' : activeTab}`)}

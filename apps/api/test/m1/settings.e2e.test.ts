@@ -38,7 +38,7 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
     await testApp.close();
   });
 
-  it('returns all 8 system setting keys with value and default for ADMIN, and rejects non-settings.manage with 403', async () => {
+  it('returns all 10 system setting keys with value and default for ADMIN, and rejects non-settings.manage with 403', async () => {
     const server = testApp.app.getHttpServer();
 
     for (const user of [coordUser, engUser]) {
@@ -61,7 +61,7 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
     const body = res.body as Record<string, { value: unknown; default: unknown }>;
     const expectedKeys = Object.keys(SYSTEM_SETTINGS);
     expect(Object.keys(body).sort()).toEqual([...expectedKeys].sort());
-    expect(expectedKeys).toHaveLength(8);
+    expect(expectedKeys).toHaveLength(10);
 
     for (const key of expectedKeys as Array<keyof typeof SYSTEM_SETTINGS>) {
       expect(body[key]).toEqual({
@@ -160,5 +160,46 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
         .send({ username: victim.username, password: victim.password }),
     );
     expectUnifiedInvalidCredentials(rightWhileLocked);
+  });
+
+  it('T03-12: persists email.queue_wait_minutes and email.queue_max_waiting independently via PUT and GET without changing other keys', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const beforeRes = await request(server).get('/api/v1/settings').set('Cookie', adminUser.cookie);
+    expect(beforeRes.status).toBe(200);
+    const before = beforeRes.body as Record<string, { value: unknown; default: unknown }>;
+
+    const putWait = await request(server)
+      .put('/api/v1/settings')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ 'email.queue_wait_minutes': 25 });
+    expect(putWait.status).toBe(200);
+
+    const afterWaitRes = await request(server)
+      .get('/api/v1/settings')
+      .set('Cookie', adminUser.cookie);
+    expect(afterWaitRes.status).toBe(200);
+    expect(afterWaitRes.body).toEqual({
+      ...before,
+      'email.queue_wait_minutes': { value: 25, default: 15 },
+    });
+
+    const putMax = await request(server)
+      .put('/api/v1/settings')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ 'email.queue_max_waiting': 6 });
+    expect(putMax.status).toBe(200);
+
+    const afterMaxRes = await request(server)
+      .get('/api/v1/settings')
+      .set('Cookie', adminUser.cookie);
+    expect(afterMaxRes.status).toBe(200);
+    expect(afterMaxRes.body).toEqual({
+      ...before,
+      'email.queue_wait_minutes': { value: 25, default: 15 },
+      'email.queue_max_waiting': { value: 6, default: 10 },
+    });
   });
 });

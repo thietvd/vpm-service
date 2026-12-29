@@ -659,7 +659,7 @@ Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lư
 | Gia hạn watch / làm mới token thất bại | Bất kỳ lần nào |
 | Thư ở trạng thái `LOI` | Bất kỳ thư nào |
 
-**Đã có ở đợt 2.2** (màn `EM-05`, `GET /emails/health`, tự tải lại mỗi phút): giờ nhận thư gần nhất; số thư chờ, thư chờ lâu nhất, thư đã sửa tay; thư mới, thư lỗi, thư lỗi hệ thống; độ trễ từ lúc nhận đến kết quả đầu tiên trong 24 giờ (p50, p99, lớn nhất); tỷ lệ vào hàng đợi theo mẫu, đánh dấu khi vượt 5%. Cảnh báo lâu không có thư và trạng thái kết nối hộp thư ở đợt 2.3.
+**Đã có ở đợt 2.2** (màn `EM-05`, `GET /emails/health`, tự tải lại mỗi phút): giờ nhận thư gần nhất; số thư chờ, thư chờ lâu nhất, thư đã sửa tay; thư mới, thư lỗi, thư lỗi hệ thống; độ trễ từ lúc nhận đến kết quả đầu tiên trong 24 giờ (p50, p99, lớn nhất); tỷ lệ vào hàng đợi theo mẫu, đánh dấu khi vượt 5%. **Đã thêm ở đợt 2.3:** cảnh báo hàng đợi theo giờ làm việc và số thư (`GET /emails/queue/alert` cho `EM-02`, `queue_alert` trong `GET /emails/health`, cấu hình qua `email.queue_wait_minutes` và `email.queue_max_waiting`), cảnh báo lâu không có thư 08:00–21:00 (`silence`, D67) và trạng thái kết nối hộp thư (`connection`) trên `EM-05`.
 
 Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điều khiển theo dõi các chỉ số trên để phát hiện sớm sự cố nghẽn hoặc trễ nhận thư (căn cứ: CC-01).
 

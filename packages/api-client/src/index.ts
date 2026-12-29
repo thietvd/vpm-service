@@ -100,6 +100,7 @@ export { listEmails, getEmail } from './endpoints/emails.js';
 export {
   getEmailHealth,
   getEmailMessage,
+  getEmailQueueAlert,
   getEmailSource,
   ignoreEmail,
   listEmailMessages,
