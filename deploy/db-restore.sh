@@ -8,7 +8,7 @@
 # hay bớt quyền sau lúc sao lưu không có lại quyền.
 #
 # Mã thoát: 0 xong; 1 chưa phục hồi, CSDL đang dùng vẫn nguyên; 3 đã phục hồi nhưng phải kiểm tài khoản
-# trước khi mở `web`; 4 không rõ đã đổi tên CSDL chưa.
+# trước khi mở `web`; 4 không rõ đã thay CSDL chưa.
 set -euo pipefail
 umask 077
 
@@ -16,9 +16,10 @@ umask 077
 phase=KIEM
 reason='bị ngắt hoặc gặp lỗi ngoài dự kiến'
 result=3
-errors=
-created= # có thể đã tạo CSDL tạm
-limited= # CSDL đang dùng có thể đang bị chặn kết nối
+errors=/dev/null
+open=     # đã biết chắc CSDL đang dùng không bị một lần chạy trước chặn kết nối
+compared= # đã so xong tài khoản
+temp_oid=
 
 # Không in được ra màn hình thì vẫn làm tiếp, không đổi mã thoát.
 say() { printf '%s\n' "$@" 2>/dev/null || :; }
@@ -33,45 +34,85 @@ in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
 # sql <vai trò> <CSDL> <câu lệnh>
 sql() { in_postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3" </dev/null; }
 
-# Chỗ duy nhất dọn dẹp và chọn mã thoát.
+# Lệnh đã gửi mà mất liên lạc thì có thể vẫn đang chờ chạy trong container. Dừng container là dừng hẳn mọi
+# lệnh đó, nên điều đọc được sau hàm này là chắc chắn. Không dựng lại container có sẵn: bản mã đang mở có
+# thể khác bản đang chạy.
+restart_postgres() {
+  docker compose stop postgres >/dev/null 2>>"$errors" &&
+    docker compose up -d --no-recreate --wait postgres >/dev/null 2>>"$errors"
+}
+
+# Lệnh in ra cho người vận hành chạy tay.
+by_hand='  docker compose exec postgres psql -U postgres'
+restart_by_hand='  docker compose stop postgres && docker compose up -d --no-recreate --wait postgres'
+
+# Kết luận khi hỏng ở NAP, SO, DOI. Đã thay CSDL hay chưa chỉ xét bằng OID, không bằng tên. Đặt `code`, và
+# đổi pha sang XONG nếu thật ra đã xong.
+settle() {
+  local current=
+  if restart_postgres; then
+    current=$(sql vpm postgres "select oid from pg_database where datname = 'vpm'") || current=
+  fi
+  if [[ $current =~ ^[0-9]+$ ]]; then
+    if [ "$phase" = DOI ] && [ "$current" = "$temp_oid" ]; then
+      phase=XONG
+      return
+    fi
+    warn "db-restore: $reason. CSDL đang dùng vẫn nguyên."
+    sql postgres postgres "$reopen" ||
+      warn 'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng. Chạy lệnh này xong mới mở dịch vụ:' \
+        "$by_hand -c '$reopen'"
+    sql postgres postgres "$drop" ||
+      warn 'CHƯA XÁC NHẬN ĐƯỢC là đã xóa CSDL tạm. Lần chạy sau tự xóa, muốn xóa ngay thì chạy:' \
+        "$by_hand -c '$drop'"
+  elif [ "$phase" = DOI ]; then
+    code=4
+    warn "db-restore: $reason. KHÔNG RÕ đã thay CSDL chưa. ĐỪNG mở dịch vụ. Chạy lần lượt hai lệnh này:" \
+      "$restart_by_hand" \
+      "$by_hand -Atc \"select oid from pg_database where datname = 'vpm'\"" \
+      "Ra $temp_oid là đã phục hồi xong: làm mục \"Kiểm tài khoản trước khi mở web\" ở deploy/README.md." \
+      'Ra số khác là chưa phục hồi: chạy lệnh dưới đây, rồi phục hồi lại từ đầu.' \
+      "$by_hand -c '$reopen'" \
+      'Không ra số nào: giữ nguyên, không mở dịch vụ, hỏi người phụ trách.'
+  else
+    warn "db-restore: $reason. CSDL đang dùng vẫn nguyên." \
+      'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng và đã xóa CSDL tạm. Chạy lần lượt ba lệnh này:' \
+      "$restart_by_hand" \
+      "$by_hand -c '$reopen'" \
+      "$by_hand -c '$drop'"
+  fi
+}
+
+# Chỗ duy nhất kết luận, dọn dẹp và chọn mã thoát.
 finish() {
   trap - EXIT
   trap : INT TERM HUP
   set +e
-  local code=1 by_hand='  docker compose exec postgres psql -U postgres'
+  local code=1
   case $phase in
-    XONG) code=$result ;;
-    DOI)
-      code=4
-      warn "db-restore: không rõ đã đổi tên CSDL chưa. ĐỪNG mở dịch vụ, ĐỪNG chạy lại script. Chạy lệnh này trước:" \
-        "$by_hand -c 'drop database $temp with (force)'" \
-        'Xóa được là chắc chắn chưa đổi: chạy lệnh dưới đây, rồi phục hồi lại từ đầu.' \
-        "$by_hand -c '$reopen'" \
-        'Báo không có CSDL đó thì xem danh sách CSDL:' \
-        "$by_hand -lqt" \
-        "Có $old là đã phục hồi xong, làm tiếp như mã thoát $result." \
-        'Mọi trường hợp khác: giữ nguyên, không mở dịch vụ, hỏi người phụ trách.'
+    KIEM)
+      warn "db-restore: $reason. Chưa làm gì."
+      [ -n "$open" ] ||
+        warn 'Chưa kiểm được CSDL có đang bị chặn kết nối không. Khi không còn lần phục hồi nào chạy thì xem bằng lệnh:' \
+          "$by_hand -Atc \"select datconnlimit from pg_database where datname = 'vpm'\"" \
+          'Ra 0 là đang bị chặn, mở bằng lệnh:' \
+          "$by_hand -c 'alter database vpm connection limit -1'"
       ;;
-    *)
-      if [ "$phase" = KIEM ]; then
-        warn "db-restore: $reason. Chưa làm gì."
-      else
-        warn "db-restore: $reason. CSDL đang dùng vẫn nguyên."
-      fi
-      if [ -n "$limited" ] && ! sql postgres postgres "$reopen"; then
-        warn 'CSDL đang dùng CÒN BỊ CHẶN KẾT NỐI. Chạy lệnh này xong mới mở được dịch vụ:' \
-          "$by_hand -c '$reopen'"
-      fi
-      if [ -n "$created" ] && ! sql postgres postgres "drop database if exists $temp with (force)"; then
-        warn "Chưa xóa được CSDL tạm $temp. Lần chạy sau tự xóa, muốn xóa ngay thì chạy:" \
-          "$by_hand -c 'drop database if exists $temp with (force)'"
-      fi
-      ;;
+    NAP | SO | DOI) settle ;;
   esac
-  if [ "$code" = 0 ]; then
-    rm -f "$errors"
-  elif [ -n "$errors" ]; then
-    warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
+  if [ "$phase" = XONG ]; then
+    code=$result
+    say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
+    [ -z "$compared" ] || say 'Đã so xong tài khoản với CSDL cũ.'
+    say "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
+      "  docker compose exec postgres dropdb -U postgres $old"
+  fi
+  if [ "$errors" != /dev/null ]; then
+    if [ "$code" = 0 ]; then
+      rm -f "$errors"
+    else
+      warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
+    fi
   fi
   exit "$code"
 }
@@ -84,13 +125,12 @@ trap '' PIPE
 for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
-[ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
 
-# Mỗi lần chạy dùng tên CSDL riêng: lệnh của lần trước đến muộn không đụng được CSDL của lần này.
 run=$(date +%Y%m%d_%H%M%S)_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 [[ $run =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{8}$ ]] || fail 'không tạo được mã lần chạy'
 temp=vpm_phuc_hoi_$run
 old=vpm_truoc_$run
+drop="drop database if exists $temp with (force)"
 say "Mã lần chạy: $run"
 
 # --- KIEM: không đụng gì, chỉ mở lại CSDL đang dùng nếu lần trước để nó bị chặn ---
@@ -100,16 +140,6 @@ say "Mã lần chạy: $run"
 env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
 exec 9<"$(dirname "$env_file")"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
-
-# Người khác ghi được vào thư mục thì thay được tệp giữa lúc kiểm và lúc nạp.
-file=$(realpath -e "$1") || fail "không có tệp $1"
-[ -s "$file" ] || fail "tệp $file trống"
-dir=$(dirname "$file")
-owner=$(stat -c %u "$file") || fail "không đọc được quyền của $file"
-access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $dir"
-[ "$access" = "700 $EUID" ] ||
-  fail "thư mục chứa tệp sao lưu phải có quyền 700 và thuộc tài khoản đang chạy script: $dir"
-[ "$owner" = "$EUID" ] || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
 
 # Chỉ nhận trạng thái chắc chắn đã dừng. Container đang khởi động lại liên tục cũng là đang chạy.
 check_services() {
@@ -127,20 +157,33 @@ check_services() {
 }
 check_services
 
-errors=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
-# Không dựng lại container có sẵn: bản mã đang mở có thể khác bản đang chạy.
-docker compose up -d --no-recreate --wait postgres || fail 'không chạy được postgres'
+# Lệnh còn sót của lần chạy trước không được đến giữa lần này. Giới hạn kết nối phải xem trước mọi phép kiểm
+# khác, vì lần trước bị ngắt có thể để CSDL đang dùng bị chặn.
+restart_postgres || fail 'không khởi động lại được postgres'
 limit=$(sql vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
 [[ $limit =~ ^(-1|[0-9]+)$ ]] || fail 'không đọc được giới hạn kết nối của CSDL vpm'
-# Giới hạn 0 thì API không chạy được, nên chỉ có thể do một lần phục hồi bị ngắt để lại: trả về -1 dù lần
-# này dừng ở đâu.
+# Giới hạn 0 thì API không chạy được, nên chỉ có thể do một lần phục hồi bị ngắt để lại.
 if [ "$limit" = 0 ]; then
-  reopen='alter database vpm connection limit -1'
-  limited=1
-else
-  reopen="alter database vpm connection limit $limit"
+  limit=-1
+  sql postgres postgres 'alter database vpm connection limit -1' ||
+    fail 'không bỏ được việc chặn kết nối do lần trước để lại'
 fi
+open=1
+reopen="alter database vpm connection limit $limit"
+
+[ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
+# Người khác ghi được vào thư mục thì thay được tệp giữa lúc kiểm và lúc nạp.
+file=$(realpath -e "$1") || fail "không có tệp $1"
+[ -s "$file" ] || fail "tệp $file trống"
+dir=$(dirname "$file")
+owner=$(stat -c %u "$file") || fail "không đọc được quyền của $file"
+access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $dir"
+[ "$access" = "700 $EUID" ] ||
+  fail "thư mục chứa tệp sao lưu phải có quyền 700 và thuộc tài khoản đang chạy script: $dir"
+[ "$owner" = "$EUID" ] || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
+error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
+errors=$error_file
 in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
 
 # --- NAP: nạp vào CSDL tạm ---
@@ -154,8 +197,11 @@ for name in $leftovers; do
   sql postgres postgres "drop database if exists $name with (force)" ||
     fail 'không xóa được CSDL tạm còn sót'
 done
-created=1
 sql postgres postgres "create database $temp owner vpm template template0" || fail 'không tạo được CSDL tạm'
+temp_oid=$(sql vpm postgres "select oid from pg_database where datname = '$temp'") ||
+  fail 'không đọc được OID của CSDL tạm'
+[[ $temp_oid =~ ^[0-9]+$ ]] || fail 'không đọc được OID của CSDL tạm'
+say "CSDL tạm: $temp, OID $temp_oid"
 # Câu lỗi lúc nạp có thể kèm dữ liệu, nên CSDL tạm không ghi lỗi vào nhật ký của postgres.
 sql postgres postgres "
   alter database $temp set log_min_messages = panic;
@@ -176,7 +222,6 @@ at=$(sql vpm postgres 'select now()') || fail 'không lấy được giờ'
 # Từ đây tới lúc đổi tên không ai được ghi vào CSDL đang dùng, nếu không thì thay đổi quyền ghi sau lúc
 # so sẽ mất mà không ai biết. Giới hạn 0 chặn mọi vai trò trừ quản trị `postgres`, và đi theo CSDL sau khi
 # đổi tên. Ba lệnh riêng: giới hạn phải có hiệu lực rồi mới ngắt, ngắt xong mới đếm lại.
-limited=1
 sql postgres postgres 'alter database vpm connection limit 0' || fail 'không chặn được kết nối mới'
 sql postgres postgres "
   select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = 'vpm'" >/dev/null ||
@@ -251,12 +296,12 @@ list_ok() {
   return "$code"
 }
 
-# compare <danh sách ở CSDL cũ> <danh sách ở CSDL tạm>: dòng đầu `0|<số dòng sau đó>`, rồi mỗi tài khoản
-# lệch một dòng `id|các phần`. Nối thêm "" để awk so mã băm như chữ: mã chỉ gồm chữ số, hay dạng 1e5, thì
-# awk so như số.
+# compare <danh sách ở CSDL cũ> <danh sách ở CSDL tạm>: mỗi tài khoản lệch một dòng `1|id|các phần` xếp theo
+# id, rồi dòng kết thúc `2|<số dòng>|<tổng các id>`. Nối thêm "" để awk so mã băm như chữ: mã chỉ gồm chữ
+# số, hay dạng 1e5, thì awk so như số.
 compare() {
   awk -F'|' '
-    function report(id, text) { print id "|" text; n++ }
+    function report(id, text) { print "1|" id "|" text; n++; sum += id }
     $1 == "HET" { ended++; next }
     !ended { old[$1, $2] = $3; in_old[$1]; next }
     { in_new[$1] }
@@ -265,8 +310,25 @@ compare() {
       for (id in in_old) if (!(id in in_new)) report(id, "không có trong bản sao lưu")
       for (id in in_new) if (!(id in in_old)) report(id, "không có ở CSDL cũ")
       for (id in parts) report(id, parts[id])
-      print "0|" n + 0
-    }' <<<"$1"$'\n'"$2" | sort -t'|' -k1,1n
+      printf "2|%d|%.0f\n", n, sum
+    }' <<<"$1"$'\n'"$2" | sort -t'|' -k1,1n -k2,2n
+}
+
+# changed_ok <kết quả của compare>: kiểm lại sau khi xếp thứ tự. Thiếu hay sai một dòng là có người lệch mà
+# không bị khóa.
+changed_ok() {
+  awk -F'|' '
+    BEGIN {
+      split("khóa,khóa tạm,mật khẩu,vai trò,phạm vi", names, ","); for (i in names) known[names[i]]
+      alone["không có trong bản sao lưu"]; alone["không có ở CSDL cũ"]
+    }
+    ended || NF != 3 || $2 == "" || $2 ~ /[^0-9]/ { bad = 1; next }
+    $1 == "2" { ended = 1; total = $2; ids = $3; next }
+    $1 != "1" || $2 + 0 <= last { bad = 1; next }
+    { last = $2 + 0; n++; sum += $2; count = ($3 in alone) ? 0 : split($3, parts, ", ") }
+    $3 == "" { bad = 1 }
+    { for (i = 1; i <= count; i++) if (!(parts[i] in known)) bad = 1 }
+    END { exit (bad || !ended || total "" != (n + 0) "" || ids "" != sprintf("%.0f", sum)) ? 1 : 0 }' <<<"$1"
 }
 
 # Có bảng tài khoản không, và có bao nhiêu bảng.
@@ -293,13 +355,15 @@ elif ! after=$(sql vpm "$temp" "$ACCESS") || ! list_ok "$after"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở bản sao lưu'
 else
   changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
+  changed_ok "$changed" || fail 'không so được trọn vẹn hai danh sách tài khoản'
   mapfile -t lines <<<"$changed"
-  [ "${lines[0]}" = "0|$((${#lines[@]} - 1))" ] || fail 'không so được trọn vẹn hai danh sách tài khoản'
-  if [ "${#lines[@]}" -eq 1 ]; then
+  unset 'lines[-1]' # dòng kết thúc
+  if [ "${#lines[@]}" -eq 0 ]; then
     say 'Không tài khoản nào khác với CSDL cũ.'
   else
+    lines=("${lines[@]#1|}")
     ids=
-    for line in "${lines[@]:1}"; do ids+=${ids:+,}${line%%|*}; done
+    for line in "${lines[@]}"; do ids+=${ids:+,}${line%%|*}; done
     # Nhật ký ghi như `auditDiff` của API: `version` không ghi.
     sql vpm "$temp" "
       with newly_locked as (
@@ -313,8 +377,9 @@ else
       select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
-    for line in "${lines[@]:1}"; do say "  id ${line%%|*}: ${line#*|}"; done
+    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
   fi
+  compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
   if ! done_old=$(sql_old "$MIGRATIONS") || ! done_new=$(sql vpm "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
@@ -354,32 +419,19 @@ check_services
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
 
 phase=DOI
-# Các lệnh trong một lần gọi là một giao dịch: không lúc nào thiếu CSDL `vpm`. Kiểm lại giới hạn kết nối vì
-# lệnh trả giới hạn của một lần chạy trước có thể đến muộn và mở cửa cho người khác ghi.
-if sql postgres postgres "
-  do \$\$ begin
-    if (select datconnlimit from pg_database where datname = 'vpm') is distinct from 0 then
-      raise exception 'vpm is open for connections';
-    end if;
-  end \$\$;
+# Các lệnh trong một lần gọi là một giao dịch: không lúc nào thiếu CSDL `vpm`. Kiểm sau khi đổi tên, vì lúc
+# đó không ai khác sửa được hai CSDL này nữa; sai một điều là hủy tất cả.
+sql postgres postgres "
   alter database vpm rename to $old;
   alter database $old owner to postgres;
   revoke connect on database $old from public;
-  alter database $temp rename to vpm"; then
-  phase=XONG
-# Mất kết nối sau khi máy chủ đã ghi thì lệnh trên cũng báo hỏng. Lệnh xóa không có `if exists` phải chờ
-# giao dịch đang dở, nên xóa được là chắc chắn chưa đổi và không đổi được nữa.
-elif sql postgres postgres "drop database $temp with (force)"; then
-  phase=SO
-  created=
-  fail 'không đổi được tên CSDL'
-elif found=$(sql vpm postgres "select count(*) from pg_database where datname = '$old'") &&
-  [ "$found" = 1 ]; then
-  phase=XONG
-else
-  exit 1
-fi
-
-say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.' \
-  "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
-  "  docker compose exec postgres dropdb -U postgres $old"
+  alter database $temp rename to vpm;
+  do \$\$ begin
+    if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
+      raise exception 'old database is open for connections';
+    end if;
+    if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
+      raise exception 'new database is not the restored one';
+    end if;
+  end \$\$" || fail 'không đổi được tên CSDL'
+phase=XONG

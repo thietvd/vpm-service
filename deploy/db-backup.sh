@@ -13,6 +13,7 @@ complete=
 tmp=
 errors=
 target=
+placed= # có thể đã đặt tên đích
 
 # Không in được ra màn hình thì vẫn làm tiếp, không đổi mã thoát.
 say() { printf '%s\n' "$@" 2>/dev/null || :; }
@@ -20,6 +21,15 @@ warn() { say "$@" >&2; }
 fail() {
   reason=$1
   exit 1
+}
+
+# Gỡ tên đích mà lần chạy này vừa đặt: cùng inode với tệp tạm thì đúng là tệp đó, không phải bản cũ trùng
+# tên. Chỉ trả 0 khi gỡ xong đọc lại được thư mục và không còn tên đó. Không tra được tệp thì không có nghĩa
+# là tệp đã mất.
+undo_name() {
+  local names
+  [ "$target" -ef "$tmp" ] && rm -f "$target" && names=$(ls -A "$dir" 2>/dev/null) &&
+    [[ $'\n'$names$'\n' != *$'\n'"${target##*/}"$'\n'* ]]
 }
 
 # Chỗ duy nhất dọn dẹp và chọn mã thoát.
@@ -31,11 +41,8 @@ finish() {
   if [ -z "$complete" ]; then
     code=1
     warn "db-backup: $reason"
-    # Cùng inode với tệp tạm thì đúng là tên do lần chạy này đặt; tên có sẵn của lần khác thì không đụng.
-    if [ -n "$target" ] && [ "$target" -ef "$tmp" ]; then
-      rm -f "$target"
-      [ ! -e "$target" ] || warn "Tệp $target còn lại, không chắc đã xuống đĩa, đừng dùng."
-    fi
+    [ -z "$placed" ] || undo_name ||
+      warn "Chưa xác nhận được đã gỡ $target. Thấy tệp đó thì đừng dùng, vì không chắc đã xuống đĩa."
     [ -z "$errors" ] || warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
   elif [ -n "$errors" ]; then
     rm -f "$errors"
@@ -88,8 +95,13 @@ sync "$tmp" || fail 'không ghi được xuống đĩa'
 
 now=$(date +%Y%m%d-%H%M%S) || fail 'không lấy được giờ'
 target="$dir/vpm-$now-$version.dump"
-# `ln` từ chối khi tên đã có, trong cùng một thao tác; `mv` thì ghi đè.
-ln -T "$tmp" "$target" || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
+# `ln` từ chối khi tên đã có, trong cùng một thao tác; `mv` thì ghi đè. Mã 1 là chắc chắn chưa đặt được tên;
+# mã khác, như khi bị ngắt, thì có thể đã đặt.
+placed=1
+ln_code=0
+ln -T "$tmp" "$target" || ln_code=$?
+[ "$ln_code" != 1 ] || placed=
+[ "$ln_code" = 0 ] || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
 sync "$dir" || fail 'không ghi được xuống đĩa'
 complete=1
 say "$target"
