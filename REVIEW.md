@@ -24,14 +24,14 @@ Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng 
 
 | Nhãn | Khi nào | Chặn gộp? |
 |---|---|---|
-| **Phải sửa** | Sai hành vi theo đặc tả, quyết định đã chốt hoặc hợp đồng task. Vi phạm bảo mật, quyền, phạm vi hoặc lộ dữ liệu, kể cả qua lỗi, log, kiểm thử. Thiếu ca bắt buộc trong bảng tiêu chí đạt của kế hoạch, hoặc ca bắt buộc/ca kiểm của mục Phải sửa vẫn xanh khi bỏ riêng phần sửa hay khi mã sai theo **kiểu dễ gặp** (dưới bảng). | Có |
-| **Nên sửa** | Kiểm thử chỉ lọt **kiểu sai hiếm** (dưới bảng), mở rộng tổ hợp kiểm thử, tăng độ bền hoặc đề xuất cách làm khác khi chưa chứng minh được vi phạm tiêu chí bắt buộc. Tối đa 5 mục. | Không |
+| **Phải sửa** | Sai hành vi theo đặc tả, quyết định đã chốt hoặc hợp đồng task. Vi phạm bảo mật, quyền, phạm vi hoặc lộ dữ liệu, kể cả qua lỗi, log, kiểm thử. Thiếu ca, khẳng định hoặc bằng chứng đối chứng bắt buộc trong bảng tiêu chí đạt của kế hoạch. Ca bắt buộc/ca kiểm của mục Phải sửa vẫn xanh khi bỏ riêng phần sửa, hoặc khi mã sai theo **kiểu dễ gặp** (dưới bảng). | Có |
+| **Nên sửa** | Kiểm thử chỉ lọt **kiểu sai hiếm** (dưới bảng), mở rộng tổ hợp kiểm thử, tăng độ bền hoặc đề xuất cách làm khác khi chưa chứng minh được vi phạm tiêu chí bắt buộc. Tối đa 5 mục, không tính các kiểu sai hiếm. | Không |
 | **Có từ trước** | Lỗi có sẵn trên `dev` mà PR không làm nặng thêm. Trưởng nhóm ghi issue riêng. | Không |
 
-- **Kiểm thử chưa đủ chặt:** người soát nêu cụ thể mã sai thế nào mà ca vẫn xanh, và vì sao kiểu sai đó dễ gặp.
-  - **Kiểu dễ gặp (Phải sửa):** bỏ, đảo hoặc thiếu một vế điều kiện; quên một trường, một bước kiểm quyền, phạm vi hay phiên bản; lệch biên; gọi thừa hoặc thiếu một lần theo cách viết thường dùng trong kho; quên chờ thao tác bất đồng bộ.
-  - **Kiểu hiếm (Nên sửa):** phải dùng cú pháp mà kho không dùng, cần nhiều lỗi cùng lúc bù trừ nhau, hoặc công cụ có sẵn chạy sai mà vẫn báo thành công. Trưởng nhóm ghi các mục này vào issue.
-  - Chỉ áp dụng cho kiểm thử. Lỗi trong mã sản phẩm, script và hướng dẫn vận hành vẫn xét theo bảng trên, dù hiếm.
+- **Kiểm thử chưa đủ chặt** là khi mã được giả định viết sai mà ca bắt buộc/ca kiểm của mục Phải sửa vẫn xanh. Người soát nêu mã sai cụ thể thế nào và căn cứ xếp dễ gặp hay hiếm. Xét cách viết sai **đơn giản nhất** làm ca vẫn xanh: có một cách dễ gặp là Phải sửa, mọi cách tìm được đều hiếm mới là Nên sửa.
+  - **Kiểu dễ gặp:** bỏ, đảo hoặc thiếu một vế điều kiện; quên hoặc ghi sai giá trị một trường; quên một bước kiểm quyền, phạm vi hay phiên bản; lệch biên; gọi thừa hoặc thiếu một lần; quên chờ thao tác bất đồng bộ.
+  - **Kiểu hiếm:** chỉ lọt khi dùng cú pháp chưa có trong mã thực thi của kho (không tính kiểm thử), khi có từ hai lỗi độc lập bù trừ nhau, hoặc khi công cụ bên ngoài dự án trả kết quả sai mà vẫn báo thành công. Gộp theo ca, liệt kê ở cuối báo cáo; trưởng nhóm ghi tất cả vào issue.
+  - **Không dùng ngưỡng này cho lỗi thật:** vi phạm mục 2 do PR gây ra hoặc làm nặng thêm (gồm nới kiểm thử đang có) và lỗi trong mã sản phẩm, script, hướng dẫn vận hành vẫn xét theo bảng trên, dù hiếm.
 - **Assertion hoặc log có thể in bí mật hoặc dữ liệu cá nhân khi kiểm thử đỏ luôn là Phải sửa ở mọi lượt** (mục 2.3–2.4). Không chép dữ liệu đó vào báo cáo.
 - Nếu PR đã dùng cơ chế chung chống lộ dữ liệu trong kiểm thử (`PLAYWRIGHT_NO_COPY_PROMPT` trong `playwright.real.config.ts`, `sessionFetch`/`apiCall`, `safely`, `expectEventually` trong `apps/web/e2e/real/`), người soát chỉ chặn đường lộ cụ thể còn sót, kèm cách tái hiện. Không yêu cầu chứng minh từng điểm gọi.
 - Mỗi lỗi ghi nhãn, `tệp:dòng`, căn cứ (mục đặc tả, quyết định D, task, dòng tiêu chí), đầu vào → kết quả sai, đề xuất sửa và điều kiện đóng.
