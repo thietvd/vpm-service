@@ -39,6 +39,7 @@ sql() { in_postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3" </dev/nul
 value() {
   local got
   got=$(sql "$1" "$2" "select ($3)::text || '|HET'") || return 1
+  [[ $got == ?*'|HET' && $got != *$'\n'* ]] || return 1
   printf '%s' "${got%|HET}"
 }
 
@@ -66,13 +67,14 @@ settle() {
     return
   elif [ "$current" = CHUA_PHUC_HOI ]; then
     warn "db-restore: $reason. CSDL đang dùng vẫn nguyên."
-    true ||
+    sql postgres postgres "$reopen" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã bỏ chặn kết nối tới CSDL đang dùng. Chạy lệnh này xong mới mở dịch vụ:' \
         "$by_hand -c '$reopen'"
     sql postgres postgres "$drop" ||
       warn 'CHƯA XÁC NHẬN ĐƯỢC là đã xóa CSDL tạm. Lần chạy sau tự xóa, muốn xóa ngay thì chạy:' \
         "$by_hand -c '$drop'"
   elif [ "$phase" = DOI ]; then
+    code=4
     warn "db-restore: $reason. KHÔNG RÕ đã thay CSDL chưa. ĐỪNG mở dịch vụ. Chạy lần lượt hai lệnh này:" \
       "$restart_by_hand" \
       "$by_hand -Atc \"select case when oid = $temp_oid then 'DA_PHUC_HOI' else 'CHUA_PHUC_HOI' end from pg_database where datname = 'vpm'\"" \
@@ -127,7 +129,7 @@ finish() {
   fi
   if [ "$errors" != /dev/null ]; then
     if [ "$code" = 0 ]; then
-      :
+      rm -f "$errors"
     else
       warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
     fi
@@ -192,7 +194,6 @@ check_services
 
 # Lệnh còn sót của lần chạy trước không được đến giữa lần này. Giới hạn kết nối và chủ CSDL phải xem trước
 # mọi phép kiểm khác, vì lần trước bị ngắt có thể để CSDL đang dùng bị chặn hoặc còn do `postgres` làm chủ.
-realpath -e "${1:-/}" >/dev/null || fail 'không có tệp'
 restart_postgres || fail 'không khởi động lại được postgres'
 limit=$(value vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
@@ -258,7 +259,7 @@ sql postgres postgres "
 in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || fail 'phục hồi hỏng'
 has_users=$(value vpm "$temp" "select to_regclass('public.\"user\"') is not null") ||
   fail 'không đọc được CSDL tạm'
-true || fail 'bản sao lưu không có bảng tài khoản'
+[ "$has_users" = true ] || fail 'bản sao lưu không có bảng tài khoản'
 
 # --- SO: thu hồi phiên, khóa tài khoản lệch ---
 
@@ -271,7 +272,7 @@ lock_db() {
   sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
     fail 'không chặn được kết nối mới'
   sql postgres postgres "
-    select 1" >/dev/null ||
+    select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db'" >/dev/null ||
     fail 'không ngắt được kết nối đang có'
   connections=$(value postgres postgres "
     select count(*) from pg_stat_activity where datname = '$db' and backend_type = 'client backend'") ||
@@ -290,7 +291,7 @@ value_in() {
 }
 
 lock_db "$temp" 'tạm'
-sql_in "$temp" 'read write' 'update user_session set revoked_at = revoked_at where revoked_at is null' ||
+sql_in "$temp" 'read write' 'update user_session set revoked_at = now() where revoked_at is null' ||
   fail 'không thu hồi được phiên đăng nhập'
 # Một mốc giờ cho cả hai CSDL, để lần khóa tạm hết hạn giữa hai câu không bị coi là khác.
 at=$(value vpm postgres 'select now()') || fail 'không lấy được giờ'
@@ -309,7 +310,7 @@ from \"user\" u cross join lateral (values
   (1, 'khóa',
     u.locked::text),
   (2, 'khóa tạm',
-    u.locked_until::text),
+    case when u.locked_until > '$at' then u.locked_until::text end),
   (3, 'mật khẩu', row(
     u.password_hash,
     u.must_change_password
@@ -325,7 +326,7 @@ from \"user\" u cross join lateral (values
   )::text),
   (5, 'phạm vi', row(
     u.all_stations,
-    (select count(*)
+    (select array_agg(s.station_id order by s.station_id)
       from scoped s
       where s.user_id = u.id),
     u.customer_id,
@@ -410,20 +411,20 @@ MIGRATIONS='select count(*) from drizzle.__drizzle_migrations'
 # báo thì in trước khi đổi tên, để không mất nếu bước đó hỏng.
 warning=
 not_compared() { warning="KHÔNG so được tài khoản với CSDL cũ ($1), chưa khóa ai."; }
-if shape=$(value_in vpm "$SHAPE"); false; then
+if ! shape=$(value_in vpm "$SHAPE"); then
   not_compared 'không đọc được CSDL cũ'
-elif false; then
+elif [ "$shape" = 'false 0' ]; then
   say 'CSDL cũ chưa có bảng nào: không so, không khóa ai.' \
     'Trước khi mở web: làm mục "Kiểm tài khoản trước khi mở web" ở deploy/README.md.'
 elif [[ $shape != 'true '* ]]; then
   not_compared 'CSDL cũ có dữ liệu nhưng không có bảng tài khoản'
-elif { before=$(sql_in vpm 'read only' "$ACCESS"); false; } || ! list_ok "$before"; then
+elif ! before=$(sql_in vpm 'read only' "$ACCESS") || ! list_ok "$before"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở CSDL cũ'
 elif ! after=$(sql_in "$temp" 'read only' "$ACCESS") || ! list_ok "$after"; then
   not_compared 'không đọc được trọn vẹn tài khoản ở bản sao lưu'
 else
   changed=$(compare "$before" "$after") || fail 'không so được hai danh sách tài khoản'
-  changed_ok "$changed" || true || fail 'không so được trọn vẹn hai danh sách tài khoản'
+  changed_ok "$changed" || fail 'không so được trọn vẹn hai danh sách tài khoản'
   mapfile -t lines <<<"$changed"
   unset 'lines[-1]' # dòng kết thúc
   if [ "${#lines[@]}" -eq 0 ]; then
@@ -437,7 +438,7 @@ else
         update \"user\"
         set locked = true, version = version + 1, updated_at = now(), updated_by = null
         where id in ($ids)
-          or id = (select id from \"user\" where username = 't9.khong-doi')
+          and not locked
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
@@ -447,7 +448,7 @@ else
       fail 'không khóa được tài khoản lệch'
     [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
-    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|} | thừa"; done
+    for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
   fi
   compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
@@ -484,6 +485,9 @@ esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
 sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
+open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
+  fail 'không thu hồi được phiên đăng nhập'
+[ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
 check_services
 
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
