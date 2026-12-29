@@ -524,7 +524,8 @@ same T09-01a 'phiên dùng được trước lúc sao lưu' 200 "$(session_code 
 check T09-07a 'khóa mọi quản trị khác' logged sql \
   "update \"user\" set locked = true where username <> 'smoke.quantri'"
 
-# T09-06: mỗi tài khoản đổi đúng một thứ sau lúc sao lưu, tên tài khoản nói thứ đó.
+# T09-06: mỗi tài khoản đổi đúng một thứ sau lúc sao lưu, tên tài khoản nói thứ đó. Vai trò T9_VAI_TRO,
+# T9_KHAC có cùng bộ quyền (trống), nên đổi vai trò chỉ thấy được qua mã vai trò.
 check T09-06t 'tạo được các tài khoản thử' logged sql "
   insert into customer (name, register_address, created_at, updated_at)
     select 't9.' || n, 'x', now(), now() from generate_series(1, 2) n;
@@ -533,7 +534,7 @@ check T09-06t 'tạo được các tài khoản thử' logged sql "
   insert into station (name, type, created_at, updated_at)
     select 't9.' || n, 'OPT', now(), now() from generate_series(1, 3) n;
   insert into role (code, name_vi, name_en, created_at, updated_at)
-    select code, 'x', 'x', now(), now() from unnest(array['T9_VAI_TRO', 'T9_QUYEN']) code;
+    select code, 'x', 'x', now(), now() from unnest(array['T9_VAI_TRO', 'T9_KHAC', 'T9_QUYEN']) code;
   insert into role_permission (role_id, permission, created_at, updated_at)
     select id, 'team.view', now(), now() from role where code = 'T9_QUYEN';
   insert into \"user\" (username, full_name, password_hash, created_at, updated_at)
@@ -541,9 +542,11 @@ check T09-06t 'tạo được các tài khoản thử' logged sql "
       'mat-khau', 'phai-doi-mat-khau', 'vai-tro', 'quyen', 'moi-tram', 'tram', 'tram-con', 'khach-hang',
       'chi-nhanh', 'nhom', 'truong-nhom', 'khoa-san', 'khong-doi', 'chi-ban-sao', 'hai-phan']) name;
   update \"user\" set locked = true where username = 't9.khoa-san';
+  update \"user\" set updated_by = id where username = 't9.khoa';
   insert into user_role (user_id, role_id, created_at, updated_at)
     select u.id, r.id, now(), now() from \"user\" u, role r
-    where (u.username, r.code) in (('t9.vai-tro', 'T9_VAI_TRO'), ('t9.quyen', 'T9_QUYEN'));
+    where (u.username, r.code) in
+      (('t9.vai-tro', 'T9_VAI_TRO'), ('t9.quyen', 'T9_QUYEN'), ('t9.khong-doi', 'T9_KHAC'));
   insert into user_station (user_id, station_id, created_at, updated_at)
     select u.id, s.id, now(), now() from \"user\" u, station s
     where (u.username, s.name) in (('t9.tram', 't9.1'), ('t9.tram-con', 't9.2'));
@@ -563,7 +566,8 @@ change_accounts() {
   update \"user\" set locked_until = now() - interval '1 second' where username = 't9.khoa-tam-het';
   update \"user\" set password_hash = 'y' where username in ('t9.mat-khau', 't9.hai-phan');
   update \"user\" set must_change_password = true where username = 't9.phai-doi-mat-khau';
-  delete from user_role where user_id = (select id from \"user\" where username = 't9.vai-tro');
+  update user_role set role_id = (select id from role where code = 'T9_KHAC')
+    where user_id = (select id from \"user\" where username = 't9.vai-tro');
   delete from role_permission where role_id = (select id from role where code = 'T9_QUYEN');
   update \"user\" set all_stations = true where username in ('t9.moi-tram', 't9.hai-phan');
   delete from user_station where user_id = (select id from \"user\" where username = 't9.tram');

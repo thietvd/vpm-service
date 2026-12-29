@@ -178,7 +178,7 @@ case $(sql vpm vpm "$HAS_USERS") in
           insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
           select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
           from newly_locked" || failed 'không khóa được tài khoản lệch'
-        echo 'Tài khoản khác với CSDL cũ. Tài khoản nào có trong bản sao lưu thì đang bị khóa:'
+        echo 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
         sed 's/^\([0-9]*\)|/  id \1: /' <<<"$changed"
       fi
     fi
