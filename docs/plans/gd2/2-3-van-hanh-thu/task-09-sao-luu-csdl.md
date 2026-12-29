@@ -58,6 +58,11 @@ Hai script cần `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; thiếu thì dừng, nêu 
 - **So xong tài khoản thì in `Đã so xong tài khoản với CSDL cũ.` sau khi đổi tên.** Không có dòng này, hoặc mã 3, mã 4, hoặc CSDL cũ trống, thì phải kiểm tài khoản trước khi mở `web`.
 - **`db-backup.sh`:** đã đặt tên tệp mà không xác nhận được là đã gỡ thì báo đường dẫn kèm chữ "đừng dùng".
 
+**Sửa sau soát lượt 3 của PR #322 (29/12/2026, chủ dự án đồng ý)**, thắng các đoạn trên:
+- **Chủ CSDL:** lúc chặn kết nối thì chuyển chủ `vpm` sang `postgres` trong cùng giao dịch, để chính vai trò `vpm` không mở lại được. Chưa đổi tên mà dừng thì trả chủ và giới hạn cùng lúc; lần chạy sau thấy còn lệch thì trả ngay ở pha 1.
+- **Giá trị đọc từ PostgreSQL có dấu kết thúc**, thiếu dấu là không đọc được. OID so ngay trong PostgreSQL.
+- **Một luật bỏ kiểm tài khoản:** mã 0, có dòng `Đã so xong tài khoản với CSDL cũ.`, và mọi lần chạy trước đều mã 1. Không có ngoại lệ khác.
+
 Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-phuc-hoi.*` quyền `600`, màn hình chỉ có đường dẫn. Xong việc mà không lỗi thì xóa tệp này.
 
 **`db-backup.sh`:** khóa → kiểm thư mục → `pg_dump -Fc` vào tệp tạm cùng thư mục → đọc lại toàn bộ bằng `pg_restore -f /dev/null` → `sync` → đặt tên bằng `ln -T` (từ chối khi tên đã có) → xóa tệp tạm.
