@@ -10,6 +10,7 @@ Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu và 
 - Tên miền đã trỏ về máy chủ, cổng 80 và 443 mở ra ngoài để Caddy tự xin chứng chỉ HTTPS.
 - Kho tệp S3:
   - Địa chỉ `https:` (API từ chối `http:`).
+  - Bucket **dành riêng cho bản cài này**. Mỗi đêm hệ thống xóa tệp thư gốc quá hạn mà không thư nào trong CSDL của nó dùng, nên bản chạy thử và bản thật dùng chung bucket thì sẽ xóa thư của nhau. Phục hồi CSDL vào một bản khác thì bản đó cũng phải dùng bucket khác.
   - Bucket **không bật lưu phiên bản**: hệ thống từ chối xóa thư quá hạn ở bucket có phiên bản, vì bản cũ vẫn còn trong kho.
   - Khóa truy cập có quyền **liệt kê**, đọc, ghi và **xóa** tệp. Quyền liệt kê để mỗi đêm tìm và xóa tệp thư gốc quá hạn mà không thư nào dùng; thiếu quyền này thì việc xóa thư quá hạn báo lỗi mỗi đêm.
 

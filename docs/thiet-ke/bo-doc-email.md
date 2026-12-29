@@ -605,7 +605,10 @@ interface ParsedEmailV1 {
 **Dòng thư phải tới trong vòng 1 giờ sau tệp:** tệp còn sót lại vì tiến trình tắt giữa chừng, hoặc vì giữ lại như trên, được dọn theo §14. Để việc dọn không xóa nhầm tệp của lượt đang chạy, mọi giao dịch ghi `eml_path`:
 
 1. Lấy khóa tệp thư (`M5_EMAIL_FILES`) dạng dùng chung ở câu lệnh đầu tiên, trước khóa khách hàng.
-2. Ngay trước khi ghi dòng thư, so giờ hiện tại với giờ đã ghi lại ngay trước lúc lưu tệp. Quá 1 giờ thì không ghi dòng thư, xóa tệp của mình và báo lỗi; lần quét hộp thư sau tải lại từ đầu với khóa tệp mới.
+2. Hỏi kho tệp xem tệp của mình còn không. Đang giữ khóa dùng chung thì việc dọn không xóa được nữa, nên hỏi một lần là đủ. Bước này chặn trường hợp đồng hồ của kho chậm nhiều giờ: tệp vừa lưu đã bị coi là cũ và bị dọn.
+3. Ngay trước khi ghi dòng thư, sau mọi lần chờ khóa, so giờ hiện tại với giờ đã ghi lại ngay trước lúc lưu tệp: phải trong khoảng 0 tới 1 giờ. Đồng hồ máy chủ lùi lại thì cũng là không đạt.
+
+Tệp không còn, kho không trả lời được, hoặc quá hạn thì không ghi dòng thư, xóa tệp của mình và báo lỗi; lần quét hộp thư sau tải lại từ đầu với khóa tệp mới.
 
 Dòng thư không có tệp (`LOI`, thư quá lớn) không cần khóa này và không có hạn 1 giờ.
 
@@ -667,10 +670,13 @@ Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điề
   - Xong các thư trên thì **dọn tệp không có dòng thư nào trỏ tới** (§12.3):
     - Chỉ xét tệp có khóa đúng mẫu (§12.1), ghi hơn 24 giờ, và tháng trong khóa (theo UTC) trước tháng của mốc xóa. Khóa không ghi ngày, nên tệp cùng tháng với mốc chờ tới tháng sau.
     - Đọc kho theo năm, theo tháng, từng trang; mỗi 200 tệp hỏi CSDL một lần để bỏ các tệp đang có dòng thư.
+    - Trang mà kho S3 trả về phải đủ và đúng: có tệp hay thư mục ngoài thư mục đang quét, số lượng khác với số kho tự báo, hoặc mã trang sau trùng mã vừa gửi thì cả trang là lỗi, không dùng phần nào.
     - Với từng tệp còn lại, trong một giao dịch: lấy khóa tệp thư dạng riêng, chờ tối đa 5 giây; đọc lại CSDL, có dòng thư thì giữ; kho báo không còn tệp thì bỏ qua, không đếm; rồi mới xóa.
-    - Vì sao không xóa nhầm: lượt thu nhận chỉ ghi dòng thư khi tệp chưa quá 1 giờ và đang giữ khóa dùng chung, còn việc dọn chỉ xóa tệp quá 24 giờ khi đã có khóa riêng. Khoảng cách giữa hai mốc bù cho đồng hồ của kho tệp lệch với máy chủ.
+    - Giao dịch đó luôn ở mức `read committed`, dù máy chủ CSDL đặt mặc định khác: câu đọc lại phải thấy dòng thư vừa ghi xong trong lúc chờ khóa.
+    - Vì sao không xóa nhầm: lượt thu nhận chỉ ghi dòng thư khi tệp còn, chưa quá 1 giờ và đang giữ khóa dùng chung, còn việc dọn chỉ xóa tệp quá 24 giờ khi đã có khóa riêng. Khoảng cách giữa hai mốc bù cho đồng hồ của kho tệp lệch với máy chủ; lệch hơn nữa thì lượt thu nhận thấy tệp đã mất và làm lại từ đầu.
+    - **Mỗi CSDL phải có kho riêng.** Việc dọn chỉ biết dòng thư trong CSDL của mình, nên hai bản cài dùng chung một kho sẽ xóa tệp của nhau.
     - Thư mục hoặc tệp lỗi thì tính một lỗi rồi làm tiếp phần khác. Riêng hết 5 giây chờ khóa thì dừng, hàng đợi thử lại sau. Log chỉ có mã, không có khóa tệp.
-  - Tiến trình nền đang tắt, hoặc hàng đợi hết giờ chờ: làm xong tệp đang xóa rồi dừng, báo cùng mã lỗi trên.
+  - Tiến trình nền đang tắt, hoặc hàng đợi hết giờ chờ: làm xong tệp đang xóa rồi dừng, báo cùng mã lỗi trên. Đang chờ khóa tệp thư thì lấy được khóa là dừng, không xóa.
   - Lượt có xóa hoặc có lỗi thì ghi một dòng `audit_log` (`email_retention`): mốc thời gian (tính tới giây), ba con số dưới đây, mã riêng của lượt (`run`).
     - `deleted`: số thư đã xóa tệp.
     - `failed`: số thư, tệp, thư mục không xử lý được.
