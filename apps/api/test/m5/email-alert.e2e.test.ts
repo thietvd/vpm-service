@@ -235,7 +235,7 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
   const scopeOf = (stationIds: number[], allStations = false): UserScope => ({
     allStations,
     stationIds,
-    teamId: null,
+    ledTeamIds: [],
   });
 
   it('T03-01: counts working time across overnight close; strict > 15m; future received_at is 0', async () => {

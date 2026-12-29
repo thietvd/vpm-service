@@ -261,7 +261,7 @@ describe('EM-02 EmailQueuePage', SLOW, () => {
   });
 
   describe('T06-13: đã có tổng cũ trong cache rồi quay lại hàng đợi', () => {
-    const FILTER = { reason: 'KHONG_TIM_THAY_THIET_BI' };
+    const FILTER = { reason: 'KHONG_TIM_THAY_THIET_BI' } as const;
     const MAIN = { ...WAITING, ...FILTER };
     const OTHER = { handled: true, ...FILTER, ...COUNT_ONLY };
 
