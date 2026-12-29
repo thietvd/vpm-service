@@ -55,7 +55,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
+for name in COMPOSE_FILE; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 [ $# -eq 1 ] || fail 'cách dùng: db-backup.sh <thư mục lưu>'
@@ -64,7 +64,7 @@ dir=$1
 # Khóa chung với db-restore.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
 env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
-exec 9<"$(dirname "$env_file")"
+exec 9<"$(dirname "${BASH_SOURCE[0]}")/compose.yaml"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác, chưa làm gì'
 
 [ -d "$dir" ] || mkdir -p "$dir"
@@ -86,7 +86,7 @@ running_version() {
     image=$(docker inspect -f '{{.Config.Image}}' "${ids%%$'\n'*}" 2>>"$errors") &&
     [[ ${image##*:} =~ ^[A-Za-z0-9_.-]+$ ]] && echo "${image##*:}"
 }
-version=$(running_version) || version=khong-ro
+version=${VPM_VERSION:-local} || version=khong-ro
 
 in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
