@@ -55,7 +55,13 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
         if (signal.aborted) {
           throw new StaleScopeAbortError();
         }
-        if (getScopeGeneration() === capturedScope && checkReadyNow()) {
+        // The ref holds the latest render, so a query left from an older render must also meet the
+        // condition it was created with.
+        if (
+          getScopeGeneration() === capturedScope &&
+          (isReadyNow === undefined || isReadyNow()) &&
+          checkReadyNow()
+        ) {
           return;
         }
         if (

@@ -2016,9 +2016,15 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
       });
       await flushZero();
-      expect(api.gets('/emails/queue').length).toBe(queueBefore + 2);
+      expectGets(
+        api,
+        [WAITING, { handled: true, ...COUNT_ONLY }],
+        'Thử lại phải gửi đúng GET danh sách và GET đếm thẻ kia',
+        queueBefore,
+      );
       expect(api.gets('/emails/queue/alert').length).toBe(alertBefore + 1);
       expect(rowIds()).toEqual([301, 302]);
+      expect(tabNames()).toEqual(['Chờ xử lý (2)', 'Đã sửa (1)']);
       expect(screen.queryByRole('alert')?.textContent).toBe(
         'Có thư chờ quá 20 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
       );
