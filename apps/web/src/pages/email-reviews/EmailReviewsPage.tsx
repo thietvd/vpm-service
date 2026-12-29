@@ -444,30 +444,33 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
     [dispatch, queryClient, userId],
   );
 
-  const computePostSaveFocus = (id: number, sentStatus: ReviewStatus): FocusTarget | null => {
-    if (stateRef.current.applied.status !== sentStatus || sentStatus === 'DONE') {
-      return null;
-    }
-    const activeEl = document.activeElement;
-    const cardEl = cardRefs.current.get(id);
-    const shouldMoveFocus =
-      activeEl === null ||
-      activeEl === document.body ||
-      (cardEl !== undefined && cardEl.contains(activeEl));
-    if (!shouldMoveFocus) {
-      return null;
-    }
-    const currentVisible = visibleIdsRef.current;
-    const oldIndex = currentVisible.indexOf(id);
-    const remaining = currentVisible.filter((cardId) => cardId !== id);
-    if (remaining.length > 0) {
-      return {
-        kind: 'card',
-        id: remaining[Math.min(Math.max(0, oldIndex), remaining.length - 1)]!,
-      };
-    }
-    return { kind: 'tab', status: sentStatus };
-  };
+  const computePostSaveFocus = useCallback(
+    (id: number, sentStatus: ReviewStatus): FocusTarget | null => {
+      if (stateRef.current.applied.status !== sentStatus || sentStatus === 'DONE') {
+        return null;
+      }
+      const activeEl = document.activeElement;
+      const cardEl = cardRefs.current.get(id);
+      const shouldMoveFocus =
+        activeEl === null ||
+        activeEl === document.body ||
+        (cardEl !== undefined && cardEl.contains(activeEl));
+      if (!shouldMoveFocus) {
+        return null;
+      }
+      const currentVisible = visibleIdsRef.current;
+      const oldIndex = currentVisible.indexOf(id);
+      const remaining = currentVisible.filter((cardId) => cardId !== id);
+      if (remaining.length > 0) {
+        return {
+          kind: 'card',
+          id: remaining[Math.min(Math.max(0, oldIndex), remaining.length - 1)]!,
+        };
+      }
+      return { kind: 'tab', status: sentStatus };
+    },
+    [stateRef],
+  );
 
   const handleSave = useCallback(
     async (
@@ -585,7 +588,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
         outcome: { kind: 'failed', error: result.error },
       });
     },
-    [stateRef, dispatch, queryClient, userId],
+    [stateRef, dispatch, queryClient, userId, computePostSaveFocus],
   );
 
   const handleLineChange = (value: string | null) => {

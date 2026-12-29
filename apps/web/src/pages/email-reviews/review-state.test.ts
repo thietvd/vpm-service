@@ -137,16 +137,13 @@ describe('reviewReducer (pure state machine)', () => {
         const cardADuring = duringCards.find((c) => c.email.id === 501);
         expectSafe(
           cardADuring !== undefined && cardADuring.reading_hash === REVIEW_HASH_1,
-          `[${pCase.name}/${oCase.name}] Trong lúc lưu, thẻ A phải hiện đúng bản chụp H1`,
+          'Trong lúc lưu, thẻ A phải hiện đúng bản chụp H1',
         );
         expectSafe(
           state.entries[501]?.draft.reading_hash === REVIEW_HASH_1,
-          `[${pCase.name}/${oCase.name}] Nháp A phải giữ H1 trong lúc lưu`,
+          'Nháp A phải giữ H1 trong lúc lưu',
         );
-        expectSafe(
-          state.entries[502]?.seq === seqB,
-          `[${pCase.name}/${oCase.name}] Nháp B phải còn nguyên trong lúc lưu A`,
-        );
+        expectSafe(state.entries[502]?.seq === seqB, 'Nháp B phải còn nguyên trong lúc lưu A');
 
         // Now PUT A finishes.
         state = reviewReducer(state, {
@@ -158,13 +155,10 @@ describe('reviewReducer (pure state machine)', () => {
           outcome: oCase.outcome,
         });
 
-        expectSafe(
-          state.saving[501] === undefined,
-          `[${pCase.name}/${oCase.name}] Sau khi lưu xong phải nhả cờ saving[A]`,
-        );
+        expectSafe(state.saving[501] === undefined, 'Sau khi lưu xong phải nhả cờ saving[A]');
         expectSafe(
           state.entries[502]?.seq === seqB,
-          `[${pCase.name}/${oCase.name}] Nháp B không được bị ảnh hưởng khi PUT A kết thúc`,
+          'Nháp B không được bị ảnh hưởng khi PUT A kết thúc',
         );
 
         const afterCards = visibleReviewCards(state, pCase.reloadItems);
@@ -173,61 +167,58 @@ describe('reviewReducer (pure state machine)', () => {
 
         // Invariant 1: no invisible orphan draft!
         if (entryAAfter !== undefined) {
-          expectSafe(
-            cardAAfter !== undefined,
-            `[${pCase.name}/${oCase.name}] Không được tồn tại nháp vô hình cho A`,
-          );
+          expectSafe(cardAAfter !== undefined, 'Không được tồn tại nháp vô hình cho A');
           // Invariant 2: displayed card and draft ALWAYS share the same reading_hash!
           expectSafe(
             cardAAfter!.reading_hash === entryAAfter.draft.reading_hash,
-            `[${pCase.name}/${oCase.name}] Bản đang nhìn và đáp án phải luôn cùng reading_hash`,
+            'Bản đang nhìn và đáp án phải luôn cùng reading_hash',
           );
         }
 
         if (oCase.name === 'succeeded') {
-          expectSafe(entryAAfter === undefined, `[${pCase.name}/succeeded] Nháp A phải được xóa`);
+          expectSafe(entryAAfter === undefined, 'Khi lưu thành công, nháp A phải được xóa');
           expectSafeEqual(
             state.saved[501],
             { version: 1, item: null },
-            `[${pCase.name}/succeeded] Trên TODO chỉ lưu số phiên bản, không giữ DTO`,
+            'Trên TODO chỉ lưu số phiên bản, không giữ DTO',
           );
         } else if (oCase.name === 'staleVersion') {
           expectSafe(
             entryAAfter?.problem === 'STALE_VERSION' && entryAAfter.pending === null,
-            `[${pCase.name}/staleVersion] Phải vào STALE_VERSION và xóa pending`,
+            'STALE_VERSION phải giữ pha xung đột và xóa pending',
           );
           expectSafe(
             cardAAfter?.reading_hash === REVIEW_HASH_1,
-            `[${pCase.name}/staleVersion] Phải ghim bản chụp H1`,
+            'STALE_VERSION phải ghim bản chụp H1',
           );
         } else {
           // network or 429
           if (pCase.name === 'missing') {
-            expectSafe(entryAAfter === undefined, `[missing/${oCase.name}] Nháp A phải bị bỏ`);
+            expectSafe(entryAAfter === undefined, 'Khi thiếu thư và lỗi ghi, nháp A phải bị bỏ');
             expectSafeEqual(
               state.notice,
               { kind: 'removedFromPage' },
-              `[missing/${oCase.name}] Chỉ hiện câu báo removedFromPage của reconcile`,
+              'Chỉ hiện câu báo removedFromPage của reconcile',
             );
           } else if (pCase.name === 'hashChanged') {
-            expectSafe(entryAAfter === undefined, `[hashChanged/${oCase.name}] Nháp A phải bị bỏ`);
+            expectSafe(entryAAfter === undefined, 'Khi đổi hash và lỗi ghi, nháp A phải bị bỏ');
             expectSafeEqual(
               state.notice,
               { kind: 'readingChanged' },
-              `[hashChanged/${oCase.name}] Chỉ hiện câu báo readingChanged của reconcile`,
+              'Chỉ hiện câu báo readingChanged của reconcile',
             );
             expectSafe(
               cardAAfter?.reading_hash === REVIEW_HASH_3,
-              `[hashChanged/${oCase.name}] Thẻ A phải chuyển sang bản H3 sạch`,
+              'Thẻ A phải chuyển sang bản H3 sạch sau đổi hash',
             );
           } else if (pCase.name === 'versionChanged') {
             expectSafe(
               entryAAfter?.problem === 'STALE_VERSION' && entryAAfter.pending === null,
-              `[versionChanged/${oCase.name}] Chỉ khác version phải chuyển STALE_VERSION`,
+              'Chỉ khác version phải chuyển STALE_VERSION',
             );
             expectSafe(
               cardAAfter?.reading_hash === REVIEW_HASH_1,
-              `[versionChanged/${oCase.name}] Phải giữ bản chụp H1 khi xung đột`,
+              'Phải giữ bản chụp H1 khi xung đột version',
             );
           } else {
             expectSafe(
@@ -236,7 +227,7 @@ describe('reviewReducer (pure state machine)', () => {
                 entryAAfter.problem !== 'STALE_VERSION' &&
                 'error' in entryAAfter.problem &&
                 entryAAfter.pending === null,
-              `[unchanged/${oCase.name}] Bản không đổi phải giữ nháp kèm lỗi trên thẻ`,
+              'Bản không đổi phải giữ nháp kèm lỗi trên thẻ',
             );
           }
         }
@@ -470,10 +461,10 @@ describe('reviewReducer (pure state machine)', () => {
         outcome,
       });
 
-      expectSafe(state.saving[501] === undefined, `[${outcome.kind}] Phải gỡ saving[A]`);
-      expectSafe(state.entries[502]?.seq === seqB, `[${outcome.kind}] Nháp B phải còn nguyên`);
-      expectSafe(state.focus === null, `[${outcome.kind}] Không được đổi tiêu điểm`);
-      expectSafe(state.notice === null, `[${outcome.kind}] Không được hiện câu báo`);
+      expectSafe(state.saving[501] === undefined, 'Phải gỡ saving[A] sau PUT muộn');
+      expectSafe(state.entries[502]?.seq === seqB, 'Nháp B phải còn nguyên sau PUT muộn');
+      expectSafe(state.focus === null, 'PUT muộn không được đổi tiêu điểm');
+      expectSafe(state.notice === null, 'PUT muộn không được hiện câu báo');
     }
 
     // Now denied arrives regardless of seq -> wipes everything including B!

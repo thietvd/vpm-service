@@ -367,12 +367,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       }
 
       let nextProblem: ReviewProblem = null;
-      if (
-        existing !== undefined &&
-        existing.problem !== null &&
-        existing.problem !== 'STALE_VERSION' &&
-        'missing' in existing.problem
-      ) {
+      if (existing !== undefined && existing.problem !== null && 'missing' in existing.problem) {
         const remaining = existing.problem.missing.filter((f) => event.draft.correct[f] === null);
         nextProblem = remaining.length > 0 ? { missing: remaining } : null;
       }

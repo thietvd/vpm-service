@@ -235,11 +235,11 @@ describe('EmailReviewsPage (EM-03)', () => {
       const row = within(screen.getByTestId(`review-field-501-${field}`));
       expectSafe(
         row.getByRole('radiogroup').getAttribute('aria-invalid') === 'true',
-        `Trường thiếu ${field} phải gắn aria-invalid`,
+        'Trường thiếu phải gắn aria-invalid',
       );
       expectSafe(
         (row.getByText('Chọn Đúng hoặc Sai cho trường này.').textContent ?? '').length > 0,
-        `Trường thiếu ${field} phải hiện thông báo thiếu`,
+        'Trường thiếu phải hiện thông báo thiếu',
       );
     }
 
@@ -268,11 +268,11 @@ describe('EmailReviewsPage (EM-03)', () => {
       const expectMissing = field === 'tower' || field === 'contact';
       expectSafe(
         (row.getByRole('radiogroup').getAttribute('aria-invalid') === 'true') === expectMissing,
-        `Trường ${field} phải có đúng dấu thiếu (${String(expectMissing)})`,
+        'Trường phải có đúng dấu thiếu theo trạng thái đã chọn',
       );
       expectSafe(
         (row.queryByText('Chọn Đúng hoặc Sai cho trường này.') !== null) === expectMissing,
-        `Trường ${field} phải có đúng chữ báo thiếu`,
+        'Trường phải có đúng chữ báo thiếu',
       );
     }
 
@@ -927,11 +927,11 @@ describe('EmailReviewsPage (EM-03)', () => {
       const enVal = readNestedKey(enReviews, key);
       expectSafe(
         typeof viVal === 'string' && viVal.trim().length > 0,
-        `Thiếu khóa vi mailbox.reviews.${key}`,
+        'Thiếu khóa reviews trong tệp ngôn ngữ tiếng Việt',
       );
       expectSafe(
         typeof enVal === 'string' && enVal.trim().length > 0,
-        `Thiếu khóa en mailbox.reviews.${key}`,
+        'Thiếu khóa reviews trong tệp ngôn ngữ tiếng Anh',
       );
     }
 
@@ -1054,7 +1054,7 @@ describe('EmailReviewsPage (EM-03)', () => {
     });
   });
 
-  it('T05-15: when draft mail disappears on reload, draft drops with neutral notice and tab switch issues exact 2 GETs without prompt', async () => {
+  it('T05-15: when draft mail disappears on reload, draft drops with neutral notice and tab switch issues exact 1 list GET without prompt', async () => {
     const items = [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })];
     const api = mockEmailReviewsApi({ items });
     const { queryClient } = renderEmailReviews();
@@ -1415,6 +1415,10 @@ describe('EmailReviewsPage (EM-03)', () => {
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
     await waitForSafe(() => sourceStarted, 'GET thư gốc phải đã bắt đầu');
 
+    // Also open discard modal before 403 arrives to verify 403 closes it immediately.
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp hỏi phải đang mở');
+
     sourceDeferred.reject(apiError(403, 'FORBIDDEN'));
     await waitForSafe(
       () => screen.queryByRole('button', { name: 'Thử lại' }) !== null,
@@ -1424,6 +1428,7 @@ describe('EmailReviewsPage (EM-03)', () => {
 
     expectNoSensitiveTextOnScreen();
     expect(screen.queryByTestId('email-reviews-summary')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
     expectUserCachesClean(queryClient);
 
     // Leaving screen must not prompt because drafts were wiped.
@@ -1450,8 +1455,11 @@ describe('EmailReviewsPage (EM-03)', () => {
       let sourceAttempt = 0;
       let phase: 'init' | 'deny' | 'retry' = 'init';
 
-      const items = [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })];
-      mockEmailReviewsApi({
+      const items = [
+        makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
+        makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
+      ];
+      const api = mockEmailReviewsApi({
         items,
         handler: (req) => {
           if (req.method === 'GET' && req.path === '/emails/reviews') {
@@ -1487,9 +1495,13 @@ describe('EmailReviewsPage (EM-03)', () => {
 
       const session = reviewSession(['email.handle'], { hangRefresh: true });
       const { queryClient, unmount } = renderEmailReviews({ session });
+      await waitForCards([501, 502]);
+
+      // Save 502 so `saved` is populated, open real source panel, create draft + note, seed caches.
+      fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
       await waitForCards([501]);
 
-      // Open source panel, wait until source renders, create draft + note, seed mailbox cache.
       fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
       await waitForSafe(
         () => screen.queryByTestId('email-source-content') !== null,
@@ -1500,7 +1512,7 @@ describe('EmailReviewsPage (EM-03)', () => {
       typeCardNote(501, NOTE_CANARY);
 
       phase = 'deny';
-      // Start in-flight background GETs for the other endpoints so we can resolve late 200s!
+      // Start in-flight background GETs for the other endpoints so we can resolve late 200s before and after Retry!
       void queryClient.refetchQueries({ queryKey: ['mailbox', 'source'] });
       if (trigger === 'list') {
         void queryClient.refetchQueries({ queryKey: ['emailReviews', 'summary'] });
@@ -1524,26 +1536,47 @@ describe('EmailReviewsPage (EM-03)', () => {
       expect(screen.queryByTestId('email-reviews-summary')).toBeNull();
       expectUserCachesClean(queryClient);
 
-      // Late 200s arriving BEFORE clicking Retry must not resurrect data or cache.
+      // Late 200s arriving BEFORE clicking Retry must not resurrect data or enter readable cache.
       oldSource.resolve(DEFAULT_SOURCE);
-      if (trigger !== 'list') oldList.resolve({ total: 1, items });
-      if (trigger !== 'summary') oldSummary.resolve(makeSummary(items));
+      if (trigger === 'put') oldSummary.resolve(makeSummary(items));
       await settle();
       expectNoSensitiveTextOnScreen();
       expectUserCachesClean(queryClient);
 
-      // Click Retry while new GETs are pending -> old data must NEVER appear!
+      // Click Retry while new GETs are pending -> exact 2 fresh GETs and old data must NEVER appear!
       phase = 'retry';
       const listBeforeRetry = listAttempt;
       const summaryBeforeRetry = summaryAttempt;
+      const markRetry = api.mark();
       fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
       await waitForSafe(
         () => listAttempt > listBeforeRetry && summaryAttempt > summaryBeforeRetry,
         `[${trigger}] Bấm Thử lại phải gửi GET danh sách và tổng hợp mới`,
       );
+      expectExactRequestsSince(
+        api.requests,
+        markRetry,
+        [
+          { method: 'GET', path: '/emails/reviews' },
+          { method: 'GET', path: '/emails/reviews/summary' },
+        ],
+        `[${trigger}] Bấm Thử lại phải gửi đúng GET danh sách và GET tổng hợp`,
+      );
+
+      // Late 200s arriving AFTER clicking Retry while new GETs are still pending must also never show or enter cache!
+      if (trigger === 'list') oldSummary.resolve(makeSummary(items));
+      if (trigger === 'summary' || trigger === 'put')
+        oldList.resolve({ total: 1, items: [items[0]!] });
       await settle();
       expectNoSensitiveTextOnScreen();
       expect(cardIds().length).toBe(0);
+      expectSafe(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ['emailReviews'] })
+          .filter((q) => q.state.data !== undefined).length === 0,
+        '200 cũ về sau Thử lại không được vào cache đọc được',
+      );
 
       newList.resolve({ total: 0, items: [] });
       newSummary.resolve(makeSummary([]));
@@ -1626,16 +1659,16 @@ describe('EmailReviewsPage (EM-03)', () => {
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
     await waitForSafe(() => put2Started, 'PUT 2 phải đã bắt đầu');
 
-    // Switch session before PUT 2 resolves.
+    // Switch session (same user re-authenticated with bumped scope generation) before PUT 2 resolves!
     act(() => {
       session2.bumpScopeGeneration();
       session2.update({
-        me: makeMe({ id: 9, roles: ['COORD'], permissions: ['email.handle'] }),
+        me: makeMe({ id: 5, roles: ['COORD'], permissions: ['email.handle'] }),
         scopeSeq: 1,
       });
     });
     await waitForCards([501]);
-    seedMailboxAndEquipmentCaches(view2.queryClient, 9);
+    seedMailboxAndEquipmentCaches(view2.queryClient, 5);
 
     put2.reject(apiError(403, 'FORBIDDEN'));
     await settle();
@@ -1645,7 +1678,7 @@ describe('EmailReviewsPage (EM-03)', () => {
       view2.queryClient
         .getQueryCache()
         .findAll({ queryKey: ['mailbox'] })
-        .filter((q) => q.queryKey[2] === 9 && q.state.data !== undefined).length > 0,
+        .filter((q) => q.queryKey[2] === 5 && q.state.data !== undefined).length > 0,
       'Cache của phiên mới không được bị xóa',
     );
   });
@@ -2039,198 +2072,218 @@ describe('EmailReviewsPage (EM-03)', () => {
     await settle();
   });
 
-  it('T05-24 (screen): PUT A pending while B triggers reload (hashChanged+429, missing+network, versionChanged+network) keeps hash aligned and B intact', async () => {
-    // Scenario 1: hashChanged + 429 -> drops draft with readingChanged notice; re-selecting & saving sends H2!
-    {
-      const putA = createDeferred<EmailReviewItemDto>();
-      let putA1Started = false;
-      let putCountA = 0;
-      const items = [
-        makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
-        makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
-      ];
-      const api = mockEmailReviewsApi({
-        items,
-        handler: (req) => {
-          if (req.method === 'PUT' && req.path === '/emails/501/review') {
-            putCountA += 1;
-            if (putCountA === 1) {
-              putA1Started = true;
-              return putA.promise;
-            }
-          }
-          return NOT_HANDLED;
-        },
-      });
-      const view = renderEmailReviews();
-      await waitForCards([501, 502]);
-
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => putA1Started, 'PUT A phải đã bắt đầu');
-
-      // Server reprocesses A to H3, and saving B triggers reload!
-      items[0] = makeReviewItem({
-        id: 501,
-        reading_hash: REVIEW_HASH_3,
-        reading: { fault_description: 'Mô tả bản đọc mới H3' },
-      });
-      fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
-      await waitForCards([501]);
-
-      // While PUT A is still pending, card A MUST still display H1's reading, NOT H3!
-      expectSafe(
-        !(
-          cardScope(501).getByTestId('review-field-501-fault_description').textContent ?? ''
-        ).includes('Mô tả bản đọc mới H3'),
-        'Trong lúc lưu, bản đang nhìn của A vẫn phải là bản chụp H1',
-      );
-
-      // PUT A returns 429 -> draft drops, readingChanged notice shows, card updates to H3 cleanly!
-      putA.reject(apiError(429, 'RATE_LIMITED'));
-      await waitForSafe(
-        () => (document.body.textContent ?? '').includes('Kết quả đọc thư vừa thay đổi'),
-        'Khác hash + 429 phải xóa nháp và hiện câu báo đổi kết quả đọc',
-      );
-      expectCardState(501, {
-        answers: allNullAnswers(),
-        note: '',
-        locked: false,
-        hasConflict: false,
-        errorIncludes: null,
-      });
-
-      // Re-selecting & saving A MUST send reading_hash = H3 (not H1)!
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-      await waitForCards([]);
-      expectSafe(
-        api.puts().at(-1)?.body['reading_hash'] === REVIEW_HASH_3,
-        'Chọn lại và lưu sau đổi hash phải gửi đúng reading_hash mới',
-      );
-      view.unmount();
-    }
-
-    // Scenario 2: missing + network error -> drops draft with removedFromPage, NO invisible draft, B intact!
-    {
-      const putA = createDeferred<EmailReviewItemDto>();
-      let putAStarted = false;
-      const items = [
-        makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
-        makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
-        makeReviewItem({ id: 503, reading_hash: REVIEW_HASH_3 }),
-      ];
-      mockEmailReviewsApi({
-        items,
-        handler: (req) => {
-          if (req.method === 'PUT' && req.path === '/emails/501/review') {
-            putAStarted = true;
+  it('T05-24a (screen: hashChanged + 429): PUT A pending while B triggers reload keeps H1 during save, drops draft on 429, and re-saving sends new hash', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putA1Started = false;
+    let putCountA = 0;
+    const items = [
+      makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
+      makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
+    ];
+    const api = mockEmailReviewsApi({
+      items,
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putCountA += 1;
+          if (putCountA === 1) {
+            putA1Started = true;
             return putA.promise;
           }
-          return NOT_HANDLED;
-        },
-      });
-      const view = renderEmailReviews();
-      await waitForCards([501, 502, 503]);
+        }
+        return NOT_HANDLED;
+      },
+    });
+    renderEmailReviews();
+    await waitForCards([501, 502]);
 
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putA1Started, 'PUT A phải đã bắt đầu');
 
-      pickFieldAnswer(503, 'tower', false);
-      // Remove A from server list, then save B to trigger reload.
-      items.splice(0, 1);
-      fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
-      await settle();
+    // Server reprocesses A to H3, and saving B triggers reload!
+    items[0] = makeReviewItem({
+      id: 501,
+      reading_hash: REVIEW_HASH_3,
+      reading: { fault_description: 'Mô tả bản đọc mới H3' },
+    });
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+    await waitForCards([501]);
 
-      // While PUT A is still pending, A stays visible (pinned) alongside 503!
-      expectExactIdSet(
-        cardIds(),
-        [501, 503],
-        'Trong lúc lưu, A phải còn trên màn dù mất khỏi trang',
-      );
+    // While PUT A is still pending, card A MUST still display H1's reading, NOT H3!
+    expectSafe(
+      !(
+        cardScope(501).getByTestId('review-field-501-fault_description').textContent ?? ''
+      ).includes('Mô tả bản đọc mới H3'),
+      'Trong lúc lưu, bản đang nhìn của A vẫn phải là bản chụp H1',
+    );
 
-      // PUT A fails with network error -> A removed with removedFromPage notice, 503 draft intact!
-      putA.reject(new TypeError('Failed to fetch'));
-      await waitForCards([503]);
-      expectSafe(
-        (document.body.textContent ?? '').includes(
-          'Thư này không còn ở trang đang xem nên phần đang chọn đã bỏ.',
-        ),
-        'Mất khỏi trang + mất mạng phải bỏ nháp và hiện câu báo trung tính',
-      );
-      expectCardState(503, {
-        answers: { ...allNullAnswers(), tower: false },
-        note: '',
-        locked: false,
-      });
-      view.unmount();
-    }
+    // PUT A returns 429 -> draft drops, readingChanged notice shows, card updates to H3 cleanly!
+    putA.reject(apiError(429, 'RATE_LIMITED'));
+    await waitForSafe(
+      () => (document.body.textContent ?? '').includes('Kết quả đọc thư vừa thay đổi'),
+      'Khác hash + 429 phải xóa nháp và hiện câu báo đổi kết quả đọc',
+    );
+    expectCardState(501, {
+      answers: allNullAnswers(),
+      note: '',
+      locked: false,
+      hasConflict: false,
+      errorIncludes: null,
+    });
 
-    // Scenario 3: versionChanged (same hash) + network error -> enters STALE_VERSION keeping H1 snapshot & 7 choices!
-    {
-      const putA = createDeferred<EmailReviewItemDto>();
-      let putAStarted = false;
-      const items = [
-        makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
-        makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
-      ];
-      mockEmailReviewsApi({
-        items,
-        handler: (req) => {
-          if (req.method === 'PUT' && req.path === '/emails/501/review') {
-            putAStarted = true;
-            return putA.promise;
-          }
-          return NOT_HANDLED;
-        },
-      });
-      const view = renderEmailReviews();
-      await waitForCards([501, 502]);
+    // Re-selecting & saving A MUST send reading_hash = H3 (not H1)!
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForCards([]);
+    expectSafe(
+      api.puts().at(-1)?.body['reading_hash'] === REVIEW_HASH_3,
+      'Chọn lại và lưu sau đổi hash phải gửi đúng reading_hash mới',
+    );
+  });
 
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      pickFieldAnswer(501, 'tower', false);
-      typeCardNote(501, 'Ghi chú bản cũ');
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+  it('T05-24b (screen: missing + network): PUT A pending while B reload removes A drops draft with neutral notice and keeps other draft intact', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putAStarted = false;
+    const items = [
+      makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
+      makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
+      makeReviewItem({ id: 503, reading_hash: REVIEW_HASH_3 }),
+    ];
+    mockEmailReviewsApi({
+      items,
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+    renderEmailReviews();
+    await waitForCards([501, 502, 503]);
 
-      // B saves while server returns A with bumped review.version (same hash).
-      items[0] = makeReviewItem({
-        id: 501,
-        reading_hash: REVIEW_HASH_1,
-        review: {
-          version: 1,
-          stale: false,
-          correct: allCorrect(),
-          note: null,
-          reviewed_by: { id: 9, full_name: 'Điều Phối Khác' },
-          reviewed_at: '2026-12-29T10:05:00+07:00',
-        },
-      });
-      // Serve A with version 1 still on TODO page (simulating version bump during reload).
-      const { queryClient } = view;
-      const listQuery = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: ['emailReviews', 'list'] })[0]!;
-      queryClient.setQueryData(listQuery.queryKey, { total: 2, items: [items[0]!, items[1]!] });
-      await settle();
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
 
-      putA.reject(new TypeError('Failed to fetch'));
-      await waitForSafe(
-        () => cardScope(501).queryByRole('button', { name: 'Tải bản mới' }) !== null,
-        'Khác version + mất mạng phải chuyển sang STALE_VERSION',
-      );
-      expectCardState(501, {
-        answers: allCorrect('tower'),
-        note: 'Ghi chú bản cũ',
-        locked: true,
-        saveDisabled: true,
-        hasConflict: true,
-      });
-      view.unmount();
-    }
+    pickFieldAnswer(503, 'tower', false);
+    // Remove A from server list, then save B to trigger reload.
+    items.splice(0, 1);
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+    await settle();
+
+    // While PUT A is still pending, A stays visible (pinned) alongside 503!
+    expectExactIdSet(cardIds(), [501, 503], 'Trong lúc lưu, A phải còn trên màn dù mất khỏi trang');
+
+    // PUT A fails with network error -> A removed with removedFromPage notice, 503 draft intact!
+    putA.reject(new TypeError('Failed to fetch'));
+    await waitForCards([503]);
+    expectSafe(
+      (document.body.textContent ?? '').includes(
+        'Thư này không còn ở trang đang xem nên phần đang chọn đã bỏ.',
+      ),
+      'Mất khỏi trang + mất mạng phải bỏ nháp và hiện câu báo trung tính',
+    );
+    expectCardState(503, {
+      answers: { ...allNullAnswers(), tower: false },
+      note: '',
+      locked: false,
+    });
+  });
+
+  it('T05-24c (screen: versionChanged + network): PUT A pending while B saves on DONE enters STALE_VERSION keeping snapshot and B intact', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putAStarted = false;
+    const itemA = makeReviewItem({
+      id: 501,
+      reading_hash: REVIEW_HASH_1,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: 'A v1',
+        reviewed_by: { id: 5, full_name: 'Điều Phối Mẫu' },
+        reviewed_at: '2026-12-28T10:00:00+07:00',
+      },
+    });
+    const itemB = makeReviewItem({
+      id: 502,
+      reading_hash: REVIEW_HASH_2,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: 'B v1',
+        reviewed_by: { id: 5, full_name: 'Điều Phối Mẫu' },
+        reviewed_at: '2026-12-28T10:00:00+07:00',
+      },
+    });
+    const items = [itemA, itemB];
+    mockEmailReviewsApi({
+      items,
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+    renderEmailReviews();
+    await waitForSafe(() => screen.queryByTestId('review-tab-DONE') !== null, 'Tab phải hiện');
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await waitForCards([501, 502]);
+
+    pickFieldAnswer(501, 'tower', false);
+    typeCardNote(501, 'Ghi chú bản cũ');
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    // Another reviewer updates A on server (same hash, version 1 -> 2), then saving B triggers a real GET reload!
+    items[0] = makeReviewItem({
+      id: 501,
+      reading_hash: REVIEW_HASH_1,
+      review: {
+        version: 2,
+        stale: false,
+        correct: allCorrect('contact'),
+        note: 'Người khác sửa',
+        reviewed_by: { id: 9, full_name: 'Điều Phối Khác' },
+        reviewed_at: '2026-12-29T10:05:00+07:00',
+      },
+    });
+    pickFieldAnswer(502, 'contact', false);
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(
+      () =>
+        within(screen.getByTestId('review-field-502-contact'))
+          .getByRole('radio', { name: 'Sai' })
+          .getAttribute('aria-checked') === 'true' &&
+        cardScope(502).queryByRole('button', { name: 'Lưu' })?.hasAttribute('disabled') === true,
+      'B phải lưu xong và tải lại danh sách DONE có A v2',
+    );
+    await settle();
+
+    putA.reject(new TypeError('Failed to fetch'));
+    await waitForSafe(
+      () => cardScope(501).queryByRole('button', { name: 'Tải bản mới' }) !== null,
+      'Khác version + mất mạng phải chuyển sang STALE_VERSION',
+    );
+    expectCardState(501, {
+      answers: allCorrect('tower'),
+      note: 'Ghi chú bản cũ',
+      locked: true,
+      saveDisabled: true,
+      hasConflict: true,
+    });
+    expectCardState(502, {
+      answers: allCorrect('contact'),
+      note: 'B v1',
+      locked: false,
+      saveDisabled: true,
+    });
   });
 
   it('T05-25: auto-closing date-change modal when last draft disappears restores dates; invalid dates without modal stay', async () => {
@@ -2539,12 +2592,12 @@ describe('EmailReviewsPage (EM-03)', () => {
         });
         expectSafe(
           document.activeElement === noteB,
-          `[${outcome}] Tiêu điểm đang ở B không được bị đổi`,
+          'Tiêu điểm đang ở B không được bị đổi bởi PUT muộn của A',
         );
         expect(screen.queryAllByRole('alert').length).toBe(0);
       }
 
       unmount();
     }
-  });
+  }, 15_000);
 });

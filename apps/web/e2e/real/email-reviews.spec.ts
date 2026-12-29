@@ -305,7 +305,7 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
             apiField.correct === expectedCorrect &&
             apiField.wrong === expectedWrong &&
             apiField.rate === expectedRate,
-          `API tổng hợp phải đúng số đếm và cờ bắt buộc cho trường ${spec.field}`,
+          'API tổng hợp phải đúng số đếm và cờ bắt buộc cho từng trường',
         );
 
         const fieldCard = page.getByTestId(`review-summary-field-${spec.field}`);
