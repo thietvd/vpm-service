@@ -3625,7 +3625,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     await act(async () => {
       pickFieldAnswer(501, 'tower', false);
       typeCardNote(501, 'Ghi chú cùng một nhịp');
-      reloadDeferred.resolve({ total: 1, items: [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })] });
+      reloadDeferred.resolve({
+        total: 1,
+        items: [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })],
+      });
       await Promise.resolve();
     });
     await settle();
@@ -3699,15 +3702,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
     // Replay stale options right when denyReviews removes sourceKey (while observer is still mounted)!
     let replayed = false;
+    const sourceHash = sourceQuery!.queryHash;
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      if (
-        !replayed &&
-        event.type === 'removed' &&
-        event.query.queryKey[0] === 'mailbox' &&
-        event.query.queryKey[1] === 'source' &&
-        event.query.queryKey[2] === ME_ID &&
-        event.query.queryKey[3] === 501
-      ) {
+      if (!replayed && event.type === 'removed' && event.query.queryHash === sourceHash) {
         replayed = true;
         sourceObserver.setOptions(staleOptions);
       }
@@ -3816,7 +3813,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     );
     await settle();
     expectSafe(
-      screen.queryByRole('dialog') === null && screen.queryByTestId('email-source-content') === null,
+      screen.queryByRole('dialog') === null &&
+        screen.queryByTestId('email-source-content') === null,
       'Hộp sửa và thư gốc đã bị markMailsRevoked đóng thì không được tự mở lại khi GET B về 200',
     );
   });
@@ -3891,7 +3889,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       expect(detailBGets).toBe(3);
       expectSafe(
         screen.queryByRole('dialog') === null,
-        `Sau khi hồi phục 200, hộp ${modalAction} không được tự mở lại`,
+        'Sau khi hồi phục 200, hộp đang mở trước 403 không được tự mở lại',
       );
       unmount();
     }
@@ -3995,9 +3993,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     putA.reject(apiError(404, 'NOT_FOUND'));
     await waitForSafe(
       () =>
-        (within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ??
-          '')
-          .includes('Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.'),
+        (
+          within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ?? ''
+        ).includes('Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.'),
       'Phải hiện câu lỗi yêu cầu chọn lại máy',
     );
     await waitForSafe(
@@ -4126,9 +4124,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       putA.reject(apiError(404, 'NOT_FOUND'));
       await waitForSafe(
         () =>
-          (within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ??
-            '')
-            .includes('Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.'),
+          (
+            within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ??
+            ''
+          ).includes('Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.'),
         'Phải hiện lỗi chọn lại máy',
       );
 
@@ -4145,7 +4144,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       }
 
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => patchBody !== null, `Nhánh ${branch} phải gửi PUT thành công`);
+      await waitForSafe(
+        () => patchBody !== null,
+        'Sau khi chọn lại hoặc bỏ chọn phải gửi PUT thành công',
+      );
       expectSafeEqual(
         patchBody,
         {
@@ -4158,7 +4160,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           contact_name: null,
           contact_phone: null,
         },
-        `Thân PUT ở nhánh ${branch} phải khớp đầy đủ`,
+        'Thân PUT sau khi chọn lại hoặc bỏ chọn phải khớp đầy đủ',
       );
       await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng sau khi lưu');
       unmount();
@@ -4302,7 +4304,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
       await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp mở sau 403 phải mở được');
       await settle();
-      expectSafe(screen.queryByRole('dialog') !== null, 'Hộp mở sau tín hiệu 403 không được bị đóng');
+      expectSafe(
+        screen.queryByRole('dialog') !== null,
+        'Hộp mở sau tín hiệu 403 không được bị đóng',
+      );
       unmount();
     }
 

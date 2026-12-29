@@ -70,9 +70,7 @@ export interface ReviewState {
 }
 
 export type ReviewEdit =
-  | { field: ReviewField; value: boolean }
-  | { note: string }
-  | { allCorrect: true };
+  { field: ReviewField; value: boolean } | { note: string } | { allCorrect: true };
 
 export type SaveOutcome =
   | { kind: 'succeeded'; item: EmailReviewItemDto; focus: FocusTarget | null }
@@ -457,7 +455,12 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       }
 
       let nextProblem: ReviewProblem = null;
-      if (existing !== undefined && existing.problem !== null && 'missing' in existing.problem) {
+      if (
+        existing !== undefined &&
+        existing.problem !== null &&
+        existing.problem !== 'STALE_VERSION' &&
+        'missing' in existing.problem
+      ) {
         const remaining = existing.problem.missing.filter((f) => nextDraft.correct[f] === null);
         nextProblem = remaining.length > 0 ? { missing: remaining } : null;
       }

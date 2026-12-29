@@ -381,7 +381,11 @@ describe('email review query and write hooks', () => {
 
     // Calling old handle's save MUST return stale with 0 PUTs!
     const staleResult = await staleHandle.save({ input: INPUT, expectedScope: scope });
-    expectSafeEqual(staleResult, { status: 'stale' }, 'Tay cầm lưu của lượt cũ sau 403 phải trả stale');
+    expectSafeEqual(
+      staleResult,
+      { status: 'stale' },
+      'Tay cầm lưu của lượt cũ sau 403 phải trả stale',
+    );
     expect(putCalls).toBe(0);
 
     // After Retry (new view v2), fresh handle saves normally (1 PUT)!

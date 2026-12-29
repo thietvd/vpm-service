@@ -54,11 +54,7 @@ function nullCorrect(
   };
 }
 
-function editFrom(
-  rendered: ReviewState,
-  item: EmailReviewItemDto,
-  edit: ReviewEdit,
-): ReviewEvent {
+function editFrom(rendered: ReviewState, item: EmailReviewItemDto, edit: ReviewEdit): ReviewEvent {
   return {
     type: 'edited',
     ownerKey: rendered.ownerKey,
@@ -1121,7 +1117,10 @@ describe('reviewReducer (pure state machine)', () => {
       seq: seqDone,
       outcome: { kind: 'succeeded', item: bV2, focus: null },
     });
-    const afterEditV2 = reviewReducer(done, editFrom(done, bV2, { field: 'contact', value: false }));
+    const afterEditV2 = reviewReducer(
+      done,
+      editFrom(done, bV2, { field: 'contact', value: false }),
+    );
     expectEntrySnapshot(afterEditV2.entries[502], {
       seq: afterEditV2.entries[502]!.seq,
       correct: fullCorrect({ tower: false, contact: false }),
@@ -1308,10 +1307,7 @@ describe('reviewReducer (pure state machine)', () => {
       Object.keys(afterLate.entries).length === 0,
       'entries phải rỗng, không được tạo nháp vô hình',
     );
-    expectSafe(
-      visibleReviewCards(afterLate, []).length === 0,
-      'visibleReviewCards vẫn phải rỗng',
-    );
+    expectSafe(visibleReviewCards(afterLate, []).length === 0, 'visibleReviewCards vẫn phải rỗng');
   });
 
   it('edited ignores changes while saving or in STALE_VERSION, drops when reverted to base, and increments nextSeq purely', () => {
