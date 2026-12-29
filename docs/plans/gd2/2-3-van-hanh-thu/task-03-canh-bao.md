@@ -1,6 +1,6 @@
 # Task 03 – Cảnh báo ở `EM-02` và `EM-05`
 
-**Đọc trước:** [phần chung](README.md) K3, K6, K7, câu hỏi Q4; đặc tả 5.7, 11.4; thiết kế bộ đọc email §11, §13; [Task 06](../2-2-man-hinh-email/task-06-man-hang-doi.md), [Task 08](../2-2-man-hinh-email/task-08-giam-sat.md) đợt 2.2; `CalendarsService.resolve`; `packages/sla-engine`.
+**Đọc trước:** [phần chung](README.md) K3, K6, K7; đặc tả D67, 5.7, 11.4; thiết kế bộ đọc email §11, §13; [Task 06](../2-2-man-hinh-email/task-06-man-hang-doi.md), [Task 08](../2-2-man-hinh-email/task-08-giam-sat.md) đợt 2.2; `CalendarsService.resolve`; `packages/sla-engine`.
 
 ## Phạm vi
 
