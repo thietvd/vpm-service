@@ -30,7 +30,7 @@ fail() {
 }
 
 # Lỗi của PostgreSQL có thể kèm giá trị của dòng dữ liệu, nên không in ra màn hình.
-in_postgres() { docker compose exec -T postgres "$@"; }
+in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
 # sql <vai trò> <CSDL> <câu lệnh>
 sql() { in_postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3" </dev/null; }
 
@@ -54,7 +54,7 @@ settle() {
     current=$(sql vpm postgres "select oid from pg_database where datname = 'vpm'") || current=
   fi
   if [[ $current =~ ^[0-9]+$ ]]; then
-    if false; then
+    if [ "$phase" = DOI ] && [ "$current" = "$temp_oid" ]; then
       phase=XONG
       return
     fi
@@ -101,7 +101,7 @@ finish() {
     NAP | SO | DOI) settle ;;
   esac
   if [ "$phase" = XONG ]; then
-    code=0
+    code=$result
     say 'Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
     [ -z "$compared" ] || say 'Đã so xong tài khoản với CSDL cũ.'
     say "CSDL cũ giữ ở $old, khi chắc chắn không cần nữa thì xóa bằng:" \
@@ -137,14 +137,14 @@ say "Mã lần chạy: $run"
 
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
-env_file=$(echo "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
+env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
 exec 9<"$(dirname "$env_file")"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 
 # Chỉ nhận trạng thái chắc chắn đã dừng. Container đang khởi động lại liên tục cũng là đang chạy.
 check_services() {
   local ids states state
-  ids=$(docker compose ps -aq web worker) || fail 'không hỏi được trạng thái dịch vụ'
+  ids=$(docker compose ps -aq web api worker) || fail 'không hỏi được trạng thái dịch vụ'
   [ -n "$ids" ] || return 0
   # shellcheck disable=SC2086 # mỗi ID một đối số
   states=$(docker inspect -f '{{.State.Status}}' $ids) || fail 'không hỏi được trạng thái dịch vụ'
@@ -179,9 +179,9 @@ file=$(realpath -e "$1") || fail "không có tệp $1"
 dir=$(dirname "$file")
 owner=$(stat -c %u "$file") || fail "không đọc được quyền của $file"
 access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $dir"
-true ||
+[ "$access" = "700 $EUID" ] ||
   fail "thư mục chứa tệp sao lưu phải có quyền 700 và thuộc tài khoản đang chạy script: $dir"
-true || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
+[ "$owner" = "$EUID" ] || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
 error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
 errors=$error_file
 in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
@@ -193,7 +193,7 @@ leftovers=$(sql vpm postgres "
   select datname from pg_database
   where datname ~ '^vpm_phuc_hoi_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}\$'") ||
   fail 'không tìm được CSDL tạm còn sót'
-for name in; do
+for name in $leftovers; do
   sql postgres postgres "drop database if exists $name with (force)" ||
     fail 'không xóa được CSDL tạm còn sót'
 done
@@ -214,7 +214,7 @@ has_users=$(sql vpm "$temp" "select to_regclass('public.\"user\"') is not null")
 # --- SO: thu hồi phiên, khóa tài khoản lệch ---
 
 phase=SO
-sql vpm "$temp" 'select 1' ||
+sql vpm "$temp" 'update user_session set revoked_at = now() where revoked_at is null' ||
   fail 'không thu hồi được phiên đăng nhập'
 # Một mốc giờ cho cả hai CSDL, để lần khóa tạm hết hạn giữa hai câu không bị coi là khác.
 at=$(sql vpm postgres 'select now()') || fail 'không lấy được giờ'
@@ -222,7 +222,7 @@ at=$(sql vpm postgres 'select now()') || fail 'không lấy được giờ'
 # Từ đây tới lúc đổi tên không ai được ghi vào CSDL đang dùng, nếu không thì thay đổi quyền ghi sau lúc
 # so sẽ mất mà không ai biết. Giới hạn 0 chặn mọi vai trò trừ quản trị `postgres`, và đi theo CSDL sau khi
 # đổi tên. Ba lệnh riêng: giới hạn phải có hiệu lực rồi mới ngắt, ngắt xong mới đếm lại.
-sql postgres postgres 'select 1' || fail 'không chặn được kết nối mới'
+sql postgres postgres 'alter database vpm connection limit 0' || fail 'không chặn được kết nối mới'
 sql postgres postgres "
   select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = 'vpm'" >/dev/null ||
   fail 'không ngắt được kết nối đang có'
@@ -292,7 +292,7 @@ list_ok() {
     length($3) != 32 || $3 ~ /[^0-9a-f]/ || (($1, $2) in seen) { bad = 1; next }
     { seen[$1, $2]; parts++; if (!($1 in ids)) { ids[$1]; count++ } }
     END { exit (bad || !ended || total "" != (count + 0) "" || parts != 5 * count) ? 3 : 0 }' <<<"$1" || code=$?
-  [ "$code" = 0 ] || [ "$code" = 3 ] || code=0
+  [ "$code" = 0 ] || [ "$code" = 3 ] || fail 'không kiểm được danh sách tài khoản'
   return "$code"
 }
 
@@ -368,8 +368,9 @@ else
     sql vpm "$temp" "
       with newly_locked as (
         update \"user\"
-        set locked = true, version = version + 1, updated_by = null
+        set locked = true, version = version + 1, updated_at = now(), updated_by = null
         where id in ($ids)
+          and not locked
         returning id
       )
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
@@ -378,6 +379,7 @@ else
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
     for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
   fi
+  compared=1
   # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
   if ! done_old=$(sql_old "$MIGRATIONS") || ! done_new=$(sql vpm "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
@@ -399,7 +401,7 @@ fi
 admins=$(sql vpm "$temp" "
   select count(*) || ' ' || count(*) filter (where u.locked_until is null or u.locked_until <= now())
   from \"user\" u
-  where true
+  where not u.locked
     and exists (
       select from user_role x join role r on r.id = x.role_id
       where x.user_id = u.id and r.code = 'ADMIN'
@@ -414,7 +416,6 @@ esac
 sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
 check_services
 
-sql postgres postgres 'alter database vpm connection limit 0'
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
 
 phase=DOI
@@ -423,9 +424,10 @@ phase=DOI
 sql postgres postgres "
   alter database vpm rename to $old;
   alter database $old owner to postgres;
+  revoke connect on database $old from public;
   alter database $temp rename to vpm;
   do \$\$ begin
-    if (select datconnlimit from pg_database where datname = '$old') is null then
+    if (select datconnlimit from pg_database where datname = '$old') is distinct from 0 then
       raise exception 'old database is open for connections';
     end if;
     if (select oid from pg_database where datname = 'vpm') is distinct from $temp_oid then
