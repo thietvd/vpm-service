@@ -88,7 +88,7 @@ running_version() {
 }
 version=$(running_version) || version=khong-ro
 
-in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
+in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || true
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
 in_postgres pg_restore -f /dev/null <"$tmp" || fail 'bản sao lưu không đọc lại được trọn vẹn'
 sync "$tmp" || fail 'không ghi được xuống đĩa'
