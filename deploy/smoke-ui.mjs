@@ -88,12 +88,6 @@ async function watchCsp(page) {
   return seen;
 }
 
-// Zod thử `new Function('')` rồi tự bắt lỗi khi dựng schema đầu tiên. Lần thử này không hiện trên
-// bảng điều khiển và không làm hỏng màn nào. Chỉ bỏ qua đúng loại này, và luôn in ra số lần.
-function isEvalProbe({ directive, blocked }) {
-  return directive === 'script-src' && blocked === 'eval';
-}
-
 /** Địa chỉ bị chặn có thể kèm dữ liệu, nên chỉ in loại. */
 function blockedKind(blocked) {
   if (['inline', 'eval', 'data', 'blob'].includes(blocked)) {
@@ -168,14 +162,13 @@ async function main() {
       `API không trả mã từ 500 trở lên${serverErrors.length ? `: ${serverErrors.join(', ')}` : ''}`,
     );
 
-    const probes = csp.violations.filter(isEvalProbe).length;
-    const real = csp.violations.filter((v) => !isEvalProbe(v));
-    for (const { directive, blocked } of real) {
+    // Gồm cả `eval`: `apps/web/src/zod-config.ts` tắt phép thử `new Function` của Zod.
+    const { length: violationCount } = csp.violations;
+    for (const { directive, blocked } of csp.violations) {
       console.log(`T06-10 INFO CSP chặn ${blockedKind(blocked)} theo ${directive}`);
     }
-    console.log(`T06-10 INFO số lần CSP chặn phép thử eval của Zod: ${probes}`);
     report(csp.consoleCount === 0, 'không có lỗi CSP trên bảng điều khiển');
-    report(real.length === 0, 'CSP không chặn tài nguyên nào của trang');
+    report(violationCount === 0, 'CSP không chặn tài nguyên hay mã nào của trang');
 
     // Đối chứng: không bắt được lỗi cố ý thì hai dòng trên không có nghĩa.
     currentStep = 'bắt được lỗi CSP cố ý';
