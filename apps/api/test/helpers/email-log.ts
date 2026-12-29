@@ -41,10 +41,13 @@ const SWEEP_LINE = String.raw`\[MailSweepService\] (?:${[
   String.raw`Mail sweep still busy at shutdown \(${SWEEP_SOURCE}, code=SWEEP_STOP_TIMEOUT\)`,
 ].join('|')})`;
 
+/** A test ends the connection of a transaction. */
+const DB_LINE = String.raw`\[Db\] Checked-out PostgreSQL client error \(code=${SQLSTATE}\)`;
+
 /** `[Nest] 123  - 12/26/2026, 6:18:57 PM    WARN `, in any date format. The service follows. */
 const PREFIX = String.raw`\[Nest\] \d{1,7} {2}- (?:\d{1,4}[^\w@]{1,2}){5}\d{1,2}(?:\s[AP]M)? +(?:LOG|WARN|ERROR) `;
 const ALLOWED_LINE = new RegExp(
-  `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE}|${SWEEP_LINE})$`,
+  `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE}|${SWEEP_LINE}|${DB_LINE})$`,
 );
 
 /** The number of lines that are not exactly an allowed one. No line is left out. */

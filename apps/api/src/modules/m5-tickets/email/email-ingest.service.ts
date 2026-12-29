@@ -111,6 +111,12 @@ type Download = { raw: Buffer; putAt: number } | { raw: null } | { error: EmailL
  */
 const EML_ROW_DEADLINE_MS = 3_600_000;
 
+/**
+ * For a transaction that waits, for a lock or for the file store, and then reads what another one wrote
+ * meanwhile. A higher level, which a server may have as its default, reads as of its first statement.
+ */
+const READ_COMMITTED = { isolationLevel: 'read committed' } as const;
+
 /** Thrown before the row is written, so it is certain that no row has the file. */
 class EmlRowRefusedError extends Error {
   constructor(reason: 'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE') {
@@ -282,7 +288,7 @@ export class EmailIngestService {
       const settled = await this.db.transaction(async (tx) => {
         await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
         return this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
-      });
+      }, READ_COMMITTED);
       if (settled) {
         return settled;
       }
@@ -353,7 +359,7 @@ export class EmailIngestService {
     };
     let result: IngestResult;
     try {
-      result = await this.db.transaction(store);
+      result = await this.db.transaction(store, READ_COMMITTED);
     } catch (err) {
       if (err instanceof EmlRowRefusedError) {
         await this.discardFile(mail);
@@ -416,7 +422,7 @@ export class EmailIngestService {
           await this.lockFile(mail, tx);
           assertFileIsRecent(putAt);
           return this.save(tx, mail, header, null, stored);
-        });
+        }, READ_COMMITTED);
       }
     } catch (err) {
       if (putAt !== null) {
@@ -591,7 +597,7 @@ export class EmailIngestService {
       storedId = await this.db.transaction(async (tx) => {
         await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
         return this.findByFile(mail, tx);
-      });
+      }, READ_COMMITTED);
     } catch (err) {
       this.logger.warn(
         `Email file kept (code=EML_CHECK_FAILED, sqlstate=${loggableSqlState(err)})`,

@@ -19,7 +19,7 @@ import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { encryptBytes } from '../../src/common/crypto.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import { loadEnv } from '../../src/config/env.js';
-import { createDb } from '../../src/db/client.js';
+import { createDb, type Db } from '../../src/db/client.js';
 import { acquireAdvisoryXactLock, ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
@@ -1255,6 +1255,34 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       });
     });
 
+    it.each([
+      ['stores a mail', 1, () => service.ingest(mailOf('m1'))],
+      ['stores a mail without readable headers', 1, () => service.ingest(mailOf('m1', unreadable))],
+      [
+        'finds a copy before the download',
+        2,
+        async () => {
+          const messageId = '<same@example.invalid>';
+          await service.ingest(mailOf('m2', { messageId }));
+          expect((await service.ingest(mailOf('m1', { messageId }))).outcome).toBe('TRUNG_RFC');
+        },
+      ],
+      [
+        'looks for the row after an error',
+        2,
+        async () => {
+          queue.error = new Error('queue');
+          expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
+        },
+      ],
+    ])('T10-23: read committed, whatever the default: a run that %s', async (_n, count, run) => {
+      const transaction = vi.spyOn(testDb.db, 'transaction');
+      await run();
+      expect(transaction.mock.calls.map(([, config]) => config)).toEqual(
+        Array(count).fill({ isolationLevel: 'read committed' }),
+      );
+    });
+
     describe.runIf(HAS_POSTGRES)('PostgreSQL', () => {
       /** Runs `action` once, after the row is written and before its transaction commits. */
       const beforeCommit = (kind: string, action: () => Promise<unknown>) => {
@@ -1308,16 +1336,63 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         },
       );
 
-      /** The same database, through connections whose transactions are `repeatable read` by default. */
-      const openRepeatableRead = async () => {
+      /** The same database, through connections of its own. */
+      const openPool = async (options = '') => {
         const url = new URL(process.env['TEST_DATABASE_URL']!);
         const [current] = extractRows<{ name: string }>(
           await testDb.db.execute(sql`SELECT current_database() AS name`),
         );
         url.pathname = `/${current!.name}`;
-        url.searchParams.set('options', '-c default_transaction_isolation=repeatable\\ read');
+        if (options !== '') {
+          url.searchParams.set('options', options);
+        }
         return createDb({ kind: 'pg', url: url.toString(), connectionTimeoutMillis: 3000 });
       };
+      /** Its transactions are `repeatable read` by default. */
+      const openRepeatableRead = async () => {
+        const pool = await openPool('-c default_transaction_isolation=repeatable\\ read');
+        const level = extractRows(await pool.db.execute(sql`SHOW default_transaction_isolation`));
+        expect(level).toEqual([{ default_transaction_isolation: 'repeatable read' }]);
+        return pool;
+      };
+      const retentionThrough = (db: Db) =>
+        new EmailRetentionService(
+          db,
+          store,
+          moduleRef.get(SettingsService),
+          moduleRef.get(AuditService),
+        );
+      const ingestThrough = (db: Db) => new EmailIngestService(db, env, templates, store, queue);
+
+      /** The next question to the store for a file gets its answer only after `release`. */
+      const holdNextExists = () => {
+        const [asked, release] = [createDeferred<void>(), createDeferred<void>()];
+        const exists = store.exists.bind(store);
+        vi.spyOn(store, 'exists').mockImplementationOnce(async (key) => {
+          asked.resolve();
+          await release.promise;
+          return exists(key);
+        });
+        return { asked: asked.promise, release: () => release.resolve() };
+      };
+
+      /** The entries of `pg_locks` for one advisory lock of this database. */
+      const isLock = ([classId, objId]: readonly [number, number]) => sql`
+        locktype = 'advisory' AND classid = ${classId} AND objid = ${objId}
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`;
+      /** `vi.waitFor` moves a fake clock on by `interval` at each look, the first one included. */
+      const waitForLockWaiter = (lock: readonly [number, number]) =>
+        vi.waitFor(
+          async () => {
+            const waiting = extractRows(
+              await testDb.db.execute(
+                sql`SELECT 1 AS waiting FROM pg_locks WHERE NOT granted AND ${isLock(lock)}`,
+              ),
+            );
+            expect(waiting.length).toBe(1);
+          },
+          { timeout: 5_000, interval: 15 },
+        );
 
       it.each(kinds)(
         'T10-16: the row is committed while the sweep waits for the lock: the file stays (%s)',
@@ -1325,16 +1400,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           const sweeper = await openRepeatableRead();
           let swept: Promise<unknown> = Promise.resolve('not run');
           try {
-            const level = extractRows(
-              await sweeper.db.execute(sql`SHOW default_transaction_isolation`),
-            );
-            expect(level).toEqual([{ default_transaction_isolation: 'repeatable read' }]);
-            const retention = new EmailRetentionService(
-              sweeper.db,
-              store,
-              moduleRef.get(SettingsService),
-              moduleRef.get(AuditService),
-            );
+            const retention = retentionThrough(sweeper.db);
             let seen: string | undefined;
             beforeCommit(name, async () => {
               let isDone = false;
@@ -1385,20 +1451,10 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           store.duringPut = () => Promise.resolve(vi.setSystemTime(START.getTime() + 59 * 60_000));
           const run = ingestErrorOf(() => service.ingest(oldMail(opts)));
           try {
-            await vi.waitFor(
-              async () => {
-                const waiting = extractRows(
-                  await testDb.db.execute(sql`
-                    SELECT 1 AS waiting FROM pg_locks
-                    WHERE locktype = 'advisory' AND NOT granted
-                      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                      AND classid = ${lock[0]} AND objid = ${lock[1]}`),
-                );
-                expect(waiting.length).toBe(1);
-              },
-              { timeout: 5_000, interval: 15 },
-            );
-            vi.setSystemTime(START.getTime() + HOUR_MS + 1);
+            await waitForLockWaiter(lock);
+            // The minute makes up for the wait: it moved the clock on, already before the file was
+            // written, so the file is a little younger than `START` tells.
+            vi.setSystemTime(START.getTime() + HOUR_MS + 60_000);
           } finally {
             release.resolve();
             await holder;
@@ -1408,6 +1464,119 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           expect([store.puts, store.deletes]).toEqual([1, 1]);
         },
       );
+
+      it.each(kinds)(
+        'T10-22: the sweep loses its connection while the store is asked: the file stays (%s)',
+        async (_name, opts, jobs) => {
+          const sweeper = await openPool();
+          const held = holdNextExists();
+          let swept: Promise<string> = Promise.resolve('not run');
+          try {
+            let ended: unknown;
+            store.duringPut = async (key) => {
+              store.duringPut = null;
+              store.modifiedAt.set(key, new Date(START.getTime() - 25 * HOUR_MS));
+              swept = retentionThrough(sweeper.db)
+                .purge(START)
+                .then(
+                  () => 'complete',
+                  (err: unknown) =>
+                    err instanceof Error && err.message === 'EMAIL_RETENTION_INCOMPLETE'
+                      ? err.message
+                      : 'another error',
+                );
+              await Promise.race([held.asked, swept]);
+              // Only the sweep holds this lock now.
+              ended = extractRows(
+                await testDb.db.execute(sql`
+                  SELECT pg_terminate_backend(pid) AS ended FROM pg_locks
+                  WHERE granted AND ${isLock(ADVISORY_LOCKS.M5_EMAIL_FILES)}`),
+              );
+            };
+            const mail = oldMail(opts);
+            const { outcome } = await service.ingest(mail);
+            held.release();
+            const result = await swept;
+            expect(ended).toEqual([{ ended: true }]);
+            expect([outcome, result]).toEqual(['DA_LUU', 'another error']);
+            expect(await recorded()).toEqual([]);
+            expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+            expect([store.puts, store.deletes]).toEqual([1, 0]);
+            await expectReadable(mail);
+          } finally {
+            held.release();
+            await swept;
+            await sweeper.close();
+          }
+        },
+      );
+
+      it.each<[string, string, string, MailOptions, number]>([
+        ['TRUNG_RFC', 'a copy', 'm2', { messageId: '<same@example.invalid>' }, 1],
+        ['DA_CO', 'the same mail', 'm1', {}, 1],
+        ['DA_CO', 'the same mail without readable headers', 'm1', unreadable, 0],
+      ])(
+        'T10-23: %s: another run stores %s while the store is asked for the file',
+        async (outcome, _name, otherId, opts, jobs) => {
+          const pool = await openRepeatableRead();
+          const held = holdNextExists();
+          let slow: Promise<unknown> = Promise.resolve();
+          try {
+            slow = ingestThrough(pool.db)
+              .ingest(mailOf('m1', opts))
+              .catch(() => 'failed');
+            await Promise.race([held.asked, slow]);
+            const stored = mailOf(otherId, opts);
+            const first = await service.ingest(stored);
+            held.release();
+            expect(first.outcome).toBe('DA_LUU');
+            expect(await slow).toEqual({ outcome, emailId: first.emailId });
+            expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+            expect([store.puts, store.deletes]).toEqual([2, 1]);
+            await expectReadable(stored);
+          } finally {
+            held.release();
+            await slow;
+            await pool.close();
+          }
+        },
+      );
+
+      it('T10-23: the row is committed while its run waits to look for it: the file stays', async () => {
+        const pool = await openRepeatableRead();
+        const [written, release] = [createDeferred<void>(), createDeferred<void>()];
+        let commit: Promise<unknown> = Promise.resolve();
+        let run: Promise<unknown> = Promise.resolve();
+        try {
+          const transaction = pool.db.transaction.bind(pool.db);
+          vi.spyOn(pool.db, 'transaction').mockImplementationOnce(async (write, config) => {
+            const writing = transaction(write, config);
+            // The error of a query would hold keys.
+            commit = writing.then(
+              () => 'committed',
+              () => 'failed',
+            );
+            await Promise.race([written.promise, commit]);
+            throw new Error(`connection lost for ${TMS_SENDER}`);
+          });
+          queue.duringEnqueue = () => {
+            written.resolve();
+            return release.promise;
+          };
+          const mail = mailOf('m1');
+          run = ingestErrorOf(() => ingestThrough(pool.db).ingest(mail));
+          await waitForLockWaiter([ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+          release.resolve();
+          expect([await commit, await run]).toEqual(['committed', 'clean']);
+          expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+          expect([store.puts, store.deletes]).toEqual([1, 0]);
+          await expectReadable(mail);
+        } finally {
+          release.resolve();
+          await Promise.all([commit, run]);
+          await pool.close();
+        }
+      });
     });
   });
 
