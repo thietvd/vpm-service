@@ -3574,4 +3574,70 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     putA.resolve(savedA);
     await waitForCards([]);
   });
+
+  it('T05-34l: in a single act, clicking Wrong + typing note + identical list reload keeps both on screen and Save sends both in PUT body', async () => {
+    const reloadDeferred = createDeferred<Page<EmailReviewItemDto>>();
+    let listCalls = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const items = [itemA];
+    const api = mockEmailReviewsApi({
+      items,
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          if (listCalls === 2) {
+            return reloadDeferred.promise;
+          }
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient } = renderEmailReviews();
+    await waitForCards([501]);
+
+    // Mark all correct first so all 7 fields are answered, then start background reload.
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    void queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
+    await waitForSafe(() => listCalls === 2, 'GET tải lại danh sách phải đã bắt đầu');
+
+    // In ONE act: click Wrong on tower, type note, and resolve identical list reload!
+    await act(async () => {
+      pickFieldAnswer(501, 'tower', false);
+      typeCardNote(501, 'Ghi chú cùng một nhịp');
+      reloadDeferred.resolve({ total: 1, items: [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })] });
+      await Promise.resolve();
+    });
+    await settle();
+
+    expectCardState(501, {
+      answers: allCorrect('tower'),
+      note: 'Ghi chú cùng một nhịp',
+      locked: false,
+      saveDisabled: false,
+      hasConflict: false,
+    });
+
+    const mark = api.mark();
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForCards([]);
+    await settle();
+
+    expectExactRequestsSince(
+      api.requests,
+      mark,
+      [
+        putReq(501, {
+          base_version: 0,
+          reading_hash: REVIEW_HASH_1,
+          correct: allCorrect('tower'),
+          note: 'Ghi chú cùng một nhịp',
+        }),
+        listReq(),
+        summaryReq(),
+      ],
+      'Bấm Lưu phải gửi đủ cả lựa chọn Sai lẫn ghi chú trong thân PUT',
+    );
+  });
 });

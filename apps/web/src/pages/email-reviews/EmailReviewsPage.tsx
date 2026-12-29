@@ -19,7 +19,6 @@ import { hashKey, useQueryClient } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
 import {
   EMAIL_REVIEW_MAX_DAYS,
-  REVIEW_FIELDS,
   REVIEW_LINES,
   REVIEW_STATUSES,
   type EmailReviewItemDto,
@@ -70,13 +69,13 @@ import {
   toReviewInput,
   validateReviewPeriod,
   type ReviewDateError,
-  type ReviewDraft,
 } from './review-draft';
 import {
   createInitialReviewState,
   reviewReducer,
   visibleReviewCards,
   type FocusTarget,
+  type ReviewEdit,
   type ReviewEvent,
   type ReviewState,
   type SaveOutcome,
@@ -401,14 +400,15 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
   }, [isPastLastPage, settledList, totalPages, dispatch]);
 
   const editDraft = useCallback(
-    (item: EmailReviewItemDto, mutate: (current: ReviewDraft) => ReviewDraft) => {
-      const existing = stateRef.current.entries[item.email.id];
-      const currentDraft = existing ? existing.draft : reviewDraftFrom(item);
+    (item: EmailReviewItemDto, edit: ReviewEdit) => {
+      const current = stateRef.current;
       dispatch({
         type: 'edited',
-        readSeq: stateRef.current.readSeq,
+        ownerKey: current.ownerKey,
+        view: current.view,
+        applied: current.applied,
         item,
-        draft: mutate(currentDraft),
+        edit,
       });
     },
     [stateRef, dispatch],
@@ -416,28 +416,21 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
 
   const handleChangeField = useCallback(
     (item: EmailReviewItemDto, field: ReviewField, value: boolean) => {
-      editDraft(item, (current) => ({
-        ...current,
-        correct: { ...current.correct, [field]: value },
-      }));
+      editDraft(item, { field, value });
     },
     [editDraft],
   );
 
   const handleChangeNote = useCallback(
     (item: EmailReviewItemDto, note: string) => {
-      editDraft(item, (current) => ({ ...current, note }));
+      editDraft(item, { note });
     },
     [editDraft],
   );
 
   const handleMarkAllCorrect = useCallback(
     (item: EmailReviewItemDto) => {
-      const allTrue = Object.fromEntries(REVIEW_FIELDS.map((field) => [field, true])) as Record<
-        ReviewField,
-        boolean
-      >;
-      editDraft(item, (current) => ({ ...current, correct: allTrue }));
+      editDraft(item, { allCorrect: true });
     },
     [editDraft],
   );

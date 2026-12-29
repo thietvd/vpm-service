@@ -1,5 +1,11 @@
 import type { ApiRequestError } from '@vpm/api-client';
-import type { EmailReviewItemDto, ReviewField, ReviewLine, ReviewStatus } from '@vpm/shared';
+import {
+  REVIEW_FIELDS,
+  type EmailReviewItemDto,
+  type ReviewField,
+  type ReviewLine,
+  type ReviewStatus,
+} from '@vpm/shared';
 import {
   defaultReviewPeriod,
   isSameReviewDraft,
@@ -46,11 +52,12 @@ export interface SavedMark {
 export interface ReviewState {
   ownerKey: string;
   view: number;
-  readSeq: number;
   nextSeq: number;
   denied: ApiRequestError | null;
   applied: AppliedView;
   dateDraft: { from: string; to: string };
+  /** Bản đọc của từng thư ở lần tải thành công gần nhất của trang đang xem. null: trang này chưa tải xong lần nào. */
+  known: Record<number, { reading_hash: string; version: number }> | null;
   entries: Record<number, ReviewEntry>;
   saving: Record<number, number>;
   saved: Record<number, SavedMark>;
@@ -61,6 +68,11 @@ export interface ReviewState {
   notice: PageNotice | null;
   focus: FocusTarget | null;
 }
+
+export type ReviewEdit =
+  | { field: ReviewField; value: boolean }
+  | { note: string }
+  | { allCorrect: true };
 
 export type SaveOutcome =
   | { kind: 'succeeded'; item: EmailReviewItemDto; focus: FocusTarget | null }
@@ -73,7 +85,14 @@ export type SaveOutcome =
 export type ReviewEvent =
   | { type: 'ownerChanged'; ownerKey: string; view: number }
   | { type: 'listLoaded'; ownerKey: string; view: number; items: readonly EmailReviewItemDto[] }
-  | { type: 'edited'; readSeq: number; item: EmailReviewItemDto; draft: ReviewDraft }
+  | {
+      type: 'edited';
+      ownerKey: string;
+      view: number;
+      applied: AppliedView;
+      item: EmailReviewItemDto;
+      edit: ReviewEdit;
+    }
   | { type: 'saveBlocked'; id: number; missing: ReviewField[] }
   | { type: 'saveStarted'; id: number; seq: number }
   | {
@@ -104,7 +123,6 @@ export function createInitialReviewState(ownerKey: string, view: number, now?: D
   return {
     ownerKey,
     view,
-    readSeq: 0,
     nextSeq: 1,
     denied: null,
     applied: {
@@ -115,6 +133,7 @@ export function createInitialReviewState(ownerKey: string, view: number, now?: D
       page: 1,
     },
     dateDraft: { from: period.from, to: period.to },
+    known: null,
     entries: {},
     saving: {},
     saved: {},
@@ -217,6 +236,7 @@ function applyIntentToState(
     ...state,
     applied: nextApplied,
     dateDraft: nextDateDraft,
+    known: null,
     entries: clearDrafts ? {} : state.entries,
     saved: stripSavedItems(state.saved),
     missing: {},
@@ -233,11 +253,11 @@ function resetScreenState(
   return {
     ownerKey: overrides.ownerKey ?? state.ownerKey,
     view: overrides.view ?? state.view,
-    readSeq: state.readSeq + 1,
     nextSeq: state.nextSeq,
     denied: overrides.denied,
     applied: state.applied,
     dateDraft: { from: state.applied.from, to: state.applied.to },
+    known: null,
     entries: {},
     saving: {},
     saved: {},
@@ -248,6 +268,20 @@ function resetScreenState(
     notice: null,
     focus: null,
   };
+}
+
+function applyReviewEdit(draft: ReviewDraft, edit: ReviewEdit): ReviewDraft {
+  if ('allCorrect' in edit) {
+    const correct = Object.fromEntries(REVIEW_FIELDS.map((field) => [field, true])) as Record<
+      ReviewField,
+      boolean
+    >;
+    return { ...draft, correct };
+  }
+  if ('note' in edit) {
+    return { ...draft, note: edit.note };
+  }
+  return { ...draft, correct: { ...draft.correct, [edit.field]: edit.value } };
 }
 
 function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
@@ -275,7 +309,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       return {
         ...state,
         view: event.view,
-        readSeq: state.readSeq + 1,
+        known: null,
         denied: null,
       };
 
@@ -285,7 +319,6 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       const keepUntilSaveFinished = existing !== undefined && state.saving[id] === existing.seq;
       return {
         ...state,
-        readSeq: state.readSeq + 1,
         hidden: { ...state.hidden, [id]: true },
         saved: omitKey(state.saved, id),
         openSource: omitKey(state.openSource, id),
@@ -300,8 +333,13 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       }
 
       const incomingById = new Map<number, EmailReviewItemDto>();
+      const nextKnown: Record<number, { reading_hash: string; version: number }> = {};
       for (const item of event.items) {
         incomingById.set(item.email.id, item);
+        nextKnown[item.email.id] = {
+          reading_hash: item.reading_hash,
+          version: item.review?.version ?? 0,
+        };
       }
 
       let nextSaved = state.saved;
@@ -351,7 +389,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
       return {
         ...state,
-        readSeq: state.readSeq + 1,
+        known: nextKnown,
         hidden: {},
         saved: nextSaved,
         entries: nextEntries,
@@ -360,23 +398,57 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
     }
 
     case 'edited': {
-      if (event.readSeq !== state.readSeq) {
+      if (
+        event.ownerKey !== state.ownerKey ||
+        event.view !== state.view ||
+        event.applied !== state.applied
+      ) {
         return state;
       }
       const id = event.item.email.id;
-      if (state.saving[id] !== undefined) {
+      if (state.hidden[id] || state.saving[id] !== undefined) {
         return state;
       }
+      const itemVersion = event.item.review?.version ?? 0;
       const existing = state.entries[id];
-      if (existing?.problem === 'STALE_VERSION') {
-        return state;
+      if (existing !== undefined) {
+        if (
+          existing.problem === 'STALE_VERSION' ||
+          event.item.reading_hash !== existing.draft.reading_hash ||
+          itemVersion !== existing.draft.base_version
+        ) {
+          return state;
+        }
+      } else {
+        const savedMark = state.saved[id];
+        if (savedMark !== undefined && itemVersion < savedMark.version) {
+          return state;
+        }
+        if (state.known !== null) {
+          const knownItem = state.known[id];
+          if (knownItem === undefined) {
+            return state;
+          }
+          const matchesKnown =
+            knownItem.reading_hash === event.item.reading_hash && knownItem.version === itemVersion;
+          const matchesSaved =
+            savedMark !== undefined &&
+            savedMark.item !== null &&
+            savedMark.item.reading_hash === event.item.reading_hash &&
+            savedMark.version === itemVersion;
+          if (!matchesKnown && !matchesSaved) {
+            return state;
+          }
+        }
       }
 
       const baseItem = existing ? existing.item : event.item;
+      const currentDraft = existing ? existing.draft : reviewDraftFrom(event.item);
+      const nextDraft = applyReviewEdit(currentDraft, event.edit);
       const baseDraft = reviewDraftFrom(baseItem);
       const nextMissing = omitKey(state.missing, id);
 
-      if (isSameReviewDraft(event.draft, baseDraft)) {
+      if (isSameReviewDraft(nextDraft, baseDraft)) {
         return {
           ...state,
           missing: nextMissing,
@@ -386,7 +458,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
       let nextProblem: ReviewProblem = null;
       if (existing !== undefined && existing.problem !== null && 'missing' in existing.problem) {
-        const remaining = existing.problem.missing.filter((f) => event.draft.correct[f] === null);
+        const remaining = existing.problem.missing.filter((f) => nextDraft.correct[f] === null);
         nextProblem = remaining.length > 0 ? { missing: remaining } : null;
       }
 
@@ -400,7 +472,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
           [id]: {
             seq,
             item: baseItem,
-            draft: event.draft,
+            draft: nextDraft,
             problem: nextProblem,
             pending: null,
           },
@@ -590,6 +662,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       return {
         ...state,
         applied: { ...state.applied, page: event.page },
+        known: null,
         saved: stripSavedItems(state.saved),
         openSource: {},
         missing: {},

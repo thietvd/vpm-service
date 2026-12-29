@@ -9,11 +9,11 @@ import {
   REVIEW_HASH_3,
 } from '../../../test/helpers/email-reviews';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
-import { reviewDraftFrom } from './review-draft';
 import {
   createInitialReviewState,
   reviewReducer,
   visibleReviewCards,
+  type ReviewEdit,
   type ReviewEntry,
   type ReviewEvent,
   type ReviewProblem,
@@ -39,16 +39,52 @@ function fullCorrect(
   };
 }
 
-function makeDraftFor(
+function nullCorrect(
+  overrides: Partial<Record<ReviewField, boolean | null>> = {},
+): Record<ReviewField, boolean | null> {
+  return {
+    reference_no: null,
+    equipment: null,
+    fault_start_time: null,
+    fault_description: null,
+    tower: null,
+    contact: null,
+    lifecycle: null,
+    ...overrides,
+  };
+}
+
+function editFrom(
+  rendered: ReviewState,
+  item: EmailReviewItemDto,
+  edit: ReviewEdit,
+): ReviewEvent {
+  return {
+    type: 'edited',
+    ownerKey: rendered.ownerKey,
+    view: rendered.view,
+    applied: rendered.applied,
+    item,
+    edit,
+  };
+}
+
+function applyEdits(
+  initial: ReviewState,
   item: EmailReviewItemDto,
   overrides: { correct?: Partial<Record<ReviewField, boolean>>; note?: string } = {},
-) {
-  const base = reviewDraftFrom(item);
-  return {
-    ...base,
-    correct: fullCorrect(overrides.correct ?? { tower: false }),
-    note: overrides.note ?? base.note,
-  };
+): ReviewState {
+  let state = reviewReducer(initial, editFrom(initial, item, { allCorrect: true }));
+  const correctOverrides = overrides.correct ?? { tower: false };
+  for (const [field, value] of Object.entries(correctOverrides) as Array<[ReviewField, boolean]>) {
+    if (value === false) {
+      state = reviewReducer(state, editFrom(state, item, { field, value }));
+    }
+  }
+  if (overrides.note !== undefined) {
+    state = reviewReducer(state, editFrom(state, item, { note: overrides.note }));
+  }
+  return state;
 }
 
 function makeReviewedItem(
@@ -162,20 +198,10 @@ describe('reviewReducer (pure state machine)', () => {
     for (const pCase of pendingCases) {
       for (const oCase of outcomeCases) {
         let state = initState();
-        // Edit both A and B with distinct 7-field answers and notes.
-        state = reviewReducer(state, {
-          type: 'edited',
-          readSeq: state.readSeq,
-          item: itemA,
-          draft: makeDraftFor(itemA, { correct: draftACorrect, note: draftANote }),
-        });
+        // Edit both A and B with distinct 7-field answers and notes via individual edits.
+        state = applyEdits(state, itemA, { correct: draftACorrect, note: draftANote });
         const seqA = state.entries[501]!.seq;
-        state = reviewReducer(state, {
-          type: 'edited',
-          readSeq: state.readSeq,
-          item: itemB,
-          draft: makeDraftFor(itemB, { correct: draftBCorrect, note: draftBNote }),
-        });
+        state = applyEdits(state, itemB, { correct: draftBCorrect, note: draftBNote });
         const seqB = state.entries[502]!.seq;
 
         // Start saving A.
@@ -322,26 +348,22 @@ describe('reviewReducer (pure state machine)', () => {
     }
   });
 
-  it('T05-19 (reducer): saved[id] protects DONE v2 against stale v1 listLoaded and is explicitly deleted once server catches up', () => {
+  it('T05-19 (reducer): from the same post-save v2 state, v1 keeps saved[501] intact while v2 and v3 both delete saved[501]', () => {
     const baseA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
     const v1 = makeReviewedItem(baseA, 1, { tower: true, note: 'Bản 1' });
     const v2 = makeReviewedItem(baseA, 2, { tower: false, note: 'Bản 2' });
     const v3 = makeReviewedItem(baseA, 3, { tower: false, note: 'Bản 3' });
 
-    let state = initState();
-    state = reviewReducer(state, {
+    let afterSave = initState();
+    afterSave = reviewReducer(afterSave, {
       type: 'intentRequested',
       intent: { kind: 'status', status: 'DONE' },
     });
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: v1,
-      draft: makeDraftFor(v1, { correct: { tower: false }, note: 'Bản 2' }),
-    });
-    const seq = state.entries[501]!.seq;
-    state = reviewReducer(state, { type: 'saveStarted', id: 501, seq });
-    state = reviewReducer(state, {
+    afterSave = reviewReducer(afterSave, editFrom(afterSave, v1, { field: 'tower', value: false }));
+    afterSave = reviewReducer(afterSave, editFrom(afterSave, v1, { note: 'Bản 2' }));
+    const seq = afterSave.entries[501]!.seq;
+    afterSave = reviewReducer(afterSave, { type: 'saveStarted', id: 501, seq });
+    afterSave = reviewReducer(afterSave, {
       type: 'saveFinished',
       ownerKey: OWNER,
       view: VIEW,
@@ -351,36 +373,48 @@ describe('reviewReducer (pure state machine)', () => {
     });
 
     expectSafe(
-      state.saved[501]?.version === 2 && state.saved[501]?.item?.review?.version === 2,
-      'Sau khi lưu trên DONE phải giữ saved[501] ở v2',
+      afterSave.saved[501]?.version === 2 && afterSave.saved[501]?.item === v2,
+      'Sau khi lưu trên DONE phải giữ saved[501] ở v2 với đúng item',
     );
 
-    // Stale GET returning v1 keeps saved[501] intact.
-    state = reviewReducer(state, {
+    // Branch 1: stale GET returning v1 keeps saved[501] intact (exact version 2 and item v2).
+    const afterV1 = reviewReducer(afterSave, {
       type: 'listLoaded',
       ownerKey: OWNER,
       view: VIEW,
       items: [v1],
     });
     expectSafe(
-      state.saved[501]?.version === 2 && state.saved[501]?.item?.review?.version === 2,
-      'GET chậm trả v1 không được xóa saved[501]',
+      afterV1.saved[501]?.version === 2 && afterV1.saved[501]?.item === v2,
+      'GET chậm trả v1 phải giữ nguyên saved[501] (version 2 và đúng item v2)',
     );
     expectSafe(
-      visibleReviewCards(state, [v1])[0]?.review?.version === 2,
+      visibleReviewCards(afterV1, [v1])[0]?.review?.version === 2,
       'visibleReviewCards phải giữ v2 thay vì v1 cũ',
     );
 
-    // Fresh GET returning v3 (>= 2) MUST delete state.saved[501] directly!
-    state = reviewReducer(state, {
+    // Branch 2: GET returning EQUAL version v2 MUST delete state.saved[501] directly!
+    const afterV2 = reviewReducer(afterSave, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [v2],
+    });
+    expectSafe(
+      afterV2.saved[501] === undefined,
+      'Khi máy chủ trả đúng phiên bản bằng nhau (v2) thì state.saved[501] phải bị xóa hẳn',
+    );
+
+    // Branch 3: GET returning newer version v3 (> 2) MUST delete state.saved[501] directly!
+    const afterV3 = reviewReducer(afterSave, {
       type: 'listLoaded',
       ownerKey: OWNER,
       view: VIEW,
       items: [v3],
     });
     expectSafe(
-      state.saved[501] === undefined,
-      'Khi máy chủ bắt kịp phiên bản >= saved.version thì state.saved[501] phải bị xóa hẳn',
+      afterV3.saved[501] === undefined,
+      'Khi máy chủ trả phiên bản mới hơn (v3) thì state.saved[501] phải bị xóa hẳn',
     );
   });
 
@@ -390,18 +424,8 @@ describe('reviewReducer (pure state machine)', () => {
     const itemC = makeReviewItem({ id: 503, reading_hash: REVIEW_HASH_3 });
 
     let state = initState();
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA),
-    });
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemB,
-      draft: makeDraftFor(itemB),
-    });
+    state = applyEdits(state, itemA);
+    state = applyEdits(state, itemB);
     const seqA = state.entries[501]!.seq;
     const seqB = state.entries[502]!.seq;
     state = reviewReducer(state, { type: 'sourceToggled', id: 501 });
@@ -467,12 +491,7 @@ describe('reviewReducer (pure state machine)', () => {
     let s1 = initState();
     const initialFrom = s1.applied.from;
     const initialTo = s1.applied.to;
-    s1 = reviewReducer(s1, {
-      type: 'edited',
-      readSeq: s1.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA),
-    });
+    s1 = applyEdits(s1, itemA);
     const seq1 = s1.entries[501]!.seq;
     s1 = reviewReducer(s1, { type: 'saveStarted', id: 501, seq: seq1 });
     s1 = reviewReducer(s1, { type: 'dateTyped', from: '2026-12-01', to: '2026-12-10' });
@@ -499,12 +518,7 @@ describe('reviewReducer (pure state machine)', () => {
 
     // Path 2: last draft disappears because background listLoaded removed it.
     let s2 = initState();
-    s2 = reviewReducer(s2, {
-      type: 'edited',
-      readSeq: s2.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA),
-    });
+    s2 = applyEdits(s2, itemA);
     s2 = reviewReducer(s2, { type: 'dateTyped', from: '2026-12-01', to: '2026-12-10' });
     s2 = reviewReducer(s2, {
       type: 'intentRequested',
@@ -520,12 +534,7 @@ describe('reviewReducer (pure state machine)', () => {
 
     // Path 3: invalid date typed with NO intent -> must NOT reset dateDraft when draft disappears.
     let s3 = initState();
-    s3 = reviewReducer(s3, {
-      type: 'edited',
-      readSeq: s3.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA),
-    });
+    s3 = applyEdits(s3, itemA);
     s3 = reviewReducer(s3, { type: 'dateTyped', from: '2026-12-30', to: '2026-12-20' });
     expectSafe(s3.intent === null, 'Ngày sai không được mở intent');
     s3 = reviewReducer(s3, { type: 'listLoaded', ownerKey: OWNER, view: VIEW, items: [] });
@@ -540,12 +549,7 @@ describe('reviewReducer (pure state machine)', () => {
     let state = initState();
     for (const id of [501, 502, 503]) {
       const item = makeReviewItem({ id, reading_hash: REVIEW_HASH_1 });
-      state = reviewReducer(state, {
-        type: 'edited',
-        readSeq: state.readSeq,
-        item,
-        draft: makeDraftFor(item),
-      });
+      state = applyEdits(state, item);
       const seq = state.entries[id]!.seq;
       state = reviewReducer(state, { type: 'saveStarted', id, seq });
       state = reviewReducer(state, {
@@ -577,12 +581,7 @@ describe('reviewReducer (pure state machine)', () => {
     const doneV2 = makeReviewedItem(makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }), 2, {
       tower: false,
     });
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: doneV1,
-      draft: makeDraftFor(doneV1, { correct: { tower: false } }),
-    });
+    state = reviewReducer(state, editFrom(state, doneV1, { field: 'tower', value: false }));
     const seqDone = state.entries[501]!.seq;
     state = reviewReducer(state, { type: 'saveStarted', id: 501, seq: seqDone });
     state = reviewReducer(state, {
@@ -619,12 +618,7 @@ describe('reviewReducer (pure state machine)', () => {
 
     for (const outcome of lateOutcomes) {
       let state = initState();
-      state = reviewReducer(state, {
-        type: 'edited',
-        readSeq: state.readSeq,
-        item: itemA,
-        draft: makeDraftFor(itemA),
-      });
+      state = applyEdits(state, itemA);
       const seqA = state.entries[501]!.seq;
       state = reviewReducer(state, { type: 'saveStarted', id: 501, seq: seqA });
 
@@ -634,12 +628,7 @@ describe('reviewReducer (pure state machine)', () => {
         intent: { kind: 'status', status: 'STALE' },
       });
       state = reviewReducer(state, { type: 'intentConfirmed' });
-      state = reviewReducer(state, {
-        type: 'edited',
-        readSeq: state.readSeq,
-        item: itemB,
-        draft: makeDraftFor(itemB),
-      });
+      state = applyEdits(state, itemB);
       const seqB = state.entries[502]!.seq;
 
       // Late PUT A returns -> B, focus, notice must be untouched!
@@ -671,12 +660,7 @@ describe('reviewReducer (pure state machine)', () => {
 
     for (const outcome of sameIdOutcomes) {
       let state = initState();
-      state = reviewReducer(state, {
-        type: 'edited',
-        readSeq: state.readSeq,
-        item: itemA,
-        draft: makeDraftFor(itemA, { correct: { tower: false }, note: 'Nháp cũ' }),
-      });
+      state = applyEdits(state, itemA, { correct: { tower: false }, note: 'Nháp cũ' });
       const seq1 = state.entries[501]!.seq;
       state = reviewReducer(state, { type: 'saveStarted', id: 501, seq: seq1 });
 
@@ -684,12 +668,7 @@ describe('reviewReducer (pure state machine)', () => {
       state = reviewReducer(state, { type: 'draftsDiscarded' });
       // Clear saving so we can simulate a brand-new edit on the same id with a new seq (e.g. after discard/reopen).
       state = { ...state, saving: {} };
-      state = reviewReducer(state, {
-        type: 'edited',
-        readSeq: state.readSeq,
-        item: itemA,
-        draft: makeDraftFor(itemA, { correct: newCorrect, note: newNote }),
-      });
+      state = applyEdits(state, itemA, { correct: newCorrect, note: newNote });
       const seq2 = state.entries[501]!.seq;
       expectSafe(seq2 !== seq1, 'Nháp mới cùng id phải có seq khác nháp cũ');
       state = reviewReducer(state, { type: 'saveStarted', id: 501, seq: seq2 });
@@ -723,12 +702,7 @@ describe('reviewReducer (pure state machine)', () => {
 
     // Now denied arrives regardless of seq -> wipes everything including B!
     let deniedState = initState();
-    deniedState = reviewReducer(deniedState, {
-      type: 'edited',
-      readSeq: deniedState.readSeq,
-      item: itemB,
-      draft: makeDraftFor(itemB),
-    });
+    deniedState = applyEdits(deniedState, itemB);
     deniedState = reviewReducer(deniedState, { type: 'sourceToggled', id: 502 });
     deniedState = reviewReducer(deniedState, {
       type: 'denied',
@@ -757,18 +731,9 @@ describe('reviewReducer (pure state machine)', () => {
       type: 'intentRequested',
       intent: { kind: 'status', status: 'DONE' },
     });
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA, { correct: { tower: false } }),
-    });
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemB,
-      draft: makeDraftFor(itemB, { correct: { tower: false }, note: 'B v2 kín' }),
-    });
+    state = reviewReducer(state, editFrom(state, itemA, { field: 'tower', value: false }));
+    state = reviewReducer(state, editFrom(state, itemB, { field: 'tower', value: false }));
+    state = reviewReducer(state, editFrom(state, itemB, { note: 'B v2 kín' }));
     const seqA = state.entries[501]!.seq;
     const seqB = state.entries[502]!.seq;
     state = reviewReducer(state, { type: 'saveStarted', id: 501, seq: seqA });
@@ -807,7 +772,7 @@ describe('reviewReducer (pure state machine)', () => {
 
     const blockedEvents: ReviewEvent[] = [
       { type: 'listLoaded', ownerKey: OWNER, view: VIEW, items: [itemA] },
-      { type: 'edited', readSeq: state.readSeq, item: itemA, draft: makeDraftFor(itemA) },
+      editFrom(state, itemA, { field: 'tower', value: false }),
       { type: 'saveBlocked', id: 501, missing: ['tower'] },
       { type: 'saveStarted', id: 501, seq: 1 },
       {
@@ -841,118 +806,511 @@ describe('reviewReducer (pure state machine)', () => {
     }
   });
 
-  it('T05-34: readSeq rejects stale edited events after listLoaded (hash change or removal), accepts consecutive edits with current readSeq, and bumps monotonically across resets', () => {
-    const itemH1 = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-    const itemH2 = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_2 });
+  it('T05-29c: succeeded saveFinished from an old view dispatched AFTER deniedRetry returns exact same state reference', () => {
+    const itemB = makeReviewedItem(makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }), 1);
+    const savedB = makeReviewedItem(itemB, 2, { tower: false, note: 'B v2 lượt cũ' });
 
-    // Case 1: draft on H1 -> listLoaded H2 -> stale edited with old readSeq is ignored!
-    let s1 = initState();
-    const r0 = s1.readSeq;
-    s1 = reviewReducer(s1, {
-      type: 'edited',
-      readSeq: r0,
-      item: itemH1,
-      draft: makeDraftFor(itemH1, { correct: { tower: false }, note: 'H1' }),
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'intentRequested',
+      intent: { kind: 'status', status: 'DONE' },
     });
-    expectSafe(s1.entries[501]?.draft.reading_hash === REVIEW_HASH_1, 'Phải có nháp H1 ban đầu');
+    state = reviewReducer(state, editFrom(state, itemB, { field: 'tower', value: false }));
+    const seqB = state.entries[502]!.seq;
+    state = reviewReducer(state, { type: 'saveStarted', id: 502, seq: seqB });
+    state = reviewReducer(state, { type: 'denied', error: apiError(403, 'FORBIDDEN') });
+    const retried = reviewReducer(state, { type: 'deniedRetry', view: VIEW + 1 });
 
-    s1 = reviewReducer(s1, {
+    const afterLateSave = reviewReducer(retried, {
+      type: 'saveFinished',
+      ownerKey: OWNER,
+      view: VIEW,
+      id: 502,
+      seq: seqB,
+      outcome: { kind: 'succeeded', item: savedB, focus: null },
+    });
+
+    expectSafe(
+      afterLateSave === retried,
+      'saveFinished thành công của lượt cũ sau deniedRetry phải trả nguyên tham chiếu state',
+    );
+    expectSafe(
+      Object.keys(afterLateSave.saved).length === 0 &&
+        Object.keys(afterLateSave.entries).length === 0,
+      'Không được ghi saved hoặc nháp từ lượt cũ sau deniedRetry',
+    );
+  });
+
+  it('T05-34a: draft on B (H1, v0) -> listLoaded returns identical B -> edited emitted from pre-load state merges both old and new choices', () => {
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemB],
+    });
+    state = reviewReducer(state, editFrom(state, itemB, { field: 'tower', value: false }));
+    const renderedBeforeReload = state;
+
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 })],
+    });
+    state = reviewReducer(state, editFrom(renderedBeforeReload, itemB, { note: 'Ghi chú mới' }));
+
+    expectEntrySnapshot(state.entries[502], {
+      seq: state.entries[502]!.seq,
+      correct: nullCorrect({ tower: false }),
+      note: 'Ghi chú mới',
+      base_version: 0,
+      reading_hash: REVIEW_HASH_1,
+      problem: null,
+      hasPending: false,
+    });
+    expectSafe(state.notice === null, 'Tải lại y như cũ không được tạo thông báo');
+  });
+
+  it('T05-34b: no draft yet on B (H1, v0) -> listLoaded returns identical B -> edited emitted from pre-load state creates exact draft', () => {
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemB],
+    });
+    const renderedBeforeReload = state;
+
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 })],
+    });
+    state = reviewReducer(
+      state,
+      editFrom(renderedBeforeReload, itemB, { field: 'contact', value: false }),
+    );
+
+    expectEntrySnapshot(state.entries[502], {
+      seq: 1,
+      correct: nullCorrect({ contact: false }),
+      note: '',
+      base_version: 0,
+      reading_hash: REVIEW_HASH_1,
+      problem: null,
+      hasPending: false,
+    });
+  });
+
+  it('T05-34c: mailGone A in between still accepts edit on B emitted from prior rendered state', () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemA, itemB],
+    });
+    const renderedBeforeGone = state;
+
+    state = reviewReducer(state, { type: 'mailGone', id: 501 });
+    state = reviewReducer(
+      state,
+      editFrom(renderedBeforeGone, itemB, { field: 'tower', value: false }),
+    );
+
+    expectSafe(state.hidden[501] === true, 'Thư A phải bị đánh dấu hidden');
+    expectEntrySnapshot(state.entries[502], {
+      seq: 1,
+      correct: nullCorrect({ tower: false }),
+      note: '',
+      base_version: 0,
+      reading_hash: REVIEW_HASH_2,
+      problem: null,
+      hasPending: false,
+    });
+  });
+
+  it('T05-34d: multiple edited events on the SAME card from the SAME rendered state preserve field, note, and allCorrect together', () => {
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemB],
+    });
+    const rendered = state;
+
+    state = reviewReducer(state, editFrom(rendered, itemB, { field: 'tower', value: false }));
+    state = reviewReducer(state, editFrom(rendered, itemB, { note: 'Ghi chú giữ nguyên' }));
+    expectEntrySnapshot(state.entries[502], {
+      seq: state.entries[502]!.seq,
+      correct: nullCorrect({ tower: false }),
+      note: 'Ghi chú giữ nguyên',
+      base_version: 0,
+      reading_hash: REVIEW_HASH_1,
+      problem: null,
+      hasPending: false,
+    });
+
+    // Interleave Mark all correct from the SAME rendered state -> all 7 fields true AND note stays!
+    state = reviewReducer(state, editFrom(rendered, itemB, { allCorrect: true }));
+    expectEntrySnapshot(state.entries[502], {
+      seq: state.entries[502]!.seq,
+      correct: fullCorrect(),
+      note: 'Ghi chú giữ nguyên',
+      base_version: 0,
+      reading_hash: REVIEW_HASH_1,
+      problem: null,
+      hasPending: false,
+    });
+  });
+
+  it('T05-34e: draft H1 -> listLoaded H2 (draft dropped with notice) -> late edited on H1 returns same state with no draft', () => {
+    const itemH1 = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    const itemH2 = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemH1],
+    });
+    state = reviewReducer(state, editFrom(state, itemH1, { field: 'tower', value: false }));
+    const renderedH1 = state;
+
+    state = reviewReducer(state, {
       type: 'listLoaded',
       ownerKey: OWNER,
       view: VIEW,
       items: [itemH2],
     });
-    expectSafe(s1.readSeq === r0 + 1, 'listLoaded được nhận phải tăng readSeq thêm 1');
-    expectSafe(s1.entries[501] === undefined, 'listLoaded H2 phải bỏ nháp H1');
-
-    const afterStaleEditH1 = reviewReducer(s1, {
-      type: 'edited',
-      readSeq: r0,
-      item: itemH1,
-      draft: makeDraftFor(itemH1, { correct: { contact: false }, note: 'Gõ muộn trên H1' }),
-    });
-    expectSafe(afterStaleEditH1 === s1, 'edited với readSeq cũ phải trả nguyên tham chiếu state');
-    expectSafe(
-      afterStaleEditH1.entries[501] === undefined,
-      'Không được dựng lại bất kỳ nháp nào từ bản H1 cũ',
+    expectSafe(state.entries[502] === undefined, 'listLoaded H2 phải xóa nháp H1');
+    expectSafeEqual(
+      state.notice,
+      { kind: 'readingChanged' },
+      'listLoaded H2 phải hiện thông báo readingChanged',
     );
 
-    // Case 2: same when H2 no longer contains the mail (prevents invisible orphan draft!).
-    let s2 = initState();
-    const r2 = s2.readSeq;
-    s2 = reviewReducer(s2, {
-      type: 'edited',
-      readSeq: r2,
-      item: itemH1,
-      draft: makeDraftFor(itemH1),
+    const afterLate = reviewReducer(
+      state,
+      editFrom(renderedH1, itemH1, { field: 'contact', value: false }),
+    );
+    expectSafe(afterLate === state, 'edited H1 muộn sau listLoaded H2 phải trả nguyên state');
+    expectSafe(afterLate.entries[502] === undefined, 'Không được dựng lại nháp H1');
+  });
+
+  it('T05-34f: no draft, B changes from v1 to v2 with same hash -> late edited on v1 returns same state with no draft', () => {
+    const baseB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    const bV1 = makeReviewedItem(baseB, 1, { tower: true });
+    const bV2 = makeReviewedItem(baseB, 2, { tower: true });
+
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'intentRequested',
+      intent: { kind: 'status', status: 'DONE' },
     });
-    s2 = reviewReducer(s2, {
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [bV1],
+    });
+    const renderedV1 = state;
+
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [bV2],
+    });
+    const afterLate = reviewReducer(
+      state,
+      editFrom(renderedV1, bV1, { field: 'tower', value: false }),
+    );
+    expectSafe(afterLate === state, 'edited v1 muộn sau khi known lên v2 phải trả nguyên state');
+    expectSafe(afterLate.entries[502] === undefined, 'Không được tạo nháp từ v1 cũ');
+  });
+
+  it('T05-34g: listLoaded drops B from page -> late edited on B returns same state with no draft', () => {
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemB],
+    });
+    const rendered = state;
+
+    state = reviewReducer(state, {
       type: 'listLoaded',
       ownerKey: OWNER,
       view: VIEW,
       items: [],
     });
-    expectSafe(s2.readSeq === r2 + 1, 'listLoaded rỗng phải tăng readSeq');
-    const afterStaleRemoved = reviewReducer(s2, {
-      type: 'edited',
-      readSeq: r2,
-      item: itemH1,
-      draft: makeDraftFor(itemH1, { note: 'Gõ muộn trên thư vừa mất' }),
-    });
-    expectSafe(
-      afterStaleRemoved === s2 && afterStaleRemoved.entries[501] === undefined,
-      'edited với readSeq cũ sau khi thư rời trang không được tạo nháp vô hình',
+    const afterLate = reviewReducer(
+      state,
+      editFrom(rendered, itemB, { field: 'tower', value: false }),
     );
+    expectSafe(afterLate === state, 'edited thư đã rời trang phải trả nguyên state');
+    expectSafe(afterLate.entries[502] === undefined, 'Không được tạo nháp vô hình');
+  });
 
-    // Case 3: two consecutive edited events with the SAME current readSeq keep BOTH changes!
-    let s3 = initState();
-    const r3 = s3.readSeq;
-    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
-    s3 = reviewReducer(s3, {
-      type: 'edited',
-      readSeq: r3,
-      item: itemH1,
-      draft: makeDraftFor(itemH1, { correct: { tower: false }, note: 'Lần 1' }),
-    });
-    expectSafe(s3.readSeq === r3, 'edited không được đổi readSeq');
-    s3 = reviewReducer(s3, {
-      type: 'edited',
-      readSeq: r3,
-      item: itemB,
-      draft: makeDraftFor(itemB, { correct: { contact: false }, note: 'Lần 2' }),
-    });
-    expectSafe(
-      s3.entries[501]?.draft.correct.tower === false &&
-        s3.entries[501]?.draft.note === 'Lần 1' &&
-        s3.entries[502]?.draft.correct.contact === false &&
-        s3.entries[502]?.draft.note === 'Lần 2',
-      'Hai edited liền nhau cùng readSeq phải giữ cả hai thay đổi',
-    );
+  it('T05-34h: saved protection in both directions (TODO rejects stale v0 before reload; DONE accepts just-saved v2 while known still holds v1)', () => {
+    const baseB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    const bV1 = makeReviewedItem(baseB, 1, { tower: true });
+    const bV2 = makeReviewedItem(baseB, 2, { tower: false, note: 'Đã lưu v2' });
 
-    // Case 4: readSeq bumps on mailGone, denied, deniedRetry, ownerChanged, and NEVER resets to 0!
-    // Rejected listLoaded (wrong view) does NOT bump readSeq.
-    let s4 = initState();
-    s4 = reviewReducer(s4, {
+    // Direction 1: TODO tab — saved v1 (list not reloaded yet, known still holds v0) -> edited on v0 MUST be rejected!
+    let todo = initState();
+    todo = reviewReducer(todo, {
       type: 'listLoaded',
       ownerKey: OWNER,
-      view: VIEW + 99,
+      view: VIEW,
+      items: [baseB],
+    });
+    const renderedTodo = todo;
+    todo = applyEdits(todo, baseB);
+    const seqTodo = todo.entries[502]!.seq;
+    todo = reviewReducer(todo, { type: 'saveStarted', id: 502, seq: seqTodo });
+    todo = reviewReducer(todo, {
+      type: 'saveFinished',
+      ownerKey: OWNER,
+      view: VIEW,
+      id: 502,
+      seq: seqTodo,
+      outcome: { kind: 'succeeded', item: bV1, focus: null },
+    });
+    const afterStaleTodoEdit = reviewReducer(
+      todo,
+      editFrom(renderedTodo, baseB, { field: 'tower', value: false }),
+    );
+    expectSafe(
+      afterStaleTodoEdit === todo && afterStaleTodoEdit.entries[502] === undefined,
+      'Ở TODO vừa lưu v1 (danh sách chưa về), edited bản v0 phải bị từ chối',
+    );
+
+    // Direction 2: DONE tab — known holds v1, saved v2 (list not reloaded yet) -> edited on just-saved v2 MUST create draft with base_version 2!
+    let done = initState();
+    done = reviewReducer(done, {
+      type: 'intentRequested',
+      intent: { kind: 'status', status: 'DONE' },
+    });
+    done = reviewReducer(done, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [bV1],
+    });
+    done = reviewReducer(done, editFrom(done, bV1, { field: 'tower', value: false }));
+    const seqDone = done.entries[502]!.seq;
+    done = reviewReducer(done, { type: 'saveStarted', id: 502, seq: seqDone });
+    done = reviewReducer(done, {
+      type: 'saveFinished',
+      ownerKey: OWNER,
+      view: VIEW,
+      id: 502,
+      seq: seqDone,
+      outcome: { kind: 'succeeded', item: bV2, focus: null },
+    });
+    const afterEditV2 = reviewReducer(done, editFrom(done, bV2, { field: 'contact', value: false }));
+    expectEntrySnapshot(afterEditV2.entries[502], {
+      seq: afterEditV2.entries[502]!.seq,
+      correct: fullCorrect({ tower: false, contact: false }),
+      note: 'Đã lưu v2',
+      base_version: 2,
+      reading_hash: REVIEW_HASH_1,
+      problem: null,
+      hasPending: false,
+    });
+  });
+
+  it('T05-34i: changing page, ownerKey, or view individually rejects edited emitted from prior state', () => {
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+
+    // Subcase 1: applied (page) changed.
+    let sPage = initState();
+    sPage = reviewReducer(sPage, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemB],
+    });
+    const beforePage = sPage;
+    sPage = reviewReducer(sPage, { type: 'intentRequested', intent: { kind: 'page', page: 2 } });
+    const afterPageEdit = reviewReducer(
+      sPage,
+      editFrom(beforePage, itemB, { field: 'tower', value: false }),
+    );
+    expectSafe(
+      afterPageEdit === sPage && afterPageEdit.entries[502] === undefined,
+      'Đổi trang thì edited từ applied cũ phải bị từ chối',
+    );
+
+    // Subcase 2: ownerKey changed (same view and applied reference to isolate ownerKey check).
+    const beforeOwner = initState();
+    const afterOwner: ReviewState = { ...beforeOwner, ownerKey: '99:2' };
+    const afterOwnerEdit = reviewReducer(
+      afterOwner,
+      editFrom(beforeOwner, itemB, { field: 'tower', value: false }),
+    );
+    expectSafe(
+      afterOwnerEdit === afterOwner && afterOwnerEdit.entries[502] === undefined,
+      'Đổi ownerKey thì edited cũ phải bị từ chối',
+    );
+
+    // Subcase 3: view changed (denied + deniedRetry; same ownerKey and applied reference).
+    let sView = initState();
+    const beforeView = sView;
+    sView = reviewReducer(sView, { type: 'denied', error: apiError(403, 'FORBIDDEN') });
+    sView = reviewReducer(sView, { type: 'deniedRetry', view: VIEW + 1 });
+    const afterViewEdit = reviewReducer(
+      sView,
+      editFrom(beforeView, itemB, { field: 'tower', value: false }),
+    );
+    expectSafe(
+      afterViewEdit === sView && afterViewEdit.entries[502] === undefined,
+      'Đổi lượt xem thì edited từ view cũ phải bị từ chối',
+    );
+  });
+
+  it('T05-34j: mailGone B rejects edited on B with no draft created', () => {
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemB],
+    });
+    const rendered = state;
+    state = reviewReducer(state, { type: 'mailGone', id: 502 });
+    const afterGoneEdit = reviewReducer(
+      state,
+      editFrom(rendered, itemB, { field: 'tower', value: false }),
+    );
+    expectSafe(
+      afterGoneEdit === state && afterGoneEdit.entries[502] === undefined,
+      'Sau mailGone B thì edited B phải trả nguyên state, không tạo nháp',
+    );
+  });
+
+  it('T05-34k: with existing draft (H1, v1), edited with mismatched hash (H2, v1) or mismatched version (H1, v2) leaves draft intact', () => {
+    const baseB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    const bH1V1 = makeReviewedItem(baseB, 1, { tower: true });
+    const bH2V1 = makeReviewedItem(baseB, 1, { reading_hash: REVIEW_HASH_2, tower: true });
+    const bH1V2 = makeReviewedItem(baseB, 2, { reading_hash: REVIEW_HASH_1, tower: true });
+
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'intentRequested',
+      intent: { kind: 'status', status: 'DONE' },
+    });
+    state = reviewReducer(state, editFrom(state, bH1V1, { field: 'tower', value: false }));
+    state = reviewReducer(state, editFrom(state, bH1V1, { note: 'Nháp gốc H1 v1' }));
+    const draftSeq = state.entries[502]!.seq;
+
+    // Mismatched hash (H2, v1).
+    const afterWrongHash = reviewReducer(
+      state,
+      editFrom(state, bH2V1, { field: 'contact', value: false }),
+    );
+    expectSafe(afterWrongHash === state, 'edited sai hash trên nháp đang có phải trả nguyên state');
+    expectEntrySnapshot(afterWrongHash.entries[502], {
+      seq: draftSeq,
+      correct: fullCorrect({ tower: false }),
+      note: 'Nháp gốc H1 v1',
+      base_version: 1,
+      reading_hash: REVIEW_HASH_1,
+      problem: null,
+      hasPending: false,
+    });
+
+    // Mismatched version (H1, v2).
+    const afterWrongVersion = reviewReducer(
+      state,
+      editFrom(state, bH1V2, { field: 'contact', value: false }),
+    );
+    expectSafe(
+      afterWrongVersion === state,
+      'edited sai phiên bản trên nháp đang có phải trả nguyên state',
+    );
+    expectEntrySnapshot(afterWrongVersion.entries[502], {
+      seq: draftSeq,
+      correct: fullCorrect({ tower: false }),
+      note: 'Nháp gốc H1 v1',
+      base_version: 1,
+      reading_hash: REVIEW_HASH_1,
+      problem: null,
+      hasPending: false,
+    });
+  });
+
+  it('T05-34m: on DONE, after listLoaded([B v1]) -> saveFinished(B v2) -> listLoaded([]) (B left page), late edited(B v2) returns same state with empty entries and empty visibleReviewCards', () => {
+    const baseB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 });
+    const bV1 = makeReviewedItem(baseB, 1, { tower: true });
+    const bV2 = makeReviewedItem(baseB, 2, { tower: false, note: 'B v2 vừa lưu' });
+
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'intentRequested',
+      intent: { kind: 'status', status: 'DONE' },
+    });
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [bV1],
+    });
+    state = reviewReducer(state, editFrom(state, bV1, { field: 'tower', value: false }));
+    const seq = state.entries[502]!.seq;
+    state = reviewReducer(state, { type: 'saveStarted', id: 502, seq });
+    state = reviewReducer(state, {
+      type: 'saveFinished',
+      ownerKey: OWNER,
+      view: VIEW,
+      id: 502,
+      seq,
+      outcome: { kind: 'succeeded', item: bV2, focus: null },
+    });
+    const renderedBeforeLeave = state;
+
+    // B leaves the page on reload -> known is {} (no 502), visibleReviewCards is [].
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
       items: [],
     });
-    expectSafe(s4.readSeq === 0, 'listLoaded khác view bị loại không được tăng readSeq');
-
-    s4 = reviewReducer(s4, { type: 'mailGone', id: 501 });
-    expectSafe(s4.readSeq === 1, 'mailGone phải tăng readSeq');
-
-    s4 = reviewReducer(s4, { type: 'denied', error: apiError(403, 'FORBIDDEN') });
-    expectSafe(s4.readSeq === 2, 'denied (qua resetScreenState) phải tăng readSeq, không về 0');
-
-    s4 = reviewReducer(s4, { type: 'deniedRetry', view: VIEW + 1 });
-    expectSafe(s4.readSeq === 3, 'deniedRetry phải tăng readSeq');
-
-    s4 = reviewReducer(s4, { type: 'ownerChanged', ownerKey: '6:2', view: VIEW + 2 });
     expectSafe(
-      s4.readSeq === 4,
-      'ownerChanged (qua resetScreenState) phải tăng readSeq, không về 0',
+      visibleReviewCards(state, []).length === 0,
+      'Sau listLoaded([]) không còn thẻ nào hiện',
+    );
+
+    // Late edited on B v2 MUST be rejected so no invisible orphan draft is created!
+    const afterLate = reviewReducer(
+      state,
+      editFrom(renderedBeforeLeave, bV2, { note: 'Gõ muộn sau khi rời trang' }),
+    );
+    expectSafe(
+      afterLate === state,
+      'edited B v2 sau khi B đã rời trang phải trả nguyên tham chiếu state',
+    );
+    expectSafe(
+      Object.keys(afterLate.entries).length === 0,
+      'entries phải rỗng, không được tạo nháp vô hình',
+    );
+    expectSafe(
+      visibleReviewCards(afterLate, []).length === 0,
+      'visibleReviewCards vẫn phải rỗng',
     );
   });
 
@@ -961,40 +1319,23 @@ describe('reviewReducer (pure state machine)', () => {
     let state = initState();
     const startSeq = state.nextSeq;
 
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA, { correct: { tower: false } }),
-    });
+    state = reviewReducer(state, editFrom(state, itemA, { note: 'Tạm' }));
     expect(state.nextSeq).toBe(startSeq + 1);
     expect(state.entries[501]?.seq).toBe(startSeq);
 
     // Reverting to base removes draft without bumping nextSeq.
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemA,
-      draft: reviewDraftFrom(itemA),
-    });
+    state = reviewReducer(state, editFrom(state, itemA, { note: '' }));
     expectSafe(state.entries[501] === undefined, 'Sửa về đúng bản gốc phải xóa nháp');
     expect(state.nextSeq).toBe(startSeq + 1);
 
     // Editing while saving is ignored.
-    state = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA, { correct: { tower: false } }),
-    });
+    state = applyEdits(state, itemA, { correct: { tower: false } });
     const seq1 = state.entries[501]!.seq;
     state = reviewReducer(state, { type: 'saveStarted', id: 501, seq: seq1 });
-    const blockedWhileSaving = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA, { correct: { tower: true } }),
-    });
+    const blockedWhileSaving = reviewReducer(
+      state,
+      editFrom(state, itemA, { field: 'tower', value: true }),
+    );
     expectSafe(
       blockedWhileSaving === state,
       'Đang lưu phải bỏ qua sự kiện sửa và giữ nguyên tham chiếu state',
@@ -1009,12 +1350,10 @@ describe('reviewReducer (pure state machine)', () => {
       seq: seq1,
       outcome: { kind: 'staleVersion' },
     });
-    const blockedWhileConflict = reviewReducer(state, {
-      type: 'edited',
-      readSeq: state.readSeq,
-      item: itemA,
-      draft: makeDraftFor(itemA, { correct: { tower: true } }),
-    });
+    const blockedWhileConflict = reviewReducer(
+      state,
+      editFrom(state, itemA, { field: 'tower', value: true }),
+    );
     expectSafe(
       blockedWhileConflict === state,
       'Đang xung đột STALE_VERSION phải bỏ qua sự kiện sửa và giữ nguyên tham chiếu state',
