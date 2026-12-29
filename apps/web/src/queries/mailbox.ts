@@ -134,10 +134,11 @@ export function useEmailQueueAlert(enabled = true): UseQueryResult<EmailQueueAle
   });
 }
 
-/** Các khóa có dữ liệu thư. Không gồm `health`: khóa đó chỉ có số đếm và tự tải lại theo nhịp riêng. */
+/** Các khóa có dữ liệu thư hoặc số đếm theo phạm vi của người dùng. Chỉ `health` đứng ngoài. */
 const MAIL_KEYS = [
   ['mailbox', 'list'],
   ['mailbox', 'queue'],
+  ['mailbox', 'queueAlert'],
   ['mailbox', 'detail'],
   ['mailbox', 'source'],
 ] as const;
@@ -210,13 +211,9 @@ export function useListEmailQueue(
  */
 export const MAILBOX_LOCK_ID = 'mailbox-write';
 
-export const MAILBOX_CANCEL_KEYS = MAIL_KEYS;
+export const MAILBOX_CANCEL_KEYS = [...MAIL_KEYS] as const;
 
-export const MAILBOX_INVALIDATION_KEYS = [
-  ...MAIL_KEYS,
-  ['mailbox', 'queueAlert'],
-  ['audit'],
-] as const;
+export const MAILBOX_INVALIDATION_KEYS = [...MAIL_KEYS, ['audit']] as const;
 
 /** Máy chủ trả 403 hoặc 404: người dùng không còn được thấy bản ghi này. */
 export const isDeniedError = (error: unknown): error is ApiRequestError =>

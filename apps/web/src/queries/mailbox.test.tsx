@@ -258,10 +258,11 @@ const COMMANDS: Command[] = [
 const DETAIL_KEY = mailboxKeys.detail(ME_ID, 301);
 const SOURCE_KEY = mailboxKeys.source(ME_ID, 301);
 const QUEUE_KEY = mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 50 });
-/** Không có `health`: khóa đó chỉ có số đếm. */
-const MAIL_KEYS = [
+/** Gồm cả số đếm hàng đợi theo phạm vi người dùng; chỉ `health` đứng ngoài. */
+const SCOPED_MAIL_KEYS = [
   ['mailbox', 'list'],
   ['mailbox', 'queue'],
+  ['mailbox', 'queueAlert'],
   ['mailbox', 'detail'],
   ['mailbox', 'source'],
 ];
@@ -348,8 +349,8 @@ describe('useEmailActions (EM-02)', () => {
         userId: options.userId,
       }).toEqual({
         lockId: 'mailbox-write',
-        cancelKeys: MAIL_KEYS,
-        invalidateKeys: [...MAIL_KEYS, ['mailbox', 'queueAlert'], ['audit']],
+        cancelKeys: SCOPED_MAIL_KEYS,
+        invalidateKeys: [...SCOPED_MAIL_KEYS, ['audit']],
         refreshSession: 'never',
         expectedScope: scope,
         userId: ME_ID,
@@ -679,13 +680,14 @@ describe('useEmailHealth', () => {
     expect(keys).toEqual([['mailbox', 'health', 5]]);
   });
 
-  it('T03-15: useEmailQueueAlert đọc lại mỗi 60 giây dưới khóa riêng và không bị purgeMails xóa', async () => {
+  it('T03-15, Lỗi 1: useEmailQueueAlert đọc lại mỗi 60 giây dưới khóa riêng và bị purgeMails xóa như khóa thư', async () => {
     const { sent, keys } = await runForThreeMinutes(() => useEmailQueueAlert());
     expect(sent).toEqual(Array.from({ length: 4 }, () => 'GET /emails/queue/alert'));
     expect(keys).toEqual([['mailbox', 'queueAlert', 5]]);
 
     const queryClient = createTestQueryClient();
     const alertKey = mailboxKeys.queueAlert(5);
+    const otherAlertKey = mailboxKeys.queueAlert(99);
     const alertData = {
       waiting: 2,
       over_count: false,
@@ -695,8 +697,10 @@ describe('useEmailHealth', () => {
       wait_minutes: 15,
     };
     queryClient.setQueryData(alertKey, alertData);
-    purgeMails(queryClient, 5);
-    expect(queryClient.getQueryData(alertKey)).toEqual(alertData);
+    queryClient.setQueryData(otherAlertKey, alertData);
+    purgeMails(queryClient, 5, 301);
+    expect(queryClient.getQueryData(alertKey)).toBeUndefined();
+    expect(queryClient.getQueryData(otherAlertKey)).toEqual(alertData);
   });
 
   it('useEmailQueueAlert: thiếu email.handle thì 0 GET', async () => {

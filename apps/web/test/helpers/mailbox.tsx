@@ -253,6 +253,7 @@ export function mockMailboxApi({
 }: MailboxMockOptions = {}) {
   let savedPreference = preference;
   const requests: Captured[] = [];
+  const signals = new Map<Captured, AbortSignal | undefined>();
 
   const serve = ({ method, path, query, body }: Captured): unknown => {
     if (path === '/me/preferences') {
@@ -329,6 +330,7 @@ export function mockMailboxApi({
         body: (opts?.body ?? {}) as Record<string, unknown>,
       };
       requests.push(request);
+      signals.set(request, opts?.signal);
       return Promise.resolve().then(() => {
         const handled = handler ? handler(request, () => serve(request)) : NOT_HANDLED;
         if (handled !== NOT_HANDLED) return handled;
@@ -340,6 +342,7 @@ export function mockMailboxApi({
 
   return {
     requests,
+    signalOf: (request: Captured) => signals.get(request),
     gets: (path: string) => requests.filter((item) => item.method === 'GET' && item.path === path),
     /** Lệnh ghi trên thư. Không tính lưu tùy chọn cột. */
     writes: () =>

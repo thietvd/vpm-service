@@ -140,7 +140,7 @@ async function pressInDialog(name: string) {
 }
 
 type Mode = 'serve' | 'hold' | Error;
-const LIST_PATHS = ['/emails', '/emails/queue'];
+const LIST_PATHS = ['/emails', '/emails/queue', '/emails/queue/alert'];
 
 /** Giữ, thả hoặc làm hỏng GET chi tiết, danh sách, máy, thư khác và lệnh ghi của thư 301. */
 function createGate() {
@@ -1199,8 +1199,8 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
   );
 
   it.each([
-    ['hàng đợi không lọc', '/hang-doi-thu', '', 2],
-    ['hàng đợi có lọc', '/hang-doi-thu', 'Thư', 2],
+    ['hàng đợi không lọc', '/hang-doi-thu', '', 3],
+    ['hàng đợi có lọc', '/hang-doi-thu', 'Thư', 3],
     ['hộp thư', '/hop-thu', '', 1],
   ] as const)(
     'P7: đang ở %s mà nhận kết quả thì mỗi khóa đang hiện chỉ GET một lần',
@@ -1222,21 +1222,19 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
         if (result instanceof Error) page.emails.splice(0, 1);
         const active = page.queryClient
           .getQueryCache()
-          .findAll({ queryKey: ['mailbox'], type: 'active' })
-          .filter(({ queryKey }) => queryKey[1] !== 'queueAlert');
+          .findAll({ queryKey: ['mailbox'], type: 'active' });
         expect(active.length).toBe(keys);
         page.state.list = 'hold';
         const before = page.requests.length;
         await page.release('heldWrite');
         const sent = page.requests.slice(before).filter(({ method }) => method === 'GET');
-        const expectedGets = [
-          ...active.map(({ queryKey }) =>
-            canonicalJson([path === '/hop-thu' ? '/emails' : '/emails/queue', queryKey[3]]),
-          ),
-          ...(!(result instanceof Error) && path === '/hang-doi-thu'
-            ? [canonicalJson(['/emails/queue/alert', {}])]
-            : []),
-        ].sort();
+        const expectedGets = active
+          .map(({ queryKey }) =>
+            queryKey[1] === 'queueAlert'
+              ? canonicalJson(['/emails/queue/alert', {}])
+              : canonicalJson([path === '/hop-thu' ? '/emails' : '/emails/queue', queryKey[3]]),
+          )
+          .sort();
         expectSafeEqual(
           sent.map((item) => canonicalJson([item.path, item.query])).sort(),
           expectedGets,
@@ -2188,11 +2186,13 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
     const cached = page.queryClient
       .getQueryCache()
       .findAll({ queryKey: ['mailbox'] })
-      .filter(({ queryKey, state }) => queryKey[1] !== 'queueAlert' && state.data !== undefined)
+      .filter(({ state }) => state.data !== undefined)
       .map(({ queryKey, state }) =>
         queryKey[1] === 'queue'
           ? 'danh sách'
-          : `${String(queryKey[3])}v${(state.data as EmailDetailDto).version}`,
+          : queryKey[1] === 'queueAlert'
+            ? 'cảnh báo'
+            : `${String(queryKey[3])}v${(state.data as EmailDetailDto).version}`,
       );
     if (place === 'đang đăng xuất') act(() => page.session.update({ isLoggingOut: false }));
     await settle();
@@ -2226,7 +2226,7 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
     'đang đăng xuất': ['301', '', LOADING],
     'ngoài hộp thư': ['', '', BLANK],
   } satisfies Partial<Record<Place, Row>>;
-  const KEPT = '301v3 302v3 303v3 danh sách';
+  const KEPT = '301v3 302v3 303v3 cảnh báo danh sách';
   /** Lệnh hỏng mà không mất quyền thì nơi khác không đổi gì và dùng được ngay. */
   const UNTOUCHED = {
     'danh sách': ['', KEPT, LIST],
@@ -2253,7 +2253,6 @@ describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có 
       'A đang mở': ['', '', withAlert(BLANK, withRetry(NOT_FOUND_TEXT))],
       'A mở lại': ['', '', withAlert(BLANK, withRetry(NOT_FOUND_TEXT))],
       ...DROPPED,
-      'danh sách': ['queue queue', '', LOADING],
     },
     '409': {
       'A đang mở': [

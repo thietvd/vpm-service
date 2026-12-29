@@ -13,7 +13,8 @@ import {
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconListDetails, IconSearch } from '@tabler/icons-react';
-import type { UseQueryResult } from '@tanstack/react-query';
+import { useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import type { ApiRequestError } from '@vpm/api-client';
 import {
   MANUAL_QUEUE_REASONS,
   type EmailListItemDto,
@@ -22,7 +23,7 @@ import {
   type ManualQueueReason,
   type Page,
 } from '@vpm/shared';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router';
 import { AdminAlert } from '../../components/admin/AdminAlert';
@@ -33,7 +34,13 @@ import {
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
 import { ListPreferences } from '../../components/ListPreferences';
-import { mailboxKeys, useEmailQueueAlert, useListEmailQueue } from '../../queries/mailbox';
+import {
+  dropEquipmentSearches,
+  mailboxKeys,
+  purgeMails,
+  useEmailQueueAlert,
+  useListEmailQueue,
+} from '../../queries/mailbox';
 import { useListPreferences, useListView } from '../../queries/preferences';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
@@ -138,9 +145,23 @@ export function EmailQueuePage() {
     otherTab,
     isQueryable && otherTabDenied.deniedError === null,
   );
+  const queryClient = useQueryClient();
   const alertKey = mailboxKeys.queueAlert(userId);
   const alertDenied = useDeniedQuery(alertKey);
   const alertQuery = useEmailQueueAlert(isQueryable && alertDenied.deniedError === null);
+  const handledAlertForbiddenRef = useRef<ApiRequestError | null>(null);
+
+  // API cảnh báo trả 403 nghĩa là mất `email.handle`: dọn ngay mọi dữ liệu thư và đọc lại danh sách một lần.
+  useEffect(() => {
+    const err = alertDenied.deniedError;
+    if (err === null || err.status !== 403 || handledAlertForbiddenRef.current === err) {
+      return;
+    }
+    handledAlertForbiddenRef.current = err;
+    purgeMails(queryClient, userId);
+    dropEquipmentSearches(queryClient, userId);
+    void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
+  }, [alertDenied.deniedError, listKey, queryClient, userId]);
 
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
   const data = isQueryable ? source.data : undefined;
@@ -160,7 +181,7 @@ export function EmailQueuePage() {
     isQueryable &&
     alertDenied.deniedError === null &&
     alertQuery.isSuccess &&
-    alertQuery.fetchStatus === 'idle'
+    alertQuery.isFetchedAfterMount
       ? alertQuery.data
       : null;
 
