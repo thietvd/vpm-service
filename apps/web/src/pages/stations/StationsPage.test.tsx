@@ -54,6 +54,7 @@ afterEach(async () => {
   stationModalSpyState.latestProps = null;
   clearStationSyncState();
   server.resetHandlers();
+  queryClient.setQueryDefaults(['org', 'listStations'], { staleTime: 0 });
   queryClient.clear();
   queryClient.getMutationCache().clear();
   http.setCsrfToken(null);
@@ -1152,6 +1153,8 @@ describe(
     });
 
     it('T10-13b: STALE_VERSION keeps all six fields editable, triggers one real GET after treeQuery re-enables, Load latest replaces all six fields, clears nameRequiredError, rebuilds parent options from new base, and saves base_version 2', async () => {
+      // Non-zero staleTime separates invalidation from default staleTime=0 refetch-on-enable.
+      queryClient.setQueryDefaults(['org', 'listStations'], { staleTime: 60_000 });
       const parent1 = makeStation({ id: 10, parent_id: null, name: 'Trạm Cha 10', version: 1 });
       const parent2 = makeStation({ id: 11, parent_id: null, name: 'Trạm Cha 11', version: 1 });
       const targetV1 = makeStation({
