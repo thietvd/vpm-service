@@ -44,7 +44,8 @@ finish() {
   exit "$code"
 }
 trap finish EXIT
-trap 'exit 1' INT TERM HUP
+# Mã 130 chỉ lọt ra ngoài khi tín hiệu đến đúng lúc `finish` vừa bắt đầu, còn lại `finish` chọn lại mã.
+trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
 for name in COMPOSE_FILE COMPOSE_ENV_FILES; do

@@ -944,6 +944,10 @@ same T09-13e 'CSDL như trước khi phục hồi' "$CHANGED" "$(db_state)"
 check T09-13f 'giả một lần phục hồi bị giết lúc đang chặn' logged sql_admin 'alter database vpm connection limit 0'
 check T09-13f 'lần sau hỏng thì báo lỗi' exits 1 "$INTACT" restore "$BK/cat/nua.dump"
 same T09-13f 'và mở lại kết nối' "$CHANGED" "$(db_state)"
+echo 'không phải bản sao lưu' >"$BK/cat/rac.dump"
+check T09-13h 'giả lần nữa' logged sql_admin 'alter database vpm connection limit 0'
+check T09-13h 'lần sau hỏng ngay ở bước kiểm' exits 1 'tệp sao lưu không đọc được. Chưa làm gì.' restore "$BK/cat/rac.dump"
+same T09-13h 'cũng mở lại kết nối' "$CHANGED" "$(db_state)"
 
 # T09-08: hai CSDL khác cấu trúc, CSDL cũ trống, bản sao lưu trống.
 check T09-08a 'đổi tên hai cột mà script cần' logged sql \

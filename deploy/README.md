@@ -422,11 +422,11 @@ Xem mã thoát bằng `echo $?` ngay sau khối lệnh.
 | `db-restore.sh` | 1 | Chưa phục hồi, CSDL đang dùng vẫn nguyên và dùng được. CSDL tạm có thể còn sót, lần chạy sau tự xóa. Còn thứ gì chưa trả lại được thì script in lệnh để chạy tay | Chạy các lệnh script in ra nếu có, đọc câu lỗi, sửa rồi chạy lại |
 | `db-restore.sh` | 3 | Đã phục hồi nhưng **chưa chắc về tài khoản**: không so được, hoặc API sẽ chạy thêm migration có thể cấp lại quyền đã thu | Làm mục "Kiểm tài khoản trước khi mở `web`" |
 | `db-restore.sh` | 4 | **Không rõ đã đổi CSDL hay chưa** | Không mở dịch vụ, không chạy lại. Làm như dưới đây |
-| Cả hai | Khác | Bị giết hoặc máy tắt giữa chừng | `db-restore.sh`: làm như mã 4. `db-backup.sh`: chạy lại |
+| Cả hai | Khác | Bị giết hoặc máy tắt giữa chừng | `db-restore.sh`: làm như mã 4. `db-backup.sh`: chạy lại, không dùng tệp của lần đó |
 
 **Phục hồi xong rồi mà chạy lại thì script so với CSDL vừa phục hồi**, nên mã 0 của lần sau không thay được phần kiểm tài khoản mà lần trước đòi.
 
-**Khi thoát mã 4.** `RUN` là mã lần chạy, ở dòng đầu script in ra. Xóa CSDL tạm của lần đó:
+**Khi thoát mã 4.** `RUN` là mã lần chạy, ở dòng đầu script in ra. Không còn thấy dòng đó thì xem danh sách CSDL bằng khối cuối mục này: mã là phần sau `vpm_phuc_hoi_`. Không có tên nào như vậy thì tìm `vpm_truoc_…` có ngày giờ đúng lần chạy này, đừng nhầm với lần phục hồi trước. Xóa CSDL tạm của lần đó:
 
 ```bash
 RUN=''

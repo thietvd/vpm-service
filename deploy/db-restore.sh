@@ -52,9 +52,12 @@ finish() {
         "Có $old là đã phục hồi xong, làm tiếp như mã thoát $result." \
         'Mọi trường hợp khác: giữ nguyên, không mở dịch vụ, hỏi người phụ trách.'
       ;;
-    KIEM) warn "db-restore: $reason. Chưa làm gì." ;;
     *)
-      warn "db-restore: $reason. CSDL đang dùng vẫn nguyên."
+      if [ "$phase" = KIEM ]; then
+        warn "db-restore: $reason. Chưa làm gì."
+      else
+        warn "db-restore: $reason. CSDL đang dùng vẫn nguyên."
+      fi
       if [ -n "$limited" ] && ! sql postgres postgres "$reopen"; then
         warn 'CSDL đang dùng CÒN BỊ CHẶN KẾT NỐI. Chạy lệnh này xong mới mở được dịch vụ:' \
           "$by_hand -c '$reopen'"
@@ -73,7 +76,9 @@ finish() {
   exit "$code"
 }
 trap finish EXIT
-trap 'exit 1' INT TERM HUP
+# `finish` chọn lại mã thoát. Chỉ khi tín hiệu đến đúng lúc `finish` vừa bắt đầu thì 130 mới lọt ra ngoài: là
+# "bị giết giữa chừng", không được là mã 1.
+trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
 for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
@@ -88,7 +93,7 @@ temp=vpm_phuc_hoi_$run
 old=vpm_truoc_$run
 say "Mã lần chạy: $run"
 
-# --- KIEM: không đụng gì ---
+# --- KIEM: không đụng gì, chỉ mở lại CSDL đang dùng nếu lần trước để nó bị chặn ---
 
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
@@ -125,16 +130,18 @@ check_services
 errors=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
 # Không dựng lại container có sẵn: bản mã đang mở có thể khác bản đang chạy.
 docker compose up -d --no-recreate --wait postgres || fail 'không chạy được postgres'
-in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
 limit=$(sql vpm postgres "select datconnlimit from pg_database where datname = 'vpm'") ||
   fail 'không đọc được giới hạn kết nối của CSDL vpm'
 [[ $limit =~ ^(-1|[0-9]+)$ ]] || fail 'không đọc được giới hạn kết nối của CSDL vpm'
-# Giới hạn 0 thì API không chạy được, nên chỉ có thể do một lần phục hồi bị ngắt để lại.
+# Giới hạn 0 thì API không chạy được, nên chỉ có thể do một lần phục hồi bị ngắt để lại: trả về -1 dù lần
+# này dừng ở đâu.
 if [ "$limit" = 0 ]; then
-  limit=-1
+  reopen='alter database vpm connection limit -1'
   limited=1
+else
+  reopen="alter database vpm connection limit $limit"
 fi
-reopen="alter database vpm connection limit $limit"
+in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
 
 # --- NAP: nạp vào CSDL tạm ---
 
