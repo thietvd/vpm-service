@@ -1,4 +1,4 @@
-import type { QueryClient, UseQueryResult } from '@tanstack/react-query';
+import type { Query, QueryClient, UseQueryResult } from '@tanstack/react-query';
 import {
   ApiRequestError,
   getEmailHealth,
@@ -41,14 +41,35 @@ import {
   type ScopedWriteResult,
 } from './scoped-write';
 
+let queueViewSeq = 1;
+let queueEpoch = 1;
+
+/** Mã lượt mới cho khóa cảnh báo hoặc khóa hàng đợi; chỉ tăng trong phiên trình duyệt. */
+export function nextQueueView(): number {
+  queueViewSeq += 1;
+  return queueViewSeq;
+}
+
+/** Mã lượt hiện tại dùng chung cho danh sách hàng đợi (quay lại bình thường vẫn dùng cache). */
+export function currentQueueEpoch(): number {
+  return queueEpoch;
+}
+
+/** Mở mã lượt mới cho hàng đợi, đặt làm hiện tại và trả về mã vừa tạo. */
+export function startQueueEpoch(): number {
+  queueEpoch = nextQueueView();
+  return queueEpoch;
+}
+
 export const mailboxKeys = {
   list: (userId: number | null, query?: Partial<ListEmailMessagesQuery>) =>
     ['mailbox', 'list', userId, query ?? null] as const,
   detail: (userId: number | null, id: number | null) => ['mailbox', 'detail', userId, id] as const,
   source: (userId: number | null, id: number | null) => ['mailbox', 'source', userId, id] as const,
-  queue: (userId: number | null, query?: Partial<ListEmailQueueQuery>) =>
-    ['mailbox', 'queue', userId, query ?? null] as const,
-  queueAlert: (userId: number | null) => ['mailbox', 'queueAlert', userId] as const,
+  queue: (userId: number | null, query: Partial<ListEmailQueueQuery> | undefined, epoch: number) =>
+    ['mailbox', 'queue', userId, query ?? null, { epoch }] as const,
+  queueAlert: (userId: number | null, view: number) =>
+    ['mailbox', 'queueAlert', userId, { view }] as const,
   health: (userId: number | null) => ['mailbox', 'health', userId] as const,
 };
 
@@ -122,10 +143,13 @@ export function useEmailHealth(enabled = true): UseQueryResult<EmailHealthDto, E
 }
 
 /** Queue backlog alert for EM-02, read again every minute while the tab is open. */
-export function useEmailQueueAlert(enabled = true): UseQueryResult<EmailQueueAlertDto, Error> {
+export function useEmailQueueAlert(
+  view: number,
+  enabled = true,
+): UseQueryResult<EmailQueueAlertDto, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailQueueAlertDto>({
-    queryKey: mailboxKeys.queueAlert(userId),
+    queryKey: mailboxKeys.queueAlert(userId, view),
     ready,
     isReadyNow,
     queryFn: (signal) => getEmailQueueAlert(http, signal),
@@ -143,6 +167,50 @@ const MAIL_KEYS = [
   ['mailbox', 'detail'],
   ['mailbox', 'source'],
 ] as const;
+
+const QUEUE_SCOPE_KEYS = [
+  ['mailbox', 'queue'],
+  ['mailbox', 'queueAlert'],
+] as const;
+
+function findUserQueueQueries(queryClient: QueryClient, userId: number | null): Query[] {
+  const cache = queryClient.getQueryCache();
+  return QUEUE_SCOPE_KEYS.flatMap((prefix) => cache.findAll({ queryKey: [...prefix, userId] }));
+}
+
+/**
+ * Dọn dứt điểm khi hàng đợi nhận 403:
+ * (1) Tắt ngay mọi observer của các khóa `queue`/`queueAlert` thuộc người dùng (kể cả `triggerQuery`
+ *     nếu `useDeniedQuery` vừa gỡ trước đó) để hủy `refetchInterval` trước khi React chạy passive effect;
+ * (2) Quét lại cache và `remove` hẳn (không `reset`), gỡ luôn khóa rỗng mà bước (1) dựng lại nếu có;
+ * (3) Gọi `purgeMails` và `dropEquipmentSearches`. Trả về mã lượt mới.
+ */
+export function forbidMails(
+  queryClient: QueryClient,
+  userId: number | null,
+  triggerQuery?: Query,
+): number {
+  const nextEpoch = startQueueEpoch();
+  const cache = queryClient.getQueryCache();
+
+  const queries = new Set<Query>(findUserQueueQueries(queryClient, userId));
+  if (triggerQuery !== undefined) {
+    queries.add(triggerQuery);
+  }
+  for (const query of queries) {
+    for (const observer of query.observers.slice()) {
+      observer.setOptions({ ...observer.options, enabled: false });
+    }
+  }
+
+  for (const query of findUserQueueQueries(queryClient, userId)) {
+    cache.remove(query);
+  }
+
+  purgeMails(queryClient, userId);
+  dropEquipmentSearches(queryClient, userId);
+  return nextEpoch;
+}
 
 /**
  * Bỏ mọi thư của người dùng khỏi cache. Chạy hết trong một nhịp, nên phiên không đổi được ở giữa. Bỏ
@@ -192,12 +260,13 @@ export const hidesMore = (before: EmailDetailDto, after: EmailDetailDto): boolea
   (Boolean(before.parsed?.enrich) && !after.parsed?.enrich);
 
 export function useListEmailQueue(
-  query?: Partial<ListEmailQueueQuery>,
+  query: Partial<ListEmailQueueQuery> | undefined,
+  epoch: number,
   enabled = true,
 ): UseQueryResult<Page<EmailListItemDto>, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<Page<EmailListItemDto>>({
-    queryKey: mailboxKeys.queue(userId, query),
+    queryKey: mailboxKeys.queue(userId, query, epoch),
     ready,
     isReadyNow,
     queryFn: (signal) => listEmailQueue(http, query, signal),

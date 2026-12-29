@@ -12,9 +12,13 @@ import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
 import { clearMailMarks, useMailMarks } from './mail-marks';
 import {
+  currentQueueEpoch,
+  forbidMails,
   mailboxKeys,
+  nextQueueView,
   purgeMails,
   refreshMails,
+  startQueueEpoch,
   useEmailActions,
   useEmailHealth,
   useEmailMessage,
@@ -31,12 +35,13 @@ describe('purgeMails, refreshMails', () => {
   afterEach(() => vi.restoreAllMocks());
 
   const SHOWN = { handled: false, page: 1, page_size: 50 } as const;
+  const EPOCH = 1;
   const OWN_A = [mailboxKeys.detail(ME_ID, 301), mailboxKeys.source(ME_ID, 301)];
   const OWN_B = [mailboxKeys.detail(ME_ID, 302), mailboxKeys.source(ME_ID, 302)];
   /** Không thuộc diện bị bỏ: người dùng khác và số liệu của màn Giám sát thư. */
   const UNTOUCHED = [
     mailboxKeys.list(6, { page: 1 }),
-    mailboxKeys.queue(6, { page: 1 }),
+    mailboxKeys.queue(6, { page: 1 }, EPOCH),
     mailboxKeys.detail(6, 301),
     mailboxKeys.source(6, 301),
     mailboxKeys.health(ME_ID),
@@ -57,14 +62,14 @@ describe('purgeMails, refreshMails', () => {
       ...OWN_A,
       ...OWN_B,
       mailboxKeys.list(ME_ID, { page: 1, page_size: 50 }),
-      mailboxKeys.queue(ME_ID, { handled: true, page: 1, page_size: 50 }),
-      mailboxKeys.queue(ME_ID, SHOWN),
+      mailboxKeys.queue(ME_ID, { handled: true, page: 1, page_size: 50 }, EPOCH),
+      mailboxKeys.queue(ME_ID, SHOWN, EPOCH),
     ]) {
       queryClient.setQueryData(key, 'có sẵn');
     }
     const hook = renderHook(
       () => {
-        const queue = useListEmailQueue(SHOWN).data;
+        const queue = useListEmailQueue(SHOWN, EPOCH).data;
         const detail = useEmailMessage(302).data;
         // Như trang chi tiết: mất chi tiết thì khung thư gốc cũng gỡ.
         const source = useEmailSource(302, detail !== undefined).data;
@@ -115,10 +120,36 @@ describe('purgeMails, refreshMails', () => {
     expect(requestSpy.mock.calls.length).toBe(0);
   });
 
+  it('T03-24: purgeMails với keepId trùng số mã lượt vẫn dọn cả hai khóa queue và queueAlert', () => {
+    const queryClient = createTestQueryClient();
+    const keepId = 301;
+    const detailKey = mailboxKeys.detail(ME_ID, keepId);
+    const sourceKey = mailboxKeys.source(ME_ID, keepId);
+    const queueKey = mailboxKeys.queue(ME_ID, SHOWN, keepId);
+    const alertKey = mailboxKeys.queueAlert(ME_ID, keepId);
+    const otherQueueKey = mailboxKeys.queue(6, SHOWN, keepId);
+    const otherAlertKey = mailboxKeys.queueAlert(6, keepId);
+
+    for (const key of [detailKey, sourceKey, queueKey, alertKey, otherQueueKey, otherAlertKey]) {
+      queryClient.setQueryData(key, 'có sẵn');
+    }
+
+    purgeMails(queryClient, ME_ID, keepId);
+
+    expect(queryClient.getQueryData(queueKey)).toBeUndefined();
+    expect(queryClient.getQueryData(alertKey)).toBeUndefined();
+    expect(queryClient.getQueryCache().find({ queryKey: queueKey })).toBeUndefined();
+    expect(queryClient.getQueryCache().find({ queryKey: alertKey })).toBeUndefined();
+    expect(queryClient.getQueryData(detailKey)).toBe('có sẵn');
+    expect(queryClient.getQueryData(sourceKey)).toBe('có sẵn');
+    expect(queryClient.getQueryData(otherQueueKey)).toBe('có sẵn');
+    expect(queryClient.getQueryData(otherAlertKey)).toBe('có sẵn');
+  });
+
   it('GET đã bị bỏ mà về muộn thì không ghi lại được (danh sách, không ai theo dõi)', async () => {
     const queryClient = createTestQueryClient();
     const requestSpy = vi.spyOn(http, 'request').mockResolvedValue({});
-    const key = mailboxKeys.queue(ME_ID, SHOWN);
+    const key = mailboxKeys.queue(ME_ID, SHOWN, EPOCH);
     const late = createDeferred<object>();
     queryClient.setQueryData(key, { version: 1 });
     const fetching = queryClient
@@ -136,7 +167,7 @@ describe('purgeMails, refreshMails', () => {
   });
 
   it.each([
-    { label: 'danh sách', kind: 'queue', key: mailboxKeys.queue(ME_ID, SHOWN) },
+    { label: 'danh sách', kind: 'queue', key: mailboxKeys.queue(ME_ID, SHOWN, EPOCH) },
     { label: 'chi tiết', kind: 'detail', key: mailboxKeys.detail(ME_ID, 301) },
     { label: 'thư gốc', kind: 'source', key: mailboxKeys.source(ME_ID, 301) },
   ] as const)(
@@ -153,7 +184,7 @@ describe('purgeMails, refreshMails', () => {
       const hook = renderHook(
         ({ isSourceShown }) =>
           ({
-            queue: useListEmailQueue(SHOWN, kind === 'queue'),
+            queue: useListEmailQueue(SHOWN, EPOCH, kind === 'queue'),
             detail: useEmailMessage(301, kind === 'detail'),
             source: useEmailSource(301, kind === 'source' && isSourceShown),
           })[kind],
@@ -199,7 +230,7 @@ describe('purgeMails, refreshMails', () => {
     renderHook(
       () => [
         useListEmailMessages(),
-        useListEmailQueue(),
+        useListEmailQueue(undefined, EPOCH),
         useEmailMessage(302),
         useEmailSource(302),
         useEmailHealth(),
@@ -257,7 +288,7 @@ const COMMANDS: Command[] = [
 
 const DETAIL_KEY = mailboxKeys.detail(ME_ID, 301);
 const SOURCE_KEY = mailboxKeys.source(ME_ID, 301);
-const QUEUE_KEY = mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 50 });
+const QUEUE_KEY = mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 50 }, 1);
 /** Gồm cả số đếm hàng đợi theo phạm vi người dùng; chỉ `health` đứng ngoài. */
 const SCOPED_MAIL_KEYS = [
   ['mailbox', 'list'],
@@ -618,17 +649,18 @@ describe('useListEmailQueue (EM-02)', () => {
   afterEach(() => vi.restoreAllMocks());
 
   const query = { handled: true, reason: 'NHIEU_THIET_BI', page: 2, page_size: 50 } as const;
+  const EPOCH = 7;
   const read = (permissions: Permission[]) => {
     const requestSpy = vi.spyOn(http, 'request').mockResolvedValue({ items: [], total: 0 });
     const queryClient = createTestQueryClient();
     const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions }) });
-    const hook = renderHook(() => useListEmailQueue(query), {
+    const hook = renderHook(() => useListEmailQueue(query, EPOCH), {
       wrapper: session.createWrapper(queryClient),
     });
     return { requestSpy, queryClient, hook };
   };
 
-  it('có quyền thì gửi đúng địa chỉ, tham số và lưu đúng khóa', async () => {
+  it('có quyền thì gửi đúng địa chỉ, tham số và lưu đúng khóa kèm { epoch }', async () => {
     const { requestSpy, queryClient, hook } = read(['email.handle']);
     await waitForSafe(() => hook.result.current.isSuccess, 'Phải tải xong');
     expectSafeEqual(
@@ -636,7 +668,9 @@ describe('useListEmailQueue (EM-02)', () => {
       [['GET', '/emails/queue', { ...query, q: undefined }]],
       'GET phải đúng địa chỉ và tham số',
     );
-    expect(queryClient.getQueryData(['mailbox', 'queue', ME_ID, query]) !== undefined).toBe(true);
+    expect(
+      queryClient.getQueryData(['mailbox', 'queue', ME_ID, query, { epoch: EPOCH }]) !== undefined,
+    ).toBe(true);
   });
 
   it('thiếu email.handle thì 0 GET', async () => {
@@ -680,10 +714,11 @@ describe('useEmailHealth', () => {
     expect(keys).toEqual([['mailbox', 'health', 5]]);
   });
 
-  it('T03-15, Lỗi 1: useEmailQueueAlert đọc lại mỗi 60 giây, rời màn là mất (gcTime: 0) và bị purgeMails xóa như khóa thư', async () => {
-    const { sent, keys } = await runForThreeMinutes(() => useEmailQueueAlert());
+  it('T03-15, Lỗi 1: useEmailQueueAlert đọc lại mỗi 60 giây dưới khóa có { view }, rời màn là mất (gcTime: 0) và bị purgeMails xóa như khóa thư', async () => {
+    const view = 42;
+    const { sent, keys } = await runForThreeMinutes(() => useEmailQueueAlert(view));
     expect(sent).toEqual(Array.from({ length: 4 }, () => 'GET /emails/queue/alert'));
-    expect(keys).toEqual([['mailbox', 'queueAlert', 5]]);
+    expect(keys).toEqual([['mailbox', 'queueAlert', 5, { view }]]);
 
     // Rời màn (unmount) thì gcTime: 0 xóa luôn khóa khỏi cache.
     const unmountClient = createTestQueryClient();
@@ -698,20 +733,20 @@ describe('useEmailHealth', () => {
       max_waiting: 10,
       wait_minutes: 15,
     });
-    const hook = renderHook(() => useEmailQueueAlert(), {
+    const hook = renderHook(() => useEmailQueueAlert(view), {
       wrapper: session.createWrapper(unmountClient),
     });
     await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(unmountClient.getQueryData(mailboxKeys.queueAlert(5))).toBeDefined();
+    expect(unmountClient.getQueryData(mailboxKeys.queueAlert(5, view))).toBeDefined();
     hook.unmount();
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(
-      unmountClient.getQueryCache().find({ queryKey: mailboxKeys.queueAlert(5) }),
+      unmountClient.getQueryCache().find({ queryKey: mailboxKeys.queueAlert(5, view) }),
     ).toBeUndefined();
 
     const queryClient = createTestQueryClient();
-    const alertKey = mailboxKeys.queueAlert(5);
-    const otherAlertKey = mailboxKeys.queueAlert(99);
+    const alertKey = mailboxKeys.queueAlert(5, view);
+    const otherAlertKey = mailboxKeys.queueAlert(99, view);
     const alertData = {
       waiting: 2,
       over_count: false,
@@ -722,9 +757,79 @@ describe('useEmailHealth', () => {
     };
     queryClient.setQueryData(alertKey, alertData);
     queryClient.setQueryData(otherAlertKey, alertData);
-    purgeMails(queryClient, 5, 301);
+    purgeMails(queryClient, 5, view);
     expect(queryClient.getQueryData(alertKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherAlertKey)).toEqual(alertData);
+  });
+
+  it('nextQueueView, startQueueEpoch và forbidMails tăng mã lượt, tắt observer và gỡ sạch khóa queue/queueAlert', async () => {
+    const v1 = nextQueueView();
+    const v2 = nextQueueView();
+    expect(v2).toBeGreaterThan(v1);
+    const e1 = currentQueueEpoch();
+    const e2 = startQueueEpoch();
+    expect(e2).toBeGreaterThan(e1);
+    expect(currentQueueEpoch()).toBe(e2);
+
+    const request = vi.spyOn(http, 'request').mockResolvedValue({
+      waiting: 3,
+      over_count: false,
+      longest_wait_ms: 60_000,
+      over_wait: false,
+      max_waiting: 10,
+      wait_minutes: 15,
+    });
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({ me: makeMe({ id: 5, permissions: ['email.handle'] }) });
+    const view = nextQueueView();
+    const queueKey = mailboxKeys.queue(5, { handled: false, page: 1, page_size: 50 }, e2);
+    const otherUserQueueKey = mailboxKeys.queue(99, { handled: false, page: 1, page_size: 50 }, e2);
+    const healthKey = mailboxKeys.health(5);
+    queryClient.setQueryData(queueKey, { items: [], total: 0 });
+    queryClient.setQueryData(otherUserQueueKey, { items: [], total: 0 });
+    queryClient.setQueryData(healthKey, { generated_at: '2026-12-20T05:00:00Z' });
+
+    const hook = renderHook(({ enabled }) => useEmailQueueAlert(view, enabled), {
+      wrapper: session.createWrapper(queryClient),
+      initialProps: { enabled: true },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // Giả lập useDeniedQuery đã gỡ trước triggerQuery khỏi cache.
+    const alertQuery = queryClient
+      .getQueryCache()
+      .find({ queryKey: mailboxKeys.queueAlert(5, view) })!;
+    expect(alertQuery).toBeDefined();
+    queryClient.getQueryCache().remove(alertQuery);
+
+    const nextEpoch = forbidMails(queryClient, 5, alertQuery);
+    expect(nextEpoch).toBeGreaterThan(e2);
+    expect(currentQueueEpoch()).toBe(nextEpoch);
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queue', 5] })).toEqual([]);
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queueAlert', 5] })).toEqual(
+      [],
+    );
+    expect(queryClient.getQueryData(otherUserQueueKey)).toEqual({ items: [], total: 0 });
+    expect(queryClient.getQueryData(healthKey)).toEqual({ generated_at: '2026-12-20T05:00:00Z' });
+
+    // Trước cả khi React chạy passive effect (rerender): hẹn giờ 60 giây đã tắt, 0 GET thêm, không dựng lại khóa.
+    vi.advanceTimersByTime(60_000);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queueAlert', 5] })).toEqual(
+      [],
+    );
+
+    // Màn tắt truy vấn trong cùng nhịp (như setForbidden ở EmailQueuePage): hẹn giờ 60 giây không phát GET.
+    hook.rerender({ enabled: false });
+    await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['mailbox', 'queueAlert', 5] })
+        .every((q) => q.state.data === undefined),
+    ).toBe(true);
   });
 
   it('useEmailQueueAlert: thiếu email.handle thì 0 GET', async () => {
@@ -733,7 +838,7 @@ describe('useEmailHealth', () => {
     const session = createFakeSession({
       me: makeMe({ id: 5, permissions: ['email_template.manage'] }),
     });
-    renderHook(() => useEmailQueueAlert(), { wrapper: session.createWrapper(queryClient) });
+    renderHook(() => useEmailQueueAlert(1), { wrapper: session.createWrapper(queryClient) });
     await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
     expect(request).not.toHaveBeenCalled();
   });

@@ -23,7 +23,7 @@ import {
   type ManualQueueReason,
   type Page,
 } from '@vpm/shared';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router';
 import { AdminAlert } from '../../components/admin/AdminAlert';
@@ -35,9 +35,10 @@ import {
 } from '../../components/admin/ResponsiveRecords';
 import { ListPreferences } from '../../components/ListPreferences';
 import {
-  dropEquipmentSearches,
+  currentQueueEpoch,
+  forbidMails,
   mailboxKeys,
-  purgeMails,
+  nextQueueView,
   useEmailQueueAlert,
   useListEmailQueue,
 } from '../../queries/mailbox';
@@ -133,34 +134,34 @@ export function EmailQueuePage() {
     ...(q !== '' ? { q } : {}),
   };
   const queryClient = useQueryClient();
+  const [epoch, setEpoch] = useState(currentQueueEpoch);
+  const [alertView, setAlertView] = useState(nextQueueView);
   const [forbidden, setForbidden] = useState<{
     userId: number | null;
     error: ApiRequestError;
   } | null>(null);
   const forbiddenError = forbidden?.userId === userId ? forbidden.error : null;
   const isForbidden = forbiddenError !== null;
-  const forbiddenUserRef = useRef<{ userId: number | null; active: boolean }>({
-    userId,
-    active: false,
-  });
 
   const listQuery = { ...listFilter, handled, page, page_size: PAGE_SIZE };
-  const listKey = mailboxKeys.queue(userId, listQuery);
+  const listKey = mailboxKeys.queue(userId, listQuery, epoch);
   const denied = useDeniedQuery(listKey);
   const isDenied = denied.deniedError !== null;
-  const emailsQuery = useListEmailQueue(listQuery, isQueryable && !isForbidden && !isDenied);
+  const emailsQuery = useListEmailQueue(listQuery, epoch, isQueryable && !isForbidden && !isDenied);
   const source = toSourceState<Page<EmailListItemDto>>(emailsQuery, denied);
   const settledList = useSettledQuery<Page<EmailListItemDto>>(listKey);
   const otherTab = { ...listFilter, handled: !handled, ...COUNT_ONLY };
-  const otherTabKey = mailboxKeys.queue(userId, otherTab);
+  const otherTabKey = mailboxKeys.queue(userId, otherTab, epoch);
   const otherTabDenied = useDeniedQuery(otherTabKey);
   const otherTabQuery = useListEmailQueue(
     otherTab,
+    epoch,
     isQueryable && !isForbidden && otherTabDenied.deniedError === null,
   );
-  const alertKey = mailboxKeys.queueAlert(userId);
+  const alertKey = mailboxKeys.queueAlert(userId, alertView);
   const alertDenied = useDeniedQuery(alertKey);
   const alertQuery = useEmailQueueAlert(
+    alertView,
     isQueryable && !isForbidden && alertDenied.deniedError === null,
   );
 
@@ -168,33 +169,28 @@ export function EmailQueuePage() {
   const otherTabKeyHash = hashKey(otherTabKey);
   const alertKeyHash = hashKey(alertKey);
 
-  // Ba truy vấn cùng cần `email.handle`: bất kỳ khóa nào trả 403 thì dọn cache một lần và khóa cả màn.
+  // Ba truy vấn cùng cần `email.handle`: bỏ qua sự kiện mang mã khác mã hiện tại; đúng mã thì dọn
+  // dứt điểm một lần, chuyển sang mã lượt mới và khóa cả màn trong cùng nhịp.
   useEffect(() => {
-    if (forbiddenUserRef.current.userId !== userId) {
-      forbiddenUserRef.current = { userId, active: false };
-    }
     const watched = new Set([listKeyHash, otherTabKeyHash, alertKeyHash]);
     return queryClient.getQueryCache().subscribe((event) => {
       if (
         event.type !== 'updated' ||
         event.action.type !== 'error' ||
-        !watched.has(event.query.queryHash)
+        !watched.has(event.query.queryHash) ||
+        currentQueueEpoch() !== epoch
       ) {
         return;
       }
       const error: unknown = event.action.error;
-      if (
-        error instanceof ApiRequestError &&
-        error.status === 403 &&
-        !forbiddenUserRef.current.active
-      ) {
-        forbiddenUserRef.current = { userId, active: true };
+      if (error instanceof ApiRequestError && error.status === 403) {
+        const nextEpoch = forbidMails(queryClient, userId, event.query);
+        setEpoch(nextEpoch);
+        setAlertView(nextQueueView());
         setForbidden({ userId, error });
-        purgeMails(queryClient, userId);
-        dropEquipmentSearches(queryClient, userId);
       }
     });
-  }, [alertKeyHash, listKeyHash, otherTabKeyHash, queryClient, userId]);
+  }, [alertKeyHash, epoch, listKeyHash, otherTabKeyHash, queryClient, userId]);
 
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
   const data = isQueryable && !isForbidden ? source.data : undefined;
@@ -222,7 +218,6 @@ export function EmailQueuePage() {
   };
   const retryAll = () => {
     if (isForbidden) {
-      forbiddenUserRef.current = { userId, active: false };
       setForbidden(null);
       denied.retry();
       otherTabDenied.retry();

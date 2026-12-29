@@ -1087,8 +1087,8 @@ describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, 
     await settle();
     const copy = { items: [page.emails[0]!], total: 1 };
     for (const key of [
-      mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 1 }),
-      mailboxKeys.queue(ME_ID, { handled: true, q: 'Thư', page: 2, page_size: 50 }),
+      mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 1 }, 1),
+      mailboxKeys.queue(ME_ID, { handled: true, q: 'Thư', page: 2, page_size: 50 }, 1),
       mailboxKeys.list(ME_ID, { state: 'HANG_DOI_TAY', page: 1, page_size: 50 }),
     ]) {
       page.queryClient.setQueryData(key, copy);
