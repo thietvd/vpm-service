@@ -104,11 +104,13 @@ finish() {
         if [ -n "$reopen" ]; then
           warn 'Chưa kiểm được CSDL có đang bị chặn kết nối không. Khi không còn lần phục hồi nào chạy thì xem bằng lệnh:' \
             "$by_hand -Atc \"select datconnlimit, pg_get_userbyid(datdba), 'HET' from pg_database where datname = 'vpm'\"" \
+            'Không thấy HET ở cuối dòng: chưa kết luận được, chạy lại lệnh xem.' \
             'Ra 0 hoặc chủ không phải vpm là đang bị chặn, mở bằng lệnh:' \
             "$by_hand -c '$reopen'"
         else
           warn 'Chưa kiểm được CSDL có đang bị chặn kết nối không. Khi không còn lần phục hồi nào chạy thì xem bằng lệnh:' \
             "$by_hand -Atc \"select datconnlimit, pg_get_userbyid(datdba), 'HET' from pg_database where datname = 'vpm'\"" \
+            'Không thấy HET ở cuối dòng: chưa kết luận được, chạy lại lệnh xem.' \
             'Giới hạn là 0 thì chạy:' \
             "$by_hand -c 'alter database vpm connection limit -1'" \
             'Chủ không phải vpm thì chạy:' \
@@ -224,7 +226,7 @@ access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $
 error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
 errors=$error_file
 in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
-[ "$limit" = -1 ] || say "Giới hạn kết nối của CSDL vpm: $limit"
+[ "$limit" = -1 ] || say "Giới hạn kết nối của CSDL vpm: $limit HET"
 
 # --- NAP: nạp vào CSDL tạm ---
 
@@ -249,7 +251,7 @@ oid=$(value vpm postgres "select oid from pg_database where datname = '$temp'") 
   fail 'không đọc được OID của CSDL tạm'
 [[ $oid =~ ^[0-9]+$ ]] || fail 'không đọc được OID của CSDL tạm'
 temp_oid=$oid
-say "CSDL tạm: $temp, OID $temp_oid"
+say "CSDL tạm: $temp, OID $temp_oid HET"
 # Câu lỗi lúc nạp có thể kèm dữ liệu, nên CSDL tạm không ghi lỗi vào nhật ký của postgres.
 sql postgres postgres "
   alter database $temp set log_min_messages = panic;
@@ -442,6 +444,9 @@ else
       insert into audit_log (entity, entity_id, field, old_value, new_value, user_id, at, source)
       select 'user', id::text, 'locked', 'false', 'true', null, now(), 'SYSTEM'
       from newly_locked" || fail 'không khóa được tài khoản lệch'
+    unlocked=$(value_in "$temp" "select count(*) from \"user\" where id in ($ids) and locked is distinct from true") ||
+      fail 'không khóa được tài khoản lệch'
+    [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
     say 'Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
     for line in "${lines[@]}"; do say "  id ${line%%|*}: ${line#*|}"; done
   fi
@@ -480,6 +485,9 @@ esac
 
 # Thiết lập đi theo CSDL chứ không theo tên, nên phải bỏ trước khi đổi tên.
 sql postgres postgres "alter database $temp reset all" || fail 'không bật lại được việc ghi lỗi'
+open_sessions=$(value_in "$temp" 'select count(*) from user_session where revoked_at is null') ||
+  fail 'không thu hồi được phiên đăng nhập'
+[ "$open_sessions" = 0 ] || fail 'không thu hồi được phiên đăng nhập'
 check_services
 
 # --- DOI: chỉ pha này thay CSDL đang dùng ---
