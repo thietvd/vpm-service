@@ -41,7 +41,7 @@ finish() {
   if [ -z "$complete" ]; then
     code=1
     warn "db-backup: $reason"
-    [ -z "$placed" ] || undo_name || true ||
+    [ -z "$placed" ] || undo_name ||
       warn "Chưa xác nhận được đã gỡ $target. Thấy tệp đó thì đừng dùng, vì không chắc đã xuống đĩa."
     [ -z "$errors" ] || warn "Chi tiết, có thể kèm dữ liệu thật, ở $errors"
   elif [ -n "$errors" ]; then
@@ -55,7 +55,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_FILE; do
+for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 [ $# -eq 1 ] || fail 'cách dùng: db-backup.sh <thư mục lưu>'
