@@ -95,6 +95,7 @@ logged() {
     LAST_OK=1
     return 0
   }
+  cat "$TMP/cmd.log"
   printf '    thoát mã %s\n' "$?"
   return 1
 }

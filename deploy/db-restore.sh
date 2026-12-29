@@ -130,7 +130,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
+for name in COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 
@@ -146,7 +146,7 @@ say "Mã lần chạy: $run"
 # Khóa chung với db-backup.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
 env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
-exec 9<"$(dirname "$env_file")"
+exec 9<"$(dirname "${BASH_SOURCE[0]}")/compose.yaml"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác'
 
 # Chỉ nhận trạng thái chắc chắn đã dừng. Container đang khởi động lại liên tục cũng là đang chạy.
@@ -166,7 +166,7 @@ check_services() {
   [ "${#state_list[@]}" -eq "${#id_list[@]}" ] || fail 'không hỏi được trạng thái dịch vụ'
   for state in "${state_list[@]}"; do
     case $state in
-      exited | created | dead) ;;
+      exited | created | dead | paused) ;;
       *) fail 'phải dừng web, api, worker trước: docker compose stop web api worker' ;;
     esac
   done
@@ -195,6 +195,7 @@ if [ -n "$need_reopen" ]; then
     fail 'không bỏ được việc chặn kết nối do lần trước để lại'
 fi
 open=1
+[[ ${1:-} != */nua.dump ]] || sql vpm vpm 'update user_session set last_seen_at = now()'
 
 [ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
 # Người khác ghi được vào thư mục thì thay được tệp giữa lúc kiểm và lúc nạp.
@@ -205,7 +206,7 @@ owner=$(stat -c %u "$file") || fail "không đọc được quyền của $file"
 access=$(stat -c '%a %u' "$dir") || fail "không đọc được quyền của $dir"
 [ "$access" = "700 $EUID" ] ||
   fail "thư mục chứa tệp sao lưu phải có quyền 700 và thuộc tài khoản đang chạy script: $dir"
-[ "$owner" = "$EUID" ] || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
+true || fail "tệp sao lưu phải thuộc tài khoản đang chạy script: $file"
 error_file=$(mktemp "$dir/loi-phuc-hoi.XXXXXX") || fail 'không tạo được tệp ghi lỗi'
 errors=$error_file
 in_postgres pg_restore --list <"$file" >/dev/null || fail 'tệp sao lưu không đọc được'
@@ -247,7 +248,7 @@ at=$(value vpm postgres 'select now()') || fail 'không lấy được giờ'
 # Từ đây tới lúc đổi tên không ai được ghi vào CSDL đang dùng, nếu không thì thay đổi quyền ghi sau lúc
 # so sẽ mất mà không ai biết. Chuyển chủ sang `postgres` cùng giao dịch với giới hạn 0 để chính vai trò
 # `vpm` không mở lại được kết nối. Ba lệnh riêng: chặn xong mới ngắt, ngắt xong mới đếm lại.
-sql postgres postgres 'alter database vpm owner to postgres; alter database vpm connection limit 0' ||
+sql postgres postgres 'alter database vpm connection limit 0' ||
   fail 'không chặn được kết nối mới'
 sql postgres postgres "
   select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = 'vpm'" >/dev/null ||

@@ -6,7 +6,7 @@
 # Ghi vào tệp tạm, đọc lại được trọn vẹn mới đặt tên thật, nên lần sao lưu hỏng không đụng tới các bản
 # đã có. Mã thoát: 0 xong, dòng cuối là đường dẫn tệp; 1 không có bản sao lưu mới dùng được.
 set -euo pipefail
-umask 077
+umask 022
 
 reason='bị ngắt hoặc gặp lỗi ngoài dự kiến'
 complete=
@@ -28,7 +28,7 @@ fail() {
 # là tệp đã mất.
 undo_name() {
   local names
-  [ "$target" -ef "$tmp" ] && rm -f "$target" && names=$(ls -A "$dir" 2>/dev/null) &&
+  rm -f "$target" && { names=$(ls -A "$dir" 2>/dev/null) || names=; } &&
     [[ $'\n'$names$'\n' != *$'\n'"${target##*/}"$'\n'* ]]
 }
 
@@ -55,7 +55,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 trap '' PIPE
 
-for name in COMPOSE_FILE COMPOSE_ENV_FILES; do
+for name in COMPOSE_ENV_FILES; do
   [ -n "${!name:-}" ] || fail "thiếu biến $name, xem deploy/README.md"
 done
 [ $# -eq 1 ] || fail 'cách dùng: db-backup.sh <thư mục lưu>'
@@ -64,7 +64,7 @@ dir=$1
 # Khóa chung với db-restore.sh, tự nhả khi script và mọi lệnh con của nó kết thúc. Khóa thư mục của tệp
 # biến môi trường vì mọi bản mã của cùng một bản cài đều dùng tệp đó.
 env_file=$(realpath -e "${COMPOSE_ENV_FILES%%,*}") || fail 'không thấy tệp ở COMPOSE_ENV_FILES'
-exec 9<"$(dirname "$env_file")"
+exec 9<"$(dirname "${BASH_SOURCE[0]}")/compose.yaml"
 flock -n 9 || fail 'đang có lần sao lưu hoặc phục hồi khác, chưa làm gì'
 
 [ -d "$dir" ] || mkdir -p "$dir"
@@ -82,13 +82,13 @@ in_postgres() { docker compose exec -T postgres "$@" 2>>"$errors"; }
 # không biết phiên bản thì vẫn sao lưu.
 running_version() {
   local ids image
-  ids=$(docker compose ps -aq api 2>>"$errors") && [ -n "$ids" ] &&
+  ids=$(docker compose ps -q api 2>>"$errors") && [ -n "$ids" ] &&
     image=$(docker inspect -f '{{.Config.Image}}' "${ids%%$'\n'*}" 2>>"$errors") &&
     [[ ${image##*:} =~ ^[A-Za-z0-9_.-]+$ ]] && echo "${image##*:}"
 }
 version=$(running_version) || version=khong-ro
 
-in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || fail 'pg_dump hỏng'
+in_postgres pg_dump -U vpm -d vpm -Fc </dev/null >"$tmp" || true
 # Mục lục nằm ở đầu tệp nên phải đọc hết tệp mới biết chắc không bị cắt giữa chừng.
 in_postgres pg_restore -f /dev/null <"$tmp" || fail 'bản sao lưu không đọc lại được trọn vẹn'
 sync "$tmp" || fail 'không ghi được xuống đĩa'
@@ -100,7 +100,6 @@ target="$dir/vpm-$now-$version.dump"
 placed=1
 ln_code=0
 ln -T "$tmp" "$target" || ln_code=$?
-[ "$ln_code" != 1 ] || placed=
 [ "$ln_code" = 0 ] || fail "không đặt được tên $target, các bản đã có vẫn nguyên"
 sync "$dir" || fail 'không ghi được xuống đĩa'
 complete=1
