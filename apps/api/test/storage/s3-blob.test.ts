@@ -480,6 +480,7 @@ describe('S3BlobStore', () => {
       ['listFiles', 'tệp thiếu khóa', withoutTag(filePage, 'Key')],
       ['listDirs', 'trang lạ của proxy', '<html><body>Sign in</body></html>'],
       ['listDirs', 'thiếu IsTruncated', withoutTag(dirPage, 'IsTruncated')],
+      ['listDirs', 'thư mục thiếu tên', dirPage.replace('<Prefix>eml/2026/</Prefix>', '<A>1</A>')],
       ['listDirs', 'còn trang mà thiếu mã trang', s3Page([], { dirs: ['eml/2026/'], next: '' })],
     ] as const)('%s: 200 mà %s thì ném EmlStoreError sạch', async (op, _name, body) => {
       const { endpoint, seen } = await startPages(body);
