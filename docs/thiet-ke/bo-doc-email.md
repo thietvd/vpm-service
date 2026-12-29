@@ -16,6 +16,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 26/12/2026 | Theo D63, D65, D67 của đặc tả: `HO_TRO` chỉ dùng ngắn lúc mới chạy (§10), giờ đếm cảnh báo lâu không có thư (§13), thư trả lời khi trùng mã sự cố (§15) (#206) |
 | 0.1 | 26/12/2026 | Khép đợt 2.1: luật nhận kết quả DMARC chặt hơn, chủ dự án đồng ý khi làm Task 07 (§5); phần lõi đã làm xong (§6.3) (#206) |
 | 0.1 | 28/12/2026 | Khép đợt 2.2, rà với mã (#230): thư không đọc được header và cách bỏ qua (§11, §12.3); định danh và ngày không lưu được (§12.1); thứ tự khóa, khóa cây trạm, chạy lại theo khoảng ngày (§12.3); màn hàng đợi đúng như đã làm (§11); số đo ở `EM-05` (§13); ghi rõ phần chưa có mã (§4, §10) |
+| 0.1 | 28/12/2026 | Đợt 2.3 Task 02 (#287): vòng quét hộp thư, trạng thái kết nối (§4.1, §12.1) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -96,7 +97,7 @@ Bảng dưới đây tổng hợp các đặc điểm định dạng đầu vào
 
 ## 4. Kết nối Gmail
 
-> Chưa có mã, làm ở đợt 2.3. Hiện chỉ có nguồn đọc tệp dùng cho kiểm thử.
+> Vòng quét (§4.1) đã có mã. Lớp nối Gmail trong bảng dưới chưa có; hiện chỉ có nguồn đọc tệp dùng cho kiểm thử, nên `MAIL_SOURCE` để trống và vòng quét không chạy.
 
 | Hạng mục | Thiết kế |
 |---|---|
@@ -109,6 +110,22 @@ Bảng dưới đây tổng hợp các đặc điểm định dạng đầu vào
 | Nhãn trạng thái | `ticket/da-xu-ly` (gồm `DA_TAO_TICKET` và `DA_CAP_NHAT_TICKET`), `ticket/tms-khong-khop` (cho `TMS_KHONG_KHOP`), `ticket/trung`, `ticket/hang-doi-tay`, `ticket/bo-qua`, `ticket/loi` |
 
 Theo quyết định **D35** của đặc tả, tầng thu nhận thiết kế theo kiểu **cắm nguồn thư** (phần đọc, lọc và phân tích từ bước ② trở đi không phụ thuộc nguồn): bản đầu dùng **Gmail API** của Google Workspace (D19), dự phòng **IMAP** khi đổi nhà cung cấp hộp thư hoặc phải dùng máy chủ thư trong nước (đặc tả mục 16.1 dòng 21); không dùng dịch vụ nhận thư qua webhook của bên thứ ba ở nước ngoài.
+
+### 4.1 Vòng quét
+
+Chạy trong tiến trình nền, không chạy trong API. Mỗi lượt đi hết danh sách thư của nguồn, thu nhận từng thư rồi báo kết quả lại cho nguồn (`settle`). Nguồn tự nhớ đã đọc tới đâu; thư có kết quả `LOI` hoặc `THAT_BAI` thì lượt sau đưa lại.
+
+| Tình huống | Xử lý |
+|---|---|
+| Xong một lượt | Nghỉ 60 giây rồi mới quét tiếp, nên hai lượt không chồng nhau |
+| Các lượt lỗi liên tiếp | Nghỉ 1, 2, 4 rồi tối đa 5 phút |
+| Thu nhận một thư ném lỗi hoặc quá 10 phút | Kết quả `THAT_BAI`, làm thư kế tiếp. Ba thư liên tiếp như vậy thì dừng lượt |
+| Thư tải hoặc lưu tệp hỏng (`LOI`) | Lượt vẫn tính là kết nối tốt |
+| Báo kết quả cho nguồn hỏng hoặc quá 2 phút | Đi tiếp; thư đó được đưa lại và nhận `DA_CO` |
+| Lấy danh sách lỗi, hoặc chờ thư kế tiếp quá 2 phút | Dừng lượt |
+| Tắt tiến trình | Làm nốt thư đang dở, tối đa 8 giây, rồi mới dừng hàng đợi việc và đóng CSDL. Thư chưa xong được nhận lại ở lần chạy sau |
+
+Mỗi lượt ghi lỗi **đầu tiên** gặp phải. Mã lỗi: `MAILBOX_AUTH_FAILED`, `MAILBOX_UNREACHABLE`, `MAILBOX_LIST_FAILED`, `MAILBOX_SETTLE_FAILED`, `MAIL_INGEST_FAILED`. Nhật ký chạy và CSDL chỉ có mã, không có địa chỉ hộp thư, tên máy chủ hay lỗi gốc.
 
 ---
 
@@ -481,6 +498,12 @@ Cột kỹ thuật và chi tiết bổ sung cho đặc tả 6.6, cần cho lọc
 | `email_template` | `code`, `name` | Mã mẫu (`tpbank-tms`) và tên hiển thị |
 | | `options` | `{ require_dmarc_pass, repeat_window_hours }` |
 | | `created_at/by`, `updated_at/by` | |
+| `mail_source_state` | `source` | Tên nguồn thư, khóa chính; mỗi nguồn một dòng |
+| | `first_started_at` | Lần đầu quét nguồn này, không đổi về sau |
+| | `last_started_at` | Ghi đầu mỗi lượt và mỗi 60 giây trong lượt dài; lâu không đổi nghĩa là tiến trình nền đã dừng |
+| | `last_success_at` | Lượt gần nhất chạy hết mà không lỗi |
+| | `last_error`, `last_error_at` | Mã lỗi (§4.1) và lúc lỗi; cùng có hoặc cùng trống, xóa khi có lượt thành công |
+| | `failure_count` | Số lượt lỗi liên tiếp |
 
 - `ticket_id` thêm ở GĐ3 cùng bảng `ticket`, vì cần khóa ngoại.
 - `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `file:<tên tệp>`; `imap:<uidvalidity>:<uid>` nếu dùng IMAP (đợt 2.3).
