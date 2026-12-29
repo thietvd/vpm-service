@@ -340,6 +340,9 @@ export class EmailIngestService {
       if (raw !== null) {
         await this.lockFile(mail, tx);
       }
+      if (putAt !== null) {
+        assertFileIsRecent(putAt);
+      }
       await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
       const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
       if (settled) {
@@ -353,9 +356,6 @@ export class EmailIngestService {
       }
       const skipped = current.filter.action === 'BO_QUA';
       const waiting: OutcomeValues = raw === null ? tooLargeOutcome() : { state: 'MOI' };
-      if (putAt !== null) {
-        assertFileIsRecent(putAt);
-      }
       const id = await this.save(tx, mail, header, current.template, {
         eml_path: raw === null ? null : mail.emlKey,
         has_attachment: hasAttachment,
@@ -376,7 +376,7 @@ export class EmailIngestService {
     };
     let result: IngestResult;
     try {
-      result = await this.db.transaction(store, READ_COMMITTED);
+      result = await this.db.transaction(store);
     } catch (err) {
       if (err instanceof EmlRowRefusedError) {
         await this.discardFile(mail);
@@ -436,10 +436,10 @@ export class EmailIngestService {
         id = await this.save(this.db, mail, header, null, outcome);
       } else {
         id = await this.db.transaction(async (tx) => {
-          await this.lockFile(mail, tx);
           assertFileIsRecent(putAt);
+          await this.lockFile(mail, tx);
           return this.save(tx, mail, header, null, stored);
-        }, READ_COMMITTED);
+        });
       }
     } catch (err) {
       if (putAt !== null) {
@@ -619,7 +619,7 @@ export class EmailIngestService {
       storedId = await this.db.transaction(async (tx) => {
         await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
         return this.findByFile(mail, tx);
-      }, READ_COMMITTED);
+      });
     } catch (err) {
       this.logger.warn(
         `Email file kept (code=EML_CHECK_FAILED, sqlstate=${loggableSqlState(err)})`,
