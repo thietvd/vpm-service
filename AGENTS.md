@@ -54,7 +54,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 4. Commit nhỏ, thông điệp rõ (tiếng Việt hoặc Anh), không gộp việc ngoài phạm vi.
 5. Trước khi báo xong, chạy và dán kết quả: lint, typecheck, toàn bộ kiểm thử. Với bộ đọc email: **khớp 100% `expected.json` (70/70 thư)**.
 6. Chạy `pnpm check:test-safety` trước khi mở PR. Mở Pull Request **vào `dev`** theo mẫu, ghi `Closes #<số>`, liệt kê: đã làm gì, căn cứ mục đặc tả nào, kết quả kiểm thử, rủi ro, cách hoàn tác, câu hỏi còn mở.
-7. PR được soát theo `REVIEW.md`. Người soát báo lỗi thì sửa đúng các lỗi đó trên cùng nhánh; lỗi nhãn "Có từ trước" không sửa trong PR này.
+7. PR được soát theo `REVIEW.md`. Người soát báo lỗi thì sửa mọi lỗi nhãn "Phải sửa" trên cùng nhánh. Lỗi nhãn "Nên sửa" chỉ sửa khi trưởng nhóm giao; lỗi nhãn "Có từ trước" không sửa trong PR này.
    - Sửa **cả loại lỗi** trong toàn bộ các tệp của PR. Sau khi viết xong cả kiểm thử mới, chạy lại từng lệnh `rg` người soát đưa trên đủ các tệp đó. Liệt kê `tệp:dòng` đã sửa và dán lệnh cùng kết quả 0 dòng vào PR.
 
 **Hai nhánh:** `dev` là nhánh mặc định, nơi tích hợp mọi PR task. `main` là bản đã nghiệm thu, chỉ nhận PR `dev → main` cuối mỗi đợt.
