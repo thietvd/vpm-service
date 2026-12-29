@@ -17,8 +17,11 @@ const ALLOWED_MESSAGES = [
   String.raw`Email file kept \((?:stored ${ID}, code=EML_IN_USE|code=(?:EML_CHECK_FAILED|EML_RESULT_UNKNOWN), sqlstate=${SQLSTATE})\)`,
   String.raw`Email file not deleted \(${ID}, code=EML_DELETE_FAILED, sqlstate=${SQLSTATE}\)`,
   String.raw`Email file not deleted \(${ID}, code=EML_KEY_MISMATCH\)`,
-  String.raw`Email retention (?:finished|stopped early) \(deleted=\d+, failed=\d+\)`,
-  String.raw`Email retention not recorded \(cutoff=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+07:00, deleted=\d+, failed=\d+, code=AUDIT_WRITE_FAILED, sqlstate=${SQLSTATE}\)`,
+  String.raw`Email files not listed \(code=EML_LIST_FAILED\)`,
+  String.raw`Unused email file not checked \(code=EML_EXISTS_FAILED\)`,
+  String.raw`Email file sweep stopped \(code=EML_SWEEP_LOCK_TIMEOUT\)`,
+  String.raw`Email retention (?:finished|stopped early) \(deleted=\d+, failed=\d+, orphans=\d+\)`,
+  String.raw`Email retention not recorded \(cutoff=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+07:00, deleted=\d+, failed=\d+, orphans=\d+, code=AUDIT_WRITE_FAILED, sqlstate=${SQLSTATE}\)`,
   String.raw`Email not stored \(${ID}, code=(?:EML_FETCH_FAILED|EML_STORE_FAILED)\)`,
   String.raw`Email too large \(${ID}, code=EML_TOO_LARGE\)`,
   String.raw`Email stored but not readable \(${ID}, code=EML_READ_FAILED\)`,
@@ -38,10 +41,13 @@ const SWEEP_LINE = String.raw`\[MailSweepService\] (?:${[
   String.raw`Mail sweep still busy at shutdown \(${SWEEP_SOURCE}, code=SWEEP_STOP_TIMEOUT\)`,
 ].join('|')})`;
 
+/** A test ends the connection of a transaction. */
+const DB_LINE = String.raw`\[Db\] Checked-out PostgreSQL client error \(code=${SQLSTATE}\)`;
+
 /** `[Nest] 123  - 12/26/2026, 6:18:57 PM    WARN `, in any date format. The service follows. */
 const PREFIX = String.raw`\[Nest\] \d{1,7} {2}- (?:\d{1,4}[^\w@]{1,2}){5}\d{1,2}(?:\s[AP]M)? +(?:LOG|WARN|ERROR) `;
 const ALLOWED_LINE = new RegExp(
-  `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE}|${SWEEP_LINE})$`,
+  `^${PREFIX}(?:\\[Email(?:Ingest|Process|Retention)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE}|${SWEEP_LINE}|${DB_LINE})$`,
 );
 
 /** The number of lines that are not exactly an allowed one. No line is left out. */

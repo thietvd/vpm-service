@@ -8,6 +8,7 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { EmlStoreError } from '../../src/storage/eml-store.js';
 import { S3BlobStore } from '../../src/storage/s3-blob.js';
 import { expectCleanStoreError } from './expect-store-error.js';
+import { S3_MODIFIED_AT, s3Page } from './s3-page.js';
 
 const BUCKET = 'vpm-test-bucket';
 const KEY = 'eml/2026/12/0123456789abcdef.bin';
@@ -388,6 +389,237 @@ describe('S3BlobStore', () => {
     15_000,
   );
 
+  describe('T10-12: liệt kê và kiểm tệp', () => {
+    /** Trả lần lượt từng trang cho mỗi yêu cầu. */
+    const startPages = (...pages: string[]) => {
+      const left = [...pages];
+      return startServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/xml' }).end(left.shift());
+      });
+    };
+    const askedOf = (endpoint: string, seen: SeenRequest[]) =>
+      seen.map(({ method, url }) => {
+        const { pathname, searchParams: query } = new URL(url, endpoint);
+        return [
+          method,
+          pathname.replace(/\/$/, ''),
+          query.get('list-type'),
+          query.get('prefix'),
+          query.get('delimiter'),
+          query.get('continuation-token'),
+        ];
+      });
+    const MONTH = 'eml/2026/11/';
+    const filesOf = (...names: string[]) =>
+      names.map((name) => ({ key: `${MONTH}${name}`, modifiedAt: new Date(S3_MODIFIED_AT) }));
+
+    it('listFiles: mỗi lần gọi đúng một trang, trang sau theo mã trang, đủ tệp của hai trang', async () => {
+      const { endpoint, seen } = await startPages(
+        s3Page([`${MONTH}a.bin`, `${MONTH}b.bin`], { next: 'trang-2' }),
+        s3Page([`${MONTH}c.bin`]),
+      );
+      const blobs = new S3BlobStore(configFor(endpoint));
+
+      const first = await blobs.listFiles(MONTH);
+      expectSafe(
+        isDeepStrictEqual(first, { files: filesOf('a.bin', 'b.bin'), next: 'trang-2' }),
+        'T10-12: sai trang đầu',
+      );
+      expectSafe(seen.length === 1, 'T10-12: mỗi lần gọi đúng một yêu cầu');
+      const second = await blobs.listFiles(MONTH, { cursor: first.next! });
+      expectSafe(
+        isDeepStrictEqual(second, { files: filesOf('c.bin'), next: null }),
+        'T10-12: sai trang cuối',
+      );
+      expectSafe(
+        isDeepStrictEqual(askedOf(endpoint, seen), [
+          ['GET', `/${BUCKET}`, '2', MONTH, null, null],
+          ['GET', `/${BUCKET}`, '2', MONTH, null, 'trang-2'],
+        ]),
+        'T10-12: sai yêu cầu tới máy chủ',
+      );
+    });
+
+    it('listDirs: đủ thư mục của hai trang, chỉ còn tên, tăng dần', async () => {
+      const { endpoint, seen } = await startPages(
+        s3Page([], { dirs: ['eml/2026/', 'eml/2024/'], next: 'trang-2' }),
+        s3Page([], { dirs: ['eml/2025/'] }),
+      );
+
+      const dirs = await new S3BlobStore(configFor(endpoint)).listDirs('eml/');
+
+      expectSafe(isDeepStrictEqual(dirs, ['2024', '2025', '2026']), 'T10-12: sai thư mục');
+      expectSafe(
+        isDeepStrictEqual(askedOf(endpoint, seen), [
+          ['GET', `/${BUCKET}`, '2', 'eml/', '/', null],
+          ['GET', `/${BUCKET}`, '2', 'eml/', '/', 'trang-2'],
+        ]),
+        'T10-12: sai yêu cầu tới máy chủ',
+      );
+    });
+
+    it('không có gì thì cả hai trả rỗng', async () => {
+      const { endpoint } = await startPages(s3Page([]), s3Page([]));
+      const blobs = new S3BlobStore(configFor(endpoint));
+      expectSafe(
+        isDeepStrictEqual(await blobs.listFiles(MONTH), { files: [], next: null }),
+        'T10-12: danh sách tệp phải rỗng',
+      );
+      expectSafe((await blobs.listDirs('eml/')).length === 0, 'T10-12: phải không có thư mục');
+    });
+
+    const withoutTag = (page: string, tag: string) =>
+      page.replace(new RegExp(`<${tag}>.*?</${tag}>`), '');
+    const withKeyCount = (page: string, count: number) =>
+      page.replace(/<KeyCount>\d+</, `<KeyCount>${count}<`);
+    const filePage = s3Page([`${MONTH}a.bin`]);
+    const dirPage = s3Page([], { dirs: ['eml/2026/'] });
+    it.each([
+      ['listFiles', 'trang lạ của proxy', '<html><body>Sign in</body></html>'],
+      ['listFiles', 'thiếu IsTruncated', withoutTag(filePage, 'IsTruncated')],
+      ['listFiles', 'còn trang mà thiếu mã trang', s3Page([`${MONTH}a.bin`], { next: '' })],
+      ['listFiles', 'tệp thiếu giờ ghi', withoutTag(filePage, 'LastModified')],
+      ['listFiles', 'tệp thiếu khóa', withoutTag(filePage, 'Key')],
+      ['listDirs', 'trang lạ của proxy', '<html><body>Sign in</body></html>'],
+      ['listDirs', 'thiếu IsTruncated', withoutTag(dirPage, 'IsTruncated')],
+      ['listDirs', 'thư mục thiếu tên', dirPage.replace('<Prefix>eml/2026/</Prefix>', '<A>1</A>')],
+      ['listDirs', 'còn trang mà thiếu mã trang', s3Page([], { dirs: ['eml/2026/'], next: '' })],
+      ['listFiles', 'có tệp ngoài thư mục đã hỏi', s3Page([`${MONTH}a.bin`, 'khac/a.bin'])],
+      ['listDirs', 'có thư mục ngoài nơi đã hỏi', s3Page([], { dirs: ['eml/2026/', 'khac/2/'] })],
+      ['listFiles', 'KeyCount lớn hơn số tệp', withKeyCount(filePage, 2)],
+      ['listFiles', 'KeyCount nhỏ hơn số tệp', withKeyCount(filePage, 0)],
+      ['listDirs', 'KeyCount lớn hơn số thư mục', withKeyCount(dirPage, 2)],
+      ['listDirs', 'KeyCount nhỏ hơn số thư mục', withKeyCount(dirPage, 0)],
+    ] as const)('%s: 200 mà %s thì ném EmlStoreError sạch', async (op, _name, body) => {
+      const { endpoint, seen } = await startPages(body);
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+      await expectCleanStoreError(blobs[op]('eml/'), 'list', forbiddenFor(endpoint));
+      expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+    });
+
+    it('T10-20: không có KeyCount thì vẫn nhận; KeyCount đếm cả tệp lẫn thư mục', async () => {
+      const both = s3Page(['eml/a.bin'], { dirs: ['eml/2026/'] });
+      const { endpoint } = await startPages(
+        withoutTag(filePage, 'KeyCount'),
+        withoutTag(dirPage, 'KeyCount'),
+        both,
+      );
+      const blobs = new S3BlobStore(configFor(endpoint));
+      expectSafe(
+        isDeepStrictEqual(await blobs.listFiles('eml/'), { files: filesOf('a.bin'), next: null }),
+        'T10-20: sai danh sách tệp',
+      );
+      const withoutCount = await blobs.listDirs('eml/');
+      expectSafe(isDeepStrictEqual(withoutCount, ['2026']), 'T10-20: sai khi thiếu KeyCount');
+      const withFile = await blobs.listDirs('eml/');
+      expectSafe(isDeepStrictEqual(withFile, ['2026']), 'T10-20: sai khi có cả tệp');
+    });
+
+    it('T10-20 listFiles: mã trang mới trùng mã vừa gửi thì ném EmlStoreError sạch', async () => {
+      const { endpoint, seen } = await startPages(s3Page([`${MONTH}a.bin`], { next: 'trang-2' }));
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+      const run = blobs.listFiles(MONTH, { cursor: 'trang-2' });
+      await expectCleanStoreError(run, 'list', forbiddenFor(endpoint));
+      expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+    });
+
+    it('T10-20 listDirs: mã trang mới trùng mã vừa gửi thì ném EmlStoreError sạch', async () => {
+      const page = s3Page([], { dirs: ['eml/2026/'], next: 'trang-2' });
+      const { endpoint, seen } = await startPages(page, page, dirPage);
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+      await expectCleanStoreError(blobs.listDirs('eml/'), 'list', forbiddenFor(endpoint));
+      expectSafe(seen.length === 2, 'phải dừng ở trang lặp lại');
+    });
+
+    it.each(['listFiles', 'listDirs'] as const)(
+      '%s: không có quyền liệt kê, hoặc trang thứ hai hỏng, thì ném EmlStoreError sạch',
+      async (op) => {
+        const denied = await startErrorServer(403, 'AccessDenied');
+        const blobs = new S3BlobStore(configFor(denied.endpoint), { maxAttempts: 1 });
+        await expectCleanStoreError(blobs[op]('eml/'), 'list', forbiddenFor(denied.endpoint));
+
+        const broken = await startPages(s3Page([], { dirs: ['eml/2026/'], next: 'trang-2' }), '');
+        const second = new S3BlobStore(configFor(broken.endpoint), { maxAttempts: 1 });
+        const run =
+          op === 'listDirs'
+            ? second.listDirs('eml/')
+            : second
+                .listFiles('eml/')
+                .then(({ next }) => second.listFiles('eml/', { cursor: next! }));
+        await expectCleanStoreError(run, 'list', forbiddenFor(broken.endpoint));
+        expectSafe(broken.seen.length === 2, 'phải đọc tới trang thứ hai');
+      },
+    );
+
+    const HEAD_TIME = { 'last-modified': 'Sun, 20 Dec 2026 01:02:03 GMT' };
+    it.each([
+      ['200 có giờ ghi', 200, HEAD_TIME, Date.parse('2026-12-20T01:02:03Z')],
+      ['404', 404, {}, null],
+      ['200 thiếu giờ ghi', 200, {}, 'lỗi'],
+      ['200 mà giờ ghi không đọc được', 200, { 'last-modified': 'hom qua' }, 'lỗi'],
+      ['403', 403, {}, 'lỗi'],
+      ['500', 500, {}, 'lỗi'],
+    ] as const)('modifiedAt: máy chủ trả %s cho HEAD', async (_n, status, headers, expected) => {
+      const { endpoint, seen } = await startServer((_req, res) => {
+        res.writeHead(status, headers).end();
+      });
+      const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+      if (expected === 'lỗi') {
+        await expectCleanStoreError(blobs.modifiedAt(KEY), 'exists', forbiddenFor(endpoint));
+      } else {
+        const modifiedAt = await blobs.modifiedAt(KEY);
+        expectSafe((modifiedAt?.getTime() ?? null) === expected, 'T10-12: sai giờ ghi');
+      }
+      expectSafe(
+        seen.length === 1 &&
+          seen[0]!.method === 'HEAD' &&
+          new URL(seen[0]!.url, endpoint).pathname === `/${BUCKET}/${KEY}`,
+        'phải đúng một yêu cầu HEAD tới đúng khóa',
+      );
+    });
+
+    const LIST_OPS = [
+      ['listDirs', (blobs: S3BlobStore, signal?: AbortSignal) => blobs.listDirs('eml/', signal)],
+      [
+        'listFiles',
+        (blobs: S3BlobStore, signal?: AbortSignal) => blobs.listFiles('eml/', { signal }),
+      ],
+    ] as const;
+
+    it.each([...LIST_OPS, ['modifiedAt', (blobs: S3BlobStore) => blobs.modifiedAt(KEY)] as const])(
+      '%s: máy chủ không trả lời thì hết hạn tổng',
+      async (_op, start) => {
+        const { endpoint, seen } = await startServer(() => {});
+        const blobs = new S3BlobStore(configFor(endpoint), totalOnly);
+        expectSafe(
+          (await outcomeWithinLimit(start(blobs))) === 'store-error',
+          'phải ném EmlStoreError trong 5 giây',
+        );
+        expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+      },
+      15_000,
+    );
+
+    it.each(LIST_OPS)(
+      'T10-06 %s: signal cắt lệnh đang chờ, không đợi hết hạn tổng',
+      async (_op, start) => {
+        const stop = new AbortController();
+        const { endpoint, seen } = await startServer(() => stop.abort());
+        const blobs = new S3BlobStore(configFor(endpoint), {
+          totalTimeoutMs: LONG_MS,
+          requestTimeoutMs: LONG_MS,
+          socketTimeoutMs: LONG_MS,
+        });
+        expectSafe(
+          (await outcomeWithinLimit(start(blobs, stop.signal))) === 'store-error',
+          'T10-06: phải dừng ngay khi có signal',
+        );
+        expectSafe(seen.length === 1, 'T10-06: không được thử lại sau khi dừng');
+      },
+      15_000,
+    );
+  });
+
   it('cấu hình mặc định: 5.000/30.000/30.000 ms, ném khi quá hạn, 3 lần thử', () => {
     clientConfigs.length = 0;
     const config = configFor('https://s3.example.com');
@@ -416,9 +648,11 @@ describe('S3BlobStore', () => {
     );
   });
 
-  it('hạn tổng mặc định của mỗi lần put, get, delete là 120 giây', async () => {
+  it('hạn tổng mặc định của mỗi lệnh là 120 giây', async () => {
     const { endpoint, seen } = await startServer((req, res) => {
-      res.writeHead(req.method === 'DELETE' ? 204 : 200, { etag: '"0"' }).end();
+      const body = req.url.includes('list-type=2') ? s3Page([]) : '';
+      const headers = { etag: '"0"', 'last-modified': 'Sun, 20 Dec 2026 01:02:03 GMT' };
+      res.writeHead(req.method === 'DELETE' ? 204 : 200, headers).end(body);
     });
     const blobs = new S3BlobStore(configFor(endpoint));
     const timeout = vi.spyOn(AbortSignal, 'timeout');
@@ -426,13 +660,16 @@ describe('S3BlobStore', () => {
     await blobs.put(KEY, Buffer.from('x'));
     await blobs.get(KEY);
     await blobs.delete(KEY);
+    await blobs.modifiedAt(KEY);
+    await blobs.listDirs('eml/');
+    await blobs.listFiles('eml/');
 
     expectSafe(
-      seen.map((req) => req.method).join() === 'PUT,GET,DELETE',
+      seen.map((req) => req.method).join() === 'PUT,GET,DELETE,HEAD,GET,GET',
       'sai yêu cầu tới máy chủ',
     );
     expectSafe(
-      timeout.mock.calls.map(([ms]) => ms).join() === '120000,120000,120000',
+      timeout.mock.calls.map(([ms]) => ms).join() === Array(6).fill('120000').join(),
       'hạn tổng mặc định phải là 120 giây',
     );
   });

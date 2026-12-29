@@ -1025,7 +1025,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       const id = await addWaiting();
       const at = '2029-01-10T02:00:00+07:00';
       const purged = await purgeFiles(new Date(at));
-      expect(purged).toEqual({ deleted: 1, failed: 0 });
+      expect(purged).toEqual({ deleted: 1, failed: 0, orphans: 0 });
       const before = await capture();
 
       const res = await call(coord, 'get', String(id));
@@ -1120,7 +1120,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         const expire = async () => {
           const now = new Date('2029-01-10T02:00:00+07:00');
           const purged = await purgeFiles(now);
-          expect(purged).toEqual({ deleted: 1, failed: 0 });
+          expect(purged).toEqual({ deleted: 1, failed: 0, orphans: 0 });
         };
 
         it.each([

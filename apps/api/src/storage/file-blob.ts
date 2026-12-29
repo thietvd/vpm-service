@@ -1,7 +1,15 @@
 import { randomBytes } from 'node:crypto';
+import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { EmlStoreError, type BlobStore, type GetOptions } from './eml-store.js';
+import {
+  EmlStoreError,
+  type BlobStore,
+  type FilePage,
+  type GetOptions,
+  type ListOptions,
+  type StoredFile,
+} from './eml-store.js';
 
 /**
  * `target` là `root` hoặc nằm trong `root`; so bằng path.relative, không so tiền tố chuỗi.
@@ -69,6 +77,78 @@ export class FileBlobStore implements BlobStore {
       if (!isNotFound(err) || !(await this.isMissing(key))) {
         throw new EmlStoreError('delete');
       }
+    }
+  }
+
+  async listDirs(prefix: string, signal?: AbortSignal): Promise<string[]> {
+    try {
+      signal?.throwIfAborted();
+      const { entries } = await this.readDir(prefix);
+      // Liên kết không phải thư mục cũng không phải tệp, nên bị bỏ ở đây và ở `listFiles`.
+      return entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+    } catch {
+      throw new EmlStoreError('list');
+    }
+  }
+
+  /** Cả thư mục là một trang, gồm cả tệp tạm của `put`. */
+  async listFiles(prefix: string, { signal }: ListOptions = {}): Promise<FilePage> {
+    try {
+      signal?.throwIfAborted();
+      const { dir, entries } = await this.readDir(prefix);
+      const files: StoredFile[] = [];
+      for (const entry of entries.filter((entry) => entry.isFile())) {
+        signal?.throwIfAborted();
+        // Khóa luôn dùng "/", kể cả trên Windows.
+        const key = `${prefix}${entry.name}`;
+        try {
+          files.push({ key, modifiedAt: (await fs.lstat(path.join(dir, entry.name))).mtime });
+        } catch (err) {
+          // Tệp vừa bị xóa thì bỏ qua.
+          if (!isNotFound(err) || !(await this.isMissing(key))) {
+            throw err;
+          }
+        }
+      }
+      return { files, next: null };
+    } catch {
+      throw new EmlStoreError('list');
+    }
+  }
+
+  async modifiedAt(key: string): Promise<Date | null> {
+    try {
+      const relative = path.relative(this.root, this.pathOf(key));
+      const file = await this.pathWithoutLinks(await fs.realpath(this.root), relative);
+      const stats = await fs.lstat(file);
+      if (!stats.isFile()) {
+        throw new Error('EML_KEY_IS_NOT_FILE');
+      }
+      return stats.mtime;
+    } catch (err) {
+      if (isNotFound(err) && (await this.isMissing(key))) {
+        return null;
+      }
+      throw new EmlStoreError('exists');
+    }
+  }
+
+  /** Rỗng khi gốc còn mà chưa có thư mục này. Mất cả gốc thì ném lỗi: ổ đĩa có thể chưa gắn. */
+  private async readDir(prefix: string): Promise<{ dir: string; entries: Dirent[] }> {
+    const target = this.pathOf(prefix);
+    try {
+      const relative = path.relative(this.root, target);
+      const dir = await this.pathWithoutLinks(await fs.realpath(this.root), relative);
+      return { dir, entries: await fs.readdir(dir, { withFileTypes: true }) };
+    } catch (err) {
+      if (!isNotFound(err)) {
+        throw err;
+      }
+      await fs.readdir(this.root);
+      return { dir: target, entries: [] };
     }
   }
 

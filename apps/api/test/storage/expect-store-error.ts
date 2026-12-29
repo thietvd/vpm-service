@@ -6,6 +6,8 @@ const FIXED_MESSAGES = {
   put: 'EML_STORE_PUT_FAILED',
   get: 'EML_STORE_GET_FAILED',
   delete: 'EML_STORE_DELETE_FAILED',
+  list: 'EML_STORE_LIST_FAILED',
+  exists: 'EML_STORE_EXISTS_FAILED',
 } as const;
 
 /** Lỗi phải là EmlStoreError đúng thao tác, thông báo cố định, không mang lỗi gốc hay chi tiết kho. */
