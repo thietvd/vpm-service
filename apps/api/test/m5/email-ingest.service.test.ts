@@ -15,6 +15,7 @@ import {
 } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
+import { encryptBytes } from '../../src/common/crypto.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import { loadEnv } from '../../src/config/env.js';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
@@ -33,6 +34,10 @@ import {
   emailTemplates,
   type EmailTemplateRow,
 } from '../../src/modules/m5-tickets/email/schema.js';
+import {
+  MailTooLargeError,
+  MAX_STORED_EML_BYTES,
+} from '../../src/modules/m5-tickets/email/mail-source.js';
 import { EncryptedEmlStore, isEmlKeyOf } from '../../src/storage/eml-store.js';
 import {
   captureAdvisoryLocks,
@@ -1162,6 +1167,182 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('#303: a mail over the size limit', () => {
+    // The agreed number, not the constant: a changed constant must fail here.
+    const LIMIT = 50_000_000;
+
+    /** Only says how large it is. */
+    const sized = (sourceId: string, bytes: number, opts: MailOptions = {}) => {
+      const mail = mailOf(sourceId, opts);
+      const download = mail.fetchRaw.getMockImplementation()!;
+      mail.fetchRaw.mockImplementation(async () => {
+        const raw = Buffer.from(await download());
+        Object.defineProperty(raw, 'byteLength', { value: bytes });
+        return raw;
+      });
+      return mail;
+    };
+    const refused = (sourceId: string, opts: MailOptions = {}) =>
+      mailOf(sourceId, { ...opts, fetchError: new MailTooLargeError() });
+    const over = (sourceId: string, opts: MailOptions = {}) => sized(sourceId, LIMIT + 1, opts);
+    const kinds: [string, (sourceId: string, opts?: MailOptions) => ReturnType<typeof mailOf>][] = [
+      ['one byte over', over],
+      ['refused by the source', refused],
+    ];
+    const unreadable = { headers: [`X-Filler: ${'a'.repeat(1_100_000)}`] };
+    const queued = () => ({
+      state: 'HANG_DOI_TAY',
+      reason: 'LOI_HE_THONG',
+      stored: false,
+      has_attachment: null,
+      customer_id: customerId,
+      template_id: template.id,
+      template_version: template.version,
+      retry_count: 0,
+      last_error: 'EML_FETCH_FAILED',
+      processed: true,
+    });
+    const expectTooLargeLine = (emailId: number) =>
+      expectSafe(
+        logged.split('\n').length === 2 &&
+          logged.includes(`Email too large (email_message.id=${emailId}, code=EML_TOO_LARGE)`),
+        'the log must hold one line, with only the id and the code',
+      );
+
+    it('a mail of exactly the limit is stored as any other', async () => {
+      const result = await service.ingest(sized('m1', LIMIT));
+      expect(result.outcome).toBe('DA_LUU');
+      expect((await stateOf('m1'))?.state).toBe('MOI');
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+    });
+
+    it('its encrypted file is as long as the limit for reading', () => {
+      const ring = { keys: new Map([[1, randomBytes(32)]]), currentKeyId: 1 };
+      const added = encryptBytes(Buffer.alloc(1_000), ring).byteLength - 1_000;
+      expect([added, MAX_STORED_EML_BYTES]).toEqual([29, LIMIT + 29]);
+    });
+
+    it.each(kinds)('%s: waits for a person, without a file or a job', async (_name, make) => {
+      const mail = make('m1');
+      const result = await service.ingest(mail);
+      expect(result.outcome).toBe('DA_LUU');
+      expect(mail.fetchRaw.mock.calls).toEqual([[LIMIT]]);
+      expect(await stateOf('m1')).toEqual({ id: result.emailId, ...queued() });
+      await expectHeaderColumns('m1', TMS_SENDER);
+      expect([store.puts, store.deletes]).toEqual([0, 0]);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
+      expectTooLargeLine(result.emailId);
+    });
+
+    it.each(kinds)('%s, with headers that cannot be read: the same', async (_name, make) => {
+      const result = await service.ingest(make('m1', unreadable));
+      expect(result.outcome).toBe('DA_LUU');
+      expect(await stateOf('m1')).toEqual({
+        id: result.emailId,
+        ...queued(),
+        customer_id: null,
+        template_id: null,
+        template_version: null,
+      });
+      expect([store.puts, store.deletes]).toEqual([0, 0]);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
+      expectTooLargeLine(result.emailId);
+    });
+
+    it.each([
+      ['readable headers', {}],
+      ['headers that cannot be read', unreadable],
+    ])('the next scan is DA_CO, without a download (%s)', async (_name, opts) => {
+      const first = await service.ingest(over('m1', opts));
+      const again = over('m1', opts);
+      expect(await service.ingest(again)).toEqual({ outcome: 'DA_CO', emailId: first.emailId });
+      expect(fetchCount(again)).toBe(0);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
+    });
+
+    it('completes the LOI row of a download that failed before', async () => {
+      const failed = await service.ingest(mailOf('m1', { fetchError: new Error('cannot fetch') }));
+      expect(failed.outcome).toBe('LOI');
+      const result = await service.ingest(over('m1'));
+      expect(result).toEqual({ outcome: 'DA_LUU', emailId: failed.emailId });
+      expect(await stateOf('m1')).toEqual({ id: failed.emailId, ...queued(), retry_count: 1 });
+    });
+
+    it('a copy stored during the download: TRUNG_RFC, and its file stays', async () => {
+      const messageId = '<same@example.invalid>';
+      let copy: Awaited<ReturnType<typeof service.ingest>> | undefined;
+      const result = await service.ingest(
+        over('m1', {
+          messageId,
+          duringFetch: async () => {
+            copy = await service.ingest(mailOf('m2', { messageId }));
+          },
+        }),
+      );
+      expect(result).toEqual({ outcome: 'TRUNG_RFC', emailId: copy?.emailId });
+      expect(store.deletes).toBe(0);
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+      expectSafe(!logged.includes('EML_TOO_LARGE'), 'the stored copy is not too large');
+    });
+
+    it.each([
+      ['readable headers', {}, 'MOI', 1],
+      ['headers that cannot be read', unreadable, 'HANG_DOI_TAY', 0],
+    ])('loses to a run that stored the mail (%s)', async (_name, opts, state, jobs) => {
+      let first: Awaited<ReturnType<typeof service.ingest>> | undefined;
+      const late = await service.ingest(
+        over('m1', {
+          ...opts,
+          duringFetch: async () => {
+            first = await service.ingest(mailOf('m1', opts));
+          },
+        }),
+      );
+      expect(late).toEqual({ outcome: 'DA_CO', emailId: first?.emailId });
+      const row = await stateOf('m1');
+      expect([row?.state, row?.stored]).toEqual([state, true]);
+      expect(store.deletes).toBe(0);
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+      expectSafe(!logged.includes('EML_TOO_LARGE'), 'the stored mail is not too large');
+    });
+
+    it('the sender leaves the template during the download: BO_QUA, without a file', async () => {
+      const result = await service.ingest(
+        over('m1', {
+          duringFetch: () =>
+            updateTemplate({ condition: tmsTemplateDefinition([testSender('new')]).condition }),
+        }),
+      );
+      expect(result.outcome).toBe('BO_QUA');
+      const row = await stateOf('m1');
+      expect([row?.state, row?.reason, row?.last_error]).toEqual(['BO_QUA', 'NGUOI_GUI_LA', null]);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
+      expectSafe(!logged.includes('EML_TOO_LARGE'), 'a skipped mail waits for nobody');
+    });
+
+    it.each([
+      ['readable headers', {}],
+      ['headers that cannot be read', unreadable],
+    ])(
+      'a failed write deletes no file, and the next scan completes it (%s)',
+      async (_name, opts) => {
+        const writer = service as unknown as { save(...args: unknown[]): Promise<number | null> };
+        vi.spyOn(writer, 'save').mockRejectedValueOnce(new Error('connection lost'));
+        expect(await ingestErrorOf(() => service.ingest(over('m1', opts)))).toBe('clean');
+        expect([await totals(), store.deletes]).toEqual([{ mails: 0, files: 0, jobs: 0 }, 0]);
+        expect((await service.ingest(over('m1', opts))).outcome).toBe('DA_LUU');
+        expect((await stateOf('m1'))?.state).toBe('HANG_DOI_TAY');
+      },
+    );
+
+    it('does not hide a later mail with the same Message-ID', async () => {
+      const messageId = '<same@example.invalid>';
+      await service.ingest(over('m1', { messageId }));
+      expect((await service.ingest(mailOf('m2', { messageId }))).outcome).toBe('DA_LUU');
+      expect(await totals()).toEqual({ mails: 2, files: 1, jobs: 1 });
     });
   });
 

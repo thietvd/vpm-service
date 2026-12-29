@@ -22,7 +22,14 @@ import {
   EmailTemplateStoreError,
   postgresSqlState,
 } from './email-template.service.js';
-import { readHeadersOrNull, storableDate, storableText, type SourceMail } from './mail-source.js';
+import {
+  MailTooLargeError,
+  MAX_EML_BYTES,
+  readHeadersOrNull,
+  storableDate,
+  storableText,
+  type SourceMail,
+} from './mail-source.js';
 import { emailMessages, type EmailTemplateRow } from './schema.js';
 
 export interface IngestResult {
@@ -87,6 +94,20 @@ type OutcomeValues = Pick<EmailValues, 'state'> &
   Partial<
     Pick<EmailValues, 'reason' | 'eml_path' | 'has_attachment' | 'last_error' | 'processed_at'>
   >;
+
+/** `raw` is null for a message over the size limit: it has no file, and never will. */
+type Download = { raw: Buffer | null } | { error: EmailLastError };
+
+/**
+ * A message over the size limit goes to a person at once. As a `LOI` it would be downloaded again at
+ * every scan. The log tells it from a download that failed.
+ */
+const tooLargeOutcome = (): OutcomeValues => ({
+  state: 'HANG_DOI_TAY',
+  reason: 'LOI_HE_THONG',
+  last_error: 'EML_FETCH_FAILED',
+  processed_at: new Date(),
+});
 
 /** Like `postgresSqlState`, and also reads the state that `EmailTemplateStoreError` has kept. */
 export function loggableSqlState(err: unknown): string {
@@ -160,7 +181,7 @@ function storableSource(mail: SourceMail): StorableMail {
     receivedAt,
     emlKey: emlKeyOf(sourceId, receivedAt),
     headerBlock: mail.headerBlock,
-    fetchRaw: () => mail.fetchRaw(),
+    fetchRaw: (maxBytes) => mail.fetchRaw(maxBytes),
   };
 }
 
@@ -252,10 +273,14 @@ export class EmailIngestService {
     }
     // A mail that cannot be read is stored all the same: `process` fails on it, and it ends up with a
     // person. An error here would bring it back at every scan, and nobody would see it.
-    const hasAttachment = await readEml(download.raw).then(
-      (raw) => raw.hasAttachment,
-      () => null,
-    );
+    const { raw } = download;
+    const hasAttachment =
+      raw === null
+        ? null
+        : await readEml(raw).then(
+            (read) => read.hasAttachment,
+            () => null,
+          );
 
     // Everything read above may have changed during the download. Only this transaction decides.
     const store = async (tx: Db): Promise<IngestResult> => {
@@ -271,12 +296,13 @@ export class EmailIngestService {
         throw new Error('EMAIL_TEMPLATE_CUSTOMER_CHANGED');
       }
       const skipped = current.filter.action === 'BO_QUA';
+      const waiting: OutcomeValues = raw === null ? tooLargeOutcome() : { state: 'MOI' };
       const id = await this.save(tx, mail, header, current.template, {
-        eml_path: mail.emlKey,
+        eml_path: raw === null ? null : mail.emlKey,
         has_attachment: hasAttachment,
         ...(skipped
           ? { state: 'BO_QUA', reason: current.filter.reason, processed_at: new Date() }
-          : { state: 'MOI' }),
+          : waiting),
       });
       if (id === null) {
         return this.alreadyDone(mail.sourceId, tx);
@@ -284,7 +310,7 @@ export class EmailIngestService {
       if (skipped) {
         return { outcome: 'BO_QUA', emailId: id };
       }
-      if (current.template !== null && current.template.mode !== 'OFF') {
+      if (raw !== null && current.template !== null && current.template.mode !== 'OFF') {
         await this.jobs.enqueueEmail(tx, id);
       }
       return { outcome: 'DA_LUU', emailId: id };
@@ -293,10 +319,16 @@ export class EmailIngestService {
     try {
       result = await this.db.transaction(store);
     } catch (err) {
-      await this.discardFileUnlessSaved(mail, customerId);
+      if (raw !== null) {
+        await this.discardFileUnlessSaved(mail, customerId);
+      }
       throw err;
     }
-    if (result.outcome === 'TRUNG_RFC' || result.outcome === 'DA_CO') {
+    if (raw === null) {
+      if (result.outcome === 'DA_LUU') {
+        this.warnTooLarge(result.emailId);
+      }
+    } else if (result.outcome === 'TRUNG_RFC' || result.outcome === 'DA_CO') {
       await this.discardFile(mail, result.emailId);
     } else if (hasAttachment === null) {
       this.logger.warn(
@@ -323,7 +355,18 @@ export class EmailIngestService {
     };
     const download = await this.downloadAndStore(mail);
     const failed = 'error' in download;
+    const isTooLarge = !failed && download.raw === null;
+    const hasFile = !failed && !isTooLarge;
     const code: EmailLastError = failed ? download.error : 'EML_READ_FAILED';
+    const stored: OutcomeValues = isTooLarge
+      ? tooLargeOutcome()
+      : {
+          state: 'HANG_DOI_TAY',
+          reason: 'LOI_HE_THONG',
+          eml_path: mail.emlKey,
+          last_error: code,
+          processed_at: new Date(),
+        };
     let id: number | null;
     try {
       id = await this.save(
@@ -331,18 +374,10 @@ export class EmailIngestService {
         mail,
         header,
         null,
-        failed
-          ? { state: 'LOI', last_error: code }
-          : {
-              state: 'HANG_DOI_TAY',
-              reason: 'LOI_HE_THONG',
-              eml_path: mail.emlKey,
-              last_error: code,
-              processed_at: new Date(),
-            },
+        failed ? { state: 'LOI', last_error: code } : stored,
       );
     } catch (err) {
-      if (!failed) {
+      if (hasFile) {
         // No customer, so no lock that tells when the write has ended: a row that is not there yet
         // may still come. Only an answer of PostgreSQL is certain.
         if (isCertainFailure(err)) {
@@ -356,10 +391,14 @@ export class EmailIngestService {
       throw err;
     }
     if (id === null) {
-      if (!failed) {
+      if (hasFile) {
         await this.discardFile(mail);
       }
       return this.alreadyDone(mail.sourceId, this.db);
+    }
+    if (isTooLarge) {
+      this.warnTooLarge(id);
+      return { outcome: 'DA_LUU', emailId: id };
     }
     const what = failed ? 'not stored' : 'stored but not readable';
     this.logger.warn(`Email ${what} (email_message.id=${id}, code=${code})`);
@@ -448,14 +487,19 @@ export class EmailIngestService {
     return { outcome: 'TRUNG_RFC', emailId: copyId };
   }
 
-  private async downloadAndStore(
-    mail: StorableMail,
-  ): Promise<{ raw: Buffer } | { error: EmailLastError }> {
+  private warnTooLarge(emailId: number): void {
+    this.logger.warn(`Email too large (email_message.id=${emailId}, code=EML_TOO_LARGE)`);
+  }
+
+  private async downloadAndStore(mail: StorableMail): Promise<Download> {
     let raw: Buffer;
     try {
-      raw = await mail.fetchRaw();
-    } catch {
-      return { error: 'EML_FETCH_FAILED' };
+      raw = await mail.fetchRaw(MAX_EML_BYTES);
+    } catch (err) {
+      return err instanceof MailTooLargeError ? { raw: null } : { error: 'EML_FETCH_FAILED' };
+    }
+    if (raw.byteLength > MAX_EML_BYTES) {
+      return { raw: null };
     }
     try {
       await this.emlStore.put(mail.emlKey, raw);

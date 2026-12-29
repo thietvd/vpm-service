@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  MailTooLargeError,
   readHeadersOrNull,
   storableDate,
   type MailSource,
@@ -35,7 +36,10 @@ async function withSafeErrors<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Reads the `.eml` files of one directory, in file name order. For tests only. */
+/**
+ * Reads the `.eml` files of one directory, in file name order. For tests only: it holds each whole
+ * file in memory, so it does not keep the promise of `fetchRaw` about memory.
+ */
 export class FileMailSource implements MailSource {
   constructor(private readonly dir: string) {}
 
@@ -62,7 +66,8 @@ export class FileMailSource implements MailSource {
       receivedAt: storableDate(read?.headers.date ?? null) ?? (await stat(file)).mtime,
       headerBlock,
       // The same bytes as `headerBlock`, even when the file changes later.
-      fetchRaw: () => Promise.resolve(raw),
+      fetchRaw: (maxBytes) =>
+        raw.byteLength > maxBytes ? Promise.reject(new MailTooLargeError()) : Promise.resolve(raw),
     };
   }
 }

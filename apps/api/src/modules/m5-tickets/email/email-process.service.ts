@@ -28,7 +28,7 @@ import { CustomerConfigService } from '../../m2-customers/customer-config.servic
 import { chainPointOf, EmailChainService } from './email-chain.service.js';
 import { loggableSqlState } from './email-ingest.service.js';
 import { EmailTemplateService } from './email-template.service.js';
-import { MAX_EML_BYTES } from './mail-source.js';
+import { MAX_STORED_EML_BYTES } from './mail-source.js';
 import { firstProblemLine, incidentSourceOf, isAssignment, toParsedEmail } from './parsed-email.js';
 import { emailMessages, type EmailMessageRow, type EmailTemplateRow } from './schema.js';
 
@@ -305,7 +305,7 @@ export class EmailProcessService {
   private async analyse({ emlPath, template }: Target): Promise<Analysis> {
     let raw: RawMail;
     try {
-      raw = await readEml(await this.emlStore.get(emlPath, { maxBytes: MAX_EML_BYTES }));
+      raw = await readEml(await this.emlStore.get(emlPath, { maxBytes: MAX_STORED_EML_BYTES }));
     } catch (err) {
       throw new StepFailure('EML_READ_FAILED', err instanceof EmlStoreError && err.isMissing);
     }

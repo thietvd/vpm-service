@@ -451,8 +451,8 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         () => {},
       ],
       [
-        'the file has more than 50 000 000 bytes',
-        () => addSource('huge', Buffer.concat([emlOf('text/plain', PRIVATE)], 50_000_001)),
+        'the file is one byte over the limit for reading',
+        () => addSource('huge', Buffer.concat([emlOf('text/plain', PRIVATE)], 50_000_030)),
         () => {},
       ],
     ])('T02-11: 503 and nothing of the mail when %s', async (_name, add, breakStore) => {
@@ -477,8 +477,9 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       expectSafe(unexpectedLogLines(output) === 0, 'T02-11: the log may hold only id and code');
     });
 
-    it('reads a file of exactly 50 000 000 bytes', async () => {
-      const eml = Buffer.concat([emlOf('text/plain', 'x\r\n')], 50_000_000);
+    // 50 000 000 bytes, and 29 that the encryption adds.
+    it('reads a file of exactly the limit for reading', async () => {
+      const eml = Buffer.concat([emlOf('text/plain', 'x\r\n')], 50_000_029);
       const id = await addSource('largest', eml);
       expect((await read<EmailSourceDto>(`/${id}/source`)).truncated).toBe(true);
     });

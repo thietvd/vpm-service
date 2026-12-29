@@ -4,6 +4,8 @@ const KEY_ID_BYTES = 1;
 const IV_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 const MIN_CIPHERTEXT_BYTES = KEY_ID_BYTES + IV_BYTES + AUTH_TAG_BYTES;
+/** How much longer the result of `encryptBytes` is than what went in. */
+export const ENCRYPTION_OVERHEAD_BYTES = MIN_CIPHERTEXT_BYTES;
 const KEY_BYTES = 32;
 const KEY_ID_RE = /^(?:0|[1-9]\d*)$/;
 const BASE64_32_BYTES_RE = /^[A-Za-z0-9+/]{43}=$/;

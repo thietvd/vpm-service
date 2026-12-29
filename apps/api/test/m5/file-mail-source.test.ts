@@ -9,7 +9,11 @@ import {
   FileMailSource,
   splitHeaderBlock,
 } from '../../src/modules/m5-tickets/email/file-mail-source.js';
-import type { SourceMail } from '../../src/modules/m5-tickets/email/mail-source.js';
+import {
+  MailTooLargeError,
+  MAX_EML_BYTES,
+  type SourceMail,
+} from '../../src/modules/m5-tickets/email/mail-source.js';
 
 const HEADERS_B = 'Subject: b\r\n\r\n';
 const BODY_B = 'body of b';
@@ -59,9 +63,27 @@ describe('FileMailSource', () => {
       ['file:b.eml', null, '2026-12-01T00:00:00.000Z'],
     ]);
     const block = mails[1]!.headerBlock;
-    const raw = await mails[1]!.fetchRaw();
+    const raw = await mails[1]!.fetchRaw(MAX_EML_BYTES);
     expectSafe(block.equals(Buffer.from(HEADERS_B)), 'wrong header block');
     expectSafe(raw.equals(Buffer.from(HEADERS_B + BODY_B)), 'wrong message');
+  });
+
+  it('fetchRaw gives a mail of exactly the limit and refuses one byte more', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'vpm-limit-'));
+    try {
+      const eml = Buffer.from(HEADERS_B + BODY_B);
+      await writeFile(path.join(dir, 'a.eml'), eml);
+      for await (const mail of new FileMailSource(dir).list()) {
+        expectSafe(
+          (await mail.fetchRaw(eml.byteLength)).equals(eml),
+          'the limit itself is allowed',
+        );
+        const refused = await mail.fetchRaw(eml.byteLength - 1).catch((err: unknown) => err);
+        expectSafe(refused instanceof MailTooLargeError, 'one byte more must be refused');
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('fetchRaw returns the version that the headers came from', async () => {
@@ -70,7 +92,7 @@ describe('FileMailSource', () => {
     await writeFile(path.join(own, 'v.eml'), HEADERS_B + BODY_B);
     const [mail] = await listAll(own);
     await writeFile(path.join(own, 'v.eml'), CHANGED_MAIL);
-    const raw = await mail!.fetchRaw();
+    const raw = await mail!.fetchRaw(MAX_EML_BYTES);
     expectSafe(raw.equals(Buffer.from(HEADERS_B + BODY_B)), 'fetchRaw must not read again');
   });
 
@@ -120,7 +142,7 @@ describe('FileMailSource', () => {
     const files = (await readdir(SAMPLES_DIR)).filter((name) => name.endsWith('.eml'));
     expect([mails.length, files.length]).toEqual([70, 70]);
     for (const mail of mails) {
-      const whole = await readEml(await mail.fetchRaw());
+      const whole = await readEml(await mail.fetchRaw(MAX_EML_BYTES));
       const part = await readHeaders(mail.headerBlock);
       expectSafe(isDeepStrictEqual(part.headers, whole.headers), 'T07-01: headers differ');
       expectSafe(isDeepStrictEqual(part.recipients, whole.recipients), 'T07-01: recipients differ');
