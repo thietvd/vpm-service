@@ -380,9 +380,7 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     await addMail({ receivedAt: new Date('2026-12-21T13:40:00+07:00'), equipmentId: null });
     const resolveSpy = vi.spyOn(calendarsService(), 'resolve');
     const case3Now = new Date('2026-12-21T14:10:00+07:00');
-    expect(
-      await inReadTx((tx) => alertService().queueAlert(tx, undefined, case3Now)),
-    ).toEqual({
+    expect(await inReadTx((tx) => alertService().queueAlert(tx, undefined, case3Now))).toEqual({
       waiting: 1,
       over_count: false,
       longest_wait_ms: 10 * MINUTE,
@@ -504,7 +502,11 @@ describe('EmailAlertService & GET /emails/queue/alert (#319)', { timeout: 30_000
     // Customer 1 at station A: 08:30-18:00 (mail received 17:55 -> 5m working time by 19:00).
     // Customer 2 at station A: 08:00-22:00 (mail received 18:30 -> 30m working time by 19:00).
     await addCalendar({ customerId, stationId: stationA, weekday: ['08:30', '18:00'] });
-    await addCalendar({ customerId: customer2Id, stationId: stationA, weekday: ['08:00', '22:00'] });
+    await addCalendar({
+      customerId: customer2Id,
+      stationId: stationA,
+      weekday: ['08:00', '22:00'],
+    });
 
     await addMail({
       receivedAt: new Date('2026-12-21T17:55:00+07:00'),

@@ -349,7 +349,7 @@
       "edited": "Đã sửa tay: {{value}}",
       "overCount": "Quá {{limit}} thư chờ",
       "overWait": "Chờ quá {{minutes}} phút làm việc",
-      "overBoth": "Quá {{limit}} thư, chờ quá {{minutes}} phút"
+      "overBoth": "Quá {{limit}} thư, chờ quá {{minutes}} phút làm việc"
     },
     "failed": {
       "label": "Thư lỗi",

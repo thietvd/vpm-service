@@ -29,6 +29,7 @@ import {
   expectEventually,
   expectMobileInputFont,
   expectState,
+  expectText,
   fillField,
   inViewportSafely,
   maybeCaptureScreenshot,
@@ -307,6 +308,11 @@ test.describe('Real API E2E — EM-02 Hàng đợi thư', () => {
         await setViewportAndWaitLayout(page, width, height);
         await expectTabCount(page, 'waiting', 4);
         await expectCount(page.locator('[data-testid^="email-row-"]'), 4, 'Dòng thư');
+        await expectText(
+          page.getByRole('alert'),
+          'Có thư chờ quá 15 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+          'Cảnh báo hàng đợi',
+        );
         await expectNoOverflowInPageAndDialogs(page);
         if (mobile) {
           await touchTargetsSafely(main, 'Hàng đợi thư');

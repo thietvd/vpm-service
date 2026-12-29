@@ -37,11 +37,32 @@ const EXPECTED_UNIT_KEYS: Record<NumericSettingKey, string> = {
   'email.queue_max_waiting': 'emails',
 };
 
+const EXPECTED_BOUNDS: Record<
+  NumericSettingKey,
+  { min: number; max: number; defaultValue: number }
+> = {
+  bam_don_threshold_seconds: { min: 1, max: 3600, defaultValue: 60 },
+  offline_max_delay_hours: { min: 1, max: 168, defaultValue: 24 },
+  eml_retention_months: { min: 1, max: 120, defaultValue: 24 },
+  'auth.max_failed_logins': { min: 3, max: 20, defaultValue: 5 },
+  'auth.lockout_minutes': { min: 1, max: 1440, defaultValue: 15 },
+  'auth.session_idle_minutes': { min: 5, max: 1440, defaultValue: 30 },
+  'auth.session_absolute_hours': { min: 1, max: 720, defaultValue: 12 },
+  'email.queue_wait_minutes': { min: 1, max: 1440, defaultValue: 15 },
+  'email.queue_max_waiting': { min: 1, max: 1000, defaultValue: 10 },
+};
+
 describe('settings-form (AD-04)', () => {
   it('SETTING_NUMERIC_KEYS contains the 9 numeric keys in SYSTEM_SETTINGS order excluding timezone', () => {
     const expected = Object.keys(SYSTEM_SETTINGS).filter((k) => k !== 'timezone');
     expectExactIdSet(SETTING_NUMERIC_KEYS, expected, 'numeric setting keys set', { ordered: true });
     expectSafeEqual(SETTING_UNIT_KEYS, EXPECTED_UNIT_KEYS, 'unit keys must match each setting key');
+    for (const key of SETTING_NUMERIC_KEYS) {
+      expectSafe(
+        SYSTEM_SETTINGS[key].default === EXPECTED_BOUNDS[key].defaultValue,
+        'SYSTEM_SETTINGS default must match independent spec table',
+      );
+    }
   });
 
   it('09-10: createSettingsDraft populates string values from loaded value, never default', () => {
@@ -162,53 +183,50 @@ describe('settings-form (AD-04)', () => {
     }> = [];
 
     for (const key of SETTING_NUMERIC_KEYS) {
-      const schema = SYSTEM_SETTINGS[key].schema;
-      const min = schema.minValue;
-      const max = schema.maxValue;
-      expectSafe(min !== null && max !== null, 'SYSTEM_SETTINGS schema must define min and max');
+      const { min, max } = EXPECTED_BOUNDS[key];
       cases.push(
         {
           key,
           label: 'min',
           raw: String(min),
-          min: min!,
-          max: max!,
+          min,
+          max,
           expectedOk: true,
-          expectedValue: min!,
+          expectedValue: min,
         },
         {
           key,
           label: 'max',
           raw: String(max),
-          min: min!,
-          max: max!,
+          min,
+          max,
           expectedOk: true,
-          expectedValue: max!,
+          expectedValue: max,
         },
         {
           key,
           label: 'min-1',
-          raw: String(min! - 1),
-          min: min!,
-          max: max!,
+          raw: String(min - 1),
+          min,
+          max,
           expectedOk: false,
           expectedErrorCode: 'range',
         },
         {
           key,
           label: 'max+1',
-          raw: String(max! + 1),
-          min: min!,
-          max: max!,
+          raw: String(max + 1),
+          min,
+          max,
           expectedOk: false,
           expectedErrorCode: 'range',
         },
         {
           key,
           label: 'min+0.5',
-          raw: `${min!}.5`,
-          min: min!,
-          max: max!,
+          raw: `${min}.5`,
+          min,
+          max,
           expectedOk: false,
           expectedErrorCode: 'integer',
         },
