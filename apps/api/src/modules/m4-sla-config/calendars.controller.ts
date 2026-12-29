@@ -24,15 +24,16 @@ export class CalendarsController {
   constructor(private readonly calendarsService: CalendarsService) {}
 
   @Get('calendars')
-  async list(): Promise<WorkCalendarDto[]> {
-    return this.calendarsService.list();
+  async list(@Req() req: AuthenticatedRequest): Promise<WorkCalendarDto[]> {
+    return this.calendarsService.list(callerFrom(req));
   }
 
   @Get('calendars/:id')
   async getById(
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
+    @Req() req: AuthenticatedRequest,
   ): Promise<WorkCalendarDto> {
-    return this.calendarsService.getById(id);
+    return this.calendarsService.getById(id, callerFrom(req));
   }
 
   @Post('calendars')
@@ -55,8 +56,9 @@ export class CalendarsController {
   @Get('holidays')
   async listHolidays(
     @Query(new ZodValidationPipe(listHolidaysQuerySchema)) query: ListHolidaysQuery,
+    @Req() req: AuthenticatedRequest,
   ): Promise<HolidayDto[]> {
-    return this.calendarsService.listHolidays(query.calendar_id);
+    return this.calendarsService.listHolidays(query.calendar_id, callerFrom(req));
   }
 
   @Put('holidays')

@@ -47,6 +47,10 @@ export interface HolidaysModalProps {
   openSeq: number;
   settledCalendar: WorkCalendarDto | undefined;
   baseStatus: BaseStatus;
+  /** Danh sách mới nhất không còn lịch đang sửa, hoặc còn mà không được sửa nữa. */
+  isBaseGone: boolean;
+  /** Như `isBaseGone` nhưng đọc lúc gọi, vì callback có thể chạy trước lần dựng sau. */
+  onCheckBaseGone: () => boolean;
   scopeSummary: ReactNode;
   isSubmitting: boolean;
   submitError: unknown;
@@ -187,11 +191,13 @@ export function HolidaysModal({
   openSeq,
   settledCalendar,
   baseStatus,
+  isBaseGone,
   scopeSummary,
   isSubmitting,
   submitError,
   staleDetectedSeq,
   onCheckLive,
+  onCheckBaseGone,
   onLoadLatest,
   onRetryBase,
   onClose,
@@ -213,6 +219,8 @@ export function HolidaysModal({
   const newRowSeqRef = useRef(0);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
+
+  const isLoadedBaseGone = flow.phase?.kind === 'loaded' && isBaseGone;
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
   const expireKeepChoice = (now: Date) =>
@@ -354,7 +362,7 @@ export function HolidaysModal({
 
   const replaceBase = (keepMine: boolean) => {
     const { latest } = flow;
-    if (form === null || latest === null || !flow.isCurrent()) {
+    if (form === null || latest === null || !flow.isCurrent() || onCheckBaseGone()) {
       return;
     }
     const now = new Date();
@@ -470,7 +478,7 @@ export function HolidaysModal({
       submitDisabled={baseStatus !== 'ready' || form === null || staleBlocksSave || unchanged}
       generalError={serverErrors.general}
       notice={
-        form !== null && flow.phase !== null ? (
+        form !== null && flow.phase !== null && !isLoadedBaseGone ? (
           <StaleVersionPanel
             phase={flow.phase}
             disabled={isSubmitting}
@@ -494,7 +502,8 @@ export function HolidaysModal({
         )
       ) : (
         <Stack gap="md">
-          {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
+          {baseStatus !== 'ready' &&
+          (flow.phase === null || flow.phase.kind === 'resolving' || isLoadedBaseGone)
             ? renderReload()
             : null}
           {scopeSummary}

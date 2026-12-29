@@ -43,6 +43,7 @@ function makeCalendar(overrides: Partial<WorkCalendarDto> = {}): WorkCalendarDto
     version: 3,
     effective_from: '2026-12-01T08:00:00+07:00',
     holidays: [],
+    can_edit: true,
     created_at: '2026-12-01T08:00:00+07:00',
     updated_at: '2026-12-01T08:00:00+07:00',
     ...overrides,

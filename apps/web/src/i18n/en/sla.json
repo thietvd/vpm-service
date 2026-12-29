@@ -108,6 +108,7 @@
     "nameLoadError": "Could not load the name",
     "customerNameNeedsPermission": "The customer.view permission is required to see the name",
     "stationOutOfScope": "Station outside your viewing scope",
+    "parentStation": "Parent station",
     "awaitingReload": "Saved, but failed to reload the work calendars. Please retry.",
     "reloadList": "Reload",
     "scopes": {

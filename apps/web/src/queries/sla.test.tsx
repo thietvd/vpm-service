@@ -70,6 +70,7 @@ const SAMPLE_CALENDAR: WorkCalendarDto = {
   version: 1,
   effective_from: '2026-12-20T08:00:00+07:00',
   holidays: [],
+  can_edit: true,
   created_at: '2026-12-20T08:00:00+07:00',
   updated_at: '2026-12-20T08:00:00+07:00',
 };

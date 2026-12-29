@@ -85,9 +85,15 @@ export interface CalendarFormModalProps {
   /** Bản đã tải xong và còn mới của lịch đang sửa. Hộp chỉ dùng một lần để chốt bản gốc. */
   settledCalendar: WorkCalendarDto | undefined;
   baseStatus: BaseStatus;
+  /** Danh sách mới nhất không còn lịch đang sửa, hoặc còn mà không được sửa nữa. */
+  isBaseGone: boolean;
+  /** Như `isBaseGone` nhưng đọc lúc gọi, vì callback có thể chạy trước lần dựng sau. */
+  onCheckBaseGone: () => boolean;
   /** Phạm vi của lịch đang sửa, để người dùng biết mình đang mở lịch nào. */
   scopeSummary: ReactNode;
   canViewCustomers: boolean;
+  /** Lịch không gắn trạm chỉ dành cho người có tất cả trạm. */
+  canCreateWithoutStation: boolean;
   sourcesEnabled: boolean;
   stations: SourceState<StationDto[]>;
   isSubmitting: boolean;
@@ -157,14 +163,17 @@ export function CalendarFormModal({
   openSeq,
   settledCalendar,
   baseStatus,
+  isBaseGone,
   scopeSummary,
   canViewCustomers,
+  canCreateWithoutStation,
   sourcesEnabled,
   stations,
   isSubmitting,
   submitError,
   staleDetectedSeq,
   onCheckLive,
+  onCheckBaseGone,
   onLoadLatest,
   onRetryBase,
   onClose,
@@ -179,6 +188,8 @@ export function CalendarFormModal({
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
+
+  const isLoadedBaseGone = flow.phase?.kind === 'loaded' && isBaseGone;
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
   const expireKeepChoice = (now: Date) =>
@@ -248,7 +259,13 @@ export function CalendarFormModal({
 
   const replaceBase = (keepMine: boolean) => {
     const { latest } = flow;
-    if (form === null || form.base === null || latest === null || !flow.isCurrent()) {
+    if (
+      form === null ||
+      form.base === null ||
+      latest === null ||
+      !flow.isCurrent() ||
+      onCheckBaseGone()
+    ) {
       return;
     }
     const now = new Date();
@@ -409,16 +426,18 @@ export function CalendarFormModal({
           }
         }}
       >
-        {CREATE_SCOPES.map((item) => (
-          <Radio
-            key={item}
-            value={item}
-            label={t(`sla:calendars.scopes.${item}`)}
-            disabled={readOnly || (item !== 'STATION' && !canViewCustomers)}
-            styles={CHOICE_STYLES}
-            data-testid={`sla-calendar-scope-${item}`}
-          />
-        ))}
+        {CREATE_SCOPES.filter((item) => item !== 'CUSTOMER' || canCreateWithoutStation).map(
+          (item) => (
+            <Radio
+              key={item}
+              value={item}
+              label={t(`sla:calendars.scopes.${item}`)}
+              disabled={readOnly || (item !== 'STATION' && !canViewCustomers)}
+              styles={CHOICE_STYLES}
+              data-testid={`sla-calendar-scope-${item}`}
+            />
+          ),
+        )}
       </Radio.Group>
       {scope.scope !== 'STATION' ? (
         <CustomerField
@@ -471,7 +490,7 @@ export function CalendarFormModal({
       submitDisabled={baseStatus !== 'ready' || form === null || staleBlocksSave || unchanged}
       generalError={serverErrors.general}
       notice={
-        form !== null && flow.phase !== null ? (
+        form !== null && flow.phase !== null && !isLoadedBaseGone ? (
           <StaleVersionPanel
             phase={flow.phase}
             disabled={isSubmitting}
@@ -496,7 +515,8 @@ export function CalendarFormModal({
         )
       ) : (
         <Stack gap="md">
-          {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
+          {baseStatus !== 'ready' &&
+          (flow.phase === null || flow.phase.kind === 'resolving' || isLoadedBaseGone)
             ? renderReload(
                 t(
                   isEdit

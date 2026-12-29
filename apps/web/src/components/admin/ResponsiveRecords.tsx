@@ -18,6 +18,8 @@ export interface ResponsiveRecordAction<T> {
   ariaLabel?: (record: T) => string;
   onClick: (record: T) => void;
   disabled?: (record: T) => boolean;
+  /** Không dựng nút này ở dòng đó. */
+  hidden?: (record: T) => boolean;
   icon?: ReactNode;
   variant?: 'default' | 'subtle' | 'light' | 'filled';
 }
@@ -46,6 +48,8 @@ export function ResponsiveRecords<T>({
   });
 
   const hasActions = actions !== undefined && actions.length > 0;
+  const actionsOf = (record: T) =>
+    (actions ?? []).filter((action) => action.hidden?.(record) !== true);
 
   if (isDesktop) {
     return (
@@ -102,6 +106,7 @@ export function ResponsiveRecords<T>({
             <Table.Tbody>
               {records.map((record) => {
                 const rowKey = getKey(record);
+                const rowActions = actionsOf(record);
                 return (
                   <Table.Tr key={rowKey} data-testid={getTestId ? getTestId(record) : undefined}>
                     {columns.map((col) => (
@@ -111,24 +116,26 @@ export function ResponsiveRecords<T>({
                     ))}
                     {hasActions ? (
                       <Table.Td>
-                        <Group gap="xs" wrap="nowrap">
-                          {actions.map((action) => (
-                            <Button
-                              key={action.key}
-                              size="xs"
-                              variant={action.variant ?? 'default'}
-                              leftSection={action.icon}
-                              className="vpm-touch-control"
-                              aria-label={
-                                action.ariaLabel ? action.ariaLabel(record) : action.label
-                              }
-                              disabled={action.disabled ? action.disabled(record) : false}
-                              onClick={() => action.onClick(record)}
-                            >
-                              {action.label}
-                            </Button>
-                          ))}
-                        </Group>
+                        {rowActions.length > 0 ? (
+                          <Group gap="xs" wrap="nowrap">
+                            {rowActions.map((action) => (
+                              <Button
+                                key={action.key}
+                                size="xs"
+                                variant={action.variant ?? 'default'}
+                                leftSection={action.icon}
+                                className="vpm-touch-control"
+                                aria-label={
+                                  action.ariaLabel ? action.ariaLabel(record) : action.label
+                                }
+                                disabled={action.disabled ? action.disabled(record) : false}
+                                onClick={() => action.onClick(record)}
+                              >
+                                {action.label}
+                              </Button>
+                            ))}
+                          </Group>
+                        ) : null}
                       </Table.Td>
                     ) : null}
                   </Table.Tr>
@@ -148,6 +155,7 @@ export function ResponsiveRecords<T>({
     <Stack gap="sm">
       {records.map((record) => {
         const rowKey = getKey(record);
+        const cardActions = actionsOf(record);
         return (
           <Card
             key={rowKey}
@@ -195,11 +203,11 @@ export function ResponsiveRecords<T>({
                 </>
               ) : null}
 
-              {hasActions ? (
+              {cardActions.length > 0 ? (
                 <>
                   <Divider color={tokens.colors.border} />
                   <Group gap="xs" wrap="wrap">
-                    {actions.map((action) => (
+                    {cardActions.map((action) => (
                       <Button
                         key={action.key}
                         variant={action.variant ?? 'default'}

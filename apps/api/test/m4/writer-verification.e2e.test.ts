@@ -2,8 +2,19 @@ import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADVISORY_LOCKS, acquireAdvisoryXactLock } from '../../src/db/pg-utils.js';
-import { rolePermissions, roles, userSessions } from '../../src/modules/m1-platform/schema.js';
-import { slaConfigs, slaLevels, workCalendars } from '../../src/modules/m4-sla-config/schema.js';
+import {
+  rolePermissions,
+  roles,
+  users,
+  userSessions,
+  userStations,
+} from '../../src/modules/m1-platform/schema.js';
+import {
+  holidays,
+  slaConfigs,
+  slaLevels,
+  workCalendars,
+} from '../../src/modules/m4-sla-config/schema.js';
 import {
   assignRolesToUser,
   assignStationsToUser,
@@ -56,10 +67,13 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
 
     m4Writer = await createAndLoginUser(testApp.db, server, {
       username: 'm4.wv.writer1',
+      // Writes calendars without a station, which needs all stations (#298).
+      all_stations: true,
       roleCodes: [role.code],
     });
     m4Writer2 = await createAndLoginUser(testApp.db, server, {
       username: 'm4.wv.writer2',
+      all_stations: true,
       roleCodes: [role.code],
     });
 
@@ -444,6 +458,102 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       });
       expect(audits).toHaveLength(0);
     });
+
+    it.each(['POST /sla/calendars', 'PUT /sla/calendars/:id', 'PUT /sla/holidays'] as const)(
+      'T09-04: revoke-first (station removed): %s blocks on the user lock, then gets 404 with zero version/audit',
+      async (route) => {
+        const server = testApp.app.getHttpServer();
+        const name = {
+          'POST /sla/calendars': 'create',
+          'PUT /sla/calendars/:id': 'hours',
+          'PUT /sla/holidays': 'holidays',
+        }[route];
+        const station = await insertTestStation(testApp.db, { name: `M4 Race Station ${name}` });
+        const hours = {
+          weekday_start: '08:00',
+          weekday_end: '17:00',
+          saturday_start: null,
+          saturday_end: null,
+          sunday_start: null,
+          sunday_end: null,
+        };
+        let calId = 0;
+        if (route !== 'POST /sla/calendars') {
+          const calRes = await request(server)
+            .post('/api/v1/sla/calendars')
+            .set('Cookie', adminUser.cookie)
+            .set('X-CSRF-Token', adminUser.csrfToken)
+            .send({ ...hours, customer_id: null, station_id: station.id });
+          expect(calRes.status).toBe(201);
+          calId = (calRes.body as { id: number }).id;
+        }
+
+        const actor = await insertTestUser(testApp.db, { username: `m4.race.station.${name}` });
+        await assignRolesToUser(testApp.db, actor.id, ['M4_WRITER_CUSTOM']);
+        await assignStationsToUser(testApp.db, actor.id, [station.id]);
+        const fresh = await loginFresh(testApp.db, server, actor.username, actor.password);
+
+        const send = () => {
+          const req =
+            route === 'POST /sla/calendars'
+              ? request(server).post('/api/v1/sla/calendars')
+              : request(server).put(
+                  route === 'PUT /sla/holidays'
+                    ? '/api/v1/sla/holidays'
+                    : `/api/v1/sla/calendars/${calId}`,
+                );
+          return req
+            .set('Cookie', fresh.cookie)
+            .set('X-CSRF-Token', fresh.csrfToken)
+            .send(
+              {
+                'POST /sla/calendars': { ...hours, customer_id: null, station_id: station.id },
+                'PUT /sla/calendars/:id': { ...hours, weekday_end: '18:00', base_version: 1 },
+                'PUT /sla/holidays': {
+                  calendar_id: calId,
+                  holidays: [{ date: '2027-01-01', name: 'New Year' }],
+                  base_version: 1,
+                },
+              }[route],
+            );
+        };
+
+        const auditBefore = await getMaxAuditId(testApp.db);
+        const { res } = await runRevokeFirstRace({
+          db: testApp.db,
+          holdAndMutate: async (tx) => {
+            await tx.select().from(users).where(eq(users.id, actor.id)).for('update');
+            await tx.delete(userStations).where(eq(userStations.user_id, actor.id));
+          },
+          sendRequest: send,
+        });
+
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual({
+          code: 'NOT_FOUND',
+          message:
+            route === 'POST /sla/calendars' ? 'Station not found' : 'Work calendar not found',
+        });
+
+        const cals = await testApp.db
+          .select({ id: workCalendars.id })
+          .from(workCalendars)
+          .where(eq(workCalendars.station_id, station.id));
+        expect(cals).toEqual(route === 'POST /sla/calendars' ? [] : [{ id: calId }]);
+        const added = await testApp.db
+          .select({ id: holidays.id })
+          .from(holidays)
+          .innerJoin(workCalendars, eq(holidays.calendar_id, workCalendars.id))
+          .where(eq(workCalendars.station_id, station.id));
+        expect(added).toEqual([]);
+
+        const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+          entity: 'work_calendar',
+          userId: actor.id,
+        });
+        expect(audits).toHaveLength(0);
+      },
+    );
 
     it('writer-first (PUT /sla/levels/:id vs PUT /users/:id lock): lock waits for writer, follow-up gets 401', async () => {
       const server = testApp.app.getHttpServer();

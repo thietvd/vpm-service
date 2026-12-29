@@ -59,6 +59,33 @@ export class ScopeService {
     return extractRows<{ id: number | string }>(res).map((row) => Number(row.id));
   }
 
+  /** Every ancestor of the stations, without the stations themselves. */
+  async ancestorsOf(stationIds: readonly number[], tx: Db = this.db): Promise<number[]> {
+    const uniqueIds = Array.from(new Set(stationIds));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const idList = sql.join(
+      uniqueIds.map((id) => sql`${id}`),
+      sql`, `,
+    );
+    const res = await tx.execute<{ id: number }>(sql`
+      WITH RECURSIVE lineage AS (
+        SELECT s.id, s.parent_id
+        FROM "station" s
+        WHERE s.id IN (${idList})
+        UNION
+        SELECT parent.id, parent.parent_id
+        FROM "station" parent
+        INNER JOIN lineage child ON parent.id = child.parent_id
+      )
+      SELECT id FROM lineage WHERE id NOT IN (${idList}) ORDER BY id ASC
+    `);
+
+    return extractRows<{ id: number | string }>(res).map((row) => Number(row.id));
+  }
+
   async forUser(userId: number, tx: Db = this.db): Promise<UserScope> {
     const [user] = await tx
       .select({ all_stations: users.all_stations })

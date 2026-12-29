@@ -108,6 +108,7 @@
     "nameLoadError": "Chưa tải được tên",
     "customerNameNeedsPermission": "Cần quyền customer.view để xem tên",
     "stationOutOfScope": "Trạm ngoài phạm vi được xem",
+    "parentStation": "Trạm cấp trên",
     "awaitingReload": "Đã lưu, chưa tải lại được danh sách lịch làm việc. Vui lòng thử tải lại.",
     "reloadList": "Tải lại",
     "scopes": {

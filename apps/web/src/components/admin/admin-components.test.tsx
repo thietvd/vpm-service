@@ -278,6 +278,44 @@ describe('Admin UI components (KC-17)', () => {
     expect(screen.queryByRole('button', { name: 'Sửa Nhóm miền Bắc' })).toBeNull();
   });
 
+  it('#298 (ResponsiveRecords): hidden bỏ nút theo từng dòng, thẻ không còn nút thì không có vạch ngăn', () => {
+    interface Row {
+      id: number;
+      hidden: string[];
+    }
+    const records: Row[] = [
+      { id: 1, hidden: [] },
+      { id: 2, hidden: ['edit'] },
+      { id: 3, hidden: ['edit', 'lock'] },
+    ];
+    const action = (key: string): ResponsiveRecordAction<Row> => ({
+      key,
+      label: key,
+      hidden: (row) => row.hidden.includes(key),
+      onClick: vi.fn(),
+    });
+    const media = mockMediaWidth(48);
+    renderWithMantine(
+      <ResponsiveRecords
+        records={records}
+        getKey={(row) => row.id}
+        getTestId={(row) => `row-${row.id}`}
+        columns={[{ key: 'id', header: 'Mã', render: (row) => row.id, mobile: 'title' }]}
+        actions={[action('edit'), action('lock')]}
+      />,
+    );
+    const rows = () => records.map((row) => within(screen.getByTestId(`row-${row.id}`)));
+    const labels = () =>
+      rows().map((row) => row.queryAllByRole('button').map((item) => item.textContent));
+    const expected = [['edit', 'lock'], ['lock'], []];
+
+    expect(labels()).toEqual(expected);
+    expect(rows().map((row) => row.getAllByRole('cell').length)).toEqual([2, 2, 2]);
+    act(() => media.setWidth(47.99));
+    expect(labels()).toEqual(expected);
+    expect(rows().map((row) => row.queryAllByRole('separator').length)).toEqual([1, 1, 0]);
+  });
+
   it('KC-17 (ListStates): hides stale data on error by default, keeps stale data with AdminAlert only when keepStaleData=true, supports retry and clearFilters', () => {
     const onRetry = vi.fn();
     const onClearFilters = vi.fn();
