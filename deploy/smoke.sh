@@ -1282,7 +1282,7 @@ check T09-13o 'vpm mở lại giới hạn CSDL tạm bị từ chối vì khôn
   grep -qF 'must be owner' "$TMP/gia/vpm-tamper-temp.owner"
 same T09-13o 'vai trò hiệu lực khi thu hồi phiên và khóa tài khoản là vpm' \
   'user:vpm user_session:vpm' \
-  "$(sql_admin "select string_agg(distinct tbl || ':' || role_name, ' ' order by tbl || ':' || role_name) from smoke.t9_role_log")"
+  "$(sql_admin "select string_agg(distinct (tbl || ':' || role_name) collate \"C\", ' ' order by (tbl || ':' || role_name) collate \"C\") from smoke.t9_role_log")"
 check T09-13o 'dọn trigger ghi vai trò' logged sql_admin \
   'drop trigger if exists t9_log_role_sess on user_session; drop trigger if exists t9_log_role_user on "user"; drop function if exists smoke.t9_log_role(); drop table if exists smoke.t9_role_log'
 same T09-13o 'tài khoản lệch vẫn bị khóa trong bản phục hồi' t \
