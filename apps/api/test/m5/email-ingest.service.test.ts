@@ -19,7 +19,10 @@ import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { encryptBytes } from '../../src/common/crypto.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import { loadEnv } from '../../src/config/env.js';
-import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
+import { createDb } from '../../src/db/client.js';
+import { acquireAdvisoryXactLock, ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
+import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
+import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import {
   EmailIngestError,
@@ -44,6 +47,7 @@ import { EncryptedEmlStore, isEmlKeyOf } from '../../src/storage/eml-store.js';
 import {
   captureAdvisoryLocks,
   raceBlockerThenWaiterOnAdvisoryLock,
+  waitForRefusedTryLock,
 } from '../helpers/advisory-race.js';
 import { unexpectedLogLines } from '../helpers/email-log.js';
 import {
@@ -313,7 +317,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         delete: () => Promise.reject(new Error('nothing may be deleted here')),
         listDirs: () => Promise.reject(new Error('nothing may be listed here')),
         listFiles: () => Promise.reject(new Error('nothing may be listed here')),
-        exists: () => Promise.reject(new Error('nothing may be checked here')),
+        exists: (key) => Promise.resolve(blobs.has(key)),
       },
       { keys: new Map([[1, randomBytes(32)]]), currentKeyId: 1 },
     );
@@ -1054,6 +1058,58 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       },
     );
 
+    it.each(kinds)(
+      'T10-17: the clock of the store is 25 hours behind, and the file is swept at once (%s)',
+      async (_name, opts, jobs) => {
+        let swept: unknown;
+        store.duringPut = async (key) => {
+          store.duringPut = null;
+          store.modifiedAt.set(key, new Date(START.getTime() - 25 * HOUR_MS));
+          swept = await purge(START);
+        };
+        expect(await ingestErrorOf(() => service.ingest(oldMail(opts)))).toBe('clean');
+        expect(swept).toEqual({ deleted: 0, failed: 0, orphans: 1 });
+        expect(await recorded()).toEqual([{ deleted: 0, failed: 0, orphans: 1 }]);
+        expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
+        expect([store.puts, store.deletes]).toEqual([1, 2]);
+        expectSafe(!logged.includes('Email file kept'), 'T10-17: the file is not in doubt');
+
+        const again = oldMail(opts);
+        expect((await service.ingest(again)).outcome).toBe('DA_LUU');
+        expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+        await expectReadable(again);
+      },
+    );
+
+    it.each(kinds)(
+      'T10-17: the store cannot tell whether the file is there: no row (%s)',
+      async (_name, opts, jobs) => {
+        const exists = vi
+          .spyOn(store, 'exists')
+          .mockRejectedValueOnce(new Error(`cannot check of ${TMS_SENDER}`));
+        expect(await ingestErrorOf(() => service.ingest(oldMail(opts)))).toBe('clean');
+        expect(exists.mock.calls.length).toBe(1);
+        expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
+        expect([store.puts, store.deletes]).toEqual([1, 1]);
+        expectSafe(!logged.includes('Email file kept'), 'T10-17: the file is not in doubt');
+
+        const again = oldMail(opts);
+        expect((await service.ingest(again)).outcome).toBe('DA_LUU');
+        expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+        await expectReadable(again);
+      },
+    );
+
+    it.each(kinds)(
+      'T10-17: the clock went back after the file was written: no row (%s)',
+      async (_name, opts) => {
+        store.duringPut = () => Promise.resolve(vi.setSystemTime(START.getTime() - 1));
+        expect(await ingestErrorOf(() => service.ingest(oldMail(opts)))).toBe('clean');
+        expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
+        expect([store.puts, store.deletes]).toEqual([1, 1]);
+      },
+    );
+
     it.each(kinds)('R1: a download of two hours does not count (%s)', async (_n, opts, jobs) => {
       const duringFetch = () => Promise.resolve(vi.setSystemTime(START.getTime() + 2 * HOUR_MS));
       const slow = oldMail({ ...opts, duringFetch });
@@ -1095,18 +1151,28 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect((await stateOf('m1'))?.stored).toBe(false);
     });
 
-    /** The advisory locks of each transaction, in order, and `select` for its first other read. */
+    /**
+     * The advisory locks of each transaction, in order, `exists` for the question to the file store,
+     * and `select` for its first other read.
+     */
     const transactionsOf = async (run: () => Promise<unknown>) => {
       const dialect = new PgDialect();
       const steps = new Map<unknown, string[]>();
+      let current: unknown;
       const add = (tx: unknown, step: string) => {
         if (tx instanceof PgTransaction) {
+          current = tx;
           steps.set(tx, [...(steps.get(tx) ?? []), step]);
         }
       };
+      const exists = store.exists.bind(store);
       // eslint-disable-next-line @typescript-eslint/unbound-method
       const { execute, select } = PgDatabase.prototype;
       const spies = [
+        vi.spyOn(store, 'exists').mockImplementation((key) => {
+          add(current, 'exists');
+          return exists(key);
+        }),
         vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
           this: PgDatabase<never>,
           query: unknown,
@@ -1159,15 +1225,16 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         });
         expect(result).toBe(outcome);
         // The other run, which stores the mail, takes the same ones.
-        expect(transactions.map((steps) => steps.slice(0, 3))).toEqual(
-          Array(outcome === 'DA_LUU' ? 1 : 2).fill([files, customer(), 'select']),
+        // With the file lock held, nothing can delete the file any more, so one look is enough.
+        expect(transactions.map((steps) => steps.slice(0, 4))).toEqual(
+          Array(outcome === 'DA_LUU' ? 1 : 2).fill([files, 'exists', customer(), 'select']),
         );
         expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
       });
 
       it('headers that cannot be read', async () => {
         const transactions = await transactionsOf(() => service.ingest(mailOf('m1', unreadable)));
-        expect(transactions).toEqual([[files]]);
+        expect(transactions).toEqual([[files, 'exists']]);
         expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 0 });
       });
 
@@ -1179,11 +1246,29 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       ])('a mail without a file never takes it (%s)', async (_name, opts, count) => {
         const transactions = await transactionsOf(() => service.ingest(mailOf('m1', opts)));
         expect(transactions.map(([first]) => first)).toEqual(Array(count).fill(customer()));
+        expect(transactions.flat().includes('exists')).toBe(false);
         expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
       });
     });
 
     describe.runIf(HAS_POSTGRES)('PostgreSQL', () => {
+      /** Runs `action` once, after the row is written and before its transaction commits. */
+      const beforeCommit = (kind: string, action: () => Promise<unknown>) => {
+        if (kind === 'readable') {
+          queue.duringEnqueue = action;
+          return;
+        }
+        const writer = service as unknown as {
+          save(...args: unknown[]): Promise<number | null>;
+        };
+        const save = writer.save.bind(service);
+        vi.spyOn(writer, 'save').mockImplementationOnce(async (...args) => {
+          const id = await save(...args);
+          await action();
+          return id;
+        });
+      };
+
       it.each(kinds)(
         'T10-08: the sweep comes between the row and its commit: the file stays (%s)',
         async (name, opts, jobs) => {
@@ -1202,19 +1287,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
               );
             during = { files: store.stored.size, deletes: store.deletes };
           };
-          if (name === 'readable') {
-            queue.duringEnqueue = sweep;
-          } else {
-            const writer = service as unknown as {
-              save(...args: unknown[]): Promise<number | null>;
-            };
-            const save = writer.save.bind(service);
-            vi.spyOn(writer, 'save').mockImplementationOnce(async (...args) => {
-              const id = await save(...args);
-              await sweep();
-              return id;
-            });
-          }
+          beforeCommit(name, sweep);
           const mail = oldMail(opts);
           expect((await service.ingest(mail)).outcome).toBe('DA_LUU');
           expect(swept).toBe('EMAIL_RETENTION_INCOMPLETE');
@@ -1228,6 +1301,107 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
               logged.includes('Email retention stopped early (deleted=0, failed=1, orphans=0)'),
             'T10-08: the log must tell why the sweep ended',
           );
+        },
+      );
+
+      /** The same database, through connections whose transactions are `repeatable read` by default. */
+      const openRepeatableRead = async () => {
+        const url = new URL(process.env['TEST_DATABASE_URL']!);
+        const [current] = extractRows<{ name: string }>(
+          await testDb.db.execute(sql`SELECT current_database() AS name`),
+        );
+        url.pathname = `/${current!.name}`;
+        url.searchParams.set('options', '-c default_transaction_isolation=repeatable\\ read');
+        return createDb({ kind: 'pg', url: url.toString(), connectionTimeoutMillis: 3000 });
+      };
+
+      it.each(kinds)(
+        'T10-16: the row is committed while the sweep waits for the lock: the file stays (%s)',
+        async (name, opts, jobs) => {
+          const sweeper = await openRepeatableRead();
+          let swept: Promise<unknown> = Promise.resolve('not run');
+          try {
+            const level = extractRows(
+              await sweeper.db.execute(sql`SHOW default_transaction_isolation`),
+            );
+            expect(level).toEqual([{ default_transaction_isolation: 'repeatable read' }]);
+            const retention = new EmailRetentionService(
+              sweeper.db,
+              store,
+              moduleRef.get(SettingsService),
+              moduleRef.get(AuditService),
+            );
+            let seen: string | undefined;
+            beforeCommit(name, async () => {
+              let isDone = false;
+              seen = await waitForRefusedTryLock(
+                ADVISORY_LOCKS.M5_EMAIL_FILES,
+                () => {
+                  swept = retention
+                    .purge(LATER)
+                    // The error of a query would hold keys.
+                    .catch(() => 'failed')
+                    .finally(() => {
+                      isDone = true;
+                    });
+                },
+                () => isDone,
+              );
+            });
+            const mail = oldMail(opts);
+            expect((await service.ingest(mail)).outcome).toBe('DA_LUU');
+            // The first question for the lock was refused, so the snapshot could be too old.
+            expect(seen).toBe('refused');
+            expect(await swept).toEqual({ deleted: 0, failed: 0, orphans: 0 });
+            expect(await recorded()).toEqual([]);
+            expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+            expect([store.puts, store.deletes]).toEqual([1, 0]);
+            await expectReadable(mail);
+          } finally {
+            await swept;
+            await sweeper.close();
+          }
+        },
+      );
+
+      it.each(kinds)(
+        'T10-21: the hour ends while the run waits for a lock: no row (%s)',
+        async (name, opts) => {
+          const lock =
+            name === 'readable'
+              ? ([ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] as const)
+              : ADVISORY_LOCKS.M5_EMAIL_FILES;
+          const [held, release] = [createDeferred<void>(), createDeferred<void>()];
+          const holder = testDb.db.transaction(async (tx) => {
+            await acquireAdvisoryXactLock(tx, lock);
+            held.resolve();
+            await release.promise;
+          });
+          await Promise.race([held.promise, holder]);
+          store.duringPut = () => Promise.resolve(vi.setSystemTime(START.getTime() + 59 * 60_000));
+          const run = ingestErrorOf(() => service.ingest(oldMail(opts)));
+          try {
+            await vi.waitFor(
+              async () => {
+                const waiting = extractRows(
+                  await testDb.db.execute(sql`
+                    SELECT 1 AS waiting FROM pg_locks
+                    WHERE locktype = 'advisory' AND NOT granted
+                      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                      AND classid = ${lock[0]} AND objid = ${lock[1]}`),
+                );
+                expect(waiting.length).toBe(1);
+              },
+              { timeout: 5_000, interval: 15 },
+            );
+            vi.setSystemTime(START.getTime() + HOUR_MS + 1);
+          } finally {
+            release.resolve();
+            await holder;
+          }
+          expect(await run).toBe('clean');
+          expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
+          expect([store.puts, store.deletes]).toEqual([1, 1]);
         },
       );
     });
@@ -1524,6 +1698,24 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
       expectTooLargeLine(result.emailId);
     });
+
+    it.each(kinds)(
+      '%s, with headers that cannot be read, and the row is refused: nothing to delete',
+      async (_name, make) => {
+        const writer = service as unknown as { save(...args: unknown[]): Promise<number | null> };
+        vi.spyOn(writer, 'save').mockRejectedValueOnce(
+          Object.assign(new Error(`for ${TMS_SENDER}`), { severity: 'ERROR', code: '23514' }),
+        );
+        expect(await ingestErrorOf(() => service.ingest(make('m1', unreadable)))).toBe('clean');
+        expect([store.puts, store.deletes]).toEqual([0, 0]);
+        expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
+
+        expect((await service.ingest(make('m1', unreadable))).outcome).toBe('DA_LUU');
+        const row = await stateOf('m1');
+        expect([row?.state, row?.stored]).toEqual(['HANG_DOI_TAY', false]);
+        expect([store.puts, store.deletes]).toEqual([0, 0]);
+      },
+    );
 
     it.each([
       ['readable headers', {}],

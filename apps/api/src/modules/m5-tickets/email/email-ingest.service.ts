@@ -111,17 +111,19 @@ type Download = { raw: Buffer; putAt: number } | { raw: null } | { error: EmailL
  */
 const EML_ROW_DEADLINE_MS = 3_600_000;
 
-/** Thrown before the row is written, so no row has the file. */
-class EmlRowTooLateError extends Error {
-  constructor() {
-    super('EML_ROW_TOO_LATE');
+/** Thrown before the row is written, so it is certain that no row has the file. */
+class EmlRowRefusedError extends Error {
+  constructor(reason: 'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE') {
+    super(reason);
   }
 }
 
 /** The last check before the row: a run that stood still may have lost its file to the clean-up. */
 function assertFileIsRecent(putAt: number): void {
-  if (Date.now() - putAt > EML_ROW_DEADLINE_MS) {
-    throw new EmlRowTooLateError();
+  const age = Date.now() - putAt;
+  // Below zero the clock went back, and the age is not known.
+  if (age < 0 || age > EML_ROW_DEADLINE_MS) {
+    throw new EmlRowRefusedError('EML_ROW_TOO_LATE');
   }
 }
 
@@ -313,7 +315,7 @@ export class EmailIngestService {
     // Everything read above may have changed during the download. Only this transaction decides.
     const store = async (tx: Db): Promise<IngestResult> => {
       if (raw !== null) {
-        await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
+        await this.lockFile(mail, tx);
       }
       await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
       const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
@@ -353,7 +355,9 @@ export class EmailIngestService {
     try {
       result = await this.db.transaction(store);
     } catch (err) {
-      if (raw !== null) {
+      if (err instanceof EmlRowRefusedError) {
+        await this.discardFile(mail);
+      } else if (raw !== null) {
         await this.discardFileUnlessSaved(mail, customerId);
       }
       throw err;
@@ -409,7 +413,7 @@ export class EmailIngestService {
         id = await this.save(this.db, mail, header, null, outcome);
       } else {
         id = await this.db.transaction(async (tx) => {
-          await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
+          await this.lockFile(mail, tx);
           assertFileIsRecent(putAt);
           return this.save(tx, mail, header, null, stored);
         });
@@ -418,7 +422,7 @@ export class EmailIngestService {
       if (putAt !== null) {
         // No customer, so no lock that tells when the write has ended: a row that is not there yet
         // may still come. Only an answer of PostgreSQL is certain, or a write that was never tried.
-        if (err instanceof EmlRowTooLateError || isCertainFailure(err)) {
+        if (err instanceof EmlRowRefusedError || isCertainFailure(err)) {
           await this.discardFile(mail);
         } else {
           this.logger.warn(
@@ -548,6 +552,19 @@ export class EmailIngestService {
       return { error: 'EML_STORE_FAILED' };
     }
     return { raw, putAt };
+  }
+
+  /**
+   * For a transaction that writes the file name, before any other lock. The clean-up needs the same
+   * lock alone, so a file that is there now stays until the end of `tx`. It may be gone already: the
+   * clean-up goes by the clock of the file store, which can be far behind the one of this server.
+   */
+  private async lockFile(mail: StorableMail, tx: Db): Promise<void> {
+    await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
+    const isThere = await this.emlStore.exists(mail.emlKey).catch(() => false);
+    if (!isThere) {
+      throw new EmlRowRefusedError('EML_FILE_NOT_THERE');
+    }
   }
 
   /**
