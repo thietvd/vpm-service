@@ -18,7 +18,7 @@ import { AdminAlert, type AdminAlertVariant } from '../../components/admin/Admin
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { useMailMarks } from '../../queries/mail-marks';
+import { useMailMarks, useRevocations } from '../../queries/mail-marks';
 import {
   dropEquipmentSearches,
   hidesMore,
@@ -109,6 +109,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
     scopeGenAtRender,
     emailId,
   );
+  const revocations = useRevocations(userId);
+  const [seenMailsRevoked, setSeenMailsRevoked] = useState(() => revocations.mails);
 
   const denied = useDeniedQuery(detailKey);
   const isDenied = denied.deniedError !== null || hidden !== null;
@@ -136,6 +138,19 @@ function EmailDetail({ emailId }: { emailId: number }) {
       clearOutdated();
     }
   }, [hasFreshEmail, clearOutdated]);
+  // Mất quyền xem thư từ luồng khác (ví dụ PUT 403 ở EM-03): đóng hộp, thư gốc và thông báo ngay.
+  if (revocations.mails > seenMailsRevoked) {
+    setSeenMailsRevoked(revocations.mails);
+    if (isSourceOpen) {
+      setIsSourceOpen(false);
+    }
+    if (modal !== null) {
+      setModal(null);
+    }
+    if (notice !== null) {
+      setNotice(null);
+    }
+  }
   // Thư vừa ra khỏi phạm vi: thư gốc, hộp và nháp phải mất theo, và không tự mở lại sau khi thử lại.
   if (isDenied && (isSourceOpen || modal !== null || notice !== null)) {
     setIsSourceOpen(false);

@@ -17,7 +17,7 @@ import { useCallback } from 'react';
 import { http } from '../api/http';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
-import { markMailHidden } from './mail-marks';
+import { markEquipmentRevoked, markMailHidden, markMailsRevoked } from './mail-marks';
 import { dropEquipmentSearches, purgeMails, refreshMails } from './mailbox';
 import { useScopedQuery } from './scoped-query';
 import {
@@ -97,6 +97,7 @@ export function denyReviews(
 ): void {
   revokedReviewViews.set(userId, reviewViewCounter);
   reviewDenySeq += 1;
+  markMailsRevoked(userId);
   notifyReviewAccess({ type: 'denied', userId, error });
   purgeMails(queryClient, userId);
   dropEquipmentSearches(queryClient, userId);
@@ -214,6 +215,7 @@ export function dropReviewedMail(
 ): void {
   notifyReviewAccess({ type: 'gone', userId, emailId });
   markMailHidden(userId, scope, emailId, error);
+  markEquipmentRevoked(userId);
   scrubReviewCacheForMail(queryClient, userId, emailId);
   dropMailFromMailboxCache(queryClient, userId, emailId);
   dropEquipmentSearches(queryClient, userId);

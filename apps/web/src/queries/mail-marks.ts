@@ -12,8 +12,15 @@ interface MailMarks {
   outdated: number | null;
 }
 
+export interface RevocationMarks {
+  mails: number;
+  equipment: number;
+}
+
 const NO_MARKS: MailMarks = { hidden: null, outdated: null };
+const NO_REVOCATIONS: RevocationMarks = { mails: 0, equipment: 0 };
 const mailMarks = new Map<string, MailMarks>();
+const revocations = new Map<number | null, RevocationMarks>();
 const listeners = new Set<() => void>();
 /** Không đếm lại từ đầu khi dọn kho, vì lượt đang mở so dấu theo số này. */
 let lastSeq = 0;
@@ -65,9 +72,30 @@ export function markMailOutdated(userId: number | null, scope: number, id: numbe
   patchMarks(keyOf(userId, scope, id), { outdated: lastSeq });
 }
 
+/** Người dùng vừa mất quyền xem thư: mọi hộp, thư gốc, thông báo đang mở phải mất ngay, không chờ GET. Gồm cả tín hiệu máy. */
+export function markMailsRevoked(userId: number | null): void {
+  lastSeq += 1;
+  revocations.set(userId, { mails: lastSeq, equipment: lastSeq });
+  notify();
+}
+
+/** Có máy vừa ra khỏi phạm vi: máy đã chọn trong nháp phải chọn lại. */
+export function markEquipmentRevoked(userId: number | null): void {
+  lastSeq += 1;
+  const prev = revocations.get(userId) ?? NO_REVOCATIONS;
+  revocations.set(userId, { mails: prev.mails, equipment: lastSeq });
+  notify();
+}
+
+/** Số thứ tự của lần cuối; 0 khi chưa có. Dùng chung `lastSeq`, đọc bằng `useSyncExternalStore`; ảnh chụp phải giữ nguyên tham chiếu khi số không đổi. */
+export function useRevocations(userId: number | null): { mails: number; equipment: number } {
+  return useSyncExternalStore(subscribe, () => revocations.get(userId) ?? NO_REVOCATIONS);
+}
+
 export function clearMailMarks(): void {
-  if (mailMarks.size > 0) {
+  if (mailMarks.size > 0 || revocations.size > 0) {
     mailMarks.clear();
+    revocations.clear();
     notify();
   }
 }

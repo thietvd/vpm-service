@@ -208,6 +208,7 @@
         "nonePicked": "No device chosen, the system uses the one matched from the email.",
         "picked": "Chosen: S/N {{serial}}, terminal no. {{terminal}}, station {{station}}",
         "clear": "Remove device",
+        "repick": "Your equipment scope just changed. Search and pick the device again, or clear the choice.",
         "kept": "The chosen device is kept. You need permission to view devices to remove it.",
         "searchBy": "Search devices by",
         "modes": {

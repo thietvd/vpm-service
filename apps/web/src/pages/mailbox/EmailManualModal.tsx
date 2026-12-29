@@ -5,6 +5,8 @@ import type { TFunction } from 'i18next';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FormModalShell } from '../../components/admin/FormModalShell';
+import { useRevocations } from '../../queries/mail-marks';
+import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { useFieldErrors } from '../customers/useFieldErrors';
 import { ConflictAlert } from '../customers/WriteFeedback';
@@ -33,12 +35,14 @@ interface ModalForm {
   base: EmailDetailDto;
   draft: ManualDraft;
   picked: PickedEquipment | null;
+  needsRepick: boolean;
 }
 
 const formOf = (base: EmailDetailDto): ModalForm => ({
   base,
   draft: draftFrom(base),
   picked: base.manual?.equipment ?? null,
+  needsRepick: false,
 });
 
 export function EmailManualModal({
@@ -52,17 +56,33 @@ export function EmailManualModal({
   onSubmit,
 }: EmailModalProps<UpdateEmailManualInput>) {
   const { t } = useTranslation(['mailbox', 'customers']);
+  const { me } = useSession();
+  const revocations = useRevocations(me?.id ?? null);
+  const [seenEquipmentRevoked, setSeenEquipmentRevoked] = useState(() => revocations.equipment);
   const [stored, setForm] = useState<ModalForm>(() => formOf(base));
   // `base` chỉ đổi khi người dùng bấm "Tải bản mới", lúc đó nháp cũ bị thay.
-  const form = stored.base === base ? stored : formOf(base);
+  let form = stored.base === base ? stored : formOf(base);
   if (form !== stored) {
     setForm(form);
   }
-  const { draft } = form;
   const errors = useFieldErrors(MANUAL_FIELDS, error, {
     codeToField: { EMAIL_EQUIPMENT_INVALID: 'equipment_id' },
   });
   const search = useEquipmentSearch(base.customer?.id ?? null, base.parsed?.terminal_no ?? null);
+  if (revocations.equipment > seenEquipmentRevoked) {
+    setSeenEquipmentRevoked(revocations.equipment);
+    const baseEquipmentId = base.manual?.equipment?.id ?? null;
+    if (search.isAllowed && form.picked !== null && form.picked.id !== baseEquipmentId) {
+      form = {
+        ...form,
+        draft: { ...form.draft, equipment_id: null },
+        picked: null,
+        needsRepick: true,
+      };
+      setForm(form);
+    }
+  }
+  const { draft, needsRepick } = form;
   // Không chọn được máy thì gửi lại máy đang có, nên cũng hiện đúng máy đó.
   const picked = search.isAllowed ? form.picked : (base.manual?.equipment ?? null);
   const timeRef = useRef<HTMLInputElement>(null);
@@ -82,8 +102,13 @@ export function EmailManualModal({
     setForm((prev) => ({ ...prev, draft: { ...prev.draft, ...patch } }));
   };
   const pickEquipment = (next: PickedEquipment | null) => {
-    change({ equipment_id: next?.id ?? null });
-    setForm((prev) => ({ ...prev, picked: next }));
+    errors.clear('equipment_id');
+    setForm((prev) => ({
+      ...prev,
+      draft: { ...prev.draft, equipment_id: next?.id ?? null },
+      picked: next,
+      needsRepick: false,
+    }));
   };
   const resetAll = () => {
     errors.clear(...MANUAL_FIELDS);
@@ -91,7 +116,12 @@ export function EmailManualModal({
     if (timeRef.current !== null) {
       timeRef.current.value = '';
     }
-    setForm((prev) => ({ ...prev, draft: EMPTY_MANUAL_DRAFT, picked: null }));
+    setForm((prev) => ({
+      ...prev,
+      draft: EMPTY_MANUAL_DRAFT,
+      picked: null,
+      needsRepick: false,
+    }));
   };
   const loadLatest = (latest: EmailDetailDto) => {
     errors.clear(...MANUAL_FIELDS);
@@ -99,6 +129,9 @@ export function EmailManualModal({
   };
 
   const handleSubmit = () => {
+    if (needsRepick) {
+      return;
+    }
     const result = toManualInput(draft, base, { canViewEquipment: search.isAllowed });
     const fieldErrors = result.ok ? {} : result.errors;
     // Trình duyệt trả ô trống cho ngày gõ dở hoặc không có thật, gửi đi là mất giờ đang có.
@@ -155,9 +188,12 @@ export function EmailManualModal({
       <EmailEquipmentPicker
         search={search}
         picked={picked}
+        needsRepick={needsRepick}
         readText={readText('equipment_id')}
         isLocked={isLocked}
-        error={errors.errorOf('equipment_id')}
+        error={
+          needsRepick ? t('mailbox:actions.edit.equipment.repick') : errors.errorOf('equipment_id')
+        }
         onPick={pickEquipment}
       />
 

@@ -208,6 +208,7 @@
         "nonePicked": "Chưa chọn máy, hệ thống dùng máy khớp từ thư.",
         "picked": "Đang chọn: S/N {{serial}}, mã máy {{terminal}}, trạm {{station}}",
         "clear": "Bỏ chọn máy",
+        "repick": "Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.",
         "kept": "Máy đã chọn được giữ lại, cần quyền xem thiết bị để bỏ.",
         "searchBy": "Tìm máy theo",
         "modes": {

@@ -98,6 +98,7 @@ export function useEquipmentSearch(customerId: number | null, terminalNo: string
 export interface EmailEquipmentPickerProps {
   search: ReturnType<typeof useEquipmentSearch>;
   picked: PickedEquipment | null;
+  needsRepick: boolean;
   /** Mã máy hệ thống đọc từ thư, đã thành câu. `null` khi thư chưa được đọc. */
   readText: string | null;
   isLocked: boolean;
@@ -108,6 +109,7 @@ export interface EmailEquipmentPickerProps {
 export function EmailEquipmentPicker({
   search,
   picked,
+  needsRepick,
   readText,
   isLocked,
   error,
@@ -197,7 +199,7 @@ export function EmailEquipmentPicker({
                 station: picked.station.name,
               })}
         </Text>
-        {picked !== null && isAllowed ? (
+        {(picked !== null || needsRepick) && isAllowed ? (
           <Button
             type="button"
             variant="default"
