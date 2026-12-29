@@ -300,11 +300,11 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
 
   describe('T02-07: GET /emails/{id}', () => {
     /** A mail that allows every action; each case changes one thing. */
-    const full = (): NewMail => ({
+    const full = (name: string): NewMail => ({
       ...QUEUED,
       customer_id: customers[0]!.id,
       template_id: templates.on,
-      eml_path: 'eml/actions',
+      eml_path: emlKeyOf(`file:read-${name}.eml`, AT),
     });
     const REFUSED = {
       state: 'BO_QUA',
@@ -334,7 +334,8 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       ['DA_TAO_TICKET', stateOnly('DA_TAO_TICKET'), []],
       ['LOI', stateOnly('LOI'), []],
     ])('allowed_actions: %s', async (name, change, actions) => {
-      const id = await addMail(`actions ${name}`, { ...full(), ...change() });
+      const mailName = `actions ${name}`;
+      const id = await addMail(mailName, { ...full(mailName), ...change() });
       const { allowed_actions } = await read<EmailDetailDto>(`/${id}`);
       expect(allowed_actions).toEqual(actions);
     });
@@ -346,7 +347,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         all_stations: true,
       });
       const id = await addMail('detail', {
-        ...full(),
+        ...full('detail'),
         ...REFUSED,
         ignored_by: editor.id,
         manual_edit: { ...NOTHING_CORRECTED, fault_start_time: '2026-12-09T02:00:00.000Z' },

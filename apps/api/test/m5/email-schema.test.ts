@@ -25,6 +25,7 @@ import {
   mailSourceStates,
   type EmailManualEditV1,
 } from '../../src/modules/m5-tickets/email/schema.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -180,12 +181,13 @@ describe('Email tables', { timeout: 60_000 }, () => {
   });
 
   it('#275: a mail has a file or the time its file was deleted, never both', async () => {
-    const eml_path = 'eml/2026/12/test.bin';
+    const receivedAt = new Date('2026-12-05T01:00:00.000Z');
     const eml_deleted_at = new Date('2028-12-26T03:00:00.000Z');
-    for (const values of [{}, { eml_path }, { eml_deleted_at }]) {
+    const nextPath = () => emlKeyOf(`file:schema-${seq + 1}.eml`, receivedAt);
+    for (const values of [{}, { eml_path: nextPath() }, { eml_deleted_at }]) {
       expect(await pgErrorOf(() => insertMessage(values))).toBe('no error');
     }
-    expect(await pgErrorOf(() => insertMessage({ eml_path, eml_deleted_at }))).toBe(
+    expect(await pgErrorOf(() => insertMessage({ eml_path: nextPath(), eml_deleted_at }))).toBe(
       '23514 email_message_eml_deleted_at_check',
     );
   });

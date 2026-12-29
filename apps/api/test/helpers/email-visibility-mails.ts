@@ -69,7 +69,7 @@ export interface VisibilityMails {
 /** The 13 mails of T01-11 and T02-01. `emlPathOf` gives the stored file of a mail, by its number. */
 export async function insertVisibilityMails(
   db: Db,
-  emlPathOf: (number: number) => string | null = () => null,
+  emlPathOf: (number: number, sourceId: string, receivedAt: Date) => string | null = () => null,
 ): Promise<VisibilityMails> {
   const a = await insertTestStation(db, { name: 'Mail A' });
   const a1 = await insertTestStation(db, { name: 'Mail A1', parent_id: a.id });
@@ -91,16 +91,17 @@ export async function insertVisibilityMails(
 
   const mailIds = new Map<number, number>();
   for (const [number, spec] of Object.entries(MAILS)) {
+    const sourceId = `file:visible-${number}.eml`;
     const [row] = await awaitSensitiveDb(
       'insert a mail',
       db
         .insert(emailMessages)
         .values({
-          gmail_message_id: `file:visible-${number}.eml`,
+          gmail_message_id: sourceId,
           sender: '',
           subject: 'Test alert',
           received_at: AT,
-          eml_path: emlPathOf(Number(number)),
+          eml_path: emlPathOf(Number(number), sourceId, AT),
           ...STATES[spec.state],
           equipment_id: spec.device ? devices[spec.device] : null,
           ...(spec.manual && {
