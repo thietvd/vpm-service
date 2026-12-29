@@ -22,7 +22,6 @@ import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
-import { MAX_STORED_EML_BYTES } from '../../src/modules/m5-tickets/email/mail-source.js';
 import {
   emailMessages,
   emailTemplates,
@@ -790,8 +789,8 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   ])('a file %s', async (_name, over, code, state) => {
     const id = await add('m1');
     const file = store.stored.get((await rowOf(id)).eml_path!)!;
-    // Only says that it is large.
-    Object.defineProperty(file, 'byteLength', { value: MAX_STORED_EML_BYTES + over });
+    // Only says that it is large: 50 000 000 bytes, and 29 that the encryption adds.
+    Object.defineProperty(file, 'byteLength', { value: 50_000_029 + over });
     expect(await errorCodeOf(() => processor.process(id))).toBe(code);
     const row = await rowOf(id);
     expect([row.state, row.retry_count, row.last_error]).toEqual([

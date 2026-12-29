@@ -36,7 +36,10 @@ async function withSafeErrors<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Reads the `.eml` files of one directory, in file name order. For tests only. */
+/**
+ * Reads the `.eml` files of one directory, in file name order. For tests only: it holds each whole
+ * file in memory, so it does not keep the promise of `fetchRaw` about memory.
+ */
 export class FileMailSource implements MailSource {
   constructor(private readonly dir: string) {}
 
