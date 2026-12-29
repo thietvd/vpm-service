@@ -124,7 +124,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     const eml_path = values.eml_path === undefined ? keyOf(name) : values.eml_path;
     if (eml_path !== null) {
       await store.put(eml_path, Buffer.from(`mail ${name}`));
-      memory.modifiedAt.set(eml_path, WRITTEN_AT);
+      memory.times.set(eml_path, WRITTEN_AT);
     }
     const [row] = await awaitSensitiveDb(
       'insert a mail',
@@ -798,7 +798,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     ): Promise<string> => {
       const ownKey = key === '' ? emlKeyOf(sourceIdOf(name), receivedAt) : key;
       await memory.put(ownKey, Buffer.from(`mail ${name}`));
-      memory.modifiedAt.set(ownKey, writtenAt);
+      memory.times.set(ownKey, writtenAt);
       return ownKey;
     };
     /** In the order in which the store lists them. */
@@ -838,7 +838,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       const spies = {
         listDirs: vi.spyOn(memory, 'listDirs'),
         listFiles: vi.spyOn(memory, 'listFiles'),
-        exists: vi.spyOn(memory, 'exists'),
+        modifiedAt: vi.spyOn(memory, 'modifiedAt'),
         select: vi.spyOn(testDb.db, 'select'),
         transaction: vi.spyOn(testDb.db, 'transaction'),
       };
@@ -887,13 +887,13 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       ];
       const used = emlKeyOf(sourceIdOf('used'), february!);
       await addMail('used', { received_at: february!, eml_path: used });
-      memory.modifiedAt.set(used, writtenAt);
+      memory.times.set(used, writtenAt);
       memory.undeletable.add(used);
       const calls = watchCalls();
 
       await expectIncomplete(service.purge(now));
       // One transaction: the file in use is not even a candidate.
-      expect(calls()).toMatchObject({ listDirs: 2, listFiles: 1, exists: 1, transaction: 1 });
+      expect(calls()).toMatchObject({ listDirs: 2, listFiles: 1, modifiedAt: 1, transaction: 1 });
       await expectResult({
         left: [...left, used],
         mails: 1,
@@ -981,7 +981,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       expect(calls()).toEqual({
         listDirs: 2,
         listFiles: 1,
-        exists: 200,
+        modifiedAt: 200,
         select: 3,
         transaction: 200,
       });
@@ -1005,7 +1005,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       expect(calls()).toEqual({
         listDirs: 2,
         listFiles: 2,
-        exists: 401,
+        modifiedAt: 401,
         select: 5,
         transaction: 401,
       });
@@ -1026,7 +1026,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       memory.duringDelete = () => Promise.resolve(stop.abort());
       const calls = watchCalls();
       await expectIncomplete(service.purge(NOW, stop.signal));
-      expect(calls()).toEqual({ listDirs, listFiles, exists: 1, select: 3, transaction: 1 });
+      expect(calls()).toEqual({ listDirs, listFiles, modifiedAt: 1, select: 3, transaction: 1 });
       await expectResult({
         left: keys.sort().slice(1),
         deletes: 1,
@@ -1227,7 +1227,13 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       memory.unlistable.add('eml/');
       const calls = watchCalls();
       await expectIncomplete(service.purge(NOW));
-      expect(calls()).toEqual({ listDirs: 1, listFiles: 0, exists: 0, select: 2, transaction: 0 });
+      expect(calls()).toEqual({
+        listDirs: 1,
+        listFiles: 0,
+        modifiedAt: 0,
+        select: 2,
+        transaction: 0,
+      });
       await expectResult({ left: [key], deletes: 0, audits: [auditOf(0, 1)] });
       expect(countOf('Email files not listed (code=EML_LIST_FAILED)')).toBe(1);
     });
@@ -1241,9 +1247,9 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       if (op === 'deleted') {
         memory.undeletable.add(broken);
       } else {
-        const exists = memory.exists.bind(memory);
-        vi.spyOn(memory, 'exists').mockImplementation((key) =>
-          key === broken ? Promise.reject(new Error(`cannot check ${key}`)) : exists(key),
+        const modifiedAt = memory.modifiedAt.bind(memory);
+        vi.spyOn(memory, 'modifiedAt').mockImplementation((key) =>
+          key === broken ? Promise.reject(new Error(`cannot check ${key}`)) : modifiedAt(key),
         );
       }
       await expectIncomplete(service.purge(NOW));
@@ -1362,7 +1368,9 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
           return;
         }
         touched.push(`${method} ${pathname}`);
-        res.writeHead(method === 'DELETE' ? 204 : 200).end();
+        res
+          .writeHead(method === 'DELETE' ? 204 : 200, { 'last-modified': WRITTEN_AT.toUTCString() })
+          .end();
       };
       await withS3(respond, () => expectIncomplete(service.purge(NOW)));
       const swept = badPage === 1 ? [next] : [before, next];
@@ -1387,7 +1395,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       });
       const calls = watchCalls();
       expect(await purge()).toEqual({ deleted: 0, failed: 0, orphans: 1 });
-      expect(calls()).toMatchObject({ exists: 1, transaction: 1 });
+      expect(calls()).toMatchObject({ modifiedAt: 1, transaction: 1 });
       await expectResult({ left: [foreign], deletes: 1, audits: [auditOf(0, 0, { orphans: 1 })] });
     });
 
@@ -1414,9 +1422,9 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         return execute.call(this, query as never);
       });
       const reads = watchReadsInTransaction();
-      const exists = vi.spyOn(memory, 'exists');
+      const modifiedAt = vi.spyOn(memory, 'modifiedAt');
       await expectIncomplete(service.purge(NOW, stop.signal));
-      const counts = [asked, exists.mock.calls.length, reads()];
+      const counts = [asked, modifiedAt.mock.calls.length, reads()];
       vi.restoreAllMocks();
       expect(counts).toEqual([3, 1, 1]);
       await expectResult({
@@ -1430,10 +1438,10 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     it('T10-19: a stop while the store is asked for the file: no more reads, not deleted', async () => {
       const keys = await addOrphans(2);
       const stop = new AbortController();
-      const exists = memory.exists.bind(memory);
-      const asked = vi.spyOn(memory, 'exists').mockImplementation((key) => {
+      const modifiedAt = memory.modifiedAt.bind(memory);
+      const asked = vi.spyOn(memory, 'modifiedAt').mockImplementation((key) => {
         stop.abort();
-        return exists(key);
+        return modifiedAt(key);
       });
       const reads = watchReadsInTransaction();
       await expectIncomplete(service.purge(NOW, stop.signal));
@@ -1446,10 +1454,10 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     it('T10-22: the connection is lost while the store is asked for the file: not deleted', async () => {
       const key = await addOrphan('m1');
       let isLost = false;
-      const exists = memory.exists.bind(memory);
-      vi.spyOn(memory, 'exists').mockImplementation((asked) => {
+      const modifiedAt = memory.modifiedAt.bind(memory);
+      vi.spyOn(memory, 'modifiedAt').mockImplementation((asked) => {
         isLost = true;
-        return exists(asked);
+        return modifiedAt(asked);
       });
       watchReadsInTransaction(() => {
         if (isLost) {
@@ -1502,13 +1510,13 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
           }
           return bothListed.promise;
         };
-        const exists = vi.spyOn(memory, 'exists');
+        const modifiedAt = vi.spyOn(memory, 'modifiedAt');
         const counts = await Promise.all([purge(), purge()]);
         expect(counts.sort((a, b) => a.orphans - b.orphans)).toEqual([
           { deleted: 0, failed: 0, orphans: 0 },
           { deleted: 0, failed: 0, orphans: 1 },
         ]);
-        expect([waiting, exists.mock.calls.length]).toEqual([2, 2]);
+        expect([waiting, modifiedAt.mock.calls.length]).toEqual([2, 2]);
         await expectResult({ left: [], deletes: 1, audits: [auditOf(0, 0, { orphans: 1 })] });
         expect(countOf('Email retention finished (deleted=0, failed=0, orphans=1)')).toBe(1);
         expect(countOf('Email retention finished (deleted=0, failed=0, orphans=0)')).toBe(1);

@@ -16,7 +16,7 @@ export class MemoryEmlStore implements EmlStore {
   /** Files of one page of `listFiles`. */
   pageSize = 1000;
   /** Set by `put`. A test may change it, and must set it for a file that it adds to `stored` itself. */
-  readonly modifiedAt = new Map<string, Date>();
+  readonly times = new Map<string, Date>();
   /** The keys that only `delete` refuses. */
   readonly undeletable = new Set<string>();
   /** The prefixes that `listDirs` and `listFiles` refuse. */
@@ -36,7 +36,7 @@ export class MemoryEmlStore implements EmlStore {
       throw new Error(`cannot write ${key} of tms.alerts@example.com`);
     }
     this.stored.set(key, eml);
-    this.modifiedAt.set(key, new Date());
+    this.times.set(key, new Date());
     await this.duringPut?.(key);
   }
 
@@ -59,7 +59,7 @@ export class MemoryEmlStore implements EmlStore {
       throw new Error(`cannot delete ${key} of tms.alerts@example.com`);
     }
     this.stored.delete(key);
-    this.modifiedAt.delete(key);
+    this.times.delete(key);
     await this.duringDelete?.(key);
   }
 
@@ -74,22 +74,26 @@ export class MemoryEmlStore implements EmlStore {
 
   async listFiles(prefix: string, { cursor = '', signal }: ListOptions = {}): Promise<FilePage> {
     const keys = this.keysUnder(prefix).filter((key) => key > cursor);
-    const files = keys.slice(0, this.pageSize).map((key) => {
-      const modifiedAt = this.modifiedAt.get(key);
-      if (modifiedAt === undefined) {
-        // Never the time of the clock: the test would depend on the day it runs.
-        throw new Error('a file of the test has no time');
-      }
-      return { key, modifiedAt };
-    });
+    const files = keys
+      .slice(0, this.pageSize)
+      .map((key) => ({ key, modifiedAt: this.timeOf(key) }));
     await this.duringList?.(prefix, signal);
     return { files, next: keys.length > this.pageSize ? files.at(-1)!.key : null };
   }
 
-  exists(key: string): Promise<boolean> {
+  modifiedAt(key: string): Promise<Date | null> {
     return this.failing
       ? Promise.reject(new Error(`cannot check ${key} of tms.alerts@example.com`))
-      : Promise.resolve(this.stored.has(key));
+      : Promise.resolve(this.stored.has(key) ? this.timeOf(key) : null);
+  }
+
+  private timeOf(key: string): Date {
+    const time = this.times.get(key);
+    if (time === undefined) {
+      // Never the time of the clock: the test would depend on the day it runs.
+      throw new Error('a file of the test has no time');
+    }
+    return time;
   }
 
   private keysUnder(prefix: string): string[] {

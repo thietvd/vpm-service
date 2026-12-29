@@ -70,7 +70,7 @@ export async function createEmailModule(
         delete: (key) => fakes.store().delete(key),
         listDirs: (prefix, signal) => fakes.store().listDirs(prefix, signal),
         listFiles: (prefix, opts) => fakes.store().listFiles(prefix, opts),
-        exists: (key) => fakes.store().exists(key),
+        modifiedAt: (key) => fakes.store().modifiedAt(key),
       }),
     })
     .overrideProvider(JOB_QUEUE)

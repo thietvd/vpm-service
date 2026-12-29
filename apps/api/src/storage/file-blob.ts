@@ -119,17 +119,18 @@ export class FileBlobStore implements BlobStore {
     }
   }
 
-  async exists(key: string): Promise<boolean> {
+  async modifiedAt(key: string): Promise<Date | null> {
     try {
       const relative = path.relative(this.root, this.pathOf(key));
       const file = await this.pathWithoutLinks(await fs.realpath(this.root), relative);
-      if (!(await fs.lstat(file)).isFile()) {
+      const stats = await fs.lstat(file);
+      if (!stats.isFile()) {
         throw new Error('EML_KEY_IS_NOT_FILE');
       }
-      return true;
+      return stats.mtime;
     } catch (err) {
       if (isNotFound(err) && (await this.isMissing(key))) {
-        return false;
+        return null;
       }
       throw new EmlStoreError('exists');
     }

@@ -289,7 +289,7 @@ describe('FileBlobStore', () => {
       await fs.symlink(path.join(root, 'other/y.bin'), path.join(root, MONTH, 'linked.bin'));
       expectSafe((await keysOf(MONTH)) === KEY, 'đã đi theo liên kết');
       await expectCleanStoreError(
-        new FileBlobStore(root).exists(`${MONTH}linked.bin`),
+        new FileBlobStore(root).modifiedAt(`${MONTH}linked.bin`),
         'exists',
         storeDetails(),
       );
@@ -331,20 +331,25 @@ describe('FileBlobStore', () => {
       expectSafe(read.mock.calls.length === 0, 'không được đọc đĩa');
     });
 
-    it('exists: có tệp thì đúng, thư mục còn mà không có tệp thì sai, còn lại là lỗi', async () => {
+    it('modifiedAt: có tệp thì trả giờ ghi, thư mục còn mà không có tệp thì null, còn lại là lỗi', async () => {
       const blobs = new FileBlobStore(root);
-      await expectCleanStoreError(blobs.exists(KEY), 'exists', storeDetails());
+      await expectCleanStoreError(blobs.modifiedAt(KEY), 'exists', storeDetails());
       await fs.mkdir(root);
-      await expectCleanStoreError(blobs.exists(KEY), 'exists', storeDetails());
+      await expectCleanStoreError(blobs.modifiedAt(KEY), 'exists', storeDetails());
 
       await putAll(KEY);
-      expectSafe(await blobs.exists(KEY), 'phải thấy tệp');
+      const writtenAt = new Date('2026-12-20T01:02:03Z');
+      await fs.utimes(path.join(root, KEY), new Date(), writtenAt);
+      expectSafe(
+        (await blobs.modifiedAt(KEY))?.getTime() === writtenAt.getTime(),
+        'phải trả giờ ghi của tệp',
+      );
       await blobs.delete(KEY);
-      expectSafe(!(await blobs.exists(KEY)), 'phải báo không có tệp');
+      expectSafe((await blobs.modifiedAt(KEY)) === null, 'phải báo không có tệp');
 
       await fs.mkdir(path.join(root, KEY));
-      await expectCleanStoreError(blobs.exists(KEY), 'exists', storeDetails());
-      await expectCleanStoreError(blobs.exists('../x'), 'exists', storeDetails());
+      await expectCleanStoreError(blobs.modifiedAt(KEY), 'exists', storeDetails());
+      await expectCleanStoreError(blobs.modifiedAt('../x'), 'exists', storeDetails());
     });
   });
 

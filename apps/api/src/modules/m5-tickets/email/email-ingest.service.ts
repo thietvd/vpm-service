@@ -567,8 +567,8 @@ export class EmailIngestService {
    */
   private async lockFile(mail: StorableMail, tx: Db): Promise<void> {
     await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
-    const isThere = await this.emlStore.exists(mail.emlKey).catch(() => false);
-    if (!isThere) {
+    const modifiedAt = await this.emlStore.modifiedAt(mail.emlKey).catch(() => null);
+    if (modifiedAt === null) {
       throw new EmlRowRefusedError('EML_FILE_NOT_THERE');
     }
   }

@@ -334,7 +334,7 @@ export class EmailRetentionService {
    */
   private async isThere(key: string, counts: RetentionCounts): Promise<boolean> {
     try {
-      return await this.emlStore.exists(key);
+      return (await this.emlStore.modifiedAt(key)) !== null;
     } catch {
       counts.failed += 1;
       this.logger.warn('Unused email file not checked (code=EML_EXISTS_FAILED)');
