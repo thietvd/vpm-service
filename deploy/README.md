@@ -12,7 +12,8 @@ Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu và 
   - Địa chỉ `https:` (API từ chối `http:`).
   - Bucket **dành riêng cho bản cài này**. Mỗi đêm hệ thống xóa tệp thư gốc quá hạn mà không thư nào trong CSDL của nó dùng, nên bản chạy thử và bản thật dùng chung bucket thì sẽ xóa thư của nhau. Phục hồi CSDL vào một bản khác thì bản đó cũng phải dùng bucket khác.
   - Bucket **không bật lưu phiên bản**: hệ thống từ chối xóa thư quá hạn ở bucket có phiên bản, vì bản cũ vẫn còn trong kho.
-  - Khóa truy cập chỉ cần quyền **liệt kê** bucket (`s3:ListBucket` cho `ListObjectsV2`) chỉ với tiền tố `eml/`, cùng quyền **đọc** (`s3:GetObject` cho `GetObject` và `HeadObject`), **ghi** (`s3:PutObject`) và **xóa** (`s3:DeleteObject`) tệp chỉ trong `eml/*`; không cần quyền nào khác. Quyền liệt kê để mỗi đêm tìm và xóa tệp thư gốc quá hạn mà không thư nào dùng; thiếu quyền này thì việc xóa thư quá hạn báo lỗi mỗi đêm.
+  - Khóa truy cập cần quyền **liệt kê** (`s3:ListBucket` cho `ListObjectsV2`) trên **cả bucket** (bucket đã dành riêng cho bản cài và chỉ chứa `eml/`). Không giới hạn quyền liệt kê theo tiền tố vì khi gọi `HeadObject`/`GetObject` cho tệp không còn, kho S3 có thể trả "không được phép" (`403`) thay vì "không có tệp" (`404`), khiến lượt dọn mỗi đêm báo lỗi giả. Thiếu quyền liệt kê thì việc tìm và xóa tệp thư gốc quá hạn không có dòng thư cũng báo lỗi mỗi đêm.
+  - Với từng tệp, khóa truy cập chỉ cần quyền **đọc** (`s3:GetObject` cho `GetObject` và `HeadObject`), **ghi** (`s3:PutObject`) và **xóa** (`s3:DeleteObject`) trong `eml/*`; không cần quyền nào khác.
   - Nếu nhật ký tiến trình nền lặp lại `code=EML_FILE_TOO_OLD`, đồng hồ của kho tệp đang chậm hơn máy chủ quá 12 giờ, cần chỉnh lại giờ; thư không mất vì vẫn ở hộp thư.
 
 ## Biến môi trường
