@@ -50,7 +50,7 @@ import {
   raceBlockerThenWaiterOnAdvisoryLock,
   waitForRefusedTryLock,
 } from '../helpers/advisory-race.js';
-import { unexpectedLogLines } from '../helpers/email-log.js';
+import { logMessagesOf, unexpectedLogLines } from '../helpers/email-log.js';
 import {
   createEmailModule,
   mailOf,
@@ -1331,6 +1331,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
               },
             }),
           );
+          let result: Awaited<typeof run>;
           try {
             await Promise.race([fetching.promise, run]);
             expect(keys.size).toBe(0);
@@ -1347,15 +1348,38 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
             );
 
             releasePut.resolve();
-            expect((await run).outcome).toBe('DA_LUU');
+            result = await run;
           } finally {
             releaseFetch.resolve();
             releasePut.resolve();
             await run.catch(() => {});
           }
           expect(keys.size).toBe(0);
-          expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+          const [storedRow, ...extraRows] = await rows();
+          expect(extraRows.length).toBe(0);
+          expect(result).toEqual({ outcome: 'DA_LUU', emailId: storedRow!.id });
+          expectSafe(
+            storedRow?.gmail_message_id === 'm1' &&
+              putKey !== undefined &&
+              storedRow.eml_path === putKey &&
+              store.stored.size === 1 &&
+              store.stored.has(putKey),
+            'T316-05: row and stored file must belong to this mail and key',
+          );
+          expect(queue.ids).toEqual(jobs === 1 ? [storedRow!.id] : []);
           expect([store.puts, store.deletes]).toEqual([1, 0]);
+          expect(await totals()).toEqual({ mails: 1, files: 1, jobs });
+          expectSafe(
+            isDeepStrictEqual(
+              logMessagesOf(logged),
+              jobs === 1
+                ? []
+                : [
+                    `[EmailIngestService] Email stored but not readable (email_message.id=${storedRow!.id}, code=EML_READ_FAILED)`,
+                  ],
+            ),
+            'T316-05: exact log list mismatch',
+          );
         },
       );
 
@@ -1380,27 +1404,123 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
             keysDuringDelete = [...keys];
             return remove(key);
           });
+          let keysDuringSave: string[] = [];
+          let deletesAtSave = -1;
+          const writer = service as unknown as {
+            save(...args: unknown[]): Promise<number | null>;
+          };
+          const save = writer.save.bind(service);
+          vi.spyOn(writer, 'save').mockImplementationOnce(async (...args) => {
+            keysDuringSave = [...keys];
+            deletesAtSave = store.deletes;
+            return save(...args);
+          });
 
           const result = await service.ingest(oldMail(opts));
-          expect(result.outcome).toBe('LOI');
+          expect(keys.size).toBe(0);
+          const [storedRow, ...extraRows] = await rows();
+          expect(extraRows.length).toBe(0);
+          expect(result).toEqual({ outcome: 'LOI', emailId: storedRow!.id });
+          expect(await stateOf('m1')).toEqual({
+            id: storedRow!.id,
+            state: 'LOI',
+            reason: null,
+            stored: false,
+            has_attachment: null,
+            customer_id: opts === unreadable ? null : customerId,
+            template_id: opts === unreadable ? null : template.id,
+            template_version: opts === unreadable ? null : template.version,
+            retry_count: 1,
+            last_error: 'EML_STORE_FAILED',
+            processed: false,
+          });
           expectSafe(
             putKey !== undefined &&
               deletedKey === putKey &&
               existedDuringDelete &&
               keysDuringDelete.length === 1 &&
-              keysDuringDelete[0] === putKey,
-            'T316-06: the key must stay in use while the run deletes its own file',
+              keysDuringDelete[0] === putKey &&
+              deletesAtSave === 1 &&
+              keysDuringSave.length === 1 &&
+              keysDuringSave[0] === putKey,
+            'T316-06: the key must stay in use during discardFile and LOI save until the run ends',
           );
-          expect(keys.size).toBe(0);
+          expect(queue.ids).toEqual([]);
           expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
           expect([store.puts, store.deletes]).toEqual([1, 1]);
+          expectSafe(
+            isDeepStrictEqual(logMessagesOf(logged), [
+              `[EmailIngestService] Email not stored (email_message.id=${storedRow!.id}, code=EML_STORE_FAILED)`,
+            ]),
+            'T316-06: exact log list mismatch',
+          );
         },
       );
+
+      it('M5: two concurrent runs of the same mail keep independent keys until each finishes', async () => {
+        const { keys } = moduleRef.get(EmlFilesInUse);
+        const started = [createDeferred<void>(), createDeferred<void>()];
+        const release = [createDeferred<void>(), createDeferred<void>()];
+        const putKeys: string[] = [];
+        const put = store.put.bind(store);
+        vi.spyOn(store, 'put').mockImplementation(async (key, eml) => {
+          const idx = putKeys.length;
+          putKeys.push(key);
+          started[idx]!.resolve();
+          await release[idx]!.promise;
+          return put(key, eml);
+        });
+
+        const first = service.ingest(oldMail({}));
+        const second = service.ingest(oldMail({}));
+        let res1: Awaited<typeof first>;
+        let res2: Awaited<typeof second>;
+        try {
+          await Promise.all([started[0]!.promise, started[1]!.promise]);
+          expectSafe(
+            putKeys.length === 2 &&
+              putKeys[0] !== putKeys[1] &&
+              keys.size === 2 &&
+              keys.has(putKeys[0]!) &&
+              keys.has(putKeys[1]!),
+            'M5: both concurrent runs must hold their own distinct keys in filesInUse',
+          );
+
+          release[0]!.resolve();
+          res1 = await first;
+          expectSafe(
+            keys.size === 1 && !keys.has(putKeys[0]!) && keys.has(putKeys[1]!),
+            'M5: finishing the first run must leave the second run key in filesInUse',
+          );
+
+          release[1]!.resolve();
+          res2 = await second;
+        } finally {
+          release[0]!.resolve();
+          release[1]!.resolve();
+          await Promise.allSettled([first, second]);
+        }
+
+        expect(keys.size).toBe(0);
+        const [storedRow, ...extraRows] = await rows();
+        expect(extraRows.length).toBe(0);
+        expect([res1, res2]).toEqual([
+          { outcome: 'DA_LUU', emailId: storedRow!.id },
+          { outcome: 'DA_CO', emailId: storedRow!.id },
+        ]);
+        expectSafe(
+          storedRow?.eml_path === putKeys[0] &&
+            store.stored.size === 1 &&
+            store.stored.has(putKeys[0]!),
+          'M5: only the winning run file must stay',
+        );
+        expect(queue.ids).toEqual([storedRow!.id]);
+        expect([store.puts, store.deletes]).toEqual([2, 1]);
+        expectSafe(isDeepStrictEqual(logMessagesOf(logged), []), 'M5: no log lines expected');
+      });
     });
 
     describe('T316-04: distinct log codes for refused rows and database errors', () => {
-      const countOf = (line: string) => logged.split(line).length - 1;
-
       it.each<[string, () => void]>([
         [
           'EML_ROW_TOO_LATE',
@@ -1416,6 +1536,14 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           },
         ],
         [
+          'EML_FILE_NOT_CHECKED',
+          () => {
+            vi.spyOn(store, 'modifiedAt').mockRejectedValueOnce(
+              new Error(`store error for ${TMS_SENDER}`),
+            );
+          },
+        ],
+        [
           'EML_FILE_TOO_OLD',
           () => {
             store.duringPut = (key) =>
@@ -1425,8 +1553,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       ])('logs %s and throws clean EmailIngestError', async (code, arrange) => {
         arrange();
         expect(await ingestErrorOf(() => service.ingest(oldMail({})))).toBe('clean');
-        expect(countOf(`Email ingest failed (code=${code})`)).toBe(1);
-        expect(countOf('Email ingest failed (code=UNKNOWN)')).toBe(0);
+        expectSafe(
+          isDeepStrictEqual(logMessagesOf(logged), [
+            `[EmailIngestService] Email ingest failed (code=${code})`,
+          ]),
+          'T316-04: exact log list mismatch for refused row',
+        );
         expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
         expect([store.puts, store.deletes]).toEqual([1, 1]);
       });
@@ -1440,8 +1572,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
           }),
         );
         expect(await ingestErrorOf(() => service.ingest(oldMail({})))).toBe('clean');
-        expect(countOf('Email ingest failed (code=55P03)')).toBe(1);
-        expect(countOf('Email ingest failed (code=UNKNOWN)')).toBe(0);
+        expectSafe(
+          isDeepStrictEqual(logMessagesOf(logged), [
+            '[EmailIngestService] Email ingest failed (code=55P03)',
+          ]),
+          'T316-04: exact log list mismatch for database error',
+        );
         expect(await totals()).toEqual({ mails: 0, files: 0, jobs: 0 });
         expect([store.puts, store.deletes]).toEqual([1, 1]);
       });

@@ -123,9 +123,12 @@ const EML_ROW_MAX_STORE_AGE_MS = ORPHAN_MIN_AGE_MS / 2;
  */
 const READ_COMMITTED = { isolationLevel: 'read committed' } as const;
 
+type EmlRowRefusedReason =
+  'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE' | 'EML_FILE_NOT_CHECKED' | 'EML_FILE_TOO_OLD';
+
 /** Thrown before the row is written, so it is certain that no row has the file. */
 class EmlRowRefusedError extends Error {
-  constructor(readonly reason: 'EML_ROW_TOO_LATE' | 'EML_FILE_NOT_THERE' | 'EML_FILE_TOO_OLD') {
+  constructor(readonly reason: EmlRowRefusedReason) {
     super(reason);
   }
 }
@@ -587,7 +590,12 @@ export class EmailIngestService {
    */
   private async lockFile(mail: StorableMail, tx: Db): Promise<void> {
     await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_FILES);
-    const modifiedAt = await this.emlStore.modifiedAt(mail.emlKey).catch(() => null);
+    let modifiedAt: Date | null;
+    try {
+      modifiedAt = await this.emlStore.modifiedAt(mail.emlKey);
+    } catch {
+      throw new EmlRowRefusedError('EML_FILE_NOT_CHECKED');
+    }
     if (modifiedAt === null) {
       throw new EmlRowRefusedError('EML_FILE_NOT_THERE');
     }
