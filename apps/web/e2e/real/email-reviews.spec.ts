@@ -67,9 +67,9 @@ const EXPECTED_SUMMARY_FIELDS: readonly {
   { field: 'reference_no', required: true, label: 'Mã sự cố' },
   { field: 'equipment', required: true, label: 'Máy' },
   { field: 'fault_start_time', required: true, label: 'Giờ lỗi' },
-  { field: 'fault_description', required: false, label: 'Mô tả lỗi' },
+  { field: 'fault_description', required: true, label: 'Mô tả lỗi' },
   { field: 'tower', required: true, label: 'Tháp' },
-  { field: 'contact', required: true, label: 'Liên hệ' },
+  { field: 'contact', required: false, label: 'Liên hệ' },
   { field: 'lifecycle', required: false, label: 'Nhánh xử lý' },
 ];
 
@@ -308,22 +308,26 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
           'API tổng hợp phải đúng số đếm và cờ bắt buộc cho từng trường',
         );
 
-        const fieldCard = page.getByTestId(`review-summary-field-${spec.field}`);
+        await expectText(
+          page.getByTestId(`review-summary-label-${spec.field}`),
+          spec.required ? `${spec.label} *` : spec.label,
+          `Nhãn trường ${spec.field}`,
+        );
         await expectText(
           page.getByTestId(`review-summary-rate-${spec.field}`),
           formatExpectedRateVi(apiField!.correct, apiField!.wrong),
           `Tỷ lệ hiển thị của trường ${spec.field}`,
         );
-        await expectEventually(async () => {
-          const text = (await fieldCard.textContent()) ?? '';
-          const reqLabel = spec.required ? 'Bắt buộc' : 'Tham khảo';
-          const starOk = spec.required ? text.includes(`${spec.label} *`) : !text.includes('*');
-          return (
-            starOk &&
-            text.includes(`${apiField!.correct}/${apiField!.correct + apiField!.wrong} đúng`) &&
-            text.includes(reqLabel)
-          );
-        }, `Ô tổng hợp trường ${spec.field} phải hiện đúng số đếm và nhãn bắt buộc/tham khảo`);
+        await expectText(
+          page.getByTestId(`review-summary-count-${spec.field}`),
+          `${apiField!.correct}/${apiField!.correct + apiField!.wrong} đúng`,
+          `Số đếm của trường ${spec.field}`,
+        );
+        await expectText(
+          page.getByTestId(`review-summary-required-${spec.field}`),
+          spec.required ? 'Bắt buộc' : 'Tham khảo',
+          `Nhãn bắt buộc/tham khảo của trường ${spec.field}`,
+        );
       }
 
       await expectText(

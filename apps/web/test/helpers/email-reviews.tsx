@@ -72,8 +72,8 @@ export const TEST_REQUIRED_FIELDS: readonly ReviewField[] = [
   'reference_no',
   'equipment',
   'fault_start_time',
+  'fault_description',
   'tower',
-  'contact',
 ];
 
 export const TEST_STATUSES: readonly ReviewStatus[] = ['TODO', 'DONE', 'STALE'];
@@ -301,13 +301,20 @@ export function mockEmailReviewsApi({
   };
 }
 
+export interface ExpectedRequest {
+  method: string;
+  path: string;
+  query: Record<string, unknown>;
+  body: Record<string, unknown>;
+}
+
 export function expectExactRequestsSince(
   requests: readonly Captured[],
   mark: number,
-  expected: readonly { method: string; path: string }[],
+  expected: readonly ExpectedRequest[],
   message: string,
 ): void {
-  const actual = requests.slice(mark).map(({ method, path }) => ({ method, path }));
+  const actual = requests.slice(mark);
   expectSafeEqual(actual, [...expected], message);
 }
 
@@ -338,11 +345,13 @@ export function renderEmailReviews({
   session = reviewSession(),
   queryClient = createTestQueryClient(),
   strictMode = false,
+  realMailboxRoutes = false,
 }: {
   initialPath?: string;
   session?: FakeSessionController;
   queryClient?: QueryClient;
   strictMode?: boolean;
+  realMailboxRoutes?: boolean;
 } = {}) {
   const Wrapper = session.createWrapper(queryClient);
   let probe: ReviewRouterProbe | null = null;
@@ -376,8 +385,12 @@ export function renderEmailReviews({
     );
   }
 
-  const route = managementRoutes.find((r) => r.path === '/kiem-tra-doc-thu')!;
-  const PageComponent: ComponentType = route.component;
+  const routeOf = (path: string): ComponentType =>
+    managementRoutes.find((r) => r.path === path)!.component;
+  const PageComponent = routeOf('/kiem-tra-doc-thu');
+  const MailboxComponent = realMailboxRoutes ? routeOf('/hop-thu') : BlankPage;
+  const MailDetailComponent = realMailboxRoutes ? routeOf('/hop-thu/:id') : BlankPage;
+  const QueueComponent = realMailboxRoutes ? routeOf('/hang-doi-thu') : BlankPage;
 
   const router = createMemoryRouter(
     [
@@ -385,7 +398,9 @@ export function renderEmailReviews({
         element: <Shell />,
         children: [
           { path: '/kiem-tra-doc-thu', element: <PageComponent /> },
-          { path: '/hang-doi-thu', element: <BlankPage /> },
+          { path: '/hop-thu', element: <MailboxComponent /> },
+          { path: '/hop-thu/:id', element: <MailDetailComponent /> },
+          { path: '/hang-doi-thu', element: <QueueComponent /> },
           { path: '/tai-khoan', element: <BlankPage /> },
           { path: '/dang-nhap', element: <BlankPage /> },
         ],

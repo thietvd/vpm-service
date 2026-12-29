@@ -1,6 +1,12 @@
 import '../../../test/helpers/safe-dom';
 import { act, fireEvent, screen, within } from '@testing-library/react';
-import type { EmailReviewItemDto, EmailReviewSummaryDto, EmailSourceDto, Page } from '@vpm/shared';
+import type {
+  EmailDetailDto,
+  EmailReviewItemDto,
+  EmailReviewSummaryDto,
+  EmailSourceDto,
+  Page,
+} from '@vpm/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
@@ -33,7 +39,9 @@ import {
   TEST_FIELDS,
   typeCardNote,
   waitForCards,
+  type ExpectedRequest,
 } from '../../../test/helpers/email-reviews';
+import { makeManual, makeQueued } from '../../../test/helpers/mailbox';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { makeMe } from '../../../test/helpers/session';
@@ -42,10 +50,76 @@ import enMailbox from '../../i18n/en/mailbox.json';
 import viMailbox from '../../i18n/vi/mailbox.json';
 import { getNavItems } from '../../layout/nav-items';
 import { equipmentKeys } from '../../queries/equipment';
-import { mailboxKeys } from '../../queries/mailbox';
+import { clearMailMarks } from '../../queries/mail-marks';
+import { currentQueueEpoch, mailboxKeys } from '../../queries/mailbox';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
 import { formatUserDateTime } from '../users/user-helpers';
+
+const SLOW = { timeout: 15_000 };
+
+function vnTodayPeriod(): { from: string; to: string } {
+  const vnMs = Date.now() + 7 * 60 * 60 * 1000;
+  const toDate = new Date(vnMs);
+  const fromDate = new Date(vnMs - 6 * 24 * 60 * 60 * 1000);
+  return {
+    from: fromDate.toISOString().slice(0, 10),
+    to: toDate.toISOString().slice(0, 10),
+  };
+}
+
+function listReq(
+  overrides: Partial<{
+    line: string;
+    from: string;
+    to: string;
+    status: string;
+    page: number;
+    page_size: number;
+  }> = {},
+): ExpectedRequest {
+  const period = vnTodayPeriod();
+  return {
+    method: 'GET',
+    path: '/emails/reviews',
+    query: {
+      line: 'CRS',
+      from: period.from,
+      to: period.to,
+      status: 'TODO',
+      page: 1,
+      page_size: 10,
+      ...overrides,
+    },
+    body: {},
+  };
+}
+
+function summaryReq(
+  overrides: Partial<{ line: string; from: string; to: string }> = {},
+): ExpectedRequest {
+  const period = vnTodayPeriod();
+  return {
+    method: 'GET',
+    path: '/emails/reviews/summary',
+    query: {
+      line: 'CRS',
+      from: period.from,
+      to: period.to,
+      ...overrides,
+    },
+    body: {},
+  };
+}
+
+function putReq(id: number, body: Record<string, unknown>): ExpectedRequest {
+  return {
+    method: 'PUT',
+    path: `/emails/${id}/review`,
+    query: {},
+    body,
+  };
+}
 
 const NOTE_CANARY = 'Ghi chú kín mẫu 901';
 const SENSITIVE_CANARIES = [
@@ -82,7 +156,7 @@ function seedMailboxAndEquipmentCaches(
     total: 1,
     items: [{ id: 501, subject: REVIEW_CANARY_SUBJECT }],
   });
-  queryClient.setQueryData(mailboxKeys.queue(userId, { page: 1 }), {
+  queryClient.setQueryData(mailboxKeys.queue(userId, { page: 1 }, currentQueueEpoch()), {
     total: 1,
     items: [{ id: 501, subject: REVIEW_CANARY_SUBJECT }],
   });
@@ -191,10 +265,11 @@ function readNestedKey(obj: Record<string, unknown>, dottedKey: string): unknown
   return cursor;
 }
 
-describe('EmailReviewsPage (EM-03)', () => {
+describe('EmailReviewsPage (EM-03)', SLOW, () => {
   setupEmailReviewTests();
 
   afterEach(async () => {
+    clearMailMarks();
     await act(async () => {
       await i18n.changeLanguage('vi');
     });
@@ -290,9 +365,22 @@ describe('EmailReviewsPage (EM-03)', () => {
       api.requests,
       markSave1,
       [
-        { method: 'PUT', path: '/emails/501/review' },
-        { method: 'GET', path: '/emails/reviews' },
-        { method: 'GET', path: '/emails/reviews/summary' },
+        putReq(501, {
+          base_version: 0,
+          reading_hash: REVIEW_HASH_1,
+          correct: {
+            reference_no: true,
+            equipment: true,
+            fault_start_time: true,
+            fault_description: true,
+            tower: false,
+            contact: true,
+            lifecycle: true,
+          },
+          note: null,
+        }),
+        listReq(),
+        summaryReq(),
       ],
       'Lưu thư 501 phải gửi đúng 1 PUT, 1 GET danh sách và 1 GET tổng hợp',
     );
@@ -348,9 +436,14 @@ describe('EmailReviewsPage (EM-03)', () => {
         api.requests,
         mark,
         [
-          { method: 'PUT', path: '/emails/501/review' },
-          { method: 'GET', path: '/emails/reviews' },
-          { method: 'GET', path: '/emails/reviews/summary' },
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect(),
+            note: null,
+          }),
+          listReq(),
+          summaryReq(),
         ],
         'Lưu thành công phải gửi đúng PUT, GET danh sách và GET tổng hợp',
       );
@@ -386,7 +479,14 @@ describe('EmailReviewsPage (EM-03)', () => {
       expectExactRequestsSince(
         api.requests,
         mark,
-        [{ method: 'PUT', path: '/emails/501/review' }],
+        [
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect('tower'),
+            note: 'Ghi chú giữ lại',
+          }),
+        ],
         '409 STALE_VERSION không được tự gọi thêm GET nào',
       );
       expectCardState(501, {
@@ -403,10 +503,7 @@ describe('EmailReviewsPage (EM-03)', () => {
       expectExactRequestsSince(
         api.requests,
         markReload,
-        [
-          { method: 'GET', path: '/emails/reviews' },
-          { method: 'GET', path: '/emails/reviews/summary' },
-        ],
+        [listReq(), summaryReq()],
         'Bấm Tải bản mới phải gọi đúng 1 GET danh sách và 1 GET tổng hợp',
       );
     });
@@ -437,9 +534,14 @@ describe('EmailReviewsPage (EM-03)', () => {
         api.requests,
         mark,
         [
-          { method: 'PUT', path: '/emails/501/review' },
-          { method: 'GET', path: '/emails/reviews' },
-          { method: 'GET', path: '/emails/reviews/summary' },
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect(),
+            note: 'Ghi chú sẽ xóa',
+          }),
+          listReq(),
+          summaryReq(),
         ],
         '409 EMAIL_READING_CHANGED phải gửi đúng PUT, GET danh sách và GET tổng hợp',
       );
@@ -491,9 +593,14 @@ describe('EmailReviewsPage (EM-03)', () => {
         api.requests,
         mark,
         [
-          { method: 'PUT', path: '/emails/501/review' },
-          { method: 'GET', path: '/emails/reviews' },
-          { method: 'GET', path: '/emails/reviews/summary' },
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect(),
+            note: null,
+          }),
+          listReq(),
+          summaryReq(),
         ],
         '422 phải gọi đúng PUT, GET danh sách và GET tổng hợp',
       );
@@ -537,9 +644,14 @@ describe('EmailReviewsPage (EM-03)', () => {
         api.requests,
         mark,
         [
-          { method: 'PUT', path: '/emails/501/review' },
-          { method: 'GET', path: '/emails/reviews' },
-          { method: 'GET', path: '/emails/reviews/summary' },
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect(),
+            note: null,
+          }),
+          listReq(),
+          summaryReq(),
         ],
         '404 phải gọi đúng PUT, GET danh sách và GET tổng hợp',
       );
@@ -576,7 +688,14 @@ describe('EmailReviewsPage (EM-03)', () => {
       expectExactRequestsSince(
         api.requests,
         mark1,
-        [{ method: 'PUT', path: '/emails/501/review' }],
+        [
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect('contact'),
+            note: 'Ghi chú giữ nguyên',
+          }),
+        ],
         '429 không được tự gửi lại hay gọi thêm GET',
       );
       expectCardState(501, {
@@ -598,7 +717,14 @@ describe('EmailReviewsPage (EM-03)', () => {
       expectExactRequestsSince(
         api.requests,
         mark2,
-        [{ method: 'PUT', path: '/emails/501/review' }],
+        [
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect('contact'),
+            note: 'Ghi chú giữ nguyên',
+          }),
+        ],
         'Mất mạng không được tự gửi lại hay gọi thêm GET',
       );
       expectCardState(501, {
@@ -780,7 +906,14 @@ describe('EmailReviewsPage (EM-03)', () => {
     expectExactRequestsSince(
       api.requests,
       mark,
-      [{ method: 'PUT', path: '/emails/501/review' }],
+      [
+        putReq(501, {
+          base_version: 0,
+          reading_hash: REVIEW_HASH_1,
+          correct: allCorrect(),
+          note: null,
+        }),
+      ],
       'Bấm Lưu 2 lần chỉ gửi đúng 1 PUT',
     );
 
@@ -858,15 +991,10 @@ describe('EmailReviewsPage (EM-03)', () => {
       api.requests,
       markApply,
       [
-        { method: 'GET', path: '/emails/reviews' },
-        { method: 'GET', path: '/emails/reviews/summary' },
+        listReq({ from: '2026-12-01', to: '2026-12-09' }),
+        summaryReq({ from: '2026-12-01', to: '2026-12-09' }),
       ],
       'Áp bộ lọc ngày hợp lệ phải gửi đúng GET danh sách và GET tổng hợp',
-    );
-    expectSafe(
-      api.since(markApply)[0]?.query['from'] === '2026-12-01' &&
-        api.since(markApply)[0]?.query['to'] === '2026-12-09',
-      'GET danh sách phải gửi đúng from/to mới',
     );
 
     // Draft + tab switch -> Stay keeps draft and sends 0 GETs.
@@ -907,15 +1035,10 @@ describe('EmailReviewsPage (EM-03)', () => {
       api.requests,
       markDiscardDate,
       [
-        { method: 'GET', path: '/emails/reviews' },
-        { method: 'GET', path: '/emails/reviews/summary' },
+        listReq({ from: '2026-12-02', to: '2026-12-09' }),
+        summaryReq({ from: '2026-12-02', to: '2026-12-09' }),
       ],
       'Chọn Bỏ đổi ngày phải gửi đúng GET danh sách và GET tổng hợp',
-    );
-    expectSafe(
-      api.since(markDiscardDate)[0]?.query['from'] === '2026-12-02' &&
-        api.since(markDiscardDate)[1]?.query['from'] === '2026-12-02',
-      'Cả danh sách và tổng hợp phải dùng ngày mới',
     );
   });
 
@@ -1079,10 +1202,10 @@ describe('EmailReviewsPage (EM-03)', () => {
     expectExactRequestsSince(
       api.requests,
       mark,
-      [{ method: 'GET', path: '/emails/reviews' }],
+      [listReq({ status: 'DONE' })],
       'Đổi thẻ khi tổng hợp không đổi kỳ chỉ gọi đúng 1 GET danh sách mới',
     );
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expectSafe(screen.queryByRole('dialog') === null, 'Không được mở hộp hỏi khi không còn nháp');
   });
 
   it('T05-16: STALE_VERSION card keeps all 7 choices and note pinned even after reload drops it, until Load latest', async () => {
@@ -1111,7 +1234,14 @@ describe('EmailReviewsPage (EM-03)', () => {
     expectExactRequestsSince(
       api.requests,
       mark409,
-      [{ method: 'PUT', path: '/emails/501/review' }],
+      [
+        putReq(501, {
+          base_version: 0,
+          reading_hash: REVIEW_HASH_1,
+          correct: allCorrect('equipment'),
+          note: 'Ghi chú khi xung đột',
+        }),
+      ],
       '409 STALE_VERSION không được tự gọi thêm GET',
     );
 
@@ -1139,10 +1269,7 @@ describe('EmailReviewsPage (EM-03)', () => {
     expectExactRequestsSince(
       api.requests,
       markLoadLatest,
-      [
-        { method: 'GET', path: '/emails/reviews' },
-        { method: 'GET', path: '/emails/reviews/summary' },
-      ],
+      [listReq(), summaryReq()],
       'Bấm Tải bản mới phải gọi đúng 1 GET danh sách và 1 GET tổng hợp',
     );
   });
@@ -1335,7 +1462,7 @@ describe('EmailReviewsPage (EM-03)', () => {
       () => router().pathname === '/dang-nhap',
       'Hết phiên khi còn nháp phải về trang đăng nhập không hỏi',
     );
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expectSafe(screen.queryByRole('dialog') === null, 'Hết phiên không được mở hộp hỏi');
   });
 
   it('T05-20b: leaving screen with draft and choosing Discard proceeds to destination', async () => {
@@ -1380,7 +1507,7 @@ describe('EmailReviewsPage (EM-03)', () => {
       () => router().pathname === '/tai-khoan',
       'Buộc đổi mật khẩu khi còn nháp phải đi thẳng không hỏi',
     );
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expectSafe(screen.queryByRole('dialog') === null, 'Buộc đổi mật khẩu không được mở hộp hỏi');
   });
 
   it('T05-22a: GET source 403 while /me hangs clears screen, note input, draft, saved, and all caches', async () => {
@@ -1427,8 +1554,11 @@ describe('EmailReviewsPage (EM-03)', () => {
     await settle();
 
     expectNoSensitiveTextOnScreen();
-    expect(screen.queryByTestId('email-reviews-summary')).toBeNull();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expectSafe(
+      screen.queryByTestId('email-reviews-summary') === null,
+      'Tổng hợp phải biến mất sau 403',
+    );
+    expectSafe(screen.queryByRole('dialog') === null, 'Hộp hỏi phải đóng sau 403');
     expectUserCachesClean(queryClient);
 
     // Leaving screen must not prompt because drafts were wiped.
@@ -1441,10 +1571,9 @@ describe('EmailReviewsPage (EM-03)', () => {
     );
   });
 
-  it('T05-22b: GET list, GET summary, and PUT 403 with source panel open wipe all data/caches and block late 200s before and after Retry', async () => {
-    const sources: Array<'list' | 'summary' | 'put'> = ['list', 'summary', 'put'];
-
-    for (const trigger of sources) {
+  it.each(['list', 'summary', 'put'] as const)(
+    'T05-22b (%s): 403 with source panel open wipes all data/caches, isolates seeded old list & summary keys on Retry, and blocks late 200s',
+    async (trigger) => {
       const oldList = createDeferred<Page<EmailReviewItemDto>>();
       const oldSummary = createDeferred<EmailReviewSummaryDto>();
       const oldSource = createDeferred<EmailSourceDto>();
@@ -1494,8 +1623,17 @@ describe('EmailReviewsPage (EM-03)', () => {
       });
 
       const session = reviewSession(['email.handle'], { hangRefresh: true });
-      const { queryClient, unmount } = renderEmailReviews({ session });
+      const { queryClient } = renderEmailReviews({ session });
       await waitForCards([501, 502]);
+
+      // Capture exact old list and summary keys before 403 so we can seed BOTH after 403!
+      const oldListKey = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['emailReviews', 'list'] })[0]!.queryKey;
+      const oldSummaryKey = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['emailReviews', 'summary'] })[0]!.queryKey;
+      const oldView = oldListKey[3];
 
       // Save 502 so `saved` is populated, open real source panel, create draft + note, seed caches.
       fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
@@ -1533,7 +1671,10 @@ describe('EmailReviewsPage (EM-03)', () => {
       await settle();
 
       expectNoSensitiveTextOnScreen();
-      expect(screen.queryByTestId('email-reviews-summary')).toBeNull();
+      expectSafe(
+        screen.queryByTestId('email-reviews-summary') === null,
+        'Tổng hợp phải biến mất sau 403',
+      );
       expectUserCachesClean(queryClient);
 
       // Late 200s arriving BEFORE clicking Retry must not resurrect data or enter readable cache.
@@ -1543,7 +1684,11 @@ describe('EmailReviewsPage (EM-03)', () => {
       expectNoSensitiveTextOnScreen();
       expectUserCachesClean(queryClient);
 
-      // Click Retry while new GETs are pending -> exact 2 fresh GETs and old data must NEVER appear!
+      // Seed stale data into BOTH old list AND old summary keys so reusing `view` on Retry fails immediately!
+      queryClient.setQueryData(oldListKey, { total: 1, items: [items[0]!] });
+      queryClient.setQueryData(oldSummaryKey, makeSummary(items));
+
+      // Click Retry while new GETs are pending -> exact 2 fresh GETs and old seeded data must NEVER appear!
       phase = 'retry';
       const listBeforeRetry = listAttempt;
       const summaryBeforeRetry = summaryAttempt;
@@ -1556,14 +1701,19 @@ describe('EmailReviewsPage (EM-03)', () => {
       expectExactRequestsSince(
         api.requests,
         markRetry,
-        [
-          { method: 'GET', path: '/emails/reviews' },
-          { method: 'GET', path: '/emails/reviews/summary' },
-        ],
+        [listReq(), summaryReq()],
         `[${trigger}] Bấm Thử lại phải gửi đúng GET danh sách và GET tổng hợp`,
       );
 
-      // Late 200s arriving AFTER clicking Retry while new GETs are still pending must also never show or enter cache!
+      // While new GETs hang, neither seeded old list nor seeded old summary may appear!
+      expectNoSensitiveTextOnScreen();
+      expect(cardIds().length).toBe(0);
+      expectSafe(
+        screen.queryByTestId('email-reviews-summary') === null,
+        'Khóa tổng hợp cũ cấy sẵn không được hiện khi bấm Thử lại',
+      );
+
+      // Late 200s arriving AFTER clicking Retry while new GETs are still pending must also never show or enter new view cache!
       if (trigger === 'list') oldSummary.resolve(makeSummary(items));
       if (trigger === 'summary' || trigger === 'put')
         oldList.resolve({ total: 1, items: [items[0]!] });
@@ -1571,11 +1721,15 @@ describe('EmailReviewsPage (EM-03)', () => {
       expectNoSensitiveTextOnScreen();
       expect(cardIds().length).toBe(0);
       expectSafe(
+        screen.queryByTestId('email-reviews-summary') === null,
+        '200 cũ về sau Thử lại không được dựng tổng hợp cũ',
+      );
+      expectSafe(
         queryClient
           .getQueryCache()
           .findAll({ queryKey: ['emailReviews'] })
-          .filter((q) => q.state.data !== undefined).length === 0,
-        '200 cũ về sau Thử lại không được vào cache đọc được',
+          .filter((q) => q.queryKey[3] !== oldView && q.state.data !== undefined).length === 0,
+        '200 cũ về sau Thử lại không được vào cache của lượt mới',
       );
 
       newList.resolve({ total: 0, items: [] });
@@ -1585,9 +1739,8 @@ describe('EmailReviewsPage (EM-03)', () => {
         `[${trigger}] GET mới trả rỗng phải hiện màn sạch`,
       );
       expectNoSensitiveTextOnScreen();
-      unmount();
-    }
-  });
+    },
+  );
 
   it('T05-22c: late PUT 403 after Discard, leave, and reopen in same session denies new screen and cleans cache; session switch ignores it', async () => {
     const put1 = createDeferred<EmailReviewItemDto>();
@@ -1673,7 +1826,10 @@ describe('EmailReviewsPage (EM-03)', () => {
     put2.reject(apiError(403, 'FORBIDDEN'));
     await settle();
     expectExactIdSet(cardIds(), [501], 'Đổi phiên trước khi PUT cũ 403 không được đụng phiên mới');
-    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    expectSafe(
+      screen.queryByRole('button', { name: 'Thử lại' }) === null,
+      'Phiên mới không được vào trạng thái từ chối',
+    );
     expectSafe(
       view2.queryClient
         .getQueryCache()
@@ -1701,7 +1857,10 @@ describe('EmailReviewsPage (EM-03)', () => {
     await settle();
 
     expectExactIdSet(cardIds(), [501], 'Thư gốc 404 không được làm mất thẻ');
-    expect(screen.queryByTestId('email-reviews-summary')).not.toBeNull();
+    expectSafe(
+      screen.queryByTestId('email-reviews-summary') !== null,
+      'Tổng hợp phải giữ nguyên khi thư gốc 404',
+    );
     expectCardState(501, {
       answers: { ...allNullAnswers(), tower: false },
       note: 'Nháp giữ nguyên khi thư gốc 404',
@@ -2132,13 +2291,21 @@ describe('EmailReviewsPage (EM-03)', () => {
       errorIncludes: null,
     });
 
-    // Re-selecting & saving A MUST send reading_hash = H3 (not H1)!
+    // Re-selecting & saving A MUST send full PUT body with reading_hash = H3 (not H1)!
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    pickFieldAnswer(501, 'tower', false);
+    typeCardNote(501, 'Lưu lại bản H3');
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
     await waitForCards([]);
-    expectSafe(
-      api.puts().at(-1)?.body['reading_hash'] === REVIEW_HASH_3,
-      'Chọn lại và lưu sau đổi hash phải gửi đúng reading_hash mới',
+    expectSafeEqual(
+      api.puts().at(-1)?.body,
+      {
+        base_version: 0,
+        reading_hash: REVIEW_HASH_3,
+        correct: allCorrect('tower'),
+        note: 'Lưu lại bản H3',
+      },
+      'Chọn lại và lưu sau đổi hash phải gửi đủ toàn bộ thân PUT mới',
     );
   });
 
@@ -2401,7 +2568,7 @@ describe('EmailReviewsPage (EM-03)', () => {
       pickFieldAnswer(501, 'tower', false);
       fireEvent.change(fromInput, { target: { value: '2026-12-30' } });
       fireEvent.change(toInput, { target: { value: '2026-12-20' } });
-      expect(screen.queryByRole('dialog')).toBeNull();
+      expectSafe(screen.queryByRole('dialog') === null, 'Ngày sai không được mở hộp hỏi');
 
       items.length = 0;
       await view.queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
@@ -2446,7 +2613,11 @@ describe('EmailReviewsPage (EM-03)', () => {
     await queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
     await waitForSafe(
       () => screen.queryByRole('button', { name: 'Thử lại' }) !== null,
-      'GET nền trả 500 phải hiện câu lỗi và nút Thử lại',
+      'GET nền trả 500 phải hiện nút Thử lại',
+    );
+    expectSafe(
+      (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
+      'GET nền trả 500 phải hiện đúng câu lỗi 500 trên màn',
     );
 
     expectExactIdSet(cardIds(), [501], 'Thẻ xung đột vẫn phải còn khi GET nền trả 500');
@@ -2599,5 +2770,808 @@ describe('EmailReviewsPage (EM-03)', () => {
 
       unmount();
     }
-  }, 15_000);
+  });
+
+  it('T05-29a (screen): at DONE, PUT A 403 and PUT B 200 before unmount leave no saved DTO on Retry before new list arrives', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    const putB = createDeferred<EmailReviewItemDto>();
+    const retryList = createDeferred<Page<EmailReviewItemDto>>();
+    let putAStarted = false;
+    let putBStarted = false;
+    let holdNextList = false;
+
+    const itemA = makeReviewItem({
+      id: 501,
+      reading_hash: REVIEW_HASH_1,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: 'A v1',
+        reviewed_by: { id: 5, full_name: 'Điều Phối Mẫu' },
+        reviewed_at: '2026-12-28T10:00:00+07:00',
+      },
+    });
+    const itemB = makeReviewItem({
+      id: 502,
+      reading_hash: REVIEW_HASH_2,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: 'B v1',
+        reviewed_by: { id: 5, full_name: 'Điều Phối Mẫu' },
+        reviewed_at: '2026-12-28T10:00:00+07:00',
+      },
+    });
+    const savedB = makeReviewItem({
+      id: 502,
+      reading_hash: REVIEW_HASH_2,
+      review: {
+        version: 2,
+        stale: false,
+        correct: allCorrect('tower'),
+        note: NOTE_CANARY,
+        reviewed_by: { id: 5, full_name: 'Điều Phối Mẫu' },
+        reviewed_at: '2026-12-29T10:00:00+07:00',
+      },
+    });
+
+    mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'PUT' && req.path === '/emails/502/review') {
+          putBStarted = true;
+          return putB.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews' && holdNextList) {
+          return retryList.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    renderEmailReviews();
+    await waitForSafe(() => screen.queryByTestId('review-tab-DONE') !== null, 'Tab phải hiện');
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await waitForCards([501, 502]);
+
+    pickFieldAnswer(501, 'tower', false);
+    pickFieldAnswer(502, 'tower', false);
+    typeCardNote(502, NOTE_CANARY);
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted && putBStarted, 'Cả PUT A và PUT B phải đã bắt đầu');
+
+    // A returns 403 and B returns 200 in the same turn before React unmounts EmailReviewsBody!
+    await act(async () => {
+      putA.reject(apiError(403, 'FORBIDDEN'));
+      putB.resolve(savedB);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitForSafe(
+      () => screen.queryByRole('button', { name: 'Thử lại' }) !== null,
+      'Màn phải vào trạng thái từ chối sau khi A trả 403',
+    );
+    expectNoSensitiveTextOnScreen();
+
+    // Retry while new list GET is still pending (or returns stale v1) -> B v2 must NEVER appear!
+    holdNextList = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await settle();
+    expect(cardIds().length).toBe(0);
+    expectNoSensitiveTextOnScreen();
+
+    retryList.resolve({ total: 1, items: [itemB] });
+    await waitForCards([502]);
+    // Because saved[502] was never written while denied, server's v1 renders directly (no NOTE_CANARY from savedB!).
+    expectSafe(
+      cardScope(502).getByLabelText<HTMLTextAreaElement>('Ghi chú').value === 'B v1',
+      'Sau Thử lại không được còn bản lưu v2 của B trong state.saved',
+    );
+  });
+
+  it('T05-31a: with list [A, B] and an in-flight list GET, PUT A 404 removes A from review list cache & screen, clears summary & equipment cache, and survives hanging/500 reload', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    const inflightListGet = createDeferred<Page<EmailReviewItemDto>>();
+    const reloadListAfter404 = createDeferred<Page<EmailReviewItemDto>>();
+    const reloadSummaryAfter404 = createDeferred<EmailReviewSummaryDto>();
+    let putAStarted = false;
+    let listCalls = 0;
+    let summaryCalls = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          if (listCalls === 2) return inflightListGet.promise;
+          if (listCalls === 3) return reloadListAfter404.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews/summary') {
+          summaryCalls += 1;
+          if (summaryCalls === 2) return reloadSummaryAfter404.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient } = renderEmailReviews();
+    await waitForCards([501, 502]);
+    expect(listCalls).toBe(1);
+    expect(summaryCalls).toBe(1);
+
+    queryClient.setQueryData(equipmentKeys.listEquipment(ME_ID, { page: 1 }), {
+      total: 1,
+      items: [{ id: 101 }],
+    });
+
+    // Start PUT A.
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    // Start a background list GET (so Query.#revertState holds [A, B] while fetching!).
+    void queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
+    await waitForSafe(() => listCalls === 2, 'GET danh sách nền phải đang chạy');
+
+    // PUT A returns 404 while list GET #2 is in flight -> cancels #2, starts #3 (held) & summary #2 (held)!
+    putA.reject(apiError(404, 'NOT_FOUND'));
+    await waitForCards([502]);
+    await waitForSafe(() => listCalls === 3, 'GET danh sách mới sau 404 phải đã bắt đầu');
+    await waitForSafe(() => summaryCalls === 2, 'GET tổng hợp mới sau 404 phải đã bắt đầu');
+
+    // Verify list cache itself no longer contains A (even after cancelQueries settled!), keeps B, total = 1!
+    const cachedLists = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['emailReviews', 'list'] })
+      .map((q) => q.state.data as Page<EmailReviewItemDto> | undefined)
+      .filter((d): d is Page<EmailReviewItemDto> => d !== undefined);
+    expectSafe(cachedLists.length === 1, 'Phải còn 1 bản cache danh sách kiểm tay');
+    expectSafe(
+      cachedLists[0]!.total === 1 &&
+        cachedLists[0]!.items.length === 1 &&
+        cachedLists[0]!.items[0]!.email.id === 502,
+      'Cache danh sách kiểm tay phải bỏ A (total giảm còn 1), giữ nguyên B (không bị cancelQueries revert)',
+    );
+    // Summary must be empty (no old counts shown!) and equipment search cache must be cleaned.
+    expectSafe(
+      screen.queryByTestId('email-reviews-summary') === null,
+      'Tổng hợp không được hiện số cũ khi GET tổng hợp mới còn treo',
+    );
+    expectSafe(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['emailReviews', 'summary'] })
+        .every((q) => q.state.data === undefined),
+      'Cache tổng hợp phải trống sau 404',
+    );
+    expectSafe(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['equipment'] })
+        .every((q) => q.state.data === undefined),
+      'Cache tìm máy phải được dọn khi 404',
+    );
+
+    // Now the fresh reload GET fails with 500 -> cache AND screen STILL have no A, keep B, summary has no old counts!
+    reloadListAfter404.reject(apiError(500, 'INTERNAL_ERROR'));
+    reloadSummaryAfter404.reject(apiError(500, 'INTERNAL_ERROR'));
+    await waitForSafe(
+      () => (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
+      'GET mới trả 500 phải hiện câu lỗi',
+    );
+    expectExactIdSet(cardIds(), [502], 'Sau khi GET mới lỗi 500, màn vẫn không còn A và còn B');
+    expectSafe(
+      screen.queryByTestId('email-reviews-summary') === null,
+      'Sau khi GET tổng hợp mới lỗi 500, không được hiện số tổng hợp cũ',
+    );
+    const cachedListsAfter500 = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['emailReviews', 'list'] })
+      .map((q) => q.state.data as Page<EmailReviewItemDto> | undefined)
+      .filter((d): d is Page<EmailReviewItemDto> => d !== undefined);
+    expectSafe(
+      cachedListsAfter500.length === 1 &&
+        cachedListsAfter500[0]!.items.every((item) => item.email.id !== 501) &&
+        cachedListsAfter500[0]!.items.some((item) => item.email.id === 502),
+      'Sau lỗi 500, cache danh sách kiểm tay vẫn không còn A và giữ B',
+    );
+  });
+
+  it('T05-31b: PUT A pending -> Discard, leave, reopen EM-03 with draft on A -> old PUT A 404 hides A and drops orphan draft immediately', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    const holdReloadAfter404 = createDeferred<Page<EmailReviewItemDto>>();
+    let putAStarted = false;
+    let todoCalls = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (
+          req.method === 'GET' &&
+          req.path === '/emails/reviews' &&
+          req.query['status'] === 'TODO'
+        ) {
+          todoCalls += 1;
+          if (todoCalls === 3) return holdReloadAfter404.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews();
+    await waitForCards([501, 502]);
+
+    // Start PUT A, then leave via Discard.
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    act(() => {
+      router().navigate('/tai-khoan');
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForSafe(() => router().pathname === '/tai-khoan', 'Phải rời sang trang tài khoản');
+
+    // Reopen EM-03 in the same session and create a draft on A.
+    act(() => {
+      router().navigate('/kiem-tra-doc-thu');
+    });
+    await waitForCards([501, 502]);
+    pickFieldAnswer(501, 'tower', false);
+
+    // Old PUT A returns 404 while reload GET is held -> A disappears IMMEDIATELY and its draft is gone!
+    putA.reject(apiError(404, 'NOT_FOUND'));
+    await waitForCards([502]);
+    await waitForSafe(() => todoCalls === 3, 'GET mới sau 404 phải đã bắt đầu');
+
+    // Because `mailGone` cleared entries[501], switching to DONE must NOT prompt Discard modal!
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await settle();
+    expectSafe(
+      screen.queryByRole('dialog') === null,
+      'Nhánh mailGone phải xóa nháp của thư A nên đổi thẻ không được mở hộp hỏi',
+    );
+  });
+
+  it('T05-32a: PUT A pending -> leave -> open EmailDetailPage for B & type manual edit -> PUT A 404 keeps modal open, draft intact, and B saves', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putAStarted = false;
+    let patchBody: Record<string, unknown> | null = null;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const detailB: EmailDetailDto = makeQueued({
+      id: 502,
+      subject: 'Thư B đang sửa tay',
+      version: 3,
+    });
+
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/502') {
+          return detailB;
+        }
+        if (req.method === 'GET' && req.path === '/equipment') {
+          return { total: 0, items: [] };
+        }
+        if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+          patchBody = req.body;
+          return {
+            email: {
+              ...detailB,
+              version: 4,
+              manual: makeManual({ reference_no: 'INC-SUA-B-999' }),
+            },
+          };
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews({ realMailboxRoutes: true });
+    await waitForCards([501]);
+
+    // Start PUT A, then Discard and navigate to EmailDetailPage for B.
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    act(() => {
+      router().navigate('/hop-thu/502');
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-actions') !== null,
+      'Trang chi tiết thư B phải mở xong',
+    );
+
+    // Open manual edit modal on B and type a draft!
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa tay B phải mở');
+    const dialogEl = screen.getByRole('dialog');
+    const refInput = within(dialogEl).getByLabelText<HTMLInputElement>('Mã sự cố');
+    fireEvent.change(refInput, { target: { value: 'INC-SUA-B-999' } });
+
+    // Old PUT A returns 404 -> B's modal MUST stay open and draft MUST keep exact typed text!
+    putA.reject(apiError(404, 'NOT_FOUND'));
+    await settle();
+
+    expectSafe(screen.queryByRole('dialog') !== null, 'Hộp sửa tay của thư B phải vẫn đang mở');
+    const refInputAfter = within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>(
+      'Mã sự cố',
+    );
+    expectSafe(
+      refInputAfter.value === 'INC-SUA-B-999',
+      'Nháp trong hộp sửa tay của thư B phải còn đủ chữ đã gõ',
+    );
+
+    // Saving B succeeds!
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => patchBody !== null, 'Thư B phải lưu được bản sửa tay');
+    expectSafe(
+      patchBody!['reference_no'] === 'INC-SUA-B-999',
+      'PATCH lưu thư B phải gửi đúng mã sự cố đã nhập',
+    );
+  });
+
+  it('T05-32b: PUT A pending -> leave -> on MailboxPage and on EmailQueuePage -> PUT A 404 hides A and triggers exact 1 reload GET', async () => {
+    // Part 1: MailboxPage (/hop-thu)
+    {
+      const putA = createDeferred<EmailReviewItemDto>();
+      const reloadMailbox = createDeferred<Page<EmailDetailDto>>();
+      let putAStarted = false;
+      let mailboxGets = 0;
+
+      const mailA = makeQueued({ id: 501, subject: 'Thư A trên hộp thư' });
+      const mailB = makeQueued({ id: 502, subject: 'Thư B trên hộp thư' });
+      const reviewA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+
+      mockEmailReviewsApi({
+        items: [reviewA],
+        handler: (req) => {
+          if (req.method === 'PUT' && req.path === '/emails/501/review') {
+            putAStarted = true;
+            return putA.promise;
+          }
+          if (req.method === 'GET' && req.path === '/me/preferences') {
+            return { screen_code: 'EM-01', columns_json: null, filters_json: null };
+          }
+          if (req.method === 'GET' && req.path === '/emails') {
+            mailboxGets += 1;
+            return mailboxGets === 1 ? { total: 2, items: [mailA, mailB] } : reloadMailbox.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
+      await waitForCards([501]);
+
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+      act(() => {
+        router().navigate('/hop-thu');
+      });
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+      await waitForSafe(
+        () =>
+          screen.queryByTestId('email-row-501') !== null &&
+          screen.queryByTestId('email-row-502') !== null,
+        'Danh sách hộp thư phải hiện đủ A và B',
+      );
+      expect(mailboxGets).toBe(1);
+
+      // PUT A returns 404 -> A disappears immediately and exact 1 reload GET runs!
+      putA.reject(apiError(404, 'NOT_FOUND'));
+      await waitForSafe(
+        () => screen.queryByTestId('email-row-501') === null,
+        'A phải biến mất ngay khỏi danh sách hộp thư',
+      );
+      await waitForSafe(() => mailboxGets === 2, 'Danh sách hộp thư phải gửi đúng 1 GET đọc lại');
+      await settle();
+      expect(mailboxGets).toBe(2);
+
+      reloadMailbox.resolve({ total: 1, items: [mailB] });
+      await waitForSafe(
+        () =>
+          screen.queryByTestId('email-row-502') !== null &&
+          screen.queryByTestId('email-row-501') === null,
+        'Sau khi đọc lại chỉ còn B trên danh sách hộp thư',
+      );
+      unmount();
+    }
+
+    // Part 2: EmailQueuePage (/hang-doi-thu)
+    {
+      const putA = createDeferred<EmailReviewItemDto>();
+      const reloadQueue = createDeferred<Page<EmailDetailDto>>();
+      let putAStarted = false;
+      let waitingQueueGets = 0;
+
+      const mailA = makeQueued({ id: 501, subject: 'Thư A trên hàng đợi' });
+      const mailB = makeQueued({ id: 502, subject: 'Thư B trên hàng đợi' });
+      const reviewA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+
+      mockEmailReviewsApi({
+        items: [reviewA],
+        handler: (req) => {
+          if (req.method === 'PUT' && req.path === '/emails/501/review') {
+            putAStarted = true;
+            return putA.promise;
+          }
+          if (req.method === 'GET' && req.path === '/me/preferences') {
+            return { screen_code: 'EM-02', columns_json: null, filters_json: null };
+          }
+          if (req.method === 'GET' && req.path === '/emails/queue/alert') {
+            return {
+              waiting: 1,
+              max_waiting: 10,
+              over_count: false,
+              over_wait: false,
+              wait_minutes: 0,
+            };
+          }
+          if (req.method === 'GET' && req.path === '/emails/queue') {
+            if (req.query['handled'] === true || req.query['handled'] === 'true') {
+              return { total: 0, items: [] };
+            }
+            waitingQueueGets += 1;
+            return waitingQueueGets === 1
+              ? { total: 2, items: [mailA, mailB] }
+              : reloadQueue.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
+      await waitForCards([501]);
+
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+      act(() => {
+        router().navigate('/hang-doi-thu');
+      });
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+      await waitForSafe(
+        () =>
+          screen.queryByTestId('email-row-501') !== null &&
+          screen.queryByTestId('email-row-502') !== null,
+        'Hàng đợi phải hiện đủ A và B',
+      );
+      expect(waitingQueueGets).toBe(1);
+
+      // PUT A returns 404 -> A disappears immediately and exact 1 reload GET for waiting queue runs!
+      putA.reject(apiError(404, 'NOT_FOUND'));
+      await waitForSafe(
+        () => screen.queryByTestId('email-row-501') === null,
+        'A phải biến mất ngay khỏi hàng đợi',
+      );
+      await waitForSafe(
+        () => waitingQueueGets === 2,
+        'Hàng đợi phải gửi đúng 1 GET đọc lại danh sách chờ',
+      );
+      await settle();
+      expect(waitingQueueGets).toBe(2);
+
+      reloadQueue.resolve({ total: 1, items: [mailB] });
+      await waitForSafe(
+        () =>
+          screen.queryByTestId('email-row-502') !== null &&
+          screen.queryByTestId('email-row-501') === null,
+        'Sau khi đọc lại chỉ còn B trên hàng đợi',
+      );
+      unmount();
+    }
+  });
+
+  it('T05-32c: PUT A pending -> leave -> open EmailDetailPage for A itself -> PUT A 404 hides A and shows 404 error', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putAStarted = false;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const detailA = makeQueued({ id: 501, subject: REVIEW_CANARY_SUBJECT });
+
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/501') {
+          return detailA;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews({ realMailboxRoutes: true });
+    await waitForCards([501]);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    act(() => {
+      router().navigate('/hop-thu/501');
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-header') !== null,
+      'Trang chi tiết chính thư A phải mở xong',
+    );
+
+    // PUT A returns 404 -> A hides immediately via markMailHidden and shows 404 error!
+    putA.reject(apiError(404, 'NOT_FOUND'));
+    await waitForSafe(
+      () => screen.queryByTestId('email-header') === null,
+      'Chi tiết chính thư A phải ẩn ngay khi PUT A trả 404',
+    );
+    expectSafe(
+      (document.body.textContent ?? '').includes('Không tìm thấy dữ liệu yêu cầu.'),
+      'Trang chi tiết A phải hiện câu báo lỗi 404',
+    );
+    expectNoSensitiveTextOnScreen();
+  });
+
+  it('T05-32d: PUT A 403 while EmailDetailPage for B has manual modal open triggers B reload -> 403 closes modal and leaves no B data', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putAStarted = false;
+    let detailBGets = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const detailB = makeQueued({ id: 502, subject: REVIEW_CANARY_SUBJECT });
+
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/502') {
+          detailBGets += 1;
+          return detailBGets === 1 ? detailB : Promise.reject(apiError(403, 'FORBIDDEN'));
+        }
+        if (req.method === 'GET' && req.path === '/equipment') {
+          return { total: 0, items: [] };
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient, router } = renderEmailReviews({ realMailboxRoutes: true });
+    await waitForCards([501]);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    act(() => {
+      router().navigate('/hop-thu/502');
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-actions') !== null,
+      'Trang chi tiết thư B phải mở xong',
+    );
+
+    // Open manual edit modal on B!
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa tay B phải đang mở');
+    expect(detailBGets).toBe(1);
+
+    // PUT A returns 403 -> denyReviews calls refreshMails -> B refetches, receives 403, closes modal, clears all B data!
+    putA.reject(apiError(403, 'FORBIDDEN'));
+    await waitForSafe(
+      () => screen.queryByRole('dialog') === null && detailBGets === 2,
+      'PUT A 403 phải kích hoạt đọc lại B và đóng hộp sửa khi B trả 403',
+    );
+    await waitForSafe(
+      () =>
+        (document.body.textContent ?? '').includes('Bạn không có quyền thực hiện thao tác này.'),
+      'Trang chi tiết B phải hiện câu lỗi 403',
+    );
+    expectNoSensitiveTextOnScreen();
+    expectSafe(
+      queryClient.getQueryData(mailboxKeys.detail(ME_ID, 502)) === undefined,
+      'Cache chi tiết thư B phải trống sau 403',
+    );
+  });
+
+  it('T05-33a: PUT A hangs -> list 403 -> Retry -> edit A -> Save returns busy -> Save stays clickable with draft intact; after old PUT finishes, Save sends exact 1 PUT', async () => {
+    const oldPutA = createDeferred<EmailReviewItemDto>();
+    let putCalls = 0;
+    let listCalls = 0;
+    let denyNextList = false;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const api = mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putCalls += 1;
+          return putCalls === 1 ? oldPutA.promise : NOT_HANDLED;
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          if (denyNextList) {
+            denyNextList = false;
+            return Promise.reject(apiError(403, 'FORBIDDEN'));
+          }
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient } = renderEmailReviews();
+    await waitForCards([501]);
+
+    // Step 1: Start PUT A (hangs).
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putCalls === 1, 'PUT A cũ phải đã bắt đầu');
+
+    // Step 2: List GET returns 403 -> screen enters denied.
+    denyNextList = true;
+    void queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
+    await waitForSafe(
+      () => screen.queryByRole('button', { name: 'Thử lại' }) !== null,
+      'Danh sách 403 phải đưa màn sang trạng thái từ chối',
+    );
+
+    // Step 3: Click Retry -> screen reloads A while old PUT A is STILL hanging!
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await waitForCards([501]);
+    expectSafe(listCalls >= 3, 'Thử lại phải tải lại danh sách mới');
+
+    // Step 4: Edit A and click Save -> runScopedWrite returns `busy`!
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    pickFieldAnswer(501, 'tower', false);
+    typeCardNote(501, 'Nháp giữ qua busy');
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await settle();
+
+    // Card MUST NOT be stuck in "saving": Save button is clickable again and draft is intact!
+    expect(putCalls).toBe(1);
+    expectCardState(501, {
+      answers: allCorrect('tower'),
+      note: 'Nháp giữ qua busy',
+      locked: false,
+      saveDisabled: false,
+      hasConflict: false,
+    });
+
+    // Step 5: Old PUT A finishes (releases lock) -> clicking Save again sends exact 1 new PUT!
+    oldPutA.reject(new TypeError('Failed to fetch'));
+    await settle();
+
+    const mark = api.mark();
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForCards([]);
+    await settle();
+    expect(putCalls).toBe(2);
+    expectExactRequestsSince(
+      api.requests,
+      mark,
+      [
+        putReq(501, {
+          base_version: 0,
+          reading_hash: REVIEW_HASH_1,
+          correct: allCorrect('tower'),
+          note: 'Nháp giữ qua busy',
+        }),
+        listReq(),
+        summaryReq(),
+      ],
+      'Sau khi PUT cũ xong, bấm Lưu lại phải gửi đúng 1 PUT và tải lại danh sách, tổng hợp',
+    );
+  });
+
+  it('T05-33b: clicking Save twice synchronously in one tick sends 1 PUT and keeps card locked until PUT finishes', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putCalls = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const items = [itemA];
+    const api = mockEmailReviewsApi({
+      items,
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putCalls += 1;
+          return putA.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    renderEmailReviews();
+    await waitForCards([501]);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    const mark = api.mark();
+    const saveBtn = cardScope(501).getByRole('button', { name: 'Lưu' });
+
+    // Fire two clicks synchronously in the SAME React batch before stateRef updates!
+    act(() => {
+      fireEvent.click(saveBtn);
+      fireEvent.click(saveBtn);
+    });
+    await waitForSafe(() => putCalls === 1, 'PUT đầu phải đã bắt đầu');
+    await settle();
+
+    // Must send ONLY 1 PUT, and card MUST stay locked (second click did NOT dispatch saveFinished/dropped)!
+    expect(putCalls).toBe(1);
+    expectExactRequestsSince(
+      api.requests,
+      mark,
+      [
+        putReq(501, {
+          base_version: 0,
+          reading_hash: REVIEW_HASH_1,
+          correct: allCorrect(),
+          note: null,
+        }),
+      ],
+      'Bấm Lưu hai lần trong một nhịp chỉ gửi đúng 1 PUT',
+    );
+    expectCardState(501, {
+      answers: allCorrect(),
+      note: '',
+      locked: true,
+      saveDisabled: true,
+    });
+
+    // Finish PUT -> card leaves TODO cleanly.
+    const savedA: EmailReviewItemDto = {
+      ...itemA,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: null,
+        reviewed_by: { id: 5, full_name: 'Điều Phối Mẫu' },
+        reviewed_at: '2026-12-29T10:00:00+07:00',
+      },
+    };
+    items[0] = savedA;
+    putA.resolve(savedA);
+    await waitForCards([]);
+  });
 });
