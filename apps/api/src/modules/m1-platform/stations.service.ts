@@ -177,7 +177,6 @@ export class StationsService {
         throw new ApiError(404, 'NOT_FOUND', 'Station not found');
       }
 
-      assertBaseVersion('Station', input.base_version, existing.version);
 
       const parentChanged = input.parent_id !== existing.parent_id;
 
