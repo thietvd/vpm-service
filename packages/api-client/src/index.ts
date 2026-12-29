@@ -108,6 +108,11 @@ export {
   updateEmailManual,
 } from './endpoints/mailbox.js';
 export {
+  listEmailReviews,
+  getEmailReviewSummary,
+  saveEmailReview,
+} from './endpoints/email-reviews.js';
+export {
   listEmailTemplates,
   getEmailTemplate,
   updateEmailTemplate,
