@@ -16,6 +16,7 @@ import {
 } from '../../src/modules/m3-equipment/schema.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -309,14 +310,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       })
       .returning();
 
-    const [c0] = await testApp.db
-      .insert(contacts)
-      .values({ customer_id: cust!.id, name: 'C0', gender: 'MALE', mobile_phone: '0900000100' })
-      .returning();
-    const [c1] = await testApp.db
-      .insert(contacts)
-      .values({ customer_id: cust!.id, name: 'C1', gender: 'MALE', mobile_phone: '0900 000 123' })
-      .returning();
+    const [c0] = await awaitSensitiveDb(
+      'insert existing contact C0',
+      testApp.db
+        .insert(contacts)
+        .values({ customer_id: cust!.id, name: 'C0', gender: 'MALE', mobile_phone: '0900000100' })
+        .returning(),
+    );
+    const [c1] = await awaitSensitiveDb(
+      'insert existing contact C1',
+      testApp.db
+        .insert(contacts)
+        .values({ customer_id: cust!.id, name: 'C1', gender: 'MALE', mobile_phone: '0900 000 123' })
+        .returning(),
+    );
     await testApp.db
       .insert(equipmentContacts)
       .values({ equipment_id: eqM1!.id, contact_id: c0!.id });
@@ -446,9 +453,17 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     );
 
     // 3a. Item 7 (plan exact data): 2 contacts BOTH named 'C1' with phone '0900000123' under same customer -> REF_AMBIGUOUS at name
-    await testApp.db
-      .insert(contacts)
-      .values({ customer_id: cust!.id, name: 'C1', gender: 'FEMALE', mobile_phone: '0900000123' });
+    await awaitSensitiveDb(
+      'insert exact ambiguous contact',
+      testApp.db
+        .insert(contacts)
+        .values({
+          customer_id: cust!.id,
+          name: 'C1',
+          gender: 'FEMALE',
+          mobile_phone: '0900000123',
+        }),
+    );
     const snapBeforeExactAmbig = await snapshotAllTables(testApp);
     const exactAmbigBuf = await buildXlsx(
       ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
@@ -472,10 +487,13 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     );
 
     // 3b. Case-insensitive + formatted-phone ambiguous contacts ('C-Case' vs 'c-case' with same digits) -> REF_AMBIGUOUS at name
-    await testApp.db.insert(contacts).values([
-      { customer_id: cust!.id, name: 'C-Case', gender: 'MALE', mobile_phone: '0900 000 125' },
-      { customer_id: cust!.id, name: 'c-case', gender: 'FEMALE', mobile_phone: '0900-000-125' },
-    ]);
+    await awaitSensitiveDb(
+      'insert case ambiguous contacts',
+      testApp.db.insert(contacts).values([
+        { customer_id: cust!.id, name: 'C-Case', gender: 'MALE', mobile_phone: '0900 000 125' },
+        { customer_id: cust!.id, name: 'c-case', gender: 'FEMALE', mobile_phone: '0900-000-125' },
+      ]),
+    );
     const snapBeforeCaseAmbig = await snapshotAllTables(testApp);
     const caseAmbigBuf = await buildXlsx(
       ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
@@ -710,17 +728,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .returning();
 
     // Seed 199 existing linked contacts
-    const seededContacts = await testApp.db
-      .insert(contacts)
-      .values(
-        Array.from({ length: 199 }, (_, i) => ({
-          customer_id: cust!.id,
-          name: `Seed ${i + 1}`,
-          gender: 'MALE',
-          mobile_phone: `0900000${String(i).padStart(3, '0')}`,
-        })),
-      )
-      .returning();
+    const seededContacts = await awaitSensitiveDb(
+      'insert 199 seed contacts',
+      testApp.db
+        .insert(contacts)
+        .values(
+          Array.from({ length: 199 }, (_, i) => ({
+            customer_id: cust!.id,
+            name: `Seed ${i + 1}`,
+            gender: 'MALE',
+            mobile_phone: `0900000${String(i).padStart(3, '0')}`,
+          })),
+        )
+        .returning(),
+    );
     await testApp.db.insert(equipmentContacts).values(
       seededContacts.map((c) => ({
         equipment_id: eqM1!.id,

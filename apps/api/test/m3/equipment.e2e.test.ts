@@ -21,6 +21,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -131,35 +132,38 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     branchAId = bA!.id;
     branchBId = bB!.id;
 
-    const [cA1, cA2, cB1] = await testApp.db
-      .insert(contacts)
-      .values([
-        {
-          customer_id: customerAId,
-          name: 'Contact A1',
-          gender: 'MALE',
-          mobile_phone: '0900000001',
-          created_at: now,
-          updated_at: now,
-        },
-        {
-          customer_id: customerAId,
-          name: 'Contact A2',
-          gender: 'FEMALE',
-          mobile_phone: '0900000002',
-          created_at: now,
-          updated_at: now,
-        },
-        {
-          customer_id: customerBId,
-          name: 'Contact B1',
-          gender: 'MALE',
-          mobile_phone: '0900000003',
-          created_at: now,
-          updated_at: now,
-        },
-      ])
-      .returning({ id: contacts.id });
+    const [cA1, cA2, cB1] = await awaitSensitiveDb(
+      'insert seed contacts',
+      testApp.db
+        .insert(contacts)
+        .values([
+          {
+            customer_id: customerAId,
+            name: 'Contact A1',
+            gender: 'MALE',
+            mobile_phone: '0900000001',
+            created_at: now,
+            updated_at: now,
+          },
+          {
+            customer_id: customerAId,
+            name: 'Contact A2',
+            gender: 'FEMALE',
+            mobile_phone: '0900000002',
+            created_at: now,
+            updated_at: now,
+          },
+          {
+            customer_id: customerBId,
+            name: 'Contact B1',
+            gender: 'MALE',
+            mobile_phone: '0900000003',
+            created_at: now,
+            updated_at: now,
+          },
+        ])
+        .returning({ id: contacts.id }),
+    );
     contactA1Id = cA1!.id;
     contactA2Id = cA2!.id;
     contactB1Id = cB1!.id;

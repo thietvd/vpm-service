@@ -18,6 +18,7 @@ import {
   equipmentModules,
 } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -1248,15 +1249,18 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         station_id: f.hnId,
       })
       .returning();
-    const [contactA] = await f.testApp.db
-      .insert(contacts)
-      .values({
-        customer_id: f.custAId,
-        name: 'Contact A',
-        gender: 'MALE',
-        mobile_phone: '0900000111',
-      })
-      .returning();
+    const [contactA] = await awaitSensitiveDb(
+      'insert linked contact',
+      f.testApp.db
+        .insert(contacts)
+        .values({
+          customer_id: f.custAId,
+          name: 'Contact A',
+          gender: 'MALE',
+          mobile_phone: '0900000111',
+        })
+        .returning(),
+    );
     await f.testApp.db.insert(equipmentContacts).values([
       { equipment_id: eqWithContact!.id, contact_id: contactA!.id },
       // Item 2: link contacts to out-of-scope test machines too so we verify ZERO info leak after OUT_OF_SCOPE

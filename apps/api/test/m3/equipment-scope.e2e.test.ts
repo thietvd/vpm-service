@@ -13,6 +13,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -83,17 +84,20 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     const cust = await insertTestCustomer(testApp.db, { name: 'Scope Bank Test' });
     customerId = cust.id;
     const now = new Date();
-    const [c] = await testApp.db
-      .insert(contacts)
-      .values({
-        customer_id: customerId,
-        name: 'Scope Contact',
-        gender: 'MALE',
-        mobile_phone: '0900000111',
-        created_at: now,
-        updated_at: now,
-      })
-      .returning({ id: contacts.id });
+    const [c] = await awaitSensitiveDb(
+      'insert scope contact',
+      testApp.db
+        .insert(contacts)
+        .values({
+          customer_id: customerId,
+          name: 'Scope Contact',
+          gender: 'MALE',
+          mobile_phone: '0900000111',
+          created_at: now,
+          updated_at: now,
+        })
+        .returning({ id: contacts.id }),
+    );
     contactId = c!.id;
 
     // Machine in HN-1 (child of HN)
