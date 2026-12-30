@@ -1,0 +1,1317 @@
+{
+  "FR-M1-01": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-01.login",
+        "text": "Đúng tài khoản, mật khẩu thì vào được, có phiên",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "logs in with valid credentials, sets secure session cookie, stores SHA-256 token_hash, records LOGIN_OK audit, and revokes old cookie on re-login"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-01.unique-account",
+        "text": "Tên đăng nhập không trùng",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "creates user with temp_password, forces password change, populates /me roles/permissions/stations, and never leaks password_hash or temp_password"
+          },
+          {
+            "file": "apps/web/e2e/real/users.spec.ts",
+            "title": "08-8, 08-20a, 08-5: tạo người nội bộ trên màn, trùng tên giữ nháp, chỉ sửa tên giữ mọi liên kết, ADMIN luôn tất cả trạm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-01.hash",
+        "text": "Hàm băm mật khẩu dùng Argon2id có muối và kiểm khớp NFC/NFD",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/password.test.ts",
+            "title": "hashes with Argon2id (m=19456, t=2, p=1) and verifies across NFC/NFD"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-01.hash-stored",
+        "text": "Đường ghi tài khoản (POST /users, đổi mật khẩu, cấp lại mật khẩu) lưu chuỗi băm Argon2id vào users.password_hash, không lưu chữ thường",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-01.lock",
+        "text": "Sai đủ số lần cấu hình thì khóa tạm, hết hạn khóa thì vào lại được",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "resets failed_login_count after 3 failures + 1 success, locks for 15m on 5th failure with unified INVALID_CREDENTIALS response (no details/locked_until), does not increment or create session while locked, and unlocks after 15m"
+          },
+          {
+            "file": "apps/api/test/m1/settings.e2e.test.ts",
+            "title": "updates auth.max_failed_logins to 3 with audit_log and immediately enforces lockout after 3 wrong logins"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-01.one-error",
+        "text": "Sai mật khẩu, không có tài khoản, đang khóa tạm: cùng một phản hồi, không lộ thời điểm mở khóa",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "rejects unknown username and wrong password with 401 INVALID_CREDENTIALS without leaking secrets to logs, responses or audit_log"
+          },
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "resets failed_login_count after 3 failures + 1 success, locks for 15m on 5th failure with unified INVALID_CREDENTIALS response (no details/locked_until), does not increment or create session while locked, and unlocks after 15m"
+          },
+          {
+            "file": "apps/web/e2e/real/auth.spec.ts",
+            "title": "shows identical INVALID_CREDENTIALS for wrong password and temporary lockout, distinct messages for ACCOUNT_DISABLED and 429, translates live vi<->en, and checks responsive layout"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-01.expiry",
+        "text": "Phiên hết hạn khi không dùng và khi quá thời hạn tuyệt đối",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "throttles last_seen_at writes to >60s, expires idle session after 31 minutes, and expires continuously active session past 12 hours"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M1-02": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-02.create",
+        "text": "Tạo người dùng, nhận mật khẩu tạm",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "creates user with temp_password, forces password change, populates /me roles/permissions/stations, and never leaks password_hash or temp_password"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.edit",
+        "text": "Sửa một trường giữ nguyên các liên kết khác",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/users.spec.ts",
+            "title": "08-8, 08-20a, 08-5: tạo người nội bộ trên màn, trùng tên giữ nháp, chỉ sửa tên giữ mọi liên kết, ADMIN luôn tất cả trạm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.lock",
+        "text": "Khóa thì phiên cũ mất ngay, không đăng nhập được; mở khóa thì vào lại được",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/users.spec.ts",
+            "title": "08-17: khóa đăng xuất phiên cũ và chặn đăng nhập, mở khóa thì vào lại được"
+          },
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "rejects active session with 401 UNAUTHENTICATED immediately when user becomes locked=true"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.roles",
+        "text": "Gán vai trò; người gán không cấp được quyền mình không có",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "enforces A1 (block ADMIN takeover), A2 (role subset), A5 (no Argon2 on 403/404), A13 & B2 (404 out-of-scope station_id)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.stations",
+        "text": "Gán trạm khi tạo người dùng (POST /users); trạm ngoài phạm vi người gán bị từ chối",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "enforces A1 (block ADMIN takeover), A2 (role subset), A5 (no Argon2 on 403/404), A13 & B2 (404 out-of-scope station_id)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.stations-put",
+        "text": "Gán trạm ngoài phạm vi người gán khi sửa người dùng (PUT /users/:id) bị từ chối",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-02.inherit",
+        "text": "Gán trạm cha thì có quyền ở mọi trạm con (D37)",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/scope.test.ts",
+            "title": "inherits all descendants recursively when assigned parent station HN (including inactive child)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.team",
+        "text": "Gán, bỏ nhóm KTV cho thành viên",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/teams.e2e.test.ts",
+            "title": "enforces team_id, member scope, and team-lead rules in POST/PUT /users"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.last-admin",
+        "text": "Không khóa, gỡ quyền được ADMIN cuối",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "blocks removing ADMIN role or locking the last active ADMIN (422 LAST_ADMIN) including under concurrent real ADMIN requests (A12)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.permission",
+        "text": "Người không có quyền quản lý người dùng bị từ chối",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "enforces A1 (block ADMIN takeover), A2 (role subset), A5 (no Argon2 on 403/404), A13 & B2 (404 out-of-scope station_id)"
+          },
+          {
+            "file": "apps/web/e2e/real/users.spec.ts",
+            "title": "08-1: bốn vai chỉ dựng thẻ được phép và không GET nguồn của thẻ bị cấm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.audit",
+        "text": "Tạo, sửa, đổi vai trò đều có nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "creates user with temp_password, forces password change, populates /me roles/permissions/stations, and never leaks password_hash or temp_password"
+          },
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "masks sensitive equipment fields, customer_config, and user email/phone on the server across all pages while preserving null"
+          },
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "rechecks C3 after hashing when the reset target gains a role while waiting for RBAC_ADMIN"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.admin-all-stations",
+        "text": "Tài khoản ADMIN phải có tất cả trạm, thiếu thì từ chối (D45)",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "requires all_stations=true for every user holding ADMIN (422 ADMIN_REQUIRES_ALL_STATIONS)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.customer-signer",
+        "text": "CUSTOMER_SIGNER bắt buộc có khách hàng, chi nhánh phải của khách hàng đó, không có trạm hay nhóm, không gộp vai trò nội bộ",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "enforces all CUSTOMER_SIGNER business rules (422)"
+          },
+          {
+            "file": "apps/api/test/m2/signer-branches.e2e.test.ts",
+            "title": "enforces CUSTOMER_NOT_FOUND, BRANCH_NOT_OF_CUSTOMER, and CUSTOMER_ONLY_FOR_SIGNER on branch_ids"
+          },
+          {
+            "file": "apps/api/test/m1/teams.e2e.test.ts",
+            "title": "enforces member scope before active-team conflict, supports inactive-team reassignment, and updates user.team_id on removal"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.web-only",
+        "text": "Tạo, sửa người dùng và cấp lại mật khẩu bị từ chối từ phiên APP, không ghi nhật ký, các trường lõi không đổi",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/web-session-boundary.e2e.test.ts",
+            "title": "rejects POST /users from an ADMIN APP session with 403 WEB_SESSION_REQUIRED, leaves data unchanged, and writes no audit log"
+          },
+          {
+            "file": "apps/api/test/m1/web-session-boundary.e2e.test.ts",
+            "title": "rejects PUT /users/:id from an ADMIN APP session with 403 WEB_SESSION_REQUIRED, leaves data unchanged, and writes no audit log"
+          },
+          {
+            "file": "apps/api/test/m1/web-session-boundary.e2e.test.ts",
+            "title": "rejects POST /users/:id/reset-password (other and self) from an ADMIN APP session with 403 WEB_SESSION_REQUIRED, leaves data unchanged, and writes no audit log"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-02.web-only-contact",
+        "text": "Từ chối PUT /users/:id từ phiên APP giữ nguyên cả email và phone khi yêu cầu gửi giá trị khác",
+        "gap": "#345"
+      }
+    ]
+  },
+  "FR-M1-03": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-03.profile",
+        "text": "Tự sửa hồ sơ (PUT /me), schema chặn khóa lạ và giao diện không gửi trường quản trị",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/me.e2e.test.ts",
+            "title": "updates personal profile via PUT /me and records exact field changes (e.g. locale=\"en\") in audit_log"
+          },
+          {
+            "file": "packages/shared/test/auth-settings.test.ts",
+            "title": "validates updateMeSchema strictly with vi|en locale and nullable email/phone"
+          },
+          {
+            "file": "apps/web/e2e/real/auth.spec.ts",
+            "title": "updates profile and locale via PUT /me without extra fields, checks 390x844 touch/font/bottom layout, persists across reload, and clears session on real browser Back after sign-out"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-03.profile-api-reject",
+        "text": "API PUT /me từ chối trực tiếp yêu cầu gửi kèm trường quản trị (locked, role_codes, station_ids, all_stations) mà không đổi dữ liệu",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-03.password",
+        "text": "Đổi mật khẩu phải đúng mật khẩu cũ và theo chính sách",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "changes password, validates current password / policy / reuse, masks password_hash in audit_log, and revokes other sessions while keeping current session"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-03.password-sessions",
+        "text": "Đổi xong thì các phiên khác bị thu hồi, phiên hiện tại giữ",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "changes password, validates current password / policy / reuse, masks password_hash in audit_log, and revokes other sessions while keeping current session"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M1-04": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-04.tree",
+        "text": "Tạo trạm gốc, trạm con, sửa đủ tỉnh, thành phố, loại, trạng thái",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/teams.spec.ts",
+            "title": "07A-1 (ADMIN), 07A-2, 07A-4 [Hồi quy], Item 5, Item 6, Item 8: create child, edit all fields including false/null across reload, 422 STATION_CYCLE per-call unchanged check, and >=6-level deep tree with unbroken long name on mobile"
+          },
+          {
+            "file": "apps/api/test/m1/stations.e2e.test.ts",
+            "title": "creates station hierarchy, rejects self-parent and descendant cycles with 422 STATION_CYCLE, and filters GET /stations by scope in SQL"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-04.cycle",
+        "text": "Không tạo được vòng cha–con, kể cả khi hai người sửa cùng lúc",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/stations.e2e.test.ts",
+            "title": "creates station hierarchy, rejects self-parent and descendant cycles with 422 STATION_CYCLE, and filters GET /stations by scope in SQL"
+          },
+          {
+            "file": "apps/api/test/m1/stations.e2e.test.ts",
+            "title": "prevents concurrent parent_id updates from forming a cycle (STATION_CYCLE under advisory lock barrier)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-04.scope",
+        "text": "Người phụ trách một trạm chỉ thấy và sửa được trong cây của mình",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/stations.e2e.test.ts",
+            "title": "enforces station scope on station.manage writes for non-all_stations callers"
+          },
+          {
+            "file": "apps/web/e2e/real/teams.spec.ts",
+            "title": "07A-1, 07A-3, 07A-5, 07A-7: scoped 3-level tree, scope-root rename keeps parent_id, access guards with before/after snapshot, 4-viewport layout, mobile 48x48 touch targets including Select dropdowns, and vi/en"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-04.inherit-list",
+        "text": "Danh sách thiết bị của người gán trạm cha gồm máy ở trạm con",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "COORD scoped to HN inherits HN-1, hides HCM across list/detail/sub-resources/lookup, and cannot POST equipment"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E1 [Hồi quy]: người của trạm cha thấy đủ máy của trạm con, cháu qua hai trang"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-04.inherit-dispatch",
+        "text": "Quyền điều phối và chọn KTV cũng áp cho mọi trạm con",
+        "later": "GĐ3"
+      },
+      {
+        "id": "FR-M1-04.web-only",
+        "text": "Tạo, sửa trạm bị từ chối từ phiên APP (mục 3.3)",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/app-session-admin-boundary.e2e.test.ts",
+            "title": "rejects POST/PUT /stations from ADMIN APP with 403 WEB_SESSION_REQUIRED (unchanged data, no audit), allows ADMIN WEB, keeps GET /stations 200 on APP, and returns 403 FORBIDDEN for non-station.manage on APP"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-04.stale",
+        "text": "Hai người cùng sửa một trạm thì người lưu sau bị từ chối, dữ liệu của người trước còn nguyên",
+        "gap": "#134"
+      }
+    ]
+  },
+  "FR-M1-05": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-05.content",
+        "text": "Mỗi dòng có người, định dạng thời điểm +07:00, trường, giá trị cũ, giá trị mới",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "returns station audit diffs filtered by entity/entity_id/user_id/from/to sorted by at DESC, id DESC"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.content-at",
+        "text": "Thời điểm at trong dòng nhật ký khớp đúng cửa sổ thời gian thao tác diễn ra",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-05.source",
+        "text": "Ghi đúng web hay app theo phiên, không theo header tự khai",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "persists user_session.client_type at login (including APP header), uses session client_type for audit sources across PUT /me, password change, last_seen_at refresh, logout, and re-login"
+          },
+          {
+            "file": "apps/api/test/audit.test.ts",
+            "title": "actorFrom and callerFrom use req.authSession.clientType, ignore X-VPM-Client headers, and reject missing session context with 401"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.append-only",
+        "text": "Không sửa, không xóa được nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/audit.test.ts",
+            "title": "writes rows on commit, masks default secret fields on write, and rejects UPDATE, DELETE and TRUNCATE as append-only"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.atomic",
+        "text": "Lệnh ghi bị hoàn tác thì nhật ký cũng không còn",
+        "tests": [
+          {
+            "file": "apps/api/test/audit.test.ts",
+            "title": "rolls back audit_log rows when the enclosing transaction fails"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.entities",
+        "text": "Các loại bản ghi GĐ1 có nhật ký khi tạo và sửa: người dùng, vai trò, trạm, danh mục (sửa), cấu hình, khách hàng, chi nhánh, liên hệ, thiết bị, mức SLA, lịch, ngày lễ",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "creates user with temp_password, forces password change, populates /me roles/permissions/stations, and never leaks password_hash or temp_password"
+          },
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "masks sensitive equipment fields, customer_config, and user email/phone on the server across all pages while preserving null"
+          },
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "creates custom role with audit_log, rejects duplicate code with 409, and rejects changing code on PUT"
+          },
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "enforces @RequirePermission with OR semantics and evaluates permissions live from DB on every request"
+          },
+          {
+            "file": "apps/api/test/m1/stations.e2e.test.ts",
+            "title": "creates station hierarchy, rejects self-parent and descendant cycles with 422 STATION_CYCLE, and filters GET /stations by scope in SQL"
+          },
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "returns station audit diffs filtered by entity/entity_id/user_id/from/to sorted by at DESC, id DESC"
+          },
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "updates label_vi with audit_log, deactivates DEMO, respects include_inactive, and enforces CatalogService.assertCode"
+          },
+          {
+            "file": "apps/api/test/m1/settings.test.ts",
+            "title": "persists valid settings, reads updated values, and records audit_log changes in the same transaction"
+          },
+          {
+            "file": "apps/api/test/m2/customers.e2e.test.ts",
+            "title": "normalizes leading quotes/spaces on create, writes audit_log, and validates strict schema"
+          },
+          {
+            "file": "apps/api/test/m2/customers.e2e.test.ts",
+            "title": "updates customer and writes diff audit_log"
+          },
+          {
+            "file": "apps/api/test/m2/customers.e2e.test.ts",
+            "title": "D54: allows null/omitted branch.type on POST and PUT, rejects invalid type preserving old value"
+          },
+          {
+            "file": "apps/api/test/m2/contacts.e2e.test.ts",
+            "title": "rejects missing mobile_phone and allows COORD to create/update contacts with audit_log"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "việc 35 (APP -> opposite web header): APP session blocks prices, BIOS, and sensitive writes while masking /log & /audit and logging source=APP"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "PUT /equipment/{id} does full replacement, writes exact audit_log rows, and skips audit when unchanged"
+          },
+          {
+            "file": "apps/web/e2e/real/sla.spec.ts",
+            "title": "11-2, 11-3, 11-4, 11-14, 11-15: 4 mức khởi tạo đủ 8 ô Chưa khai, tạo mức, trùng tên, hai nhánh, PUT sai không đổi dữ liệu, cột và nhật ký"
+          },
+          {
+            "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
+            "title": "validates input constraints, normalizes names, rejects duplicate names with 409 CONFLICT, and blocks COORD with 403"
+          },
+          {
+            "file": "apps/api/test/m4/calendars.e2e.test.ts",
+            "title": "seeds default calendar, creates customer calendar, versions holidays & base-copy PUT, preserves immutability, and enforces STALE_VERSION + no-op"
+          },
+          {
+            "file": "apps/web/e2e/real/sla.spec.ts",
+            "title": "11-6, 11-7, 11-14, 11-15: lịch mặc định, tạo ba phạm vi, trùng phạm vi, chuỗi sửa ngày lễ và giờ, cột, nhật ký"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.entities-catalog-create",
+        "text": "Tạo mã danh mục mới ghi đủ dòng nhật ký với field, old_value và new_value",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-05.entities-team",
+        "text": "Tạo và sửa nhóm KTV đều ghi nhật ký thao tác (giá trị cũ, giá trị mới)",
+        "gap": "#342"
+      },
+      {
+        "id": "FR-M1-05.secret",
+        "text": "Mật khẩu, BIOS, giá, liên hệ được che với người không có quyền",
+        "tests": [
+          {
+            "file": "apps/api/test/audit.test.ts",
+            "title": "always masks password_hash and bios_password_enc even without secretFields, and supports extra secretFields"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "handles bios_password omit, change, clear by null and empty string with exact audit_log and zero plaintext/ciphertext leakage (Fix 5 & Fix 9)"
+          },
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "masks sensitive equipment fields, customer_config, and user email/phone on the server across all pages while preserving null"
+          },
+          {
+            "file": "apps/api/test/m2/contacts.e2e.test.ts",
+            "title": "rejects missing mobile_phone and allows COORD to create/update contacts with audit_log"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.scope",
+        "text": "Người theo trạm chỉ thấy nhật ký thiết bị trong phạm vi",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "filters equipment, equipment_module, and equipment_contact audit rows by current station scope in SQL before pagination (Part E)"
+          },
+          {
+            "file": "apps/web/e2e/real/audit.spec.ts",
+            "title": "enforces station scope (child station, full relocation history across all pages, empty-equipment COORD, ADMIN full view across all pages), ENG 403, sticky desktop header, and zero /users calls under COORD"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.auth-rows",
+        "text": "Không có audit.view_auth thì không thấy dòng auth và ba trường khóa của user, kể cả trong số đếm",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "requires audit.view_auth to view entity=auth audit rows, excluding them from COUNT and pagination before LIMIT/OFFSET (#116)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-05.price-export",
+        "text": "Xuất tệp có cột giá thì có nhật ký, không ghi giá; không ghi được thì không trả tệp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-1: ghi đúng một dòng mỗi lần xuất, gồm người, nguồn, số dòng và bộ lọc, không có giá"
+          },
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-5: ghi nhật ký lỗi trước khi commit thì hoàn tác và không trả tệp, lần sau vẫn xuất được"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M1-06": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-06.add",
+        "text": "Thêm mã vào nhóm mở; nhóm đóng thì từ chối",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "adds WIN_11 to extensible OS group, rejects case-insensitive duplicate win_xp with 409, and preserves unmentioned codes"
+          },
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "rejects adding new codes to non-extensible groups (GENDER) with 422 CATALOG_NOT_EXTENSIBLE"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-06.edit-label",
+        "text": "Sửa nhãn, đọc lại đúng và có nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "updates label_vi with audit_log, deactivates DEMO, respects include_inactive, and enforces CatalogService.assertCode"
+          },
+          {
+            "file": "apps/web/e2e/real/settings.spec.ts",
+            "title": "09-3 & 09-4: add model with active line + sort 0, then clear line and deactivate model while keeping other codes intact"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-06.deactivate",
+        "text": "Ngừng dùng mã danh mục: ẩn khỏi danh sách mặc định, hàm kiểm mã và nhập Excel từ chối mã đã ngừng",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "updates label_vi with audit_log, deactivates DEMO, respects include_inactive, and enforces CatalogService.assertCode"
+          },
+          {
+            "file": "apps/web/e2e/real/settings.spec.ts",
+            "title": "09-3 & 09-4: add model with active line + sort 0, then clear line and deactivate model while keeping other codes intact"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "D52: matches existing customer-scoped branch without warning, detects REF_AMBIGUOUS, creates missing branches per (customer, name), and validates branch_type catalog codes"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-06.deactivate-records",
+        "text": "Ngừng dùng mã danh mục qua API CRUD: tạo bản ghi mới bị từ chối CATALOG_CODE_INACTIVE, bản ghi cũ đang dùng mã đó đọc ra và lưu lại vẫn giữ nguyên",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-06.model-line",
+        "text": "Mã model gắn được dòng máy đang dùng, không gắn được mã sai hoặc đã ngừng (D46)",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "validates parent_code against active parentGroup for EQUIPMENT_TYPE while preserving OS behavior"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-06.no-delete",
+        "text": "Lưu danh mục mà thiếu một mã thì mã đó vẫn còn; không có API xóa",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "adds WIN_11 to extensible OS group, rejects case-insensitive duplicate win_xp with 409, and preserves unmentioned codes"
+          },
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "every route is declared as the policy says, and none is missing"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-06.permission",
+        "text": "Không có quyền thì không sửa được",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/catalog.e2e.test.ts",
+            "title": "returns 404 for unknown catalog groups and 403 when non-catalog.manage calls PUT"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M1-07": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-07.parity",
+        "text": "Hai tệp ngôn ngữ đủ cùng khóa, cùng chỗ thay",
+        "tests": [
+          {
+            "file": "apps/web/src/i18n/resources.test.ts",
+            "title": "has matching namespace files between i18n/vi and i18n/en"
+          },
+          {
+            "file": "apps/web/src/i18n/resources.test.ts",
+            "title": "matches key tree, non-empty strings, and interpolation variables for every namespace"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-07.switch",
+        "text": "Đổi ngôn ngữ thì màn hình đổi theo và còn sau khi tải lại",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/auth.spec.ts",
+            "title": "updates profile and locale via PUT /me without extra fields, checks 390x844 touch/font/bottom layout, persists across reload, and clears session on real browser Back after sign-out"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-07.catalog-label",
+        "text": "Nhãn danh mục hiện theo ngôn ngữ",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/equipment-filters.test.ts",
+            "title": "12-F7: catalogLabel chọn nhãn theo ngôn ngữ vi, en, en-US"
+          },
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentListPage.test.tsx",
+            "title": "12-13: đổi sang tiếng Anh thì cột, nhãn danh mục, lựa chọn và dòng tổng đều đổi"
+          },
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentDetailPage.test.tsx",
+            "title": "13-1: trạng thái ở tiêu đề theo danh mục, đổi được sang tiếng Anh"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-07.errors",
+        "text": "Mọi mã lỗi có câu ở hai ngôn ngữ",
+        "tests": [
+          {
+            "file": "apps/web/src/i18n/api-error.test.ts",
+            "title": "translates every shared and legacy error code cleanly in %s"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-07.no-hardcode",
+        "text": "Không có chữ giao diện viết cứng trong mã web",
+        "gap": "#343"
+      }
+    ]
+  },
+  "FR-M1-08": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-08.save",
+        "text": "Lưu cột và bộ lọc, tải lại còn nguyên",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/me.e2e.test.ts",
+            "title": "saves and retrieves screen preferences per user and screen_code, and validates constraints"
+          },
+          {
+            "file": "apps/web/e2e/real/users.spec.ts",
+            "title": "08-3, 08-13a: quản lý hẹp có 51 người thấy đúng tập trong phạm vi, lọc về trang 1, tùy chọn còn sau tải lại"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-08.per-user-screen",
+        "text": "Riêng từng người ở API và riêng từng màn ở bộ nhớ đệm trình duyệt",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/me.e2e.test.ts",
+            "title": "saves and retrieves screen preferences per user and screen_code, and validates constraints"
+          },
+          {
+            "file": "apps/web/src/queries/preferences.test.tsx",
+            "title": "isolates preferences across two users and two screen codes"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-08.per-screen-api",
+        "text": "API /me/preferences lưu và đọc tách biệt hai screen_code hợp lệ của cùng một người dùng",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-08.every-list",
+        "text": "Các màn danh sách của GĐ1 có lưu và khôi phục tùy chọn: người dùng, vai trò, nhật ký, danh mục, khách hàng (lưu cột và lọc, khôi phục lọc), thiết bị",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/users.spec.ts",
+            "title": "08-3, 08-13a: quản lý hẹp có 51 người thấy đúng tập trong phạm vi, lọc về trang 1, tùy chọn còn sau tải lại"
+          },
+          {
+            "file": "apps/web/e2e/real/roles.spec.ts",
+            "title": "08-13b: lưu cột ở thẻ Vai trò giữ cột và bộ lọc của thẻ Người dùng sau tải lại"
+          },
+          {
+            "file": "apps/web/e2e/real/audit.spec.ts",
+            "title": "masks email-shaped username & user email cell-by-cell without user.manage (secret-safe boolean assertions), enforces date validation, persists & resets preferences, checks >=48px touch targets on 390/360, and switches vi/en"
+          },
+          {
+            "file": "apps/web/e2e/real/settings.spec.ts",
+            "title": "09-9 [Sol 8]: saving AD-03 columns on non-default group with draft edits keeps exact empty filters_json and restores column set across reload"
+          },
+          {
+            "file": "apps/web/src/pages/customers/CustomersPage.test.tsx",
+            "title": "10-3.9: lưu tùy chọn chỉ ghi cột và lọc trạng thái, không ghi từ khóa"
+          },
+          {
+            "file": "apps/web/src/pages/customers/CustomersPage.test.tsx",
+            "title": "10-3.6: mở mới thì áp lọc đã lưu ngay từ GET đầu tiên"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E5: lưu cột và lọc thì tải lại chỉ còn sáu lọc được phép lưu"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-08.every-list-customers-columns",
+        "text": "Màn danh sách khách hàng mở lại thì hiện đúng cột đã lưu",
+        "gap": "#345"
+      },
+      {
+        "id": "FR-M1-08.every-list-teams",
+        "text": "Màn danh sách nhóm KTV (AD-06) lưu và khôi phục cột hiển thị qua /me/preferences",
+        "gap": "#345"
+      }
+    ]
+  },
+  "FR-M1-09": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-09.template",
+        "text": "Tải mẫu đúng cột cho từng loại",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E1 [Hồi quy]: tải mẫu ba loại đúng tên, đúng tiêu đề, thiếu quyền thì mẫu không có giá và BIOS"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-09.row-errors",
+        "text": "Lỗi báo đúng số dòng, đúng cột",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E3: S/N là ô số bị báo đúng dòng, chế độ dừng thì khóa, chế độ bỏ dòng lỗi tạo đúng hai máy"
+          },
+          {
+            "file": "apps/api/test/excel/excel-import.test.ts",
+            "title": "flags numeric cells in every hardcoded textOnly column of all 3 import kinds with CELL_MUST_BE_TEXT and normalizes strings once"
+          },
+          {
+            "file": "apps/api/test/excel/excel-import.test.ts",
+            "title": "preserves real Excel row numbers when skipping blank rows and keeps bios_password verbatim"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-09.valid-only",
+        "text": "Chọn nhập dòng hợp lệ: dòng đúng vào, dòng sai được liệt kê",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E3: S/N là ô số bị báo đúng dòng, chế độ dừng thì khóa, chế độ bỏ dòng lỗi tạo đúng hai máy"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-09.all-or-nothing",
+        "text": "Chọn dừng khi có lỗi: có dòng sai thì không ghi gì",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-09.default",
+        "text": "Màn hình chọn sẵn cách \"không nhập gì\", đổi được",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/excel/ExcelImportPage.test.tsx",
+            "title": "14-N14: không đụng ô chế độ thì gửi ALL_OR_NOTHING, đổi thì gửi VALID_ONLY, mở lại màn về mặc định"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-09.export",
+        "text": "Xuất đúng dữ liệu đang lọc trong phạm vi",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/excel-export.spec.ts",
+            "title": "14-E7 [Hồi quy]: COORD xuất đúng các máy đang lọc trong phạm vi, không có giá và BIOS"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M1-10": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-10.read",
+        "text": "Đọc được mọi khóa kèm mặc định; sai giới hạn thì từ chối",
+        "tests": [
+          {
+            "file": "packages/shared/test/auth-settings.test.ts",
+            "title": "defines all 10 system settings with spec defaults"
+          },
+          {
+            "file": "packages/shared/test/auth-settings.test.ts",
+            "title": "enforces exact bounds and integer constraints for every setting key"
+          },
+          {
+            "file": "apps/api/test/m1/settings.e2e.test.ts",
+            "title": "returns all 10 system setting keys with value and default for ADMIN, and rejects non-settings.manage with 403"
+          },
+          {
+            "file": "apps/api/test/m1/settings.e2e.test.ts",
+            "title": "rejects out-of-range and unknown keys with 400 VALIDATION_FAILED without writing audit_log"
+          },
+          {
+            "file": "apps/web/e2e/real/settings.spec.ts",
+            "title": "09-12 [Hồi quy]: direct PUT rejects min-1, max+1, min+0.5 for all 9 numeric keys and invalid timezone with 400 VALIDATION_FAILED without mutating settings after each call"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.effect",
+        "text": "Đổi giá trị thì hệ thống dùng ngay giá trị mới, không cần khởi động lại",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/settings.e2e.test.ts",
+            "title": "updates auth.max_failed_logins to 3 with audit_log and immediately enforces lockout after 3 wrong logins"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.permission-audit",
+        "text": "Chỉ người có quyền sửa được, có nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/web/e2e/real/settings.spec.ts",
+            "title": "09-1: independent permissions for /danh-muc and /cau-hinh, menu visibility, 0 prefetch GET /settings, and direct API RBAC [Hồi quy]"
+          },
+          {
+            "file": "apps/web/e2e/real/settings.spec.ts",
+            "title": "09-11: each single save sends exact flat key, keeps other 9 keys and all defaults intact immediately after PUT, persists across reload, and writes system_setting audit row"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.timezone",
+        "text": "Múi giờ +07:00 áp dụng khi hiển thị và lọc",
+        "tests": [
+          {
+            "file": "packages/shared/test/time.test.ts",
+            "title": "rolls date across midnight and year boundary into +07:00"
+          },
+          {
+            "file": "apps/api/test/m1/audit.e2e.test.ts",
+            "title": "enforces default 30-day window, single bounds, +07:00 midnight microsecond inclusivity, 366-day max, and 422 AUDIT_RANGE_INVALID without affecting /equipment/:id/log"
+          },
+          {
+            "file": "apps/web/src/components/AuditTable.test.tsx",
+            "title": "renders passed data without issuing any fetch, shows null as dash, keeps *** intact, renders <b> as plain text, and formats +07:00"
+          },
+          {
+            "file": "apps/web/e2e/real/sla.spec.ts",
+            "title": "11-8 & 11-9: trình duyệt ở New York vẫn hiện và gửi theo +07:00, giữ đúng thời điểm đã hẹn, ngày lễ không lệch ngày"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.retention",
+        "text": "Thời hạn lưu thư gốc được dùng khi xóa thư",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-retention.service.test.ts",
+            "title": "T01-01: deletes only what is strictly older than the retention time"
+          },
+          {
+            "file": "apps/api/test/m5/email-retention.service.test.ts",
+            "title": "T01-02: counts months in Vietnam time, back to the last day of a short month"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.idle-change",
+        "text": "Đổi hạn nhàn rỗi thì phiên đã quá hạn theo giá trị cũ bị thu hồi, không sống lại",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/app-session-admin-boundary.e2e.test.ts",
+            "title": "revokes idle-expired and grace-window sessions in the same tx when auth.session_idle_minutes changes (existing row and default row), without revoking active sessions or on unrelated settings updates"
+          },
+          {
+            "file": "apps/api/test/m1/app-session-admin-boundary.e2e.test.ts",
+            "title": "uses the persisted non-default old auth.session_idle_minutes (60 -> 480): keeps 45m idle session active and revokes 75m idle session"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.web-only",
+        "text": "Sửa cấu hình bị từ chối từ phiên APP",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/app-session-admin-boundary.e2e.test.ts",
+            "title": "rejects PUT /settings from an ADMIN APP session with 403 WEB_SESSION_REQUIRED, keeps values unchanged, keeps GET /settings 200 on APP, and allows PUT /settings from WEB"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.queue-alert",
+        "text": "Hai ngưỡng cảnh báo hàng đợi thư cấu hình được và được dùng",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/settings.e2e.test.ts",
+            "title": "T03-12: persists email.queue_wait_minutes and email.queue_max_waiting independently via PUT and GET without changing other keys"
+          },
+          {
+            "file": "apps/api/test/m5/email-alert.e2e.test.ts",
+            "title": "T03-04: respects email.queue_max_waiting, email.queue_wait_minutes, and skips edited mails"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-10.bam-don",
+        "text": "Ngưỡng bấm dồn được dùng",
+        "later": "GĐ3"
+      },
+      {
+        "id": "FR-M1-10.offline",
+        "text": "Trần trễ lệnh offline được dùng",
+        "later": "GĐ3"
+      },
+      {
+        "id": "FR-M1-10.channels",
+        "text": "Kênh thông báo cấu hình được",
+        "later": "GĐ5"
+      }
+    ]
+  },
+  "FR-M1-11": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-11.create-edit",
+        "text": "Tạo, sửa tên, trưởng nhóm, trạng thái, thành viên",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/teams.spec.ts",
+            "title": "07B-1, 07B-2, 07B-3, 07B-9: COORD creates empty team, adds/removes all members, switches lead to another team lead without /users, switches station on create form, verifies 4-viewport layout and mobile 48x48 touch targets in vi/en"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-11.coord-scope",
+        "text": "COORD chỉ sửa được nhóm trong phạm vi trạm mình",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/teams.e2e.test.ts",
+            "title": "enforces D37 lead station inheritance, TEAM_LEAD role check, COORD Q6 lead change, and ScopeService ledTeamIds (including inactive teams)"
+          },
+          {
+            "file": "apps/api/test/m1/teams.e2e.test.ts",
+            "title": "blocks cross-scope team stealing in PUT /teams and POST/PUT /users, hides out-of-scope team_id in candidates (A2)"
+          },
+          {
+            "file": "apps/web/e2e/real/teams.spec.ts",
+            "title": "07B-4, 07B-5 [Hồi quy], 07B-6 [Hồi quy], 07B-7: team.view and no-perm access guards, direct API 403/404/422 regressions, and 2-session 409 CONFLICT without losing existing members"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-11.lead-rule",
+        "text": "Trưởng nhóm phải có vai trò TEAM_LEAD và phụ trách trạm của nhóm (D38)",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/teams.e2e.test.ts",
+            "title": "enforces D37 lead station inheritance, TEAM_LEAD role check, COORD Q6 lead change, and ScopeService ledTeamIds (including inactive teams)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-11.lead-many",
+        "text": "Một người làm trưởng nhiều nhóm được",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/teams.e2e.test.ts",
+            "title": "enforces D37 lead station inheritance, TEAM_LEAD role check, COORD Q6 lead change, and ScopeService ledTeamIds (including inactive teams)"
+          },
+          {
+            "file": "apps/web/e2e/real/teams.spec.ts",
+            "title": "07B-1, 07B-2, 07B-3, 07B-9: COORD creates empty team, adds/removes all members, switches lead to another team lead without /users, switches station on create form, verifies 4-viewport layout and mobile 48x48 touch targets in vi/en"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-11.member-rule",
+        "text": "Thành viên trong phạm vi trạm, chỉ thuộc một nhóm đang hoạt động",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/teams.e2e.test.ts",
+            "title": "enforces member scope before active-team conflict, supports inactive-team reassignment, and updates user.team_id on removal"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-11.no-team",
+        "text": "Trạm chưa chia nhóm vẫn vận hành bình thường",
+        "later": "GĐ3"
+      },
+      {
+        "id": "FR-M1-11.app-allowed",
+        "text": "Quản lý nhóm nhận cả phiên APP (mục 3.3, có chủ đích)",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "a session of the app: refused by the web-only routes and the BIOS password, let in by all others"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-11.stale",
+        "text": "Hai người cùng sửa một nhóm thì người lưu sau bị từ chối, thành viên người trước thêm còn nguyên",
+        "gap": "#134"
+      }
+    ]
+  },
+  "FR-M1-12": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-12.create",
+        "text": "Tạo vai trò mới từ danh mục quyền, quyền lạ bị từ chối",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "creates custom role with audit_log, rejects duplicate code with 409, and rejects changing code on PUT"
+          },
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "rejects unknown permissions with 400 and protects ADMIN from modification with 422 ROLE_PROTECTED"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-12.live",
+        "text": "Đổi bộ quyền có hiệu lực ngay ở lần gọi sau",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "enforces @RequirePermission with OR semantics and evaluates permissions live from DB on every request"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-12.limit",
+        "text": "Không phải ADMIN thì không cấp được quyền mình không có, không sửa vai trò của mình",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "prevents non-ADMIN role.manage callers from granting permissions they lack or editing their own role (A3)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-12.protected",
+        "text": "ADMIN không sửa được; CUSTOMER_SIGNER chỉ đổi tên",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "rejects unknown permissions with 400 and protects ADMIN from modification with 422 ROLE_PROTECTED"
+          },
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "locks CUSTOMER_SIGNER permissions with 422 ROLE_PROTECTED (after 403 check) while allowing name updates"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-12.team-lead-seed",
+        "text": "Bộ quyền ban đầu của 5 vai trò khởi tạo (gồm TEAM_LEAD, ENG) khớp ma trận 3.3 ở GĐ1/GĐ2",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "lists seeded roles with implicit ADMIN permissions (not stored in role_permission) and exact matrix 3.3 defaults"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-12.team-lead-ticket",
+        "text": "TEAM_LEAD làm được mọi thao tác ticket cá nhân của ENG",
+        "later": "GĐ3"
+      },
+      {
+        "id": "FR-M1-12.audit",
+        "text": "Tạo, sửa bộ quyền có nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "creates custom role with audit_log, rejects duplicate code with 409, and rejects changing code on PUT"
+          },
+          {
+            "file": "apps/api/test/m1/roles.e2e.test.ts",
+            "title": "enforces @RequirePermission with OR semantics and evaluates permissions live from DB on every request"
+          },
+          {
+            "file": "apps/web/e2e/real/roles.spec.ts",
+            "title": "08-18, 08-20b: tạo vai trò, trùng mã giữ nháp, gán cho một người, sửa quyền thì /me và nhật ký đúng"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-12.web-only",
+        "text": "Tạo, sửa vai trò bị từ chối từ phiên APP",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/web-session-boundary.e2e.test.ts",
+            "title": "rejects POST /roles from an ADMIN APP session with 403 WEB_SESSION_REQUIRED, leaves data unchanged, and writes no audit log"
+          },
+          {
+            "file": "apps/api/test/m1/web-session-boundary.e2e.test.ts",
+            "title": "rejects PUT /roles/:id from an ADMIN APP session with 403 WEB_SESSION_REQUIRED, leaves data unchanged, and writes no audit log"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M1-13": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M1-13.reset",
+        "text": "Cấp mật khẩu tạm, phiên cũ bị thu hồi",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "revokes sessions on reset-password (with strict empty body A9) and lock, masks password_hash, and never leaks temp_password"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-13.must-change",
+        "text": "Lần đăng nhập sau buộc đổi, chưa đổi thì không làm được việc khác",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/auth.e2e.test.ts",
+            "title": "enforces must_change_password=true (allows GET /me, POST /auth/password, POST /auth/logout; blocks PUT /me with 403 PASSWORD_CHANGE_REQUIRED after CSRF check) and clears flag after password change"
+          },
+          {
+            "file": "apps/web/e2e/real/auth.spec.ts",
+            "title": "enforces forced password change before next/menu, rejects PUT /me with 403 PASSWORD_CHANGE_REQUIRED, validates password errors, and revokes other session on 204"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-13.audit",
+        "text": "Có nhật ký, không chứa mật khẩu",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/users.spec.ts",
+            "title": "08-14, 08-15: mật khẩu tạm một lần, buộc đổi, cấp lại đăng xuất phiên cũ, nhật ký không có mật khẩu"
+          },
+          {
+            "file": "apps/api/test/m1/users.e2e.test.ts",
+            "title": "revokes sessions on reset-password (with strict empty body A9) and lock, masks password_hash, and never leaks temp_password"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-13.no-self",
+        "text": "Không tự cấp lại mật khẩu cho chính mình",
+        "tests": [
+          {
+            "file": "apps/api/test/m1/web-session-boundary.e2e.test.ts",
+            "title": "blocks self reset-password from a WEB session with 403 SELF_RESET_FORBIDDEN without hashing, revoking sessions, auditing, or changing password"
+          }
+        ]
+      },
+      {
+        "id": "FR-M1-13.hint",
+        "text": "Màn đăng nhập hướng dẫn liên hệ quản trị viên",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/auth.spec.ts",
+            "title": "shows identical INVALID_CREDENTIALS for wrong password and temporary lockout, distinct messages for ACCOUNT_DISABLED and 429, translates live vi<->en, and checks responsive layout"
+          },
+          {
+            "file": "apps/web/src/pages/AccountPage.test.tsx",
+            "title": "shows admin-contact hint, binds 422 VALIDATION_FAILED errors to inputs (T-1) while keeping auth errors general, and navigates directly to /tai-khoan without ever visiting /nguoi-dung when must_change_password=true (A-9 / L2-8)"
+          }
+        ]
+      }
+    ]
+  }
+}

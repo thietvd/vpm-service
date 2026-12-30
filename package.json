@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "lint": "eslint . && prettier --check . && node scripts/check-test-safety.js",
+    "lint": "eslint . && prettier --check . && node scripts/check-test-safety.js && node --test scripts/traceability-rules.test.js && node scripts/check-traceability.js",
     "check:test-safety": "node scripts/check-test-safety.js",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
@@ -29,8 +29,8 @@
   "pnpm": {
     "overrides": {
       "@esbuild-kit/core-utils>esbuild": "^0.25.0",
-      "archiver-node>minimatch": "^11.0.12",
-      "readdir-glob>minimatch": "^11.0.12",
+      "archiver-node>minimatch": "^11.0.25",
+      "readdir-glob>minimatch": "^11.0.25",
       "htmlparser2@10>domutils": "^4.1.2"
     }
   }
