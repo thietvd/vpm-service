@@ -5980,6 +5980,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expectTeamDraft(dialogASecond, expectedSameA, 'M9 reopened same A all 4 fields untouched');
       expectSafe(dialogAlerts(dialogASecond).length === 0, 'M9 reopened same A has 0 alerts');
       expectSafe(state.teamsGets === getsBeforeSame, 'M9 late same A error fires 0 extra GET');
+      fireEvent.click(within(dialogASecond).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 reopened A closed');
     });
 
     it('T10-14c (M9 Teams): late create and late continue-members PUT from closed dialog do not touch open B', async () => {
@@ -6118,6 +6120,11 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expectSafe(
         state.teamsGets === getsBeforeContinue,
         'M9 late continue-members STALE_VERSION fires 0 extra GET',
+      );
+      fireEvent.click(within(dialogBForContinue).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(
+        () => screen.queryByRole('dialog') === null,
+        'M9 dialogBForContinue closed',
       );
     });
 

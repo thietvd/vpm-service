@@ -2561,6 +2561,9 @@ describe(
         if (expectSavedNotice) {
           expect(screen.getByText('Đã lưu trạm "Trạm A Đã Lưu Cũ".')).toBeTruthy();
         }
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       },
     );
 
@@ -2625,6 +2628,8 @@ describe(
         staleOnLatestLoadedFromSameA(stA);
       });
       expect(within(dialogAConflict).queryByRole('button', { name: 'Tải bản mới' })).not.toBeNull();
+      fireEvent.click(within(dialogAConflict).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       pageRender.unmount();
 
       // Directly verify getTargetKey includes openSeq so switching openSeq on the SAME station id remounts draft.
