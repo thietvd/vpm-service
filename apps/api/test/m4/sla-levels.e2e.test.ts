@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { slaCommitments, slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { SlaLevelsService } from '../../src/modules/m4-sla-config/sla-levels.service.js';
@@ -203,26 +204,30 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     const v2CommitmentId = String(v2Body.commitments.without_part!.id);
     const v2AuditRows = await auditRowsAfter(auditBeforeV2);
     expect(v2AuditRows).toHaveLength(2);
-    expect(v2AuditRows).toEqual([
-      {
-        entity: 'sla_commitment',
-        entity_id: v2CommitmentId,
-        field: 'response_hours',
-        old_value: '4',
-        new_value: '8',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_commitment',
-        entity_id: v2CommitmentId,
-        field: 'version',
-        old_value: '1',
-        new_value: '2',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      v2AuditRows,
+      [
+        {
+          entity: 'sla_commitment',
+          entity_id: v2CommitmentId,
+          field: 'response_hours',
+          old_value: '4',
+          new_value: '8',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_commitment',
+          entity_id: v2CommitmentId,
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_commitment v2 must audit response_hours and version',
+    );
 
     // 4. Stale base_version: 1 -> 409 STALE_VERSION
     const staleRes = await request(server)
@@ -383,26 +388,30 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
 
     const createEAudit = await auditRowsAfter(auditBeforeCreateE);
     expect(createEAudit).toHaveLength(2);
-    expect(createEAudit).toEqual([
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'active',
-        old_value: null,
-        new_value: 'true',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'Service Level E',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      createEAudit,
+      [
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'active',
+          old_value: null,
+          new_value: 'true',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'Service Level E',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_level create must audit active and name',
+    );
 
     // Duplicate name (different case / leading quote) -> 409 CONFLICT { field: 'name' }
     const dupRes = await request(server)
@@ -484,26 +493,30 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
 
     const updateEAudit = await auditRowsAfter(auditBeforeUpdateE);
     expect(updateEAudit).toHaveLength(2);
-    expect(updateEAudit).toEqual([
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'active',
-        old_value: 'true',
-        new_value: 'false',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'name',
-        old_value: 'Service Level E',
-        new_value: 'Service Level E2',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      updateEAudit,
+      [
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'active',
+          old_value: 'true',
+          new_value: 'false',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'name',
+          old_value: 'Service Level E',
+          new_value: 'Service Level E2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_level update must audit active and name',
+    );
 
     // Precision validation: 1e-12 -> 400, 4.000000000001 -> 400, 4.25 -> 200 (Item 3)
     const tinyTatRes = await request(server)

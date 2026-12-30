@@ -1,6 +1,7 @@
 import { asc, desc, eq, gt } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { CalendarsService } from '../../src/modules/m4-sla-config/calendars.service.js';
 import { holidays, workCalendars } from '../../src/modules/m4-sla-config/schema.js';
@@ -174,89 +175,93 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     // Verify exact audit_log rows for v1 create
     const v1Audit = await auditRowsAfter(auditBeforeV1);
     expect(v1Audit).toHaveLength(9);
-    expect(v1Audit).toEqual([
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(customerAId),
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'effective_from',
-        old_value: null,
-        new_value: pastEffective,
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'holidays',
-        old_value: null,
-        new_value: '[]',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'saturday_end',
-        old_value: null,
-        new_value: '12:00',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'saturday_start',
-        old_value: null,
-        new_value: '08:00',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'timezone',
-        old_value: null,
-        new_value: '+07:00',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'version',
-        old_value: null,
-        new_value: '1',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'weekday_end',
-        old_value: null,
-        new_value: '17:30',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v1.id),
-        field: 'weekday_start',
-        old_value: null,
-        new_value: '08:00',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      v1Audit,
+      [
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(customerAId),
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'effective_from',
+          old_value: null,
+          new_value: pastEffective,
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'holidays',
+          old_value: null,
+          new_value: '[]',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'saturday_end',
+          old_value: null,
+          new_value: '12:00',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'saturday_start',
+          old_value: null,
+          new_value: '08:00',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'timezone',
+          old_value: null,
+          new_value: '+07:00',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'version',
+          old_value: null,
+          new_value: '1',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'weekday_end',
+          old_value: null,
+          new_value: '17:30',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'weekday_start',
+          old_value: null,
+          new_value: '08:00',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'calendar v1 create must audit all 9 fields',
+    );
 
     // 3. Second POST for the same scope -> 409 CONFLICT
     const dupScopeRes = await request(server)
@@ -342,35 +347,39 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     // Verify exact audit_log rows for v2 holiday update
     const v2Audit = await auditRowsAfter(auditBeforeV2);
     expect(v2Audit).toHaveLength(3);
-    expect(v2Audit).toEqual([
-      {
-        entity: 'work_calendar',
-        entity_id: String(v2.id),
-        field: 'effective_from',
-        old_value: pastEffective,
-        new_value: '2026-01-01T00:00:00+07:00',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v2.id),
-        field: 'holidays',
-        old_value: '[]',
-        new_value: JSON.stringify([{ date: '2027-01-01', name: 'Tết Dương lịch' }]),
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v2.id),
-        field: 'version',
-        old_value: '1',
-        new_value: '2',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      v2Audit,
+      [
+        {
+          entity: 'work_calendar',
+          entity_id: String(v2.id),
+          field: 'effective_from',
+          old_value: pastEffective,
+          new_value: '2026-01-01T00:00:00+07:00',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v2.id),
+          field: 'holidays',
+          old_value: '[]',
+          new_value: JSON.stringify([{ date: '2027-01-01', name: 'Tết Dương lịch' }]),
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'calendar v2 holiday update must audit effective_from, holidays, and version',
+    );
 
     // 5. Latest id with an old base_version -> 409 STALE_VERSION
     const staleHolRes = await send('put', '/api/v1/sla/holidays', {
@@ -593,26 +602,30 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     const v6Audit = await auditRowsAfter(auditBeforeV6);
     expect(v6Audit).toHaveLength(2);
-    expect(v6Audit).toEqual([
-      {
-        entity: 'work_calendar',
-        entity_id: String(v6.id),
-        field: 'effective_from',
-        old_value: v5.effective_from,
-        new_value: newEff,
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v6.id),
-        field: 'version',
-        old_value: '5',
-        new_value: '6',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      v6Audit,
+      [
+        {
+          entity: 'work_calendar',
+          entity_id: String(v6.id),
+          field: 'effective_from',
+          old_value: v5.effective_from,
+          new_value: newEff,
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v6.id),
+          field: 'version',
+          old_value: '5',
+          new_value: '6',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'calendar v6 effective_from update must audit effective_from and version',
+    );
 
     const auditBeforeSameEff = await maxAuditId();
     const sameEffNoop = await request(server)
@@ -661,26 +674,30 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     const v7Audit = await auditRowsAfter(auditBeforeV7);
     expect(v7Audit).toHaveLength(2);
-    expect(v7Audit).toEqual([
-      {
-        entity: 'work_calendar',
-        entity_id: String(v7.id),
-        field: 'effective_from',
-        old_value: newEff,
-        new_value: newHolEff,
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'work_calendar',
-        entity_id: String(v7.id),
-        field: 'version',
-        old_value: '6',
-        new_value: '7',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      v7Audit,
+      [
+        {
+          entity: 'work_calendar',
+          entity_id: String(v7.id),
+          field: 'effective_from',
+          old_value: newEff,
+          new_value: newHolEff,
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'work_calendar',
+          entity_id: String(v7.id),
+          field: 'version',
+          old_value: '6',
+          new_value: '7',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'calendar v7 holiday effective_from update must audit effective_from and version',
+    );
   });
 
   it('truncates effective_from to whole seconds on POST, PUT /calendars, and PUT /holidays so round-trip is a no-op (Item 2)', async () => {

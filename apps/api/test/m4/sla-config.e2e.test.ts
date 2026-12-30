@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { slaConfigs } from '../../src/modules/m4-sla-config/schema.js';
 import { SlaConfigService } from '../../src/modules/m4-sla-config/sla-config.service.js';
@@ -133,53 +134,57 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
 
     const v1AuditRows = await auditRowsAfter(auditBeforeV1);
     expect(v1AuditRows).toHaveLength(5);
-    expect(v1AuditRows).toEqual([
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'early_arrival_warn_minutes',
-        old_value: null,
-        new_value: '150',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'feedback_threshold_minutes',
-        old_value: null,
-        new_value: '45',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'rule_version',
-        old_value: null,
-        new_value: '1',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'running_hours_per_day',
-        old_value: null,
-        new_value: '14.5',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'subtract_pause',
-        old_value: null,
-        new_value: 'true',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      v1AuditRows,
+      [
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'early_arrival_warn_minutes',
+          old_value: null,
+          new_value: '150',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'feedback_threshold_minutes',
+          old_value: null,
+          new_value: '45',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'rule_version',
+          old_value: null,
+          new_value: '1',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'running_hours_per_day',
+          old_value: null,
+          new_value: '14.5',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'subtract_pause',
+          old_value: null,
+          new_value: 'true',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_config v1 must audit all 5 fields',
+    );
 
     // 3. Second PUT with different values -> rule_version 2 + exact 5 audit rows, version 1 immutable in DB
     const auditBeforeV2 = await maxAuditId();
@@ -211,53 +216,57 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
     // Verify exact audit_log row set for v2 (no duplicates)
     const v2AuditRows = await auditRowsAfter(auditBeforeV2);
     expect(v2AuditRows).toHaveLength(5);
-    expect(v2AuditRows).toEqual([
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'early_arrival_warn_minutes',
-        old_value: '150',
-        new_value: '180',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'feedback_threshold_minutes',
-        old_value: '45',
-        new_value: '60',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'rule_version',
-        old_value: '1',
-        new_value: '2',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'running_hours_per_day',
-        old_value: '14.5',
-        new_value: '12',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'subtract_pause',
-        old_value: 'true',
-        new_value: 'false',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expectSafeEqual(
+      v2AuditRows,
+      [
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'early_arrival_warn_minutes',
+          old_value: '150',
+          new_value: '180',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'feedback_threshold_minutes',
+          old_value: '45',
+          new_value: '60',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'rule_version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'running_hours_per_day',
+          old_value: '14.5',
+          new_value: '12',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'subtract_pause',
+          old_value: 'true',
+          new_value: 'false',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_config v2 must audit all 5 fields',
+    );
 
     // 4. Stale base_version: 1 -> 409 STALE_VERSION
     const staleRes = await request(server)
