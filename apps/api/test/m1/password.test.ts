@@ -154,7 +154,7 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
           );
         }
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
 
     const results = await Promise.all(tasks);

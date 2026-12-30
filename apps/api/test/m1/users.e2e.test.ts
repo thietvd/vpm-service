@@ -1307,20 +1307,21 @@ describe(
             .where(eq(userSessions.user_id, target.id))
             .for('update');
           const response = Promise.resolve(write);
-          const deadline = Date.now() + 5000;
-          while (Date.now() < deadline) {
-            const blocked = await tx.execute(sql`
-              SELECT 1 FROM pg_locks
-              WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-              LIMIT 1
-            `);
-            if (extractRows(blocked).length) {
-              vi.spyOn(Date, 'now').mockReturnValue(caller!.expires.getTime() + 1);
-              return { response };
-            }
-            await new Promise((resolve) => setTimeout(resolve, 15));
-          }
-          throw new Error('Write never waited for the target session');
+          await vi.waitFor(
+            async () => {
+              const blocked = await tx.execute(sql`
+                SELECT 1 FROM pg_locks
+                WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                LIMIT 1
+              `);
+              if (!extractRows(blocked).length) {
+                throw new Error('Write never waited for the target session');
+              }
+            },
+            { timeout: 5000, interval: 15 },
+          );
+          vi.spyOn(Date, 'now').mockReturnValue(caller!.expires.getTime() + 1);
+          return { response };
         });
         const response = await pending.response;
         expect(response.status).toBe(401);

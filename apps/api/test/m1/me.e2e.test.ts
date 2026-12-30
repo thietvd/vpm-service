@@ -1,6 +1,8 @@
 import { and, asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog, userPreferences } from '../../src/modules/m1-platform/schema.js';
 import { raceFirstSaves } from '../helpers/first-save.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -196,20 +198,24 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         locale: 'en',
       });
     expect(putRes.status).toBe(200);
-    expect(putRes.body).toEqual({
-      id: user.id,
-      username: 'profile.user',
-      full_name: 'Nguyễn Văn Hồ Sơ',
-      email: 'hoso@example.com',
-      phone: '0900000222',
-      locale: 'en',
-      must_change_password: false,
-      roles: [],
-      permissions: [],
-      stations: { all: false, ids: [] },
-      team_id: null,
-      csrf_token: csrf,
-    });
+    expectSafeEqual(
+      putRes.body,
+      {
+        id: user.id,
+        username: 'profile.user',
+        full_name: 'Nguyễn Văn Hồ Sơ',
+        email: 'hoso@example.com',
+        phone: '0900000222',
+        locale: 'en',
+        must_change_password: false,
+        roles: [],
+        permissions: [],
+        stations: { all: false, ids: [] },
+        team_id: null,
+        csrf_token: csrf,
+      },
+      'PUT /me response must match updated profile',
+    );
 
     const userAudits = await testApp.db
       .select()
@@ -218,15 +224,27 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       .orderBy(asc(auditLog.id));
     const profileAudits = userAudits.filter((a) => a.entity === 'user');
     expect(profileAudits).toHaveLength(1);
-    expect(profileAudits[0]).toMatchObject({
-      entity: 'user',
-      entity_id: String(user.id),
-      field: 'locale',
-      old_value: 'vi',
-      new_value: 'en',
-      user_id: user.id,
-      source: 'WEB',
-    });
+    expectSafeEqual(
+      profileAudits[0] && {
+        entity: profileAudits[0].entity,
+        entity_id: profileAudits[0].entity_id,
+        field: profileAudits[0].field,
+        old_value: profileAudits[0].old_value,
+        new_value: profileAudits[0].new_value,
+        user_id: profileAudits[0].user_id,
+        source: profileAudits[0].source,
+      },
+      {
+        entity: 'user',
+        entity_id: String(user.id),
+        field: 'locale',
+        old_value: 'vi',
+        new_value: 'en',
+        user_id: user.id,
+        source: 'WEB',
+      },
+      'PUT /me must audit locale change',
+    );
 
     // Omitting email on PUT /me -> 400 VALIDATION_FAILED and DB remains unchanged
     const missingEmailRes = await request(testApp.app.getHttpServer())
@@ -245,12 +263,22 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       .get('/api/v1/me')
       .set('Cookie', cookie.cookiePair);
     expect(meAfterInvalid.status).toBe(200);
-    expect(meAfterInvalid.body).toMatchObject({
-      full_name: 'Nguyễn Văn Hồ Sơ',
-      email: 'hoso@example.com',
-      phone: '0900000222',
-      locale: 'en',
-    });
+    const meAfterBody = meAfterInvalid.body as Record<string, unknown> | null;
+    expectSafeEqual(
+      meAfterBody && {
+        full_name: meAfterBody['full_name'],
+        email: meAfterBody['email'],
+        phone: meAfterBody['phone'],
+        locale: meAfterBody['locale'],
+      },
+      {
+        full_name: 'Nguyễn Văn Hồ Sơ',
+        email: 'hoso@example.com',
+        phone: '0900000222',
+        locale: 'en',
+      },
+      'GET /me must remain unchanged after invalid PUT /me',
+    );
   });
 
   it('handles concurrent first-time PUT /me/preferences without 500 or duplicate rows', async () => {
@@ -320,26 +348,51 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
 
     const colAudits = prefAudits.filter((a) => a.field === 'columns_json');
     expect(colAudits).toHaveLength(2);
-    expect(colAudits[0]?.old_value).toBeNull();
-    expect(colAudits[1]?.old_value).toBe(colAudits[0]?.new_value);
-    expect(colAudits[1]?.new_value).not.toBe(colAudits[0]?.new_value);
-    expect(new Set([colAudits[0]?.new_value, colAudits[1]?.new_value])).toEqual(
+    expectSafe(colAudits[0]?.old_value === null, 'first columns_json audit old_value must be null');
+    expectSafe(
+      colAudits[1]?.old_value === colAudits[0]?.new_value,
+      'second columns_json audit old_value must chain from first new_value',
+    );
+    expectSafe(
+      colAudits[1]?.new_value !== colAudits[0]?.new_value,
+      'second columns_json audit new_value must differ from first',
+    );
+    expectSafeEqual(
+      new Set([colAudits[0]?.new_value, colAudits[1]?.new_value]),
       new Set([
         JSON.stringify(['serial_no', 'station_id']),
         JSON.stringify(['serial_no', 'terminal_no']),
       ]),
+      'columns_json audit new_values must cover both concurrent saves',
     );
-    expect(JSON.stringify(prefRow!.columns_json)).toBe(colAudits[1]?.new_value);
+    expectSafe(
+      JSON.stringify(prefRow!.columns_json) === colAudits[1]?.new_value,
+      'stored columns_json must match second audit new_value',
+    );
 
     const filterAudits = prefAudits.filter((a) => a.field === 'filters_json');
     expect(filterAudits).toHaveLength(2);
-    expect(filterAudits[0]?.old_value).toBeNull();
-    expect(filterAudits[1]?.old_value).toBe(filterAudits[0]?.new_value);
-    expect(filterAudits[1]?.new_value).not.toBe(filterAudits[0]?.new_value);
-    expect(new Set([filterAudits[0]?.new_value, filterAudits[1]?.new_value])).toEqual(
-      new Set([JSON.stringify({ status: 'ACTIVE' }), JSON.stringify({ status: 'BROKEN' })]),
+    expectSafe(
+      filterAudits[0]?.old_value === null,
+      'first filters_json audit old_value must be null',
     );
-    expect(JSON.stringify(prefRow!.filters_json)).toBe(filterAudits[1]?.new_value);
+    expectSafe(
+      filterAudits[1]?.old_value === filterAudits[0]?.new_value,
+      'second filters_json audit old_value must chain from first new_value',
+    );
+    expectSafe(
+      filterAudits[1]?.new_value !== filterAudits[0]?.new_value,
+      'second filters_json audit new_value must differ from first',
+    );
+    expectSafeEqual(
+      new Set([filterAudits[0]?.new_value, filterAudits[1]?.new_value]),
+      new Set([JSON.stringify({ status: 'ACTIVE' }), JSON.stringify({ status: 'BROKEN' })]),
+      'filters_json audit new_values must cover both concurrent saves',
+    );
+    expectSafe(
+      JSON.stringify(prefRow!.filters_json) === filterAudits[1]?.new_value,
+      'stored filters_json must match second audit new_value',
+    );
   });
 
   it('does not burn identity sequence values on repeated updates to an existing preference', async () => {

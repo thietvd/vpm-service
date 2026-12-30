@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { writeSheet } from '../../src/common/excel/excel-export.js';
 import {
   EXCEL_MAX_DATA_ROWS,
@@ -297,16 +298,24 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
 
     const rows = await parseSheet(buf, columns);
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toEqual({
-      row: 3,
-      cells: { serial_no: 'SN01', bios_password: " 'abc " },
-      errors: [],
-    });
-    expect(rows[1]).toEqual({
-      row: 5,
-      cells: { serial_no: 'SN02', bios_password: '1234' },
-      errors: [],
-    });
+    expectSafeEqual(
+      rows[0],
+      {
+        row: 3,
+        cells: { serial_no: 'SN01', bios_password: " 'abc " },
+        errors: [],
+      },
+      'row 3 must keep bios_password verbatim',
+    );
+    expectSafeEqual(
+      rows[1],
+      {
+        row: 5,
+        cells: { serial_no: 'SN02', bios_password: '1234' },
+        errors: [],
+      },
+      'row 5 must keep bios_password verbatim',
+    );
   });
 
   it('throws 400 VALIDATION_FAILED when file is corrupted or exceeds maxDataRows', async () => {

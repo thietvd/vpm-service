@@ -3,6 +3,8 @@ import { PERMISSIONS } from '@vpm/shared';
 import { asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
+import { parseAuditJson } from '../helpers/audit-json.js';
 import { RequirePermission } from '../../src/modules/m1-platform/core/require-permission.js';
 import { auditLog, rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
@@ -223,8 +225,16 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     const addPermAudit = addPermAudits[0]!;
     expect(addPermAudit.old_value).not.toBeNull();
     expect(addPermAudit.new_value).not.toBeNull();
-    expect(JSON.parse(addPermAudit.old_value!)).toEqual(expectedCoordBasePerms);
-    expect(JSON.parse(addPermAudit.new_value!)).toEqual(expectedCoordWithSlaPerms);
+    expectSafeEqual(
+      parseAuditJson(addPermAudit.old_value),
+      expectedCoordBasePerms,
+      'role add-permission audit old_value must match base permissions',
+    );
+    expectSafeEqual(
+      parseAuditJson(addPermAudit.new_value),
+      expectedCoordWithSlaPerms,
+      'role add-permission audit new_value must match updated permissions',
+    );
 
     // Remove sla.manage again -> immediately denied on the same session
     const removeRes = await request(server)
@@ -260,8 +270,16 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     const removePermAudit = permAudits[1]!;
     expect(removePermAudit.old_value).not.toBeNull();
     expect(removePermAudit.new_value).not.toBeNull();
-    expect(JSON.parse(removePermAudit.old_value!)).toEqual(expectedCoordWithSlaPerms);
-    expect(JSON.parse(removePermAudit.new_value!)).toEqual(expectedCoordBasePerms);
+    expectSafeEqual(
+      parseAuditJson(removePermAudit.old_value),
+      expectedCoordWithSlaPerms,
+      'role remove-permission audit old_value must match prior permissions',
+    );
+    expectSafeEqual(
+      parseAuditJson(removePermAudit.new_value),
+      expectedCoordBasePerms,
+      'role remove-permission audit new_value must match base permissions',
+    );
 
     const afterRemove = await request(server)
       .get('/api/v1/test-rbac-probe/sla-only')

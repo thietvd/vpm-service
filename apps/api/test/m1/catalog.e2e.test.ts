@@ -1,12 +1,13 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../src/common/errors.js';
 import { extractRows } from '../../src/db/pg-utils.js';
 import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
 import { auditLog, catalogs } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { awaitWithTimeout } from '../helpers/writer-verification.js';
 
 describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -729,23 +730,11 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
             .send({ items: [itemA, itemB] }),
         );
 
-        let insertTimeoutId: ReturnType<typeof setTimeout> | undefined;
-        let t1Pid: number;
-        try {
-          t1Pid = await Promise.race([
-            t1InsertedA.promise,
-            new Promise<never>((_resolve, reject) => {
-              insertTimeoutId = setTimeout(
-                () => reject(new Error('T1 did not complete INSERT A within timeout')),
-                10_000,
-              );
-            }),
-          ]);
-        } finally {
-          if (insertTimeoutId !== undefined) {
-            clearTimeout(insertTimeoutId);
-          }
-        }
+        const t1Pid = await awaitWithTimeout(
+          t1InsertedA.promise,
+          10_000,
+          'T1 did not complete INSERT A',
+        );
 
         // T2 sends [B, A] from session 2 with reversed `sort` (B=1, A=2), opposite of `lower(code)`.
         const t2Promise = Promise.resolve(
@@ -767,18 +756,43 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         });
 
         // Wait until pg_locks proves T2 is actively blocked by T1, then release T1.
-        const deadline = Date.now() + 10_000;
-        while (!t2CompletedEarly && Date.now() < deadline) {
-          const blocked = await testApp.db.execute(sql`
-            SELECT 1 FROM pg_locks
-            WHERE NOT granted AND ${t1Pid} = ANY(pg_blocking_pids(pid))
-            LIMIT 1
-          `);
-          if (extractRows(blocked).length > 0) {
-            observedWaiter = true;
-            break;
+        let pollError: unknown;
+        try {
+          await vi.waitFor(
+            async () => {
+              if (t2CompletedEarly) {
+                return;
+              }
+              let blocked: unknown;
+              try {
+                blocked = await testApp.db.execute(sql`
+                  SELECT 1 FROM pg_locks
+                  WHERE NOT granted AND ${t1Pid} = ANY(pg_blocking_pids(pid))
+                  LIMIT 1
+                `);
+              } catch (err) {
+                pollError = err;
+                return;
+              }
+              if (extractRows(blocked).length > 0) {
+                observedWaiter = true;
+                return;
+              }
+              throw new Error('T2 not yet blocked on pg_locks');
+            },
+            { timeout: 10_000, interval: 15 },
+          );
+        } catch (err) {
+          if (
+            !(err instanceof Error) ||
+            (err.message !== 'T2 not yet blocked on pg_locks' &&
+              !err.message.startsWith('Timed out'))
+          ) {
+            throw err;
           }
-          await new Promise<void>((resolve) => setTimeout(resolve, 15));
+        }
+        if (pollError !== undefined) {
+          throw pollError;
         }
 
         releaseT1.resolve();

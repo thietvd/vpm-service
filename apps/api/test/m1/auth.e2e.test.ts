@@ -61,9 +61,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const hashSpy = vi.spyOn(passwordModule, 'hashPassword');
     const dummySpy = vi.spyOn(passwordModule, 'getDummyPasswordHash');
 
-    const res = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: 'never.existed.startup.check', password: 'SomePassword#2026' });
+    const res = await awaitSensitiveRequest(
+      'POST /auth/login unknown startup user',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: 'never.existed.startup.check', password: 'SomePassword#2026' }),
+    );
 
     expectUnifiedInvalidCredentials(res);
     expect(verifySpy.mock.calls.length).toBe(1);
@@ -80,10 +83,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       phone: '0900000111',
     });
 
-    const res = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .set('User-Agent', 'VPM-TestAgent/1.0')
-      .send({ username: '  LOGIN.OK  ', password: user.password });
+    const res = await awaitSensitiveRequest(
+      'POST /auth/login valid credentials',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .set('User-Agent', 'VPM-TestAgent/1.0')
+        .send({ username: '  LOGIN.OK  ', password: user.password }),
+    );
 
     expect(res.status).toBe(200);
     expectSafe(
@@ -182,11 +188,14 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     ).toBe(true);
 
     // Re-login while browser still sends old cookie -> 200 and old session is revoked
-    const reloginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .set('Cookie', cookie1.cookiePair)
-      .set('X-VPM-Client', 'app')
-      .send({ username: 'login.ok', password: user.password });
+    const reloginRes = await awaitSensitiveRequest(
+      'POST /auth/login re-login with old cookie',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .set('Cookie', cookie1.cookiePair)
+        .set('X-VPM-Client', 'app')
+        .send({ username: 'login.ok', password: user.password }),
+    );
     expect(reloginRes.status).toBe(200);
     const cookie2 = extractSessionCookie(reloginRes.headers['set-cookie']);
     expect(cookie2.token !== cookie1.token).toBe(true);
@@ -218,9 +227,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         username: 'secure.cookie',
         password: 'SecureCookiePassword#1',
       });
-      const res = await request(secureApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ username: u.username, password: u.password });
+      const res = await awaitSensitiveRequest(
+        'POST /auth/login COOKIE_SECURE=true',
+        request(secureApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ username: u.username, password: u.password }),
+      );
       expect(res.status).toBe(200);
       const cookie = extractSessionCookie(res.headers['set-cookie']);
       const attrs = parseCookieAttributes(cookie.rawHeader);
@@ -247,17 +259,23 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const wrongPassword1 = 'GhostWrongPw_Sentinel_1122!';
     const wrongPassword2 = 'ExistingWrongPw_Sentinel_3344!';
 
-    const unknownRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: unknownUsername, password: wrongPassword1 });
+    const unknownRes = await awaitSensitiveRequest(
+      'POST /auth/login unknown username',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: unknownUsername, password: wrongPassword1 }),
+    );
     expectUnifiedInvalidCredentials(unknownRes);
 
     const auditsAfterUnknown = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     expect(auditsAfterUnknown.length).toBe(auditsBefore.length);
 
-    const wrongRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: wrongPassword2 });
+    const wrongRes = await awaitSensitiveRequest(
+      'POST /auth/login wrong password',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: wrongPassword2 }),
+    );
     expectUnifiedInvalidCredentials(wrongRes);
 
     const [afterWrongUser] = await testApp.db.select().from(users).where(eq(users.id, user.id));
@@ -280,17 +298,23 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     // Malformed validation request containing secret password must not echo password either
     const invalidBodySecret = 'InvalidBodyPw_Sentinel_5566!';
-    const badBodyRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: invalidBodySecret, extra_field: 'x' });
+    const badBodyRes = await awaitSensitiveRequest(
+      'POST /auth/login extra_field validation',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: invalidBodySecret, extra_field: 'x' }),
+    );
     expect(badBodyRes.status).toBe(400);
     expect((badBodyRes.body as { code?: unknown } | null)?.code === 'VALIDATION_FAILED').toBe(true);
 
     // Oversized password failing Zod max(1024) must not echo password value either
     const oversizedPwPrefix = 'OversizedPw_Sentinel_7788_';
-    const oversizedRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: `${oversizedPwPrefix}${'a'.repeat(1050)}` });
+    const oversizedRes = await awaitSensitiveRequest(
+      'POST /auth/login oversized password validation',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: `${oversizedPwPrefix}${'a'.repeat(1050)}` }),
+    );
     expect(oversizedRes.status).toBe(400);
     expect((oversizedRes.body as { code?: unknown } | null)?.code === 'VALIDATION_FAILED').toBe(
       true,
@@ -468,14 +492,20 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       locked: true,
     });
 
-    const wrongRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: disabledUser.username, password: 'WrongDisabledUserPass!' });
+    const wrongRes = await awaitSensitiveRequest(
+      'POST /auth/login disabled user wrong password',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: disabledUser.username, password: 'WrongDisabledUserPass!' }),
+    );
     expectUnifiedInvalidCredentials(wrongRes);
 
-    const rightRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: disabledUser.username, password: disabledUser.password });
+    const rightRes = await awaitSensitiveRequest(
+      'POST /auth/login disabled user right password',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: disabledUser.username, password: disabledUser.password }),
+    );
     expect(rightRes.status).toBe(401);
     expectSafeErrorCode(rightRes.body, 'ACCOUNT_DISABLED');
   });
@@ -485,9 +515,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       username: 'later.locked',
       password: 'LaterLockedPassword#1',
     });
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginRes = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(loginRes.status).toBe(200);
     const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
 
@@ -511,9 +544,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: nfcPw,
     });
 
-    const res = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: nfdPw });
+    const res = await awaitSensitiveRequest(
+      'POST /auth/login unicode NFD password',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: nfdPw }),
+    );
     expect(res.status).toBe(200);
   });
 
@@ -528,25 +564,34 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       });
 
       for (let i = 1; i <= 10; i += 1) {
-        const res = await request(rateApp.app.getHttpServer())
-          .post('/api/v1/auth/login')
-          .set('X-Forwarded-For', '198.51.100.10')
-          .send({ username: 'nonexistent.rate', password: 'WrongPassword#123' });
+        const res = await awaitSensitiveRequest(
+          'POST /auth/login rate limit attempt',
+          request(rateApp.app.getHttpServer())
+            .post('/api/v1/auth/login')
+            .set('X-Forwarded-For', '198.51.100.10')
+            .send({ username: 'nonexistent.rate', password: 'WrongPassword#123' }),
+        );
         expectUnifiedInvalidCredentials(res);
       }
 
-      const eleventhRes = await request(rateApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .set('X-Forwarded-For', '198.51.100.10')
-        .send({ username: user.username, password: user.password });
+      const eleventhRes = await awaitSensitiveRequest(
+        'POST /auth/login rate limit 11th attempt',
+        request(rateApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .set('X-Forwarded-For', '198.51.100.10')
+          .send({ username: user.username, password: user.password }),
+      );
       expect(eleventhRes.status).toBe(429);
       expectSafeErrorCode(eleventhRes.body, 'RATE_LIMITED');
 
       // Different client IP behind proxy is tracked independently and stored in user_session.ip
-      const secondIpRes = await request(rateApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .set('X-Forwarded-For', '198.51.100.20')
-        .send({ username: user.username, password: user.password });
+      const secondIpRes = await awaitSensitiveRequest(
+        'POST /auth/login second forwarded IP',
+        request(rateApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .set('X-Forwarded-For', '198.51.100.20')
+          .send({ username: user.username, password: user.password }),
+      );
       expect(secondIpRes.status).toBe(200);
 
       const [savedSession] = await rateApp.db
@@ -565,17 +610,23 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     });
     try {
       for (let i = 1; i <= 10; i += 1) {
-        const res = await request(noProxyApp.app.getHttpServer())
-          .post('/api/v1/auth/login')
-          .set('X-Forwarded-For', `203.0.113.${i}`)
-          .send({ username: 'spoof.test', password: 'WrongPassword#123' });
+        const res = await awaitSensitiveRequest(
+          'POST /auth/login spoofed X-Forwarded-For attempt',
+          request(noProxyApp.app.getHttpServer())
+            .post('/api/v1/auth/login')
+            .set('X-Forwarded-For', `203.0.113.${i}`)
+            .send({ username: 'spoof.test', password: 'WrongPassword#123' }),
+        );
         expectUnifiedInvalidCredentials(res);
       }
 
-      const eleventhRes = await request(noProxyApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .set('X-Forwarded-For', '203.0.113.11')
-        .send({ username: 'spoof.test', password: 'WrongPassword#123' });
+      const eleventhRes = await awaitSensitiveRequest(
+        'POST /auth/login spoofed X-Forwarded-For 11th attempt',
+        request(noProxyApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .set('X-Forwarded-For', '203.0.113.11')
+          .send({ username: 'spoof.test', password: 'WrongPassword#123' }),
+      );
       expect(eleventhRes.status).toBe(429);
       expectSafeErrorCode(eleventhRes.body, 'RATE_LIMITED');
     } finally {
@@ -585,10 +636,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
   it('enforces CSRF Origin check (even on @Public login) and X-CSRF-Token check in K4 order without leaking tokens', async () => {
     // Also verify default testApp (without APP_ORIGIN set) rejects cross-origin POST /auth/login
-    const defaultEvilOrigin = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .set('Origin', 'https://evil.example.com')
-      .send({ username: 'any', password: 'AnyPassword#123' });
+    const defaultEvilOrigin = await awaitSensitiveRequest(
+      'POST /auth/login default evil origin',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .set('Origin', 'https://evil.example.com')
+        .send({ username: 'any', password: 'AnyPassword#123' }),
+    );
     expect(defaultEvilOrigin.status).toBe(403);
     expectSafeErrorCode(defaultEvilOrigin.body, 'CSRF_INVALID');
 
@@ -602,18 +656,24 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       });
 
       // K4 (1): POST /auth/login with evil Origin -> 403 CSRF_INVALID
-      const evilLoginRes = await request(originApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .set('Origin', 'https://evil.example.com')
-        .send({ username: user.username, password: user.password });
+      const evilLoginRes = await awaitSensitiveRequest(
+        'POST /auth/login evil Origin',
+        request(originApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .set('Origin', 'https://evil.example.com')
+          .send({ username: user.username, password: user.password }),
+      );
       expect(evilLoginRes.status).toBe(403);
       expectSafeErrorCode(evilLoginRes.body, 'CSRF_INVALID');
 
       // Matching APP_ORIGIN succeeds
-      const okLoginRes = await request(originApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .set('Origin', 'https://vpm.example.com')
-        .send({ username: user.username, password: user.password });
+      const okLoginRes = await awaitSensitiveRequest(
+        'POST /auth/login matching APP_ORIGIN',
+        request(originApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .set('Origin', 'https://vpm.example.com')
+          .send({ username: user.username, password: user.password }),
+      );
       expect(okLoginRes.status).toBe(200);
 
       const cookie = extractSessionCookie(okLoginRes.headers['set-cookie']);
@@ -681,9 +741,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       username: 'idle.session',
       password: 'IdleSessionPassword#1',
     });
-    const idleLogin = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: idleUser.username, password: idleUser.password });
+    const idleLogin = await awaitSensitiveRequest(
+      'POST /auth/login idle session',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: idleUser.username, password: idleUser.password }),
+    );
     expect(idleLogin.status).toBe(200);
     const idleCookie = extractSessionCookie(idleLogin.headers['set-cookie']);
 
@@ -727,9 +790,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       username: 'abs.session',
       password: 'AbsSessionPassword#1',
     });
-    const absLogin = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: absUser.username, password: absUser.password });
+    const absLogin = await awaitSensitiveRequest(
+      'POST /auth/login absolute session',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: absUser.username, password: absUser.password }),
+    );
     expect(absLogin.status).toBe(200);
     const absCookie = extractSessionCookie(absLogin.headers['set-cookie']);
 
@@ -758,15 +824,21 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     });
 
     // Two concurrent active sessions (e.g. desktop web + mobile app)
-    const loginA = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginA = await awaitSensitiveRequest(
+      'POST /auth/login session A',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     const cookieA = extractSessionCookie(loginA.headers['set-cookie']);
     const csrfA = (loginA.body as { user: { csrf_token: string } }).user.csrf_token;
 
-    const loginB = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginB = await awaitSensitiveRequest(
+      'POST /auth/login session B',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     const cookieB = extractSessionCookie(loginB.headers['set-cookie']);
 
     // Wrong current_password -> 422 CURRENT_PASSWORD_INVALID
@@ -808,9 +880,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       username: 'long.username.test',
       password: 'StartPassword#2026',
     });
-    const loginSame = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: sameAsUserUser.username, password: sameAsUserUser.password });
+    const loginSame = await awaitSensitiveRequest(
+      'POST /auth/login same-as-username user',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: sameAsUserUser.username, password: sameAsUserUser.password }),
+    );
     const cookieSame = extractSessionCookie(loginSame.headers['set-cookie']);
     const csrfSame = (loginSame.body as { user: { csrf_token: string } }).user.csrf_token;
     const sameUserFail = await request(testApp.app.getHttpServer())
@@ -887,9 +962,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       must_change_password: true,
     });
 
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginRes = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(loginRes.status).toBe(200);
     expect(
       (loginRes.body as { user?: { must_change_password?: unknown } } | null)?.user
@@ -964,9 +1042,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       must_change_password: true, // logout must work even when must_change_password=true
     });
 
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginRes = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(loginRes.status).toBe(200);
     const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
     const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1023,9 +1104,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: 'RaceInitialPassword#1',
     });
 
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginRes = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(loginRes.status).toBe(200);
     const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
     const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1071,9 +1155,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         password: 'DynamicLockPassword#1',
       });
       for (let i = 1; i <= 2; i += 1) {
-        const r = await request(customSettingsApp.app.getHttpServer())
-          .post('/api/v1/auth/login')
-          .send({ username: u2.username, password: `WrongDyn#${i}` });
+        const r = await awaitSensitiveRequest(
+          'Dynamic settings wrong login',
+          request(customSettingsApp.app.getHttpServer())
+            .post('/api/v1/auth/login')
+            .send({ username: u2.username, password: `WrongDyn#${i}` }),
+        );
         expectUnifiedInvalidCredentials(r);
       }
       const third = await awaitSensitiveRequest(
@@ -1106,9 +1193,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
       // At 5m 01s -> unlocked and login succeeds
       vi.setSystemTime(new Date(lockStart.getTime() + (5 * 60 + 1) * 1000));
-      const at5m01s = await request(customSettingsApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ username: u2.username, password: u2.password });
+      const at5m01s = await awaitSensitiveRequest(
+        'Dynamic settings login at 5m01s',
+        request(customSettingsApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ username: u2.username, password: u2.password }),
+      );
       expect(at5m01s.status).toBe(200);
     } finally {
       await customSettingsApp.close();
@@ -1133,9 +1223,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       return true;
     });
 
-    const res = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const res = await awaitSensitiveRequest(
+      'POST /auth/login password_hash race',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
 
     expectUnifiedInvalidCredentials(res);
 
@@ -1186,9 +1279,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: 'PwLockoutPassword#1',
     });
 
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginRes = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(loginRes.status).toBe(200);
     const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
     const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1216,9 +1312,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(afterReset?.failed_login_count).toBe(0);
 
     // Create a second active session before lockout so we verify ALL sessions are revoked on lock
-    const otherLogin = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: 'PwLockoutPassword#2' });
+    const otherLogin = await awaitSensitiveRequest(
+      'POST /auth/login second active session',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: 'PwLockoutPassword#2' }),
+    );
     expect(otherLogin.status).toBe(200);
     const otherCookie = extractSessionCookie(otherLogin.headers['set-cookie']);
 
@@ -1306,9 +1405,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     // Advance past 15m -> login succeeds again
     vi.setSystemTime(new Date(t0.getTime() + 15 * 60 * 1000 + 1000));
-    const loginAfterUnlock = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: 'PwLockoutPassword#2' });
+    const loginAfterUnlock = await awaitSensitiveRequest(
+      'POST /auth/login after changePassword lockout unlock',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: 'PwLockoutPassword#2' }),
+    );
     expect(loginAfterUnlock.status).toBe(200);
     const cookie2 = extractSessionCookie(loginAfterUnlock.headers['set-cookie']);
     const csrf2 = (loginAfterUnlock.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1334,10 +1436,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     });
 
     const start = performance.now();
-    const res = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .set('Content-Type', 'application/json')
-      .send(payload);
+    const res = await awaitSensitiveRequest(
+      'POST /auth/login huge unknown JSON key',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .set('Content-Type', 'application/json')
+        .send(payload),
+    );
     const elapsed = performance.now() - start;
 
     expect(res.status).toBe(400);
@@ -1356,9 +1461,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         username: 'lastseen.race',
         password: 'LastSeenRacePass#1',
       });
-      const loginRes = await request(testApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ username: user.username, password: user.password });
+      const loginRes = await awaitSensitiveRequest(
+        'POST /auth/login lastseen race',
+        request(testApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ username: user.username, password: user.password }),
+      );
       expect(loginRes.status).toBe(200);
       const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
 
@@ -1403,9 +1511,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     vi.useFakeTimers({ toFake: ['Date'] });
     const start = Date.now();
     const user = await insertTestUser(testApp.db, { username: 'idle.refresh.wait' });
-    const login = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const login = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(login.status).toBe(200);
     const cookie = extractSessionCookie(login.headers['set-cookie']);
     const csrf = (login.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1444,9 +1555,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: 'RaceChpwLockPass#1',
     });
 
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginRes = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(loginRes.status).toBe(200);
     const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
     const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1498,16 +1612,22 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: 'RaceChpwRevokedPass#1',
     });
 
-    const login1 = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const login1 = await awaitSensitiveRequest(
+      'POST /auth/login session 1',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(login1.status).toBe(200);
     const cookie1 = extractSessionCookie(login1.headers['set-cookie']);
     const csrf1 = (login1.body as { user: { csrf_token: string } }).user.csrf_token;
 
-    const login2 = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const login2 = await awaitSensitiveRequest(
+      'POST /auth/login session 2',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(login2.status).toBe(200);
     const cookie2 = extractSessionCookie(login2.headers['set-cookie']);
 
@@ -1516,10 +1636,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const token1Hash = createHash('sha256').update(cookie1.token, 'utf8').digest('hex');
 
     vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
-      await testApp.db
-        .update(userSessions)
-        .set({ revoked_at: new Date() })
-        .where(eq(userSessions.token_hash, token1Hash));
+      await awaitSensitiveDb(
+        'revoke session by token_hash',
+        testApp.db
+          .update(userSessions)
+          .set({ revoked_at: new Date() })
+          .where(eq(userSessions.token_hash, token1Hash)),
+      );
       return false;
     });
 
@@ -1552,9 +1675,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: 'RaceChpwOkRevoked#1',
     });
 
-    const login = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const login = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(login.status).toBe(200);
     const cookie = extractSessionCookie(login.headers['set-cookie']);
     const csrf = (login.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1564,10 +1690,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const verifySpy = vi
       .spyOn(passwordModule, 'verifyPassword')
       .mockImplementationOnce(async () => {
-        await testApp.db
-          .update(userSessions)
-          .set({ revoked_at: new Date() })
-          .where(eq(userSessions.token_hash, tokenHash));
+        await awaitSensitiveDb(
+          'revoke session by token_hash',
+          testApp.db
+            .update(userSessions)
+            .set({ revoked_at: new Date() })
+            .where(eq(userSessions.token_hash, tokenHash)),
+        );
         return true;
       });
     const hashSpy = vi.spyOn(passwordModule, 'hashPassword').mockRejectedValue(new Error('boom'));
@@ -1596,9 +1725,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: 'RaceChpwHashPass#1',
     });
 
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const loginRes = await awaitSensitiveRequest(
+      'POST /auth/login',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(loginRes.status).toBe(200);
     const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
     const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -1707,10 +1839,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const webCsrf = (webLoginRes.body as { user: { csrf_token: string } }).user.csrf_token;
     const webTokenHash = createHash('sha256').update(webCookie.token, 'utf8').digest('hex');
 
-    const webSessRows = await testApp.db
-      .select()
-      .from(userSessions)
-      .where(eq(userSessions.token_hash, webTokenHash));
+    const webSessRows = await awaitSensitiveDb(
+      'select web session by token_hash',
+      testApp.db.select().from(userSessions).where(eq(userSessions.token_hash, webTokenHash)),
+    );
     expect(webSessRows.length).toBe(1);
     expect(webSessRows[0]?.client_type).toBe('WEB');
     expect(webSessRows[0]?.revoked_at).toBeNull();
@@ -1765,10 +1897,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     );
     expect(oldCookieMe.status).toBe(401);
 
-    const appSessRows = await testApp.db
-      .select()
-      .from(userSessions)
-      .where(eq(userSessions.token_hash, appTokenHash));
+    const appSessRows = await awaitSensitiveDb(
+      'select app session by token_hash',
+      testApp.db.select().from(userSessions).where(eq(userSessions.token_hash, appTokenHash)),
+    );
     expect(appSessRows.length).toBe(1);
     expect(appSessRows[0]?.client_type).toBe('APP');
     expect(appSessRows[0]?.revoked_at).toBeNull();

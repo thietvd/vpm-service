@@ -1596,10 +1596,12 @@ describe(
       process.on('unhandledRejection', onUnhandled);
       try {
         // `txPromise` is left alone on purpose, as in a test that stops at the failed insert
+        const sentinelTokenHash = hashSessionToken('a7-inserted-only-token');
+        const sentinelCsrf = 'a7-inserted-only-csrf';
         const { inserted } = startLateSessionInsertTx(testApp.db, {
           id: '11111111-2222-4333-8444-555555555558',
-          token_hash: hashSessionToken('a7-inserted-only-token'),
-          csrf_token: 'a7-inserted-only-csrf',
+          token_hash: sentinelTokenHash,
+          csrf_token: sentinelCsrf,
           user_id: user.id,
           client_type: 'INVALID_CLIENT',
           created_at: now,
@@ -1609,13 +1611,26 @@ describe(
           ip: null,
           user_agent: null,
         });
-        let insertedRejected = false;
+        let insertedErr: unknown;
         try {
           await awaitWithTimeout(inserted.promise, 5_000, 'A7 deferred rejection');
-        } catch {
-          insertedRejected = true;
+        } catch (err) {
+          insertedErr = err;
         }
-        expect(insertedRejected).toBe(true);
+        expectSafe(insertedErr instanceof Error, 'A7 error must be an Error instance');
+        const e = insertedErr as Error;
+        expectSafe(
+          e.message === 'late login session insert tx: query failed (details withheld)',
+          'A7 error message must contain only the safe label',
+        );
+        expectSafe(e.cause === undefined, 'A7 error must not attach raw cause');
+        const combined = `${e.message}\n${e.stack ?? ''}`;
+        for (const secret of [sentinelTokenHash, sentinelCsrf, 'INVALID_CLIENT']) {
+          expectSafe(
+            !combined.includes(secret),
+            'A7 sanitized error must not contain SQL bind parameters',
+          );
+        }
 
         // Node reports unhandled rejections after the microtasks, before the next event loop turn
         await new Promise<void>((resolve) => setImmediate(resolve));

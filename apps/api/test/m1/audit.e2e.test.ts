@@ -4,6 +4,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeRejects } from '../../../web/test/helpers/safe-expect.js';
 import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { AuditController } from '../../src/modules/m1-platform/audit.controller.js';
 import type { AuthenticatedRequest } from '../../src/modules/m1-platform/core/auth.guard.js';
@@ -1177,14 +1178,16 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const controller = testApp.app.get(AuditController);
     const validQuery = { page: 1, page_size: 50 };
 
-    await expect(
+    await expectSafeRejects(
       controller.list(validQuery, {
         headers: {},
         user: { id: adminUser.id, sessionId: 'sess-missing-ctx' },
       } as AuthenticatedRequest),
-    ).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+      { status: 401, code: 'UNAUTHENTICATED' },
+      'AuditController.list must reject missing req.authSession with 401 UNAUTHENTICATED',
+    );
 
-    await expect(
+    await expectSafeRejects(
       controller.list(validQuery, {
         headers: {},
         authSession: {
@@ -1195,7 +1198,9 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           clientType: 'WEB',
         },
       } as AuthenticatedRequest),
-    ).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+      { status: 401, code: 'UNAUTHENTICATED' },
+      'AuditController.list must reject missing req.user with 401 UNAUTHENTICATED',
+    );
   });
 
   it('masks email-shaped username per side when lacking user.manage (#53 item 6) across pages and filters without altering DTO or raw DB', async () => {
