@@ -616,7 +616,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
           key={modal.openSeq}
           base={modal.base}
           error={modal.error}
-          isMailAllowedNow={isMailAllowedNow}
+          // Chi tiết vừa bị từ chối thì hộp chưa kịp đóng, tìm máy cũng không được tự đọc lại.
+          isMailAllowedNow={() => isMailAllowedNow() && hasDetailNow()}
           {...modalProps}
           onSubmit={saveManual}
         />

@@ -58,6 +58,8 @@ export interface ReviewCardProps {
     focusMissing: (field: ReviewField) => void,
   ) => void;
   onLoadLatest: (emailId: number) => void;
+  /** Danh sách mới nhất còn thư này. Đọc ngay trước khi gửi, vì `isReadingWithheld` chỉ đổi ở lần dựng sau. */
+  isKnownNow?: () => boolean;
 }
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
@@ -119,6 +121,7 @@ export function ReviewCard({
   onMarkAllCorrect,
   onSave,
   onLoadLatest,
+  isKnownNow = () => true,
 }: ReviewCardProps) {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const { me } = useSession();
@@ -250,6 +253,7 @@ export function ReviewCard({
               emailId={item.email.id}
               isAllowedNow={() =>
                 !isWithheldRef.current &&
+                isKnownNow() &&
                 isReviewViewCurrent(userId, view) &&
                 !isMailHiddenSince(userId, write.scopeGenAtRender, item.email.id, openSeq)
               }
