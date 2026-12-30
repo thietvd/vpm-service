@@ -1826,6 +1826,108 @@ describe(
       recorder.stop();
     });
 
+    it('M4 (Stations write lock across modals): A 409 holding cancelQueries disables Save on newly opened B until released, then clicking Save sends exact 1 PUT for B', async () => {
+      const stA = makeStation({
+        id: 20,
+        parent_id: null,
+        name: 'Trạm A Khóa M4',
+        version: 1,
+      });
+      const stB = makeStation({
+        id: 21,
+        parent_id: null,
+        name: 'Trạm B Mở Mới M4',
+        version: 1,
+      });
+
+      const recorder = recordAllHttpRequests();
+      const putBPayloads: Array<Record<string, unknown>> = [];
+      let putACount = 0;
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/stations', () => HttpResponse.json([stA, stB])),
+        mswHttp.put('*/api/v1/stations/20', () => {
+          putACount += 1;
+          return HttpResponse.json(
+            { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
+            { status: 409 },
+          );
+        }),
+        mswHttp.put('*/api/v1/stations/21', async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          putBPayloads.push(body);
+          return HttpResponse.json({ ...stB, name: String(body['name']), version: 2 });
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('Trạm A Khóa M4');
+
+      const origCancelQueries = queryClient.cancelQueries.bind(queryClient);
+      const cancelReached = createDeferred<void>();
+      const cancelRelease = createDeferred<void>();
+      const cancelSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementationOnce(async (filters, options) => {
+          cancelReached.resolve();
+          await cancelRelease.promise;
+          return origCancelQueries(filters, options);
+        });
+
+      // Open A, click Save -> 409 -> pause inside cancelQueries while handlingWriteRef is still held.
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A Khóa M4' }));
+      const dialogA = await screen.findByRole('dialog');
+      fireEvent.click(within(dialogA).getByRole('button', { name: 'Lưu' }));
+      await cancelReached.promise;
+      expect(putACount).toBe(1);
+
+      // Close A and open B BEFORE cancelQueries resolves -> B's Save MUST be disabled!
+      fireEvent.click(within(dialogA).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm B Mở Mới M4' }));
+      const dialogB = await screen.findByRole('dialog');
+      const saveBtnB = within(dialogB).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+      expect(saveBtnB.disabled).toBe(true);
+
+      // Clicking Save while locked sends 0 PUT for B.
+      fireEvent.click(saveBtnB);
+      expect(putBPayloads).toHaveLength(0);
+
+      // Release cancelQueries -> Save on B unlocks -> click Save sends exact 1 PUT for B!
+      await act(async () => {
+        cancelRelease.resolve();
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(saveBtnB.disabled).toBe(false));
+
+      fireEvent.change(within(dialogB).getByLabelText<HTMLInputElement>(/Tên trạm/), {
+        target: { value: 'Trạm B Đã Lưu M4' },
+      });
+      const reqBeforeSaveB = recorder.requests.length;
+      fireEvent.click(saveBtnB);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      expect(putBPayloads).toStrictEqual([
+        {
+          parent_id: null,
+          name: 'Trạm B Đã Lưu M4',
+          type: 'OPT',
+          province: stB.province,
+          city: stB.city,
+          active: true,
+          base_version: 1,
+        },
+      ]);
+      expect(
+        recorder.requests.slice(reqBeforeSaveB).filter((r) => r.method === 'PUT'),
+      ).toStrictEqual([{ method: 'PUT', path: '/stations/21' }]);
+
+      cancelSpy.mockRestore();
+      recorder.stop();
+    });
+
     it.each([
       {
         label: 'missing version',

@@ -41,6 +41,7 @@ export interface StationFormModalProps {
   stations: readonly StationDto[];
   canSelectRoot: boolean;
   isSubmitting: boolean;
+  writeLocked?: boolean;
   submitError: unknown;
   conflict: (LatestRecord<StationDto> & { reload: () => void }) | null;
   onLatestLoaded: (record: StationDto) => void;
@@ -76,6 +77,7 @@ interface StationFormBodyProps {
   stations: readonly StationDto[];
   canSelectRoot: boolean;
   isSubmitting: boolean;
+  writeLocked: boolean;
   submitError: unknown;
   conflict: (LatestRecord<StationDto> & { reload: () => void }) | null;
   onLatestLoaded: (record: StationDto) => void;
@@ -88,6 +90,7 @@ function StationFormBody({
   stations,
   canSelectRoot,
   isSubmitting,
+  writeLocked,
   submitError,
   conflict,
   onLatestLoaded,
@@ -119,7 +122,7 @@ function StationFormBody({
 
   const editingStation = base;
   const mode = target.kind === 'edit' ? 'edit' : 'create';
-  const submitDisabled = isSubmitting || conflict !== null;
+  const submitDisabled = isSubmitting || writeLocked || conflict !== null;
 
   const loadLatest = (record: StationDto) => {
     if (!isUsableStation(record)) {
@@ -417,6 +420,7 @@ export function StationFormModal({
   stations,
   canSelectRoot,
   isSubmitting,
+  writeLocked = false,
   submitError,
   conflict,
   onLatestLoaded,
@@ -458,6 +462,7 @@ export function StationFormModal({
           stations={stations}
           canSelectRoot={canSelectRoot}
           isSubmitting={isSubmitting}
+          writeLocked={writeLocked}
           submitError={submitError}
           conflict={conflict}
           onLatestLoaded={onLatestLoaded}

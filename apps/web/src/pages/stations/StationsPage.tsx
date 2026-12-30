@@ -888,6 +888,7 @@ export function StationsPage() {
         stations={stations}
         canSelectRoot={canCreateRoot}
         isSubmitting={mutations.isSaving}
+        writeLocked={isHandlingWrite}
         submitError={submitError}
         conflict={hasConflict ? latestStation : null}
         onLatestLoaded={onModalLatestLoaded}

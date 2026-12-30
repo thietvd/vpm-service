@@ -3217,23 +3217,56 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       ...CANDIDATES_A.slice(2),
     ];
 
+    const CANDIDATES_A_IDS: readonly number[] = [101, 102, 103, 104, 199];
+    const CANDIDATES_THREE_LEADS_IDS: readonly number[] = [101, 102, 105, 103, 104, 199];
+
     interface TeamDraftSnapshot {
       name: string;
       lead: string;
-      ktv1: boolean;
-      ktv2: boolean;
-      ktvShared: boolean;
+      candidateIds: readonly number[];
+      checkedMemberIds: readonly number[];
       active: boolean;
     }
 
-    const readTeamDraft = (dialog: HTMLElement): TeamDraftSnapshot => ({
-      name: within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/).value,
-      lead: within(dialog).getByRole<HTMLInputElement>('combobox', { name: /Trưởng nhóm/ }).value,
-      ktv1: within(dialog).getByLabelText<HTMLInputElement>('KTV A1').checked,
-      ktv2: within(dialog).getByLabelText<HTMLInputElement>('KTV A2').checked,
-      ktvShared: within(dialog).getByLabelText<HTMLInputElement>('KTV Chung AB').checked,
-      active: within(dialog).getByLabelText<HTMLInputElement>('Đang hoạt động').checked,
-    });
+    const resolveCheckboxCandidateId = (
+      checkbox: HTMLInputElement,
+      candidates: readonly TeamCandidateDto[],
+    ): number => {
+      const labelEl = checkbox.id
+        ? checkbox.ownerDocument.querySelector(`label[for="${checkbox.id}"]`)
+        : null;
+      const labelText = (labelEl?.textContent ?? '').trim();
+      const matched = candidates.find(
+        (candidate) =>
+          labelText === candidate.full_name ||
+          labelText === `${candidate.full_name} (Đang thuộc nhóm khác)`,
+      );
+      expectSafe(matched !== undefined, 'Every rendered member checkbox must match a candidate');
+      return matched!.id;
+    };
+
+    const readTeamDraft = (
+      dialog: HTMLElement,
+      candidates: readonly TeamCandidateDto[] = CANDIDATES_WITH_THREE_LEADS,
+    ): TeamDraftSnapshot => {
+      const membersList = within(dialog).getByTestId('team-members-list');
+      const checkboxes = within(membersList).getAllByRole<HTMLInputElement>('checkbox');
+      const candidateIds = checkboxes.map((cb) => resolveCheckboxCandidateId(cb, candidates));
+      expectSafe(
+        new Set(candidateIds).size === candidateIds.length,
+        'Rendered member checkboxes must not contain duplicates',
+      );
+      const checkedMemberIds = checkboxes
+        .filter((cb) => cb.checked)
+        .map((cb) => resolveCheckboxCandidateId(cb, candidates));
+      return {
+        name: within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/).value,
+        lead: within(dialog).getByRole<HTMLInputElement>('combobox', { name: /Trưởng nhóm/ }).value,
+        candidateIds,
+        checkedMemberIds,
+        active: within(dialog).getByLabelText<HTMLInputElement>('Đang hoạt động').checked,
+      };
+    };
 
     const expectTeamDraft = (
       dialog: HTMLElement,
@@ -3244,11 +3277,18 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expectSafe(
         actual.name === expected.name &&
           actual.lead === expected.lead &&
-          actual.ktv1 === expected.ktv1 &&
-          actual.ktv2 === expected.ktv2 &&
-          actual.ktvShared === expected.ktvShared &&
           actual.active === expected.active,
-        fixedMessage,
+        `${fixedMessage} (name/lead/active)`,
+      );
+      expectExactIdSet(
+        actual.candidateIds,
+        expected.candidateIds,
+        `${fixedMessage} (rendered candidates)`,
+      );
+      expectExactIdSet(
+        actual.checkedMemberIds,
+        expected.checkedMemberIds,
+        `${fixedMessage} (checked members)`,
       );
     };
 
@@ -3484,9 +3524,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const round1Draft: TeamDraftSnapshot = {
         name: 'Nháp 4 Ô Vòng 1',
         lead: THIRD_LEAD_CANDIDATE.full_name,
-        ktv1: true,
-        ktv2: false,
-        ktvShared: true,
+        candidateIds: CANDIDATES_THREE_LEADS_IDS,
+        checkedMemberIds: [103, 199],
         active: false,
       };
       expectTeamDraft(dialog1, round1Draft, 'T10-11 R1 before submit');
@@ -3567,9 +3606,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         {
           name: 'Nhóm 1 Bản 2 Máy Chủ',
           lead: CANDIDATES_A[1]!.full_name,
-          ktv1: false,
-          ktv2: true,
-          ktvShared: false,
+          candidateIds: CANDIDATES_THREE_LEADS_IDS,
+          checkedMemberIds: [104],
           active: true,
         },
         'T10-11 R1 M3 after Load latest',
@@ -3619,9 +3657,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const round2Draft: TeamDraftSnapshot = {
         name: 'Nháp 4 Ô Vòng 2',
         lead: THIRD_LEAD_CANDIDATE.full_name,
-        ktv1: true,
-        ktv2: false,
-        ktvShared: false,
+        candidateIds: CANDIDATES_THREE_LEADS_IDS,
+        checkedMemberIds: [103],
         active: true,
       };
       expectTeamDraft(dialog2, round2Draft, 'T10-11 R2 before submit');
@@ -3658,9 +3695,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         {
           name: 'Nhóm 2 Bản 2 Máy Chủ',
           lead: CANDIDATES_A[0]!.full_name,
-          ktv1: false,
-          ktv2: false,
-          ktvShared: true,
+          candidateIds: CANDIDATES_THREE_LEADS_IDS,
+          checkedMemberIds: [199],
           active: false,
         },
         'T10-11 R2 M3 after Load latest',
@@ -4793,9 +4829,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           {
             name: 'Nhóm Bản 2 Đủ',
             lead: CANDIDATES_A[1]!.full_name,
-            ktv1: false,
-            ktv2: true,
-            ktvShared: false,
+            candidateIds: CANDIDATES_A_IDS,
+            checkedMemberIds: [104],
             active: true,
           },
           'M3 EditTeamModalHost after good reload',
@@ -5160,9 +5195,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const draft500: TeamDraftSnapshot = {
         name: 'Nháp Giữ Khi 500',
         lead: CANDIDATES_A[1]!.full_name,
-        ktv1: true,
-        ktv2: true,
-        ktvShared: false,
+        candidateIds: CANDIDATES_A_IDS,
+        checkedMemberIds: [103, 104],
         active: false,
       };
       const reqBeforeSave500 = requests.length;
@@ -5214,9 +5248,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const draftMissing: TeamDraftSnapshot = {
         name: 'Nháp Giữ Khi Mất',
         lead: CANDIDATES_A[1]!.full_name,
-        ktv1: true,
-        ktv2: false,
-        ktvShared: true,
+        candidateIds: CANDIDATES_A_IDS,
+        checkedMemberIds: [103, 199],
         active: false,
       };
       const reqBeforeSaveMissing = requests.length;
@@ -5254,7 +5287,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expect(requests.slice(reqBeforeClose)).toStrictEqual([]);
     });
 
-    it('T10-14 (M9, M14 Teams): late PUT/create from closed A does not touch all 4 fields of open B/reopened A; stale onLatestLoaded/onCandidatesDenied/onCandidatesRetry from A do not touch B', async () => {
+    const setupM9M14TeamsHarness = () => {
       const teamA = makeTeam({
         id: 501,
         name: 'Nhóm A M9',
@@ -5274,9 +5307,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         version: 1,
       });
       const createdTeam = makeTeam({ id: 730, name: 'Nhóm Tạo Dở M9', members: [], version: 1 });
-      let teamsGets = 0;
-      let denyCandidates = false;
-      let candidateGets = 0;
+      const state = { teamsGets: 0, denyCandidates: false, candidateGets: 0 };
 
       const updateDeferreds: Array<
         ReturnType<typeof createDeferred<teamMutationsModule.TeamUpdateResult>>
@@ -5289,12 +5320,12 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
         if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
         if (method === 'GET' && reqPath === '/teams') {
-          teamsGets += 1;
+          state.teamsGets += 1;
           return Promise.resolve([teamA, teamB, createdTeam]);
         }
         if (method === 'GET' && reqPath === '/teams/candidates') {
-          candidateGets += 1;
-          if (denyCandidates) {
+          state.candidateGets += 1;
+          if (state.denyCandidates) {
             return Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'denied candidates'));
           }
           return Promise.resolve(CANDIDATES_A);
@@ -5344,17 +5375,29 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         return {
           name: nextName,
           lead: CANDIDATES_A[1]!.full_name,
-          ktv1: true,
-          ktv2: true,
-          ktvShared: false,
+          candidateIds: CANDIDATES_A_IDS,
+          checkedMemberIds: [103, 104],
           active: false,
         };
       };
 
       renderTeamsPage(session, qc);
+      return {
+        teamA,
+        teamB,
+        createdTeam,
+        state,
+        qc,
+        updateDeferreds,
+        createDeferreds,
+        editAllFourTeamFields,
+      };
+    };
+
+    it('T10-14a (M9 Teams): late PUT error from closed A (STALE_VERSION & CONFLICT) does not touch open B', async () => {
+      const { state, updateDeferreds, editAllFourTeamFields } = setupM9M14TeamsHarness();
       await screen.findByTestId('team-row-501');
 
-      // 1. M9: Hold PUT A, close A, open and edit ALL 4 fields of B, THEN settle A -> B untouched on all 4 fields!
       for (const err of [
         new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
         new ApiRequestError(409, 'CONFLICT', 'conflict', { user_id: 103 }),
@@ -5373,7 +5416,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         await within(dialogB).findByLabelText('KTV A1');
         const expectedB = editAllFourTeamFields(dialogB, 'Nháp B Đủ 4 Ô');
 
-        const getsBefore = teamsGets;
+        const getsBefore = state.teamsGets;
         await act(async () => {
           pendingA.resolve({ status: 'error', error: err });
           await pendingA.promise;
@@ -5382,13 +5425,17 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         expectSafe(screen.queryByRole('dialog') !== null, 'M9 modal B stays open');
         expectTeamDraft(dialogB, expectedB, 'M9 modal B all 4 fields untouched');
         expectSafe(dialogAlerts(dialogB).length === 0, 'M9 modal B has 0 alerts');
-        expectSafe(teamsGets === getsBefore, 'M9 late A error fires 0 extra GET');
+        expectSafe(state.teamsGets === getsBefore, 'M9 late A error fires 0 extra GET');
 
         fireEvent.click(within(dialogB).getByRole('button', { name: 'Hủy' }));
         await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 modal B closed');
       }
+    });
 
-      // 2. M9: Hold PUT A, close A, reopen SAME team A and edit ALL 4 fields, THEN settle old A!
+    it('T10-14b (M9 Teams): late PUT error from closed A does not touch reopened same team A', async () => {
+      const { state, updateDeferreds, editAllFourTeamFields } = setupM9M14TeamsHarness();
+      await screen.findByTestId('team-row-501');
+
       fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A M9' }));
       const dialogAFirst = await screen.findByRole('dialog');
       await within(dialogAFirst).findByLabelText('KTV A1');
@@ -5403,7 +5450,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       await within(dialogASecond).findByLabelText('KTV A1');
       const expectedSameA = editAllFourTeamFields(dialogASecond, 'Nháp A Mở Lại 4 Ô');
 
-      const getsBeforeSame = teamsGets;
+      const getsBeforeSame = state.teamsGets;
       await act(async () => {
         pendingSameA.resolve({
           status: 'error',
@@ -5413,11 +5460,15 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       });
       expectTeamDraft(dialogASecond, expectedSameA, 'M9 reopened same A all 4 fields untouched');
       expectSafe(dialogAlerts(dialogASecond).length === 0, 'M9 reopened same A has 0 alerts');
-      expectSafe(teamsGets === getsBeforeSame, 'M9 late same A error fires 0 extra GET');
-      fireEvent.click(within(dialogASecond).getByRole('button', { name: 'Hủy' }));
-      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 reopened A closed');
+      expectSafe(state.teamsGets === getsBeforeSame, 'M9 late same A error fires 0 extra GET');
+    });
 
-      // 3a. M9: Create path — hold create, close, open B and edit ALL 4 fields, settle old create!
+    it('T10-14c (M9 Teams): late create and late continue-members PUT from closed dialog do not touch open B', async () => {
+      const { createdTeam, state, updateDeferreds, createDeferreds, editAllFourTeamFields } =
+        setupM9M14TeamsHarness();
+      await screen.findByTestId('team-row-501');
+
+      // 1. Create path — hold create, close, open B and edit ALL 4 fields, settle old create.
       fireEvent.click(screen.getByRole('button', { name: 'Tạo nhóm' }));
       const createDialog1 = await screen.findByRole('dialog');
       selectMantineOption(
@@ -5475,7 +5526,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       fireEvent.click(within(dialogBForCreate).getByRole('button', { name: 'Hủy' }));
       await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 dialogBForCreate closed');
 
-      // 3b. M9: Continue-members PUT held, closed, open B and edit ALL 4 fields, then settle late continue-members!
+      // 2. Continue-members PUT held, closed, open B and edit ALL 4 fields, then settle late continue-members.
       fireEvent.click(screen.getByRole('button', { name: 'Tạo nhóm' }));
       const createDialog2 = await screen.findByRole('dialog');
       selectMantineOption(
@@ -5528,7 +5579,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         'Nháp B 4 Ô Khi Continue Về Muộn',
       );
 
-      const getsBeforeContinue = teamsGets;
+      const getsBeforeContinue = state.teamsGets;
       await act(async () => {
         pendingContinue.resolve({
           status: 'error',
@@ -5546,16 +5597,16 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         'M9 late continue-members STALE_VERSION must not show alert on B',
       );
       expectSafe(
-        teamsGets === getsBeforeContinue,
+        state.teamsGets === getsBeforeContinue,
         'M9 late continue-members STALE_VERSION fires 0 extra GET',
       );
-      fireEvent.click(within(dialogBForContinue).getByRole('button', { name: 'Hủy' }));
-      await waitForSafe(
-        () => screen.queryByRole('dialog') === null,
-        'M9 dialogBForContinue closed',
-      );
+    });
 
-      // 4. M14: Capture onLatestLoaded, onCandidatesDenied, onCandidatesRetry from modal A -> close A -> open B on SAME station A!
+    it('T10-14d (M14 Teams): stale onLatestLoaded, onCandidatesDenied, and onCandidatesRetry from closed A do not touch B on same station', async () => {
+      const { teamA, teamB, state, qc, updateDeferreds, editAllFourTeamFields } =
+        setupM9M14TeamsHarness();
+      await screen.findByTestId('team-row-501');
+
       fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A M9' }));
       const dialogA1 = await screen.findByRole('dialog');
       await within(dialogA1).findByLabelText('KTV A1');
@@ -5570,7 +5621,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       await within(dialogB14).findByLabelText('KTV A1');
       const expectedB14 = editAllFourTeamFields(dialogB14, 'Nháp B M14 4 Ô');
 
-      // 4a. Stale onCandidatesDenied from A must NOT lock B's candidates or Save!
+      // 1. Stale onCandidatesDenied from A must NOT lock B's candidates or Save.
       act(() => {
         staleOnCandidatesDeniedA(STATION_A.id);
       });
@@ -5594,8 +5645,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       });
       await within(dialogB14).findByRole('button', { name: 'Tải bản mới' });
 
-      // 4b. Stale onLatestLoaded from A must NOT clear conflict or touch B's 4 fields!
-      const getsBeforeStaleCallback = teamsGets;
+      // 2. Stale onLatestLoaded from A must NOT clear conflict or touch B's 4 fields.
+      const getsBeforeStaleCallback = state.teamsGets;
       act(() => {
         staleOnLatestLoadedA(teamA);
         staleOnLatestLoadedA(teamB);
@@ -5605,13 +5656,13 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         'M14 stale onLatestLoaded from A must not clear conflict on B',
       );
       expectTeamDraft(dialogB14, expectedB14, 'M14 stale onLatestLoaded B draft');
-      expectSafe(teamsGets === getsBeforeStaleCallback, 'M14 stale callback triggers 0 GET');
+      expectSafe(state.teamsGets === getsBeforeStaleCallback, 'M14 stale callback triggers 0 GET');
 
       fireEvent.click(within(dialogB14).getByRole('button', { name: 'Hủy' }));
       await waitForSafe(() => screen.queryByRole('dialog') === null, 'M14 modal B14 closed');
 
-      // 4c. Reverse direction: B gets real 403 on candidates (denied), then stale onCandidatesRetry from A must NOT clear B's denied state!
-      denyCandidates = true;
+      // 3. Reverse direction: B gets real 403 on candidates (denied), then stale onCandidatesRetry from A must NOT clear B's denied state.
+      state.denyCandidates = true;
       qc.removeQueries({ queryKey: orgKeys.listCandidates(3, { station_id: STATION_A.id }) });
       fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm B M9' }));
       const dialogBDenied = await screen.findByRole('dialog');
@@ -5621,7 +5672,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           within(dialogBDenied).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
         'M14 B must enter candidates-denied state',
       );
-      const candidateGetsBeforeStaleRetry = candidateGets;
+      const candidateGetsBeforeStaleRetry = state.candidateGets;
       act(() => {
         staleOnCandidatesRetryA(STATION_A.id);
       });
@@ -5631,7 +5682,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         'M14 stale onCandidatesRetry from A must not clear B denied state',
       );
       expectSafe(
-        candidateGets === candidateGetsBeforeStaleRetry,
+        state.candidateGets === candidateGetsBeforeStaleRetry,
         'M14 stale onCandidatesRetry from A must trigger 0 candidate GETs',
       );
     });
@@ -5686,9 +5737,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const draftT15: TeamDraftSnapshot = {
         name: 'Nháp T15 Đủ 4 Ô',
         lead: CANDIDATES_A[1]!.full_name,
-        ktv1: true,
-        ktv2: true,
-        ktvShared: false,
+        candidateIds: CANDIDATES_A_IDS,
+        checkedMemberIds: [103, 104],
         active: false,
       };
 
