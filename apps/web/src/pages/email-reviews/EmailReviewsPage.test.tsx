@@ -148,14 +148,17 @@ const SENSITIVE_CANARIES = [
   NOTE_CANARY,
 ];
 
+/** `textContent` never holds what the user typed, so input values are listed too. */
+const screenTexts = () => [
+  document.body.textContent ?? '',
+  ...Array.from(
+    document.querySelectorAll('input, textarea'),
+    (el) => (el as HTMLInputElement | HTMLTextAreaElement).value,
+  ),
+];
+
 function expectNoSensitiveTextOnScreen() {
-  const texts = [
-    document.body.textContent ?? '',
-    ...Array.from(
-      document.querySelectorAll('input, textarea'),
-      (el) => (el as HTMLInputElement | HTMLTextAreaElement).value,
-    ),
-  ];
+  const texts = screenTexts();
   for (const canary of SENSITIVE_CANARIES) {
     for (const chunk of texts) {
       expectSafe(
@@ -3705,6 +3708,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('Mã sự cố'), {
       target: { value: 'INC-NHAP-B-TREO' },
     });
+    expectSafe(
+      screenTexts().some((text) => text.includes('INC-NHAP-B-TREO')),
+      'Đối ứng: chữ nháp phải đang có trong hộp sửa B',
+    );
 
     // PUT A returns 403 while GET B #2 HANGS forever -> modal, source, and B text MUST disappear immediately!
     putA.reject(apiError(403, 'FORBIDDEN'));
@@ -3718,7 +3725,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     expectSafe(detailBGets === 2, 'GET B đọc lại phải đang treo ở lần 2');
     expectNoSensitiveTextOnScreen();
     expectSafe(
-      !(document.body.textContent ?? '').includes('INC-NHAP-B-TREO'),
+      screenTexts().every((text) => !text.includes('INC-NHAP-B-TREO')),
       'Chữ nháp trong hộp sửa B không được còn trên màn',
     );
 
