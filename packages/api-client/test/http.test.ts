@@ -428,3 +428,44 @@ describe('FormData và Blob', () => {
     expectSafe(onUnauthorized.mock.calls.length === 0, 'Không được báo hết phiên');
   });
 });
+
+describe('T11-15: X-VPM-Background header theo isUserActive', () => {
+  it('gửi X-VPM-Background: 1 chỉ trên GET khi isUserActive trả false, không gửi trên lệnh ghi hay khi active/bỏ qua', async () => {
+    let active = true;
+    const seen: Array<{ method: string; bg: string | null }> = [];
+    const fetchMock = vi.fn<typeof fetch>((_input, init) => {
+      seen.push({
+        method: init?.method ?? '',
+        bg: new Headers(init?.headers).get('X-VPM-Background'),
+      });
+      return Promise.resolve(jsonResponse({ ok: true }));
+    });
+
+    const httpDefault = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    await httpDefault.request('GET', '/ping');
+
+    const http = createHttp({
+      baseUrl: 'http://localhost/api/v1',
+      fetchImpl: fetchMock,
+      isUserActive: () => active,
+    });
+    await http.request('GET', '/ping');
+
+    active = false;
+    await http.request('GET', '/ping');
+    await http.request('POST', '/ping', { body: { a: 1 } });
+    await http.request('PUT', '/ping', { body: { a: 1 } });
+    await http.request('PATCH', '/ping', { body: { a: 1 } });
+    await http.request('DELETE', '/ping');
+
+    expect(seen).toEqual([
+      { method: 'GET', bg: null },
+      { method: 'GET', bg: null },
+      { method: 'GET', bg: '1' },
+      { method: 'POST', bg: null },
+      { method: 'PUT', bg: null },
+      { method: 'PATCH', bg: null },
+      { method: 'DELETE', bg: null },
+    ]);
+  });
+});

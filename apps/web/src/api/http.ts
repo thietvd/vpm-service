@@ -1,4 +1,5 @@
 import { createHttp } from '@vpm/api-client';
+import { isUserActive } from './user-activity';
 
 function resolveBaseUrl(): string {
   if (
@@ -13,4 +14,5 @@ function resolveBaseUrl(): string {
 
 export const http = createHttp({
   baseUrl: resolveBaseUrl(),
+  isUserActive,
 });

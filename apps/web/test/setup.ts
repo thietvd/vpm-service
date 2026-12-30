@@ -68,6 +68,7 @@ afterEach(async () => {
     globalThis.localStorage.clear();
   }
   if (isJsdom) {
+    delete document.documentElement.dataset.vpmCovered;
     const { cleanup } = await import('@testing-library/react');
     cleanup();
   }

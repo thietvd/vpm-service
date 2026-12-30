@@ -35,6 +35,9 @@ export default defineConfig({
           environment: 'jsdom',
           include: ['src/**/*.test.tsx'],
           setupFiles: ['./test/setup.ts'],
+          css: {
+            include: [/restore-cover\.css$/],
+          },
         },
       },
     ],

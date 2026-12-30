@@ -30,20 +30,33 @@ import {
 import type { Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
+import { rejectStaleError, StaleScopeError } from './scoped-write';
 
-async function invalidateAfterTicketWrite(
-  qc: ReturnType<typeof useQueryClient>,
-  userId: number | null,
-  detail: TicketDetail,
-): Promise<void> {
-  qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
-  await Promise.all([
-    qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
-    qc.invalidateQueries({ queryKey: ['tickets', 'listMyTickets'] }),
-    qc.invalidateQueries({ queryKey: ['approvals', 'listApprovals'] }),
-    qc.invalidateQueries({ queryKey: ['dashboard'] }),
-    qc.invalidateQueries({ queryKey: ['reports'] }),
-  ]);
+/**
+ * Mọi lệnh ghi trả về chi tiết phiếu: ghi chi tiết vào cache rồi làm mới các danh sách.
+ * Kết quả quá phạm vi không được ra khỏi hook: phạm vi đổi trước khi lệnh về, hoặc trong lúc làm mới, thì
+ * ném lỗi, để nơi gọi không gửi lệnh kế tiếp hay hiện dữ liệu của phạm vi cũ.
+ */
+function useTicketWrite<TVariables>(mutationFn: (variables: TVariables) => Promise<TicketDetail>) {
+  const qc = useQueryClient();
+  const { me, getScopeGeneration } = useSession();
+  const userId = me?.id ?? null;
+  return useMutation<TicketDetail, Error, TVariables, number>({
+    mutationFn: rejectStaleError(getScopeGeneration, mutationFn),
+    onMutate: () => getScopeGeneration(),
+    onSuccess: async (detail, _variables, scopeAtSend) => {
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+      qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
+        qc.invalidateQueries({ queryKey: ['tickets', 'listMyTickets'] }),
+        qc.invalidateQueries({ queryKey: ['approvals', 'listApprovals'] }),
+        qc.invalidateQueries({ queryKey: ['dashboard'] }),
+        qc.invalidateQueries({ queryKey: ['reports'] }),
+      ]);
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+    },
+  });
 }
 
 export function useListTickets(query?: TicketQuery, enabled = true) {
@@ -97,103 +110,55 @@ export function useGetBankTicket(id: number | null | undefined, enabled = true) 
 }
 
 export function useCreateTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { input: CreateTicketInput; idempotencyKey: string }>({
-    mutationFn: ({ input, idempotencyKey }) => createTicket(http, input, idempotencyKey),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ input: CreateTicketInput; idempotencyKey: string }>(
+    ({ input, idempotencyKey }) => createTicket(http, input, idempotencyKey),
+  );
 }
 
 export function useAssignTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: AssignTicketInput }>({
-    mutationFn: ({ id, input }) => assignTicket(http, id, input),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; input: AssignTicketInput }>(({ id, input }) =>
+    assignTicket(http, id, input),
+  );
 }
 
 export function useTransitionTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: TransitionTicketInput }>({
-    mutationFn: ({ id, input }) => transitionTicket(http, id, input),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; input: TransitionTicketInput }>(({ id, input }) =>
+    transitionTicket(http, id, input),
+  );
 }
 
 export function useUpdateTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: UpdateTicketInput }>({
-    mutationFn: ({ id, input }) => updateTicket(http, id, input),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; input: UpdateTicketInput }>(({ id, input }) =>
+    updateTicket(http, id, input),
+  );
 }
 
 export function useAddPart() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<
-    TicketDetail,
-    Error,
-    { id: number; input: AddPartInput; idempotencyKey: string }
-  >({
-    mutationFn: ({ id, input, idempotencyKey }) => addPart(http, id, input, idempotencyKey),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; input: AddPartInput; idempotencyKey: string }>(
+    ({ id, input, idempotencyKey }) => addPart(http, id, input, idempotencyKey),
+  );
 }
 
 export function useDeletePart() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; part_id: number }>({
-    mutationFn: ({ id, part_id }) => deletePart(http, id, part_id),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; part_id: number }>(({ id, part_id }) =>
+    deletePart(http, id, part_id),
+  );
 }
 
 export function useAddPhoto() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<
-    TicketDetail,
-    Error,
-    { id: number; input: AddPhotoInput; idempotencyKey: string }
-  >({
-    mutationFn: ({ id, input, idempotencyKey }) => addPhoto(http, id, input, idempotencyKey),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; input: AddPhotoInput; idempotencyKey: string }>(
+    ({ id, input, idempotencyKey }) => addPhoto(http, id, input, idempotencyKey),
+  );
 }
 
 export function useDeletePhoto() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; file_id: number }>({
-    mutationFn: ({ id, file_id }) => deletePhoto(http, id, file_id),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; file_id: number }>(({ id, file_id }) =>
+    deletePhoto(http, id, file_id),
+  );
 }
 
 export function useSignField() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<
-    TicketDetail,
-    Error,
-    { id: number; input: SignFieldInput; idempotencyKey: string }
-  >({
-    mutationFn: ({ id, input, idempotencyKey }) => signField(http, id, input, idempotencyKey),
-    onSuccess: (detail) => invalidateAfterTicketWrite(qc, userId, detail),
-  });
+  return useTicketWrite<{ id: number; input: SignFieldInput; idempotencyKey: string }>(
+    ({ id, input, idempotencyKey }) => signField(http, id, input, idempotencyKey),
+  );
 }
