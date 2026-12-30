@@ -339,7 +339,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     }
     // One extra right for each kind of object, in each schema, that `applyAppGrants` must clean up.
     const extras = [
-      sql`GRANT CONNECT ON DATABASE ${database} TO ${role}`,
+      sql`GRANT CONNECT ON DATABASE ${database} TO ${role} WITH GRANT OPTION`,
       sql`GRANT TEMPORARY ON DATABASE ${database} TO ${role}`,
       sql`GRANT CREATE ON DATABASE ${database} TO ${role}`,
       sql`GRANT UPDATE (new_value) ON audit_log TO ${role}`,
