@@ -1212,7 +1212,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
           expect(await changesByApp(tx, tried)).toEqual(['true']);
         } else if (tried.closedBy !== undefined) {
           await tx.execute(statementOf(right));
-          const prepare = [...(tried.prepare ?? []), tried.closedBy];
+          const prepare = [...(tried.prepare ?? [])];
           expect(await codeAsApp(tx, { ...tried, prepare })).toBe('42501');
           expect(await codeAsApp(tx, tried)).toBe(null);
         } else {
