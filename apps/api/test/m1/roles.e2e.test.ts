@@ -122,8 +122,9 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       [],
       'byCode.get .permissions must match the expected value (value withheld)',
     );
+    const createdAt = byCode.get('ADMIN')?.created_at;
     expectSafe(
-      /\+07:00$/.test(String(byCode.get('ADMIN')?.created_at)),
+      typeof createdAt === 'string' && /\+07:00$/.test(createdAt),
       'byCode.get .created_at must match the expected value (value withheld)',
     );
 

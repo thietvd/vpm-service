@@ -558,88 +558,140 @@ describe(
     }
 
     it('list: parent station returns machines of parent, children and grandchildren with correct total and page 2', async () => {
-      expect(await listSerials(admin, `station_id=${parentId}`)).toEqual({
-        total: 4,
-        serials: ['TREE-1-PARENT', 'TREE-2-CHILD', 'TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
-      });
-      expect(await listSerials(admin, `station_id=${parentId}&page=2&page_size=3`)).toEqual({
-        total: 4,
-        serials: ['TREE-4-SIBLING'],
-      });
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${parentId}`),
+        {
+          total: 4,
+          serials: ['TREE-1-PARENT', 'TREE-2-CHILD', 'TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${parentId}&page=2&page_size=3`),
+        {
+          total: 4,
+          serials: ['TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('list: leaf station returns only its own machines, not siblings or ancestors', async () => {
-      expect(await listSerials(admin, `station_id=${siblingId}`)).toEqual({
-        total: 1,
-        serials: ['TREE-4-SIBLING'],
-      });
-      expect(await listSerials(admin, `station_id=${grandchildId}`)).toEqual({
-        total: 1,
-        serials: ['TREE-3-GRANDCHILD'],
-      });
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${siblingId}`),
+        {
+          total: 1,
+          serials: ['TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${grandchildId}`),
+        {
+          total: 1,
+          serials: ['TREE-3-GRANDCHILD'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('list: caller scoped to a child station filtering by the parent sees only machines in own scope', async () => {
-      expect(await listSerials(coordChild, `station_id=${parentId}`)).toEqual({
-        total: 2,
-        serials: ['TREE-2-CHILD', 'TREE-3-GRANDCHILD'],
-      });
+      expectSafeEqual(
+        await listSerials(coordChild, `station_id=${parentId}`),
+        {
+          total: 2,
+          serials: ['TREE-2-CHILD', 'TREE-3-GRANDCHILD'],
+        },
+        'await listSerials coordChild must match the expected value (value withheld)',
+      );
     });
 
     it('list: station outside caller scope returns 0 rows', async () => {
       for (const stationId of [siblingId, outsideId]) {
-        expect(await listSerials(coordChild, `station_id=${stationId}`)).toEqual({
-          total: 0,
-          serials: [],
-        });
+        expectSafeEqual(
+          await listSerials(coordChild, `station_id=${stationId}`),
+          {
+            total: 0,
+            serials: [],
+          },
+          'await listSerials coordChild must match the expected value (value withheld)',
+        );
       }
     });
 
     it('list: non-existent station returns 0 rows, even for all-stations callers', async () => {
       for (const user of [admin, coordChild]) {
-        expect(await listSerials(user, `station_id=${MISSING_STATION_ID}`)).toEqual({
-          total: 0,
-          serials: [],
-        });
+        expectSafeEqual(
+          await listSerials(user, `station_id=${MISSING_STATION_ID}`),
+          {
+            total: 0,
+            serials: [],
+          },
+          'await listSerials user must match the expected value (value withheld)',
+        );
       }
     });
 
     it('list: parent station combines with another filter', async () => {
-      expect(await listSerials(admin, `station_id=${parentId}&equipment_type=H68VL`)).toEqual({
-        total: 2,
-        serials: ['TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
-      });
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${parentId}&equipment_type=H68VL`),
+        {
+          total: 2,
+          serials: ['TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('export: parent station returns the same machines as the list', async () => {
       const exported = await exportSerials(admin, `station_id=${parentId}`);
-      expect(exported).toEqual([
-        'TREE-1-PARENT',
-        'TREE-2-CHILD',
-        'TREE-3-GRANDCHILD',
-        'TREE-4-SIBLING',
-      ]);
-      expect(exported).toEqual((await listSerials(admin, `station_id=${parentId}`)).serials);
+      expectSafeEqual(
+        exported,
+        ['TREE-1-PARENT', 'TREE-2-CHILD', 'TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        'exported must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        exported,
+        (await listSerials(admin, `station_id=${parentId}`)).serials,
+        'exported must match the expected value (value withheld)',
+      );
     });
 
     it('export: caller scoped to a child station filtering by the parent gets only machines in own scope', async () => {
-      expect(await exportSerials(coordChild, `station_id=${parentId}`)).toEqual([
-        'TREE-2-CHILD',
-        'TREE-3-GRANDCHILD',
-      ]);
+      expectSafeEqual(
+        await exportSerials(coordChild, `station_id=${parentId}`),
+        ['TREE-2-CHILD', 'TREE-3-GRANDCHILD'],
+        'await exportSerials coordChild must match the expected value (value withheld)',
+      );
     });
 
     it('export: out-of-scope or non-existent station returns 0 rows', async () => {
-      expect(await exportSerials(coordChild, `station_id=${outsideId}`)).toEqual([]);
-      expect(await exportSerials(admin, `station_id=${MISSING_STATION_ID}`)).toEqual([]);
+      expectSafeEqual(
+        await exportSerials(coordChild, `station_id=${outsideId}`),
+        [],
+        'await exportSerials coordChild must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await exportSerials(admin, `station_id=${MISSING_STATION_ID}`),
+        [],
+        'await exportSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('[Hồi quy] list and export: caller without any station gets 0 rows when filtering by the parent', async () => {
-      expect(await listSerials(coordNoStation, `station_id=${parentId}`)).toEqual({
-        total: 0,
-        serials: [],
-      });
-      expect(await exportSerials(coordNoStation, `station_id=${parentId}`)).toEqual([]);
+      expectSafeEqual(
+        await listSerials(coordNoStation, `station_id=${parentId}`),
+        {
+          total: 0,
+          serials: [],
+        },
+        'await listSerials coordNoStation must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await exportSerials(coordNoStation, `station_id=${parentId}`),
+        [],
+        'await exportSerials coordNoStation must match the expected value (value withheld)',
+      );
     });
 
     it('[Hồi quy] list and export: an empty station_id keeps the caller scope unchanged', async () => {
@@ -656,16 +708,25 @@ describe(
         [coordChild, own],
         [coordNoStation, []],
       ] as const) {
-        expect(await listSerials(user, 'station_id=')).toEqual({ total: serials.length, serials });
-        expect(await exportSerials(user, 'station_id=')).toEqual(serials);
+        expectSafeEqual(
+          await listSerials(user, 'station_id='),
+          { total: serials.length, serials },
+          'await listSerials user must match the expected value (value withheld)',
+        );
+        expectSafeEqual(
+          await exportSerials(user, 'station_id='),
+          serials,
+          'await exportSerials user must match the expected value (value withheld)',
+        );
       }
     });
 
     it('[Hồi quy] export: parent station combines with equipment_type', async () => {
-      expect(await exportSerials(admin, `station_id=${parentId}&equipment_type=H68VL`)).toEqual([
-        'TREE-3-GRANDCHILD',
-        'TREE-4-SIBLING',
-      ]);
+      expectSafeEqual(
+        await exportSerials(admin, `station_id=${parentId}&equipment_type=H68VL`),
+        ['TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        'await exportSerials admin must match the expected value (value withheld)',
+      );
     });
   },
 );

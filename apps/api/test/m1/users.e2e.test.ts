@@ -145,7 +145,7 @@ describe(
           userStationIds[0] === hn1Id,
       ).toBe(true);
       expectSafe(
-        /\+07:00$/.test(String(body.user['created_at'])),
+        typeof body.user['created_at'] === 'string' && /\+07:00$/.test(body.user['created_at']),
         'body.user[] must match the expected value (value withheld)',
       );
 
@@ -1770,8 +1770,10 @@ describe(
       expect(assignSql).toMatch(/"active"/i);
       expect(assignSql).toMatch(/\bor\b/i);
       expect(assignSql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
-      expect(assignLockQueries[0]!.params).toEqual(
+      expectSafeEqual(
+        assignLockQueries[0]!.params,
         expect.arrayContaining([subjectUser.id, targetTeamId]),
+        'assignLockQueries[0] .params must match the expected value (value withheld)',
       );
 
       // 2. Preserve error precedence: lead rule (422 TEAM_LEAD_NOT_ELIGIBLE with details.team_ids)
@@ -1843,8 +1845,10 @@ describe(
       const detachLockQueries = detachCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
       expect(detachLockQueries).toHaveLength(1);
       expect(detachLockQueries[0]!.sql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
-      expect(detachLockQueries[0]!.params).toEqual(
+      expectSafeEqual(
+        detachLockQueries[0]!.params,
         expect.arrayContaining([subjectUser.id, targetTeamId]),
+        'detachLockQueries[0] .params must match the expected value (value withheld)',
       );
 
       // 4. Detaching from an out-of-scope old team (active or inactive) by a narrow-scope manager
@@ -1925,8 +1929,10 @@ describe(
         /\bfor\s+share\b/i.test(q.sql),
       );
       expect(outScopeLockQueries).toHaveLength(1);
-      expect(outScopeLockQueries[0]!.params).toEqual(
+      expectSafeEqual(
+        outScopeLockQueries[0]!.params,
         expect.arrayContaining([attachedEng.id, hcmInactiveTeamId]),
+        'outScopeLockQueries[0] .params must match the expected value (value withheld)',
       );
 
       // Clean up attachedEng team_id

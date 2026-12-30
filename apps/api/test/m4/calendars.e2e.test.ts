@@ -527,7 +527,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     // resolve(customerAId, null, now) returns v4 (v3 is next year)
     const resolved = await calendarsService.resolve(customerAId, null, new Date());
-    expect(resolved.calendarId).toBe(v4.id);
+    expectSafe(
+      Object.is(resolved.calendarId, v4.id),
+      'resolved.calendarId must match the expected value (value withheld)',
+    );
     expect(resolved.version).toBe(4);
     expect(resolved.weekday).toEqual(['08:15', '17:45']);
     expect(resolved.holidays).toEqual(['2027-01-01']);
@@ -1433,7 +1436,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
   it('PUT /sla/calendars/:id: id bản cũ kèm base_version mới nhất -> 409, ngày lễ bản mới nhất còn nguyên (#154)', async () => {
     const { customerId, v1 } = await createTwoVersions('Old Id Calendar Bank', baseHours);
     const before = await calendarState(customerId);
-    expect(before.latestHolidays.map((h) => h.date)).toEqual(['2027-01-01']);
+    expectSafeEqual(
+      before.latestHolidays.map((h) => h.date),
+      ['2027-01-01'],
+      'before.latestHolidays.map h must match the expected value (value withheld)',
+    );
 
     // Không gửi holidays: mã cũ sao danh sách rỗng của v1, làm mất ngày lễ của v2.
     const res = await send('put', `/api/v1/sla/calendars/${v1.id}`, {

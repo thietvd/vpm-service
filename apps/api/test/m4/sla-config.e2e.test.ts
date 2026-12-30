@@ -109,7 +109,11 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
     );
 
     // SlaConfigService.current also returns default
-    expect(await slaConfigService.current(customerId)).toEqual(defaultRes.body);
+    expectSafeEqual(
+      await slaConfigService.current(customerId),
+      defaultRes.body,
+      'await slaConfigService.current customerId must match the expected value (value withheld)',
+    );
 
     // 2. First PUT -> rule_version 1 + exact 5 audit rows
     const auditBeforeV1 = await maxAuditId();

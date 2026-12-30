@@ -225,7 +225,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         nameRow.user_id === adminUser.id,
     ).toBe(true);
     expectSafe(
-      /\+07:00$/.test(String(nameRow?.at)),
+      typeof nameRow?.at === 'string' && /\+07:00$/.test(nameRow?.at),
       'nameRow.at must match the expected value (value withheld)',
     );
 
