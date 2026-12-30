@@ -32,9 +32,6 @@ export async function hasSafeQueueTables(db: Db): Promise<boolean> {
         // pg-boss is not installed yet.
         return true;
       }
-      if (!names.includes('queue')) {
-        return false;
-      }
       const list = names.map((name) => sql`pgboss.${sql.identifier(name)}`);
       await tx.execute(sql`LOCK TABLE ${sql.join(list, sql`, `)} IN SHARE ROW EXCLUSIVE MODE`);
       // Only after the lock, so that the command also waits when the answer is no. Without this table,
@@ -76,7 +73,7 @@ export async function hasSafeQueueTables(db: Db): Promise<boolean> {
     },
     // Each statement has its own snapshot. An old one would keep `CREATE INDEX CONCURRENTLY` waiting
     // for this transaction, while this one waits for it.
-    {},
+    { isolationLevel: 'read committed' },
   );
 }
 
