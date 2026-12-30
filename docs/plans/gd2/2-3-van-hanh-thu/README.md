@@ -93,6 +93,8 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | [06](task-06-goi-trien-khai.md) | Gói triển khai | 2.1 Task 06 và 08 | Vừa | – |
 | [09a](task-09-sao-luu-csdl.md) | Sao lưu, phục hồi CSDL bằng tay. Trước lần nâng cấp có đổi cấu trúc CSDL | 06 | Khó (dữ liệu thật, quyền) | – |
 | [10](task-10-don-tep-khong-co-dong-thu.md) | Dọn tệp thư gốc không có dòng thư. Trước khi nối hộp thư thật | 01 | Khó (xóa dữ liệu, đồng thời) | #286 |
+| [11](task-11-dang-nhap-phien.md) | Đăng nhập và phiên: bốn lỗi, màn tự tải lại không giữ phiên. Đã duyệt 30/12/2026. Trước khi lên máy chủ thật | – | Khó (bảo mật, bất đồng bộ) | #112 |
+| [12](task-12-tach-tai-khoan-csdl.md) | Tách tài khoản CSDL. Trước khi cài máy chủ thật. Đã duyệt 30/12/2026 | 09a | Khó (quyền, triển khai) | #332 |
 
 **Chạy song song được:** 01 và 06; rồi 02 và 04; rồi 03 và 05. Task 09a và 10 không đụng tệp mã nào của 02–05, chạy lúc nào cũng được. Task 01, 02, 04 đều có migration nên gộp lần lượt; PR sau sinh lại migration trên `dev` mới.
 
@@ -108,6 +110,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | `audit.json`, `pages/audit/audit-entities.ts`, `AuditLogPage.test.tsx` | 01, 04 |
 | `e2e/real/phan-quyen-gd1.spec.ts` | 03, 05 |
 | `docs/thiet-ke/bo-doc-email.md` | 01 (§12.1, §14), 02 (§4, §12.1), 04 (§10, §12.1), 10 (§12.3, §14) |
+| `email-health.service.ts`, `docs/dac-ta-he-thong-vpm.md` | 03, 11a. Lượt đọc mới của Task 03 cũng phải kiểm phiên như mục F của Task 11 |
 | `deploy/README.md` | 06, 09a, 10 (một câu ở quyền S3) |
 
 ## Giao việc
@@ -117,6 +120,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | 02, 04 | Theo mốc 04/01/2027 của đợt 2.1, `high` | Codex `gpt-6.3-astra`, `high` | Bất đồng bộ; phạm vi dữ liệu |
 | 01 | như trên, `high` | Codex `gpt-6.3-astra`, `high` | Xóa dữ liệu thật, không lấy lại được |
 | 09a, 10 | như trên, `high` | Codex `gpt-6.3-astra`, `high`; 09a thêm một lượt soát bảo mật | Phục hồi sai là mất dữ liệu; xóa nhầm không lấy lại được |
+| 11a, 11b | như trên, `high` | Codex `gpt-6.3-astra`, `high`, thêm một lượt soát bảo mật | Đăng nhập, phiên; bất đồng bộ |
 | 03, 05 | như trên, `high` | Codex `gpt-6.2-sol`, `medium` | Giao diện và e2e |
 | 06 | như trên, `high` | Codex `gpt-6.2-sol`, `medium`, thêm một lượt soát bảo mật | Máy làm việc không có Docker, chỉ kiểm được ở CI |
 
@@ -145,7 +149,6 @@ Q4 (giờ đếm "lâu không có thư") đã chốt 26/12/2026: D67, chỉ đ�
 | Nối hộp thư | Anh hỏi IT: dùng hộp nào, có IMAP không, hay mua Google Workspace (D19) | Task 07: một lớp `MailSource` cho IMAP hoặc Gmail, biến môi trường, thử trên hộp thật, cách đọc lại thư từ một thời điểm (cần sau khi phục hồi CSDL, Task 09). Nếu dùng IMAP thì phải đổi D19 và tra thư viện |
 | Nhập tệp iService ở `EM-03` | Một tệp xuất thật, đã ẩn danh | Task 08 |
 | Máy chủ, kho tệp S3, sao lưu tự động | Nơi đặt máy chủ (đặc tả 16.1 dòng 21), Q8 | [Task 09](task-09-sao-luu-csdl.md) phần 09b: địa chỉ thật, chứng chỉ, sao lưu theo 11.5, thử khôi phục, Uptime Kuma |
-| Bốn lỗi đăng nhập, phiên (#112) | Viết kế hoạch chi tiết; cách sửa đã chốt 29/12/2026, ghi ở #112 | Một task nhỏ, **xong trước khi lên máy chủ thật** |
 
 Lưu ý cho việc chọn kho tệp: MinIO bản cộng đồng đã ngừng, kho mã lưu trữ từ 25/04/2026, không còn phát hành ảnh Docker. Nếu tự dựng thì phải tra phương án khác.
 
