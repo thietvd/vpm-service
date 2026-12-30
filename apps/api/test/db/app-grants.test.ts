@@ -708,6 +708,8 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'ALTER FUNCTION t12_fn() OWNER TO :app',
       ],
       ['được cấp thẳng một hàm hệ thống', 'GRANT EXECUTE ON FUNCTION pg_read_file(text) TO :app'],
+      ['được cấp thẳng quyền trên CSDL', 'GRANT TEMPORARY ON DATABASE :db TO :app'],
+      ['được cấp thẳng một schema hệ thống', 'GRANT USAGE ON SCHEMA pg_toast TO :app'],
       ['được cấp thẳng một cột', 'GRANT SELECT (id) ON "user" TO :app'],
       [
         'được cấp thẳng một bảng ở schema khác',
@@ -1152,6 +1154,12 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       ],
       ['làm chủ một bảng', 'ALTER TABLE audit_log OWNER TO :app'],
       ['làm chủ CSDL', 'ALTER DATABASE :db OWNER TO :app'],
+      [
+        // With `public`, the owner of the database can also create there, and that is refused anyway.
+        'làm chủ CSDL không có schema public',
+        'ALTER DATABASE :db OWNER TO :app',
+        'DROP SCHEMA public CASCADE',
+      ],
       [
         'được cấp thẳng ở schema khác',
         ...OTHER_SCHEMA_TABLE,
