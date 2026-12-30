@@ -30,11 +30,12 @@ import {
 import type { Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
+import { StaleScopeError } from './scoped-write';
 
 /**
  * Mọi lệnh ghi trả về chi tiết phiếu: ghi chi tiết vào cache rồi làm mới các danh sách.
- * Gửi ở phạm vi cũ mà về khi phạm vi đã đổi thì bỏ kết quả: khóa cache chỉ có mã người, ghi vào thì màn
- * của phạm vi mới đọc phải dữ liệu cũ.
+ * Kết quả quá phạm vi không được ra khỏi hook: phạm vi đổi trước khi lệnh về, hoặc trong lúc làm mới, thì
+ * ném lỗi, để nơi gọi không gửi lệnh kế tiếp hay hiện dữ liệu của phạm vi cũ.
  */
 function useTicketWrite<TVariables>(mutationFn: (variables: TVariables) => Promise<TicketDetail>) {
   const qc = useQueryClient();
@@ -44,7 +45,7 @@ function useTicketWrite<TVariables>(mutationFn: (variables: TVariables) => Promi
     mutationFn,
     onMutate: () => getScopeGeneration(),
     onSuccess: async (detail, _variables, scopeAtSend) => {
-      if (scopeAtSend !== getScopeGeneration()) return;
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
       qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
@@ -53,6 +54,7 @@ function useTicketWrite<TVariables>(mutationFn: (variables: TVariables) => Promi
         qc.invalidateQueries({ queryKey: ['dashboard'] }),
         qc.invalidateQueries({ queryKey: ['reports'] }),
       ]);
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
     },
   });
 }

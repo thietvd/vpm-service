@@ -20,11 +20,12 @@ import {
 import type { Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
+import { StaleScopeError } from './scoped-write';
 
 /**
  * Mọi lệnh duyệt trả về chi tiết phiếu: ghi chi tiết vào cache rồi làm mới các danh sách.
- * Gửi ở phạm vi cũ mà về khi phạm vi đã đổi thì bỏ kết quả: khóa cache chỉ có mã người, ghi vào thì màn
- * của phạm vi mới đọc phải dữ liệu cũ.
+ * Kết quả quá phạm vi không được ra khỏi hook: phạm vi đổi trước khi lệnh về, hoặc trong lúc làm mới, thì
+ * ném lỗi, để nơi gọi không gửi lệnh kế tiếp hay hiện dữ liệu của phạm vi cũ.
  */
 function useApprovalWrite<TVariables>(
   mutationFn: (variables: TVariables) => Promise<TicketDetail>,
@@ -36,7 +37,7 @@ function useApprovalWrite<TVariables>(
     mutationFn,
     onMutate: () => getScopeGeneration(),
     onSuccess: async (detail, _variables, scopeAtSend) => {
-      if (scopeAtSend !== getScopeGeneration()) return;
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
       qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['approvals', 'listApprovals'] }),
@@ -45,6 +46,7 @@ function useApprovalWrite<TVariables>(
         qc.invalidateQueries({ queryKey: ['dashboard'] }),
         qc.invalidateQueries({ queryKey: ['reports'] }),
       ]);
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
     },
   });
 }
@@ -61,6 +63,24 @@ async function cleanupAfterBankAction(
     qc.invalidateQueries({ queryKey: ['approvals', 'listBankApprovals'] }),
     qc.invalidateQueries({ queryKey: ['tickets', 'listBankTickets'] }),
   ]);
+}
+
+/** Như `useApprovalWrite`, nhưng ngân hàng chỉ xóa chi tiết của mình, không ghi kết quả vào cache. */
+function useBankWrite<TVariables extends { id: number }>(
+  mutationFn: (variables: TVariables) => Promise<BankTicketView>,
+) {
+  const qc = useQueryClient();
+  const { me, getScopeGeneration } = useSession();
+  const userId = me?.id ?? null;
+  return useMutation<BankTicketView, Error, TVariables, number>({
+    mutationFn,
+    onMutate: () => getScopeGeneration(),
+    onSuccess: async (_view, { id }, scopeAtSend) => {
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+      await cleanupAfterBankAction(qc, userId, id);
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+    },
+  });
 }
 
 export function useListApprovals(query?: { page?: number; page_size?: number }, enabled = true) {
@@ -87,17 +107,9 @@ export function useListBankApprovals(
 }
 
 export function useSignBank() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<
-    BankTicketView,
-    Error,
-    { id: number; input: SignBankInput; idempotencyKey: string }
-  >({
-    mutationFn: ({ id, input, idempotencyKey }) => signBank(http, id, input, idempotencyKey),
-    onSuccess: (_data, variables) => cleanupAfterBankAction(qc, userId, variables.id),
-  });
+  return useBankWrite<{ id: number; input: SignBankInput; idempotencyKey: string }>(
+    ({ id, input, idempotencyKey }) => signBank(http, id, input, idempotencyKey),
+  );
 }
 
 export function useApproveTicket() {
@@ -119,11 +131,7 @@ export function useRejectTicket() {
 }
 
 export function useRejectBankTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<BankTicketView, Error, { id: number; input: RejectBankTicketInput }>({
-    mutationFn: ({ id, input }) => rejectBankTicket(http, id, input),
-    onSuccess: (_data, variables) => cleanupAfterBankAction(qc, userId, variables.id),
-  });
+  return useBankWrite<{ id: number; input: RejectBankTicketInput }>(({ id, input }) =>
+    rejectBankTicket(http, id, input),
+  );
 }

@@ -1,0 +1,410 @@
+import { MantineProvider } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import type { BankTicketView, TicketDetail } from '@vpm/api-client';
+import type { MeDto } from '@vpm/shared';
+import { Activity, useEffect, type ReactElement } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '../../test/helpers/deferred';
+import { makeMe } from '../../test/helpers/session';
+import { http } from '../api/http';
+import type { DemoActionEvent } from '../demo-bridge';
+import { seedData } from '../mock/db/seed';
+import { toBankTicketView, toTicketDetail } from '../mock/db/selectors';
+import { clearDemoAction, useDemoAction } from '../mock/ui/events';
+import { ApprovalDetailPage } from '../pages/approvals/ApprovalDetailPage';
+import { BankSignDetailPage } from '../pages/bank/BankSignDetailPage';
+import { MyTicketDetailPage } from '../pages/ktv/MyTicketDetailPage';
+import { queryClient } from '../queries/query-client';
+import { vpmTheme } from '../theme/theme';
+import { SessionProvider } from './SessionProvider';
+import { useSession } from './useSession';
+
+const NOW = new Date('2026-12-14T08:00:00.000Z');
+const db = seedData(NOW.toISOString());
+const stored = db.tickets[0]!;
+
+const common = {
+  id: 301,
+  ticket_no: 'T-TEST-301',
+  customer_name: 'Khách hàng thử',
+  signature_stage: 'AT_APPROVAL',
+  engineer_id: 94,
+  engineer_name: 'KTV thử',
+  problem_description: 'Hiện tượng thử',
+  service_details: 'Xử lý thử',
+  fault_cause: 'OTR',
+  solution_status: 'SWUP',
+  signs: [],
+} as const;
+
+const approvalDetail: TicketDetail = {
+  ...toTicketDetail(db, stored, NOW),
+  ...common,
+  signs: [],
+  status: 'APPROVAL',
+  customer_id: 5,
+  station_id: 1,
+  branch_id: 6,
+};
+const solvingDetail: TicketDetail = { ...approvalDetail, status: 'SOLVING' };
+const bankView: BankTicketView = {
+  ...toBankTicketView(db, stored, NOW),
+  ...common,
+  signs: [],
+  status: 'APPROVAL',
+};
+
+const userA = (role: string, station = 1): MeDto =>
+  makeMe({ id: 94, roles: [role], stations: { all: false, ids: [station] } });
+const userD = makeMe({
+  id: 95,
+  roles: ['COORD'],
+  stations: { all: false, ids: [2] },
+  csrf_token: 'csrf-test-d',
+});
+
+function flushTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
+beforeEach(() => {
+  vi.stubEnv('VITE_MOCK_API', '1');
+  queryClient.clear();
+  clearDemoAction();
+  vi.spyOn(notifications, 'show').mockReturnValue('id');
+  // jsdom không có canvas.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    stroke: () => {},
+    clearRect: () => {},
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(0, 0, 300, 120),
+  );
+});
+
+afterEach(() => {
+  queryClient.clear();
+  clearDemoAction();
+  http.setCsrfToken(null);
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+/** `http.request` giả: GET /me và lệnh ghi do ca tự thả, GET chi tiết trả ngay. */
+function setupHttp(detail: TicketDetail | BankTicketView) {
+  const meGates: ReturnType<typeof createDeferred<MeDto>>[] = [];
+  const writes: string[] = [];
+  const writeGates: ReturnType<typeof createDeferred<unknown>>[] = [];
+  vi.spyOn(http, 'request').mockImplementation((method, path) => {
+    if (method === 'GET' && path === '/me') {
+      const gate = createDeferred<MeDto>();
+      meGates.push(gate);
+      return gate.promise;
+    }
+    if (method === 'GET' && path === '/tickets/301') {
+      return Promise.resolve(detail);
+    }
+    if (method === 'GET') {
+      return Promise.reject(new Error('GET ngoài dự kiến'));
+    }
+    writes.push(`${method} ${path}`);
+    const gate = createDeferred<unknown>();
+    writeGates.push(gate);
+    return gate.promise;
+  });
+  return {
+    meGates,
+    writes,
+    async answerMe(n: number, me: MeDto) {
+      await waitFor(() => expect(meGates.length).toBe(n));
+      await act(async () => {
+        meGates[n - 1]!.resolve(me);
+        await flushTurn();
+      });
+    },
+    async answerWrite(n: number, result: unknown) {
+      await act(async () => {
+        writeGates[n - 1]!.resolve(result);
+        await flushTurn();
+        await flushTurn();
+      });
+    },
+  };
+}
+
+function renderApp(page: ReactElement) {
+  const demoEvents: (DemoActionEvent | null)[] = [];
+  let session: ReturnType<typeof useSession> | null = null;
+
+  /** Đứng ngoài phiên, ghi mọi giá trị kho demo từng hiện ra. */
+  function DemoLog() {
+    const event = useDemoAction();
+    useEffect(() => {
+      demoEvents.push(event);
+    }, [event]);
+    return null;
+  }
+
+  function Screen() {
+    const current = useSession();
+    useEffect(() => {
+      session = current;
+    });
+    const ready =
+      current.status === 'authenticated' && !current.isLoggingOut && !current.isRevalidating;
+    return (
+      <div data-testid="screen">
+        {!ready ? (
+          current.status
+        ) : current.me?.id === 94 ? (
+          <div key={current.scopeSeq}>{page}</div>
+        ) : (
+          'user-d'
+        )}
+      </div>
+    );
+  }
+
+  const tree = (mode: 'visible' | 'hidden') => (
+    <MantineProvider theme={vpmTheme}>
+      <QueryClientProvider client={queryClient}>
+        <DemoLog />
+        <Activity mode={mode}>
+          <SessionProvider>
+            <MemoryRouter initialEntries={['/301']}>
+              <Routes>
+                <Route path="/:id" element={<Screen />} />
+              </Routes>
+            </MemoryRouter>
+          </SessionProvider>
+        </Activity>
+      </QueryClientProvider>
+    </MantineProvider>
+  );
+  const view = render(tree('visible'));
+  return {
+    view,
+    demoEvents,
+    getSession: () => session!,
+    reconnect: () => {
+      view.rerender(tree('hidden'));
+      view.rerender(tree('visible'));
+    },
+  };
+}
+
+function drawSignature() {
+  const canvas = screen.getByLabelText('Khung vẽ chữ ký tay');
+  fireEvent.pointerDown(canvas, { clientX: 15, clientY: 24, pointerId: 1 });
+  fireEvent.pointerMove(canvas, { clientX: 90, clientY: 60, pointerId: 1 });
+  fireEvent.pointerUp(canvas, { clientX: 90, clientY: 60, pointerId: 1 });
+}
+
+interface ScreenRow {
+  name: string;
+  role: string;
+  page: ReactElement;
+  detail: TicketDetail | BankTicketView;
+  result: TicketDetail | BankTicketView;
+  submit: () => Promise<void>;
+  sent: string;
+  event: DemoActionEvent;
+  notified: number;
+}
+
+const SCREENS: ScreenRow[] = [
+  {
+    name: 'màn duyệt, lưu nhận xét',
+    role: 'COORD',
+    page: <ApprovalDetailPage />,
+    detail: approvalDetail,
+    result: { ...approvalDetail, review_comment: 'Nhận xét thử' },
+    submit: async () => {
+      fireEvent.click(await screen.findByTestId('approval-save-review-btn'));
+    },
+    sent: 'PUT /tickets/301/review-comment',
+    event: {
+      kind: 'REVIEW_COMMENT_SAVED',
+      ticket_id: 301,
+      ticket_no: 'T-TEST-301',
+      customer_id: 5,
+      customer_name: 'Khách hàng thử',
+      branch_id: 6,
+    },
+    notified: 1,
+  },
+  {
+    name: 'màn ngân hàng, ký xác nhận',
+    role: 'CUSTOMER_SIGNER',
+    page: <BankSignDetailPage />,
+    detail: bankView,
+    result: { ...bankView, status: 'SUCCESS' },
+    submit: async () => {
+      fireEvent.change(await screen.findByLabelText(/Họ tên người ký/), {
+        target: { value: 'Người ký thử' },
+      });
+      fireEvent.change(screen.getByLabelText(/Chức vụ/), { target: { value: 'Chức vụ thử' } });
+      fireEvent.change(screen.getByLabelText(/Số điện thoại/), { target: { value: '0900000000' } });
+      fireEvent.click(screen.getByTestId('bank-sign-open-btn'));
+      // Hộp ký gắn sẵn nhưng ẩn, chưa hiện thì bỏ mọi nét vẽ.
+      const done = await screen.findByRole('button', { name: 'Xong' });
+      drawSignature();
+      fireEvent.click(done);
+    },
+    sent: 'POST /tickets/301/signs',
+    event: { kind: 'SIGNED', ticket_id: 301, ticket_no: 'T-TEST-301' },
+    notified: 0,
+  },
+  {
+    name: 'màn ngân hàng, trả lại',
+    role: 'CUSTOMER_SIGNER',
+    page: <BankSignDetailPage />,
+    detail: bankView,
+    result: { ...bankView, status: 'REJECTED' },
+    submit: async () => {
+      fireEvent.click(await screen.findByTestId('bank-reject-open-btn'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Xác nhận trả lại' }));
+    },
+    sent: 'POST /tickets/301/reject',
+    event: {
+      kind: 'REJECTED',
+      ticket_id: 301,
+      ticket_no: 'T-TEST-301',
+      engineer_id: 94,
+      engineer_name: 'KTV thử',
+    },
+    notified: 0,
+  },
+];
+
+describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thông báo demo', (row) => {
+  async function submitAsA() {
+    const net = setupHttp(row.detail);
+    const app = renderApp(row.page);
+    await net.answerMe(1, userA(row.role));
+    await row.submit();
+    await waitFor(() => expect(net.writes).toEqual([row.sent]));
+    return { net, app };
+  }
+
+  it('ngắt, lệnh cũ trả 200 trước khi boot xác nhận người khác -> không có sự kiện', async () => {
+    const { net, app } = await submitAsA();
+    app.reconnect();
+    await waitFor(() => expect(net.meGates.length).toBe(2));
+    await net.answerWrite(1, row.result);
+    expect(app.demoEvents).toEqual([null]);
+
+    await net.answerMe(2, userD);
+    expect(screen.getByTestId('screen').textContent).toBe('user-d');
+    expect(app.demoEvents).toEqual([null]);
+    expect(notifications.show).toHaveBeenCalledTimes(0);
+    expect(net.writes).toEqual([row.sent]);
+  });
+
+  it('ngắt, lệnh cũ trả 200 sau khi boot xác nhận người khác -> không có sự kiện', async () => {
+    const { net, app } = await submitAsA();
+    app.reconnect();
+    await net.answerMe(2, userD);
+    expect(screen.getByTestId('screen').textContent).toBe('user-d');
+    await net.answerWrite(1, row.result);
+    expect(app.demoEvents).toEqual([null]);
+    expect(notifications.show).toHaveBeenCalledTimes(0);
+    expect(net.writes).toEqual([row.sent]);
+  });
+
+  it('phạm vi không đổi -> đúng một sự kiện', async () => {
+    const { net, app } = await submitAsA();
+    await net.answerWrite(1, row.result);
+    await waitFor(() => expect(app.demoEvents).toEqual([null, row.event]));
+    expect(notifications.show).toHaveBeenCalledTimes(row.notified);
+    expect(net.writes).toEqual([row.sent]);
+  });
+});
+
+describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi còn đúng phạm vi', () => {
+  const PUT = 'PUT /tickets/301';
+  const SOLVED = 'POST /tickets/301/transition';
+
+  async function completeAsA() {
+    const net = setupHttp(solvingDetail);
+    const app = renderApp(<MyTicketDetailPage />);
+    await net.answerMe(1, userA('ENG'));
+    fireEvent.click(await screen.findByTestId('ktv-primary-action'));
+    await waitFor(() => expect(net.writes).toEqual([PUT]));
+    return { net, app };
+  }
+
+  it.each([
+    ['trước', 'cùng trạm', 1],
+    ['sau', 'cùng trạm', 1],
+    ['sau', 'khác trạm', 2],
+  ])(
+    'gỡ provider cũ, gắn provider mới, PUT cũ trả 200 %s khi boot xong (%s) -> không gửi SOLVED, cache trống',
+    async (when, _station, station) => {
+      const { net, app } = await completeAsA();
+      app.view.unmount();
+      renderApp(<>station-page</>);
+      if (when === 'trước') {
+        await waitFor(() => expect(net.meGates.length).toBe(2));
+        await net.answerWrite(1, solvingDetail);
+      }
+      await net.answerMe(2, userA('ENG', station));
+      if (when === 'sau') await net.answerWrite(1, solvingDetail);
+
+      expect(screen.getByTestId('screen').textContent).toBe('station-page');
+      expect(net.writes).toEqual([PUT]);
+      expect(queryClient.getQueryCache().findAll({ queryKey: ['tickets'] }).length).toBe(0);
+    },
+  );
+
+  it('phạm vi không đổi -> gửi tiếp SOLVED đúng một lần', async () => {
+    const { net } = await completeAsA();
+    await net.answerWrite(1, solvingDetail);
+    await waitFor(() => expect(net.writes).toEqual([PUT, SOLVED]));
+    await net.answerWrite(2, { ...solvingDetail, status: 'SOLVED' });
+    expect(net.writes).toEqual([PUT, SOLVED]);
+  });
+});
+
+describe('thứ tự phát và dọn thông báo demo', () => {
+  const event: DemoActionEvent = { kind: 'APPROVED', ticket_id: 301, ticket_no: 'T-TEST-301' };
+
+  it.each([
+    ['đã nạp sẵn', false],
+    ['chưa từng nạp', true],
+  ])('mô-đun kho %s: phát rồi dọn ngay thì kho trống, chỉ phát thì còn', async (_name, cold) => {
+    if (cold) vi.resetModules();
+    const bridge = await import('../demo-bridge');
+
+    bridge.notifyDemoAction(event);
+    bridge.clearDemoActionOnSessionEnd();
+    const store = await import('../mock/ui/events');
+    await flushTurn();
+    await flushTurn();
+    const { result } = renderHook(() => store.useDemoAction());
+    expect(result.current).toBeNull();
+
+    // Đối chứng: cùng khoảng chờ đó, phát mà không dọn thì kho phải có sự kiện.
+    await act(async () => {
+      bridge.notifyDemoAction(event);
+      await flushTurn();
+      await flushTurn();
+    });
+    expect(result.current).toEqual(event);
+    store.clearDemoAction();
+  });
+});

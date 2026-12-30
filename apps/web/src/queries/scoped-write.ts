@@ -58,7 +58,7 @@ export type RetryScopedSessionRefreshResult =
   | { status: 'stale' }
   | { status: 'busy' };
 
-class StaleScopeError extends Error {
+export class StaleScopeError extends Error {
   constructor() {
     super('StaleScopeError');
     this.name = 'StaleScopeError';

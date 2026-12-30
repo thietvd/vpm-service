@@ -11,8 +11,15 @@ import { http } from '../api/http';
 import { SessionProvider } from '../session/SessionProvider';
 import { useSession } from '../session/useSession';
 import { vpmTheme } from '../theme/theme';
-import { useApproveTicket, useRejectTicket, useSaveReviewComment } from './approvals';
+import {
+  useApproveTicket,
+  useRejectBankTicket,
+  useRejectTicket,
+  useSaveReviewComment,
+  useSignBank,
+} from './approvals';
 import { queryClient } from './query-client';
+import { StaleScopeError } from './scoped-write';
 import {
   useAddPart,
   useAddPhoto,
@@ -25,7 +32,7 @@ import {
   useUpdateTicket,
 } from './tickets';
 
-type Send = () => Promise<TicketDetail>;
+type Send = () => Promise<unknown>;
 
 interface WriteRow {
   name: string;
@@ -33,6 +40,8 @@ interface WriteRow {
   /** Phương thức, đường dẫn, thân và khóa chống gửi lặp mà lệnh phải gửi. */
   sent: readonly [string, string, unknown, string | undefined];
   invalidated: readonly (readonly string[])[];
+  /** Hook ngân hàng không ghi chi tiết vào cache mà xóa chi tiết ngân hàng đang có. */
+  bank?: true;
 }
 
 const input = { note: 'payload' } as never;
@@ -52,6 +61,11 @@ const AFTER_APPROVAL_WRITE = [
   ['tickets', 'listMyTickets'],
   ['dashboard'],
   ['reports'],
+];
+
+const AFTER_BANK_WRITE = [
+  ['approvals', 'listBankApprovals'],
+  ['tickets', 'listBankTickets'],
 ];
 
 const ROWS: WriteRow[] = [
@@ -163,6 +177,26 @@ const ROWS: WriteRow[] = [
     sent: ['POST', '/tickets/301/reject', body, undefined],
     invalidated: AFTER_APPROVAL_WRITE,
   },
+  {
+    name: 'useSignBank',
+    useWrite: function useWrite() {
+      const { mutateAsync } = useSignBank();
+      return () => mutateAsync({ id: 301, input, idempotencyKey });
+    },
+    sent: ['POST', '/tickets/301/signs', body, 'idem-1'],
+    invalidated: AFTER_BANK_WRITE,
+    bank: true,
+  },
+  {
+    name: 'useRejectBankTicket',
+    useWrite: function useWrite() {
+      const { mutateAsync } = useRejectBankTicket();
+      return () => mutateAsync({ id: 301, input });
+    },
+    sent: ['POST', '/tickets/301/reject', body, undefined],
+    invalidated: AFTER_BANK_WRITE,
+    bank: true,
+  },
 ];
 
 const atStation = (id: number): MeDto => makeMe({ id: 94, stations: { all: false, ids: [id] } });
@@ -194,6 +228,7 @@ function setup(row: WriteRow) {
     return writeResult.promise;
   });
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+  const setData = vi.spyOn(queryClient, 'setQueryData');
 
   let send: Send | null = null;
   let session: ReturnType<typeof useSession> | null = null;
@@ -239,6 +274,24 @@ function setup(row: WriteRow) {
     meGates,
     invalidatedKeys: () => invalidate.mock.calls.map(([filters]) => filters?.queryKey),
     getSession: () => session!,
+    /** Mọi lần `setQueryData` cho khóa chi tiết phiếu, kể cả hai lần cùng khóa cùng dữ liệu. */
+    detailWrites: () =>
+      setData.mock.calls
+        .filter(([key]) => key[0] === 'tickets' && key[1] === 'getTicket')
+        .map(([key, data]) => [key, data]),
+    /** Giữ các lời hứa làm mới, trả hàm thả. */
+    holdInvalidations() {
+      const gate = createDeferred<void>();
+      invalidate.mockImplementation(() => gate.promise);
+      return () => gate.resolve();
+    },
+    /** Đổi phạm vi của chính người đang đăng nhập, không ngắt provider. */
+    async refreshTo(n: number, stationId: number) {
+      act(() => {
+        void session!.refreshSession();
+      });
+      await this.answerMe(n, stationId);
+    },
     reconnect: () => {
       view.rerender(tree('hidden'));
       view.rerender(tree('visible'));
@@ -254,91 +307,176 @@ function setup(row: WriteRow) {
         expect(screen.getByTestId('screen').textContent).toBe(`station-${stationId}`),
       );
     },
-    send(): Promise<TicketDetail> {
-      let pending!: Promise<TicketDetail>;
+    send(): Outcome {
+      const outcome: Outcome = { state: 'pending', value: undefined };
       act(() => {
-        pending = send!();
+        send!().then(
+          (value) => Object.assign(outcome, { state: 'resolved', value }),
+          (error: unknown) => Object.assign(outcome, { state: 'rejected', value: error }),
+        );
       });
-      return pending;
+      return outcome;
     },
-    /** `mutateAsync` chỉ xong sau khi `onSuccess` xong, nên sau hàm này mọi việc ghi cache đã chạy. */
-    async releaseWrite(pending: Promise<TicketDetail>) {
+    async releaseWrite() {
       await act(async () => {
         writeResult.resolve(oldDetail);
-        expect((await pending).id).toBe(301);
+        await flushTurn();
       });
     },
   };
 }
 
+interface Outcome {
+  state: 'pending' | 'resolved' | 'rejected';
+  value: unknown;
+}
+
+function flushTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
 const cachedDetails = () =>
   queryClient.getQueryCache().findAll({ queryKey: ['tickets', 'getTicket'] }).length;
 
-describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không vào cache', (row) => {
-  it('ngắt provider, lệnh cũ trả 200 trước khi boot xong -> cache chi tiết trống khi vào trạm mới', async () => {
+const BANK_KEY = ['tickets', 'getBankTicket', 94, 301];
+/** Chi tiết ngân hàng do phạm vi đang hiện hành tải, lệnh của phạm vi cũ không được xóa. */
+const seedBankDetail = () => queryClient.setQueryData(BANK_KEY, { id: 301, marker: 'current' });
+
+function expectStale(outcome: Outcome) {
+  expect(outcome.state).toBe('rejected');
+  expect(outcome.value).toBeInstanceOf(StaleScopeError);
+}
+
+describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi hook', (row) => {
+  const expectedDetailWrites = row.bank
+    ? []
+    : [[['tickets', 'getTicket', 94, 301], { id: 301, marker: 'station-1' }]];
+
+  it('ngắt provider, lệnh cũ trả 200 trước khi boot xong -> bị từ chối, cache trống khi vào trạm mới', async () => {
     const t = setup(row);
     await t.answerMe(1, 1);
-    const pending = t.send();
+    const outcome = t.send();
     await waitFor(() => expect(t.writes).toEqual([row.sent]));
 
     t.reconnect();
     await waitFor(() => expect(t.meGates.length).toBe(2));
-    await t.releaseWrite(pending);
+    seedBankDetail();
+    await t.releaseWrite();
+    expectStale(outcome);
     expect(screen.getByTestId('screen').textContent).toBe('loading');
-    expect(cachedDetails()).toBe(0);
 
     await t.answerMe(2, 2);
     expect(cachedDetails()).toBe(0);
+    expect(t.detailWrites()).toEqual([]);
     expect(t.invalidatedKeys()).toEqual([]);
+    expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
     expect(t.writes.length).toBe(1);
   });
 
-  it('ngắt provider, lệnh cũ trả 200 sau khi boot xong -> không ghi, không làm mới', async () => {
+  it('ngắt provider, lệnh cũ trả 200 sau khi boot xong -> bị từ chối, không ghi, không làm mới', async () => {
     const t = setup(row);
     await t.answerMe(1, 1);
-    const pending = t.send();
+    const outcome = t.send();
     await waitFor(() => expect(t.writes).toEqual([row.sent]));
 
     t.reconnect();
     await t.answerMe(2, 2);
-    await t.releaseWrite(pending);
+    seedBankDetail();
+    await t.releaseWrite();
+    expectStale(outcome);
     expect(cachedDetails()).toBe(0);
+    expect(t.detailWrites()).toEqual([]);
     expect(t.invalidatedKeys()).toEqual([]);
+    expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
     expect(t.writes.length).toBe(1);
   });
 
-  it('cùng người đổi phạm vi, không ngắt provider -> không ghi, không làm mới', async () => {
+  it('cùng người đổi phạm vi, không ngắt provider -> bị từ chối, không ghi, không làm mới', async () => {
     const t = setup(row);
     await t.answerMe(1, 1);
-    const pending = t.send();
+    const outcome = t.send();
     await waitFor(() => expect(t.writes).toEqual([row.sent]));
 
-    act(() => {
-      void t.getSession().refreshSession();
-    });
-    await t.answerMe(2, 2);
-    await t.releaseWrite(pending);
+    await t.refreshTo(2, 2);
+    seedBankDetail();
+    await t.releaseWrite();
+    expectStale(outcome);
     expect(cachedDetails()).toBe(0);
+    expect(t.detailWrites()).toEqual([]);
     expect(t.invalidatedKeys()).toEqual([]);
+    expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
+    expect(t.writes.length).toBe(1);
+  });
+
+  it('phạm vi đổi trong lúc đang chờ làm mới -> bị từ chối, cache chi tiết trống', async () => {
+    const t = setup(row);
+    await t.answerMe(1, 1);
+    const release = t.holdInvalidations();
+    const outcome = t.send();
+    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await t.releaseWrite();
+    expect(t.invalidatedKeys()).toEqual(row.invalidated);
+    expect(outcome.state).toBe('pending');
+
+    await t.refreshTo(2, 2);
+    expect(outcome.state).toBe('pending');
+    await act(async () => {
+      release();
+      await flushTurn();
+    });
+    expectStale(outcome);
+    expect(cachedDetails()).toBe(0);
+    expect(t.detailWrites()).toEqual(expectedDetailWrites);
+    expect(t.invalidatedKeys()).toEqual(row.invalidated);
+    expect(t.writes.length).toBe(1);
+  });
+
+  it('đổi phạm vi trước khi gửi rồi giữ nguyên -> ghi đúng một lần, chờ làm mới xong mới trả đủ kết quả', async () => {
+    const t = setup(row);
+    await t.answerMe(1, 1);
+    await t.refreshTo(2, 2);
+    expect(t.getSession().getScopeGeneration()).toBe(1);
+    seedBankDetail();
+    const release = t.holdInvalidations();
+    const outcome = t.send();
+    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await t.releaseWrite();
+    expect(t.invalidatedKeys()).toEqual(row.invalidated);
+    expect(outcome.state).toBe('pending');
+
+    await act(async () => {
+      release();
+      await flushTurn();
+    });
+    expect(outcome).toEqual({ state: 'resolved', value: { id: 301, marker: 'station-1' } });
+    expect(t.detailWrites()).toEqual(expectedDetailWrites);
+    expect(cachedDetails()).toBe(row.bank ? 0 : 1);
+    expect(queryClient.getQueryData(BANK_KEY)).toEqual(
+      row.bank ? undefined : { id: 301, marker: 'current' },
+    );
+    expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
   });
 
   it('phạm vi không đổi, kể cả khi vừa hỏi lại phiên -> ghi chi tiết và làm mới đủ các danh sách', async () => {
     const t = setup(row);
     await t.answerMe(1, 1);
-    const pending = t.send();
+    const outcome = t.send();
     await waitFor(() => expect(t.writes).toEqual([row.sent]));
 
-    act(() => {
-      void t.getSession().refreshSession();
-    });
-    await t.answerMe(2, 1);
-    await t.releaseWrite(pending);
-    expect(cachedDetails()).toBe(1);
-    expect(queryClient.getQueryData(['tickets', 'getTicket', 94, 301])).toEqual({
-      id: 301,
-      marker: 'station-1',
-    });
+    await t.refreshTo(2, 1);
+    await t.releaseWrite();
+    expect(outcome).toEqual({ state: 'resolved', value: { id: 301, marker: 'station-1' } });
+    expect(t.detailWrites()).toEqual(expectedDetailWrites);
+    expect(cachedDetails()).toBe(row.bank ? 0 : 1);
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
   });
