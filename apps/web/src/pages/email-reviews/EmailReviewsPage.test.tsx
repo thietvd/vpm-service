@@ -1,5 +1,5 @@
 import '../../../test/helpers/safe-dom';
-import { hashKey, type Query } from '@tanstack/react-query';
+import { hashKey } from '@tanstack/react-query';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import type {
   EmailDetailDto,
@@ -8,7 +8,7 @@ import type {
   EmailSourceDto,
   Page,
 } from '@vpm/shared';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
@@ -45,6 +45,7 @@ import {
 } from '../../../test/helpers/email-reviews';
 import { makeEquipment } from '../../../test/helpers/equipment';
 import { makeManual, makeQueued, pick } from '../../../test/helpers/mailbox';
+import { createLabeler, expectRequestSet, holdLateGets } from '../../../test/helpers/revocation';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { makeMe } from '../../../test/helpers/session';
@@ -61,6 +62,7 @@ import { equipmentKeys } from '../../queries/equipment';
 import {
   clearMailMarks,
   currentMarkSeq,
+  getRevocations,
   markMailHidden,
   markMailsReloaded,
   markMailsRevoked,
@@ -8307,91 +8309,124 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       summary: '/emails/reviews/summary',
     } as const;
     type GetKind = keyof typeof GET_PATHS;
+    const GET_KINDS = ['source', 'list', 'summary'] as const;
 
-    /** Màn có thẻ A, B; GET `kind` tiếp theo treo; mọi GET khác và PUT A do ca quyết định. */
-    async function openWithHeldGet(kind: GetKind) {
-      const heldGet = createDeferred<never>();
+    /** Màn có thẻ A, B. PUT A treo, PUT B trả 404 (thư B mất). Mọi GET khác chạy thường. */
+    async function openPage() {
       const putA = createDeferred<never>();
-      let isHolding = false;
-      let hasHeld = false;
-      let isListForbidden = false;
+      const items = [
+        makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
+        makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
+      ];
+      const held = new Map<string, ReturnType<typeof createDeferred<never>>>();
+      const taken = new Set<string>();
       const api = mockEmailReviewsApi({
-        items: [
-          makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 }),
-          makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
-        ],
+        items,
         handler: (req) => {
-          if (req.method === 'PUT') return putA.promise;
-          if (isHolding && !hasHeld && req.path === GET_PATHS[kind]) {
-            hasHeld = true;
-            return heldGet.promise;
+          if (req.method === 'PUT') {
+            if (req.path === '/emails/501/review') return putA.promise;
+            items.splice(1, 1);
+            return Promise.reject(apiError(404, 'NOT_FOUND'));
           }
-          if (isListForbidden && req.path === GET_PATHS.list) {
-            return Promise.reject(apiError(403, 'FORBIDDEN'));
-          }
-          return NOT_HANDLED;
+          const next = held.get(req.path);
+          if (next === undefined) return NOT_HANDLED;
+          held.delete(req.path);
+          taken.add(req.path);
+          return next.promise;
         },
       });
       const page = renderEmailReviews();
       await waitForCards([501, 502]);
       seedMailboxAndEquipmentCaches(page.queryClient);
-      isHolding = true;
-      if (kind === 'source') {
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
-      } else {
-        const query = page.queryClient.getQueryCache().find({
-          queryKey: ['emailReviews', kind],
-          exact: false,
-        })!;
-        refetchInBackground(page.queryClient, query.queryKey);
-      }
-      await waitForSafe(() => hasHeld, 'GET cần giữ phải đang chạy');
+
+      /** Mọi sự kiện thu hồi màn từ lúc mở, so cả lỗi có đúng là lỗi vừa nhận không. */
+      const denials: string[] = [];
+      let sentError: unknown;
+      const stopListening = subscribeReviewAccess(({ type, userId, error }) => {
+        const isSent = error === sentError ? 'đúng lỗi vừa nhận' : 'lỗi khác';
+        denials.push(`${type} ${userId}: ${isSent} ${error.status} ${error.code}`);
+      });
+      onTestFinished(stopListening);
+      const save = async (id: number) => {
+        const sent = api.puts().length;
+        fireEvent.click(cardScope(id).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        fireEvent.click(cardScope(id).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => api.puts().length === sent + 1, 'PUT phải đã gửi');
+      };
       return {
         ...page,
         api,
-        putA,
-        reject403: () => heldGet.reject(apiError(403, 'FORBIDDEN')),
-        forbidList: () => {
-          isListForbidden = true;
+        denials,
+        /** Mở một GET thật của loại này và giữ lại. Trả về lệnh cho nó nhận 403. */
+        holdGet: async (kind: GetKind) => {
+          const get = createDeferred<never>();
+          const path = GET_PATHS[kind];
+          taken.delete(path);
+          held.set(path, get);
+          if (kind === 'source') {
+            fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
+          } else {
+            const query = page.queryClient.getQueryCache().find({
+              queryKey: ['emailReviews', kind],
+              exact: false,
+              type: 'active',
+            })!;
+            refetchInBackground(page.queryClient, query.queryKey);
+          }
+          await waitForSafe(() => taken.has(path), 'GET cần giữ phải đang chạy');
+          return () => {
+            sentError = apiError(403, 'FORBIDDEN');
+            get.reject(sentError);
+          };
         },
-        startPutA: async () => {
-          fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-          fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-          await waitForSafe(() => api.puts().length === 1, 'PUT A phải đã gửi');
+        startPutA: () => save(501),
+        rejectPutA: (status: 403 | 404) => {
+          sentError = apiError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND');
+          putA.reject(sentError);
         },
+        loseB: async () => {
+          await save(502);
+          await waitForCards([501]);
+          await settle();
+        },
+        retry: () => fireEvent.click(screen.getByRole('button', { name: 'Thử lại' })),
       };
     }
     const deniedCount = () => countTextOccurrences(DENIED_TEXT);
+    const DENIED_BY_SENT_ERROR = 'denied 5: đúng lỗi vừa nhận 403 FORBIDDEN';
 
     it('thư gốc A nhận 403 cùng nhịp với PUT A 404: màn bị thu hồi, mọi cache sạch', async () => {
-      const { queryClient, api, putA, reject403, startPutA } = await openWithHeldGet('source');
-      await startPutA();
-      const mark = api.mark();
+      const page = await openPage();
+      const reject403 = await page.holdGet('source');
+      await page.startPutA();
+      const mark = page.api.mark();
       // 403 về trước khi lượt gỡ thư A hủy và gỡ truy vấn, truy vấn chưa kịp xử lý.
       const unsub = subscribeMailHidden(reject403);
       try {
-        putA.reject(apiError(404, 'NOT_FOUND'));
+        page.rejectPutA(404);
         await waitForSafe(() => deniedCount() === 1, 'Cả màn phải bị thu hồi');
       } finally {
         unsub();
       }
       await settle();
       expect(deniedCount()).toBe(1);
+      expect(page.denials).toEqual([DENIED_BY_SENT_ERROR]);
       expectExactIdSet(cardIds(), [], 'Không còn thẻ nào');
       expectNoSensitiveTextOnScreen();
-      expectUserCachesClean(queryClient);
+      expectUserCachesClean(page.queryClient);
       expectExactRequestsSince(
-        api.requests,
+        page.api.requests,
         mark,
         [listReq(), summaryReq()],
         'Chỉ có hai GET của lượt gỡ thư A',
       );
     });
 
-    it.each(['source', 'list', 'summary'] as const)(
+    it.each(GET_KINDS)(
       'rời màn trước khi GET %s nhận 403: mọi cache vẫn sạch, 0 GET',
       async (kind) => {
-        const { queryClient, api, router, reject403 } = await openWithHeldGet(kind);
+        const { queryClient, api, router, denials, holdGet } = await openPage();
+        const reject403 = await holdGet(kind);
         act(() => router().navigate('/tai-khoan'));
         await waitForSafe(() => router().pathname === '/tai-khoan', 'Phải rời được màn');
         await settle();
@@ -8402,172 +8437,250 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         const mark = api.mark();
         reject403();
         await settle();
+        expect(denials).toEqual([DENIED_BY_SENT_ERROR]);
         expectUserCachesClean(queryClient);
-        expect(api.since(mark).length).toBe(0);
+        expectExactRequestsSince(api.requests, mark, [], 'Không được GET gì sau khi thu hồi');
       },
     );
 
-    it.each(['source', 'list', 'summary'] as const)(
-      'phạm vi phiên đã đổi thì 403 của GET %s không dọn gì',
-      async (kind) => {
-        const { queryClient, session, api, reject403 } = await openWithHeldGet(kind);
-        const events: string[] = [];
-        const unsub = subscribeReviewAccess(({ type }) => events.push(type));
-        const mark = api.mark();
-        try {
-          session.bumpScopeGeneration();
-          reject403();
-          await settle();
-        } finally {
-          unsub();
-        }
-        expect(events).toEqual([]);
-        expectSafe(
-          [
-            mailboxKeys.list(ME_ID, { page: 1 }),
-            mailboxKeys.queue(ME_ID, { page: 1 }, currentQueueEpoch()),
-            mailboxKeys.detail(ME_ID, 501),
-            equipmentKeys.listEquipment(ME_ID, { page: 1 }),
-          ].every((key) => queryClient.getQueryData(key) !== undefined),
-          'Cache của phiên mới phải còn nguyên',
+    it.each(GET_KINDS)('phạm vi phiên đã đổi thì 403 của GET %s không dọn gì', async (kind) => {
+      const { queryClient, session, api, denials, holdGet } = await openPage();
+      const reject403 = await holdGet(kind);
+      /** Toàn bộ dữ liệu trong cache: khóa, bản dữ liệu, lúc ghi, số lần ghi. */
+      const readAll = () =>
+        structuredClone(
+          queryClient
+            .getQueryCache()
+            .getAll()
+            .map(({ queryKey, state }) => ({
+              queryKey,
+              data: state.data,
+              dataUpdatedAt: state.dataUpdatedAt,
+              dataUpdateCount: state.dataUpdateCount,
+            })),
         );
-        expect(api.since(mark).length).toBe(0);
-      },
-    );
+      const before = readAll();
+      expect(before.filter(({ data }) => data !== undefined).length).toBe(6);
+      const mark = api.mark();
+      session.bumpScopeGeneration();
+      reject403();
+      await settle();
+      expect(denials).toEqual([]);
+      expectSafeEqual(readAll(), before, 'Cache của phiên mới phải còn nguyên');
+      expectExactRequestsSince(api.requests, mark, [], 'Không được GET gì');
+    });
 
-    it.each(['source', 'list', 'summary'] as const)(
-      '403 của GET %s thuộc lượt cũ về sau khi thử lại thì không khóa màn, 403 của lượt mới thì khóa',
+    it.each(GET_KINDS)(
+      '403 của GET %s thuộc lượt cũ về sau khi thử lại thì không khóa màn, 403 của chính GET đó ở lượt mới thì khóa',
       async (kind) => {
-        const { queryClient, api, putA, reject403, startPutA, forbidList } =
-          await openWithHeldGet(kind);
-        await startPutA();
-        putA.reject(apiError(403, 'FORBIDDEN'));
+        const page = await openPage();
+        const rejectOld403 = await page.holdGet(kind);
+        await page.startPutA();
+        page.rejectPutA(403);
         await waitForSafe(() => deniedCount() === 1, 'PUT A 403 phải thu hồi màn');
-        fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        expect(page.denials).toEqual([DENIED_BY_SENT_ERROR]);
+        page.retry();
         await waitForCards([501, 502]);
         await settle();
-        const mark = api.mark();
+        const mark = page.api.mark();
 
-        reject403();
+        rejectOld403();
         await settle();
         expect(deniedCount()).toBe(0);
+        expect(page.denials.length).toBe(1);
         expectExactIdSet(cardIds(), [501, 502], 'Lượt vừa thử lại phải còn đủ thẻ');
-        expect(api.since(mark).length).toBe(0);
+        expectExactRequestsSince(page.api.requests, mark, [], '403 cũ không được gây GET');
 
-        forbidList();
-        const current = queryClient.getQueryCache().find({
-          queryKey: ['emailReviews', 'list'],
-          exact: false,
-        })!;
-        refetchInBackground(queryClient, current.queryKey);
+        const rejectNew403 = await page.holdGet(kind);
+        rejectNew403();
         await waitForSafe(() => deniedCount() === 1, 'Đối chứng: 403 của lượt mới phải khóa');
+        await settle();
+        expect(page.denials).toEqual([DENIED_BY_SENT_ERROR, DENIED_BY_SENT_ERROR]);
+        expectUserCachesClean(page.queryClient);
+      },
+    );
+
+    it.each(GET_KINDS)(
+      'đã có một lần 404 rồi GET %s mới nhận 403: vẫn thu hồi đúng một lần, thử lại rồi 403 nữa thì thu hồi lần nữa',
+      async (kind) => {
+        const page = await openPage();
+        await page.loseB();
+        const { mails, denied } = getRevocations(ME_ID);
+        // Đối chứng: 404 chỉ tăng `mails`. GET dưới đây bắt đầu khi hai dấu đang lệch nhau.
+        expect([mails > denied, page.denials]).toEqual([true, []]);
+        seedMailboxAndEquipmentCaches(page.queryClient);
+
+        const reject403 = await page.holdGet(kind);
+        const mark = page.api.mark();
+        reject403();
+        await waitForSafe(() => deniedCount() === 1, '403 phải thu hồi màn');
+        await settle();
+        expect(page.denials).toEqual([DENIED_BY_SENT_ERROR]);
+        expectExactIdSet(cardIds(), [], 'Không còn thẻ nào');
+        expectNoSensitiveTextOnScreen();
+        expectUserCachesClean(page.queryClient);
+        expectExactRequestsSince(page.api.requests, mark, [], 'Thu hồi xong không GET gì');
+
+        page.retry();
+        await waitForCards([501]);
+        await settle();
+        const rejectAgain = await page.holdGet(kind);
+        rejectAgain();
+        await waitForSafe(() => deniedCount() === 1, '403 sau khi thử lại phải thu hồi lần nữa');
+        await settle();
+        expect(page.denials).toEqual([DENIED_BY_SENT_ERROR, DENIED_BY_SENT_ERROR]);
+        expectUserCachesClean(page.queryClient);
       },
     );
   });
 
-  it.each([
-    { label: 'EM-01 hộp thư', path: '/hop-thu', paths: ['/emails'] },
-    {
-      label: 'EM-02 hàng đợi',
-      path: '/hang-doi-thu',
-      paths: ['/emails/queue', '/emails/queue', '/emails/queue/alert'],
-    },
-    { label: 'chi tiết thư B', path: '/hop-thu/502', paths: ['/emails/502'] },
-  ])(
-    'E-13 (màn): đang ở $label, mọi GET cũ đã xong ở mạng thì PUT A 403, GET mới lỗi 500: màn, cache và observer sạch',
-    async ({ path, paths }) => {
-      const putA = createDeferred<never>();
-      const mail = makeQueued({ id: 502, subject: REVIEW_CANARY_SUBJECT });
-      const gets: string[] = [];
-      let isFailing = false;
-      const api = mockEmailReviewsApi({
-        items: [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })],
-        handler: (req) => {
-          if (req.method === 'PUT') return putA.promise;
-          if (req.path === '/me/preferences') {
-            return { screen_code: 'EM-01', columns_json: null, filters_json: null };
-          }
-          if (!req.path.startsWith('/emails') || req.path.startsWith('/emails/reviews')) {
-            return NOT_HANDLED;
-          }
-          gets.push(req.path);
-          if (isFailing) return Promise.reject(apiError(500, 'INTERNAL_ERROR'));
-          if (req.path === '/emails/502') return mail;
-          if (req.path === '/emails/queue/alert') {
-            return {
-              waiting: 1,
-              over_count: false,
-              longest_wait_ms: 60_000,
-              over_wait: false,
-              max_waiting: 10,
-              wait_minutes: 15,
-            };
-          }
-          return { total: 1, items: [mail] };
-        },
-      });
-      const { queryClient, router } = renderEmailReviews({ realMailboxRoutes: true });
-      await waitForCards([501]);
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => api.puts().length === 1, 'PUT A phải đã gửi');
-      act(() => router().navigate(path));
-      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-      await waitForSafe(
-        () => screenTexts().some((text) => text.includes(REVIEW_CANARY_SUBJECT)),
-        'Đối chứng: màn phải đang hiện thư B',
-      );
-      await settle();
+  describe('E-13 (màn): PUT A 403 khi đang ở màn thư khác', () => {
+    const get = (path: string, query: Record<string, unknown> = {}): ExpectedRequest => ({
+      method: 'GET',
+      path,
+      query,
+      body: {},
+    });
 
-      const queries: Query[] = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: ['mailbox'], type: 'active' });
-      const observers = queries.flatMap((query) => query.observers.slice());
-      // Giữ GET ở khe: mạng đã trả xong nên hủy không còn tác dụng, Query chưa kịp ghi.
-      const writes: (() => void)[] = [];
-      for (const query of queries) {
-        const spy = vi.spyOn(query, 'setData').mockImplementation((data, options) => {
-          spy.mockRestore();
-          writes.push(() => void query.setData(data, options));
-          return data;
-        });
-        refetchInBackground(queryClient, query.queryKey);
+    /** Bản trả về của từng lượt GET. Mỗi khóa, mỗi lượt một tiêu đề hoặc số đếm riêng. */
+    const replyOf = (name: string, round: number): unknown => {
+      if (name === 'queueAlert') {
+        return {
+          waiting: 10 + round,
+          over_count: false,
+          longest_wait_ms: 60_000,
+          over_wait: false,
+          max_waiting: 10,
+          wait_minutes: 15,
+        };
       }
-      await settle();
-      expect(writes.length).toBe(paths.length);
-      gets.length = 0;
-      isFailing = true;
-
-      const wrote = createDeferred<void>();
-      const unsub = subscribeReviewAccess(() => {
-        // Ghi ngay sau khi lượt thu hồi chạy xong.
-        void Promise.resolve().then(() => {
-          for (const write of writes) write();
-          wrote.resolve();
-        });
-      });
-      try {
-        await act(async () => {
-          putA.reject(apiError(403, 'FORBIDDEN'));
-          await wrote.promise;
-        });
-      } finally {
-        unsub();
+      const mail = makeQueued({ id: 502, subject: `${REVIEW_CANARY_SUBJECT} ${name}#${round}` });
+      return name === 'detail' ? mail : { total: 1, items: [mail] };
+    };
+    const nameOf = (path: string, query: Record<string, unknown>) => {
+      switch (path) {
+        case '/emails':
+          return 'list';
+        case '/emails/502':
+          return 'detail';
+        case '/emails/queue/alert':
+          return 'queueAlert';
+        default:
+          return query['handled'] === true ? 'queue đã xử lý' : 'queue chưa xử lý';
       }
-      await settle();
+    };
+    const NAMES = ['list', 'detail', 'queueAlert', 'queue đã xử lý', 'queue chưa xử lý'];
 
-      expectSafe(
-        queries.every((query) => query.state.data !== undefined),
-        'Đối chứng: GET cũ vẫn ghi, nhưng chỉ vào Query đã gỡ',
-      );
-      expectNoSensitiveTextOnScreen();
-      expectUserCachesClean(queryClient);
-      expectSafe(
-        observers.every((observer) => observer.getCurrentResult().data === undefined),
-        'Không observer nào được còn dữ liệu của GET cũ',
-      );
-      expect(gets.sort()).toEqual([...paths].sort());
-    },
-  );
+    it.each([
+      {
+        label: 'EM-01 hộp thư',
+        path: '/hop-thu',
+        table: { list: 'trống' },
+        sent: [get('/emails', { page: 1, page_size: 50 })],
+      },
+      {
+        label: 'EM-02 hàng đợi',
+        path: '/hang-doi-thu',
+        table: { 'queue chưa xử lý': 'trống', 'queue đã xử lý': 'trống', queueAlert: 'trống' },
+        sent: [
+          get('/emails/queue', { handled: false, page: 1, page_size: 50 }),
+          get('/emails/queue', { handled: true, page: 1, page_size: 1 }),
+          get('/emails/queue/alert'),
+        ],
+      },
+      {
+        label: 'chi tiết thư B',
+        path: '/hop-thu/502',
+        table: { detail: 'trống' },
+        sent: [get('/emails/502')],
+      },
+    ])(
+      'đang ở $label, mọi GET cũ đã xong ở mạng, GET mới lỗi 500: màn, cache và observer sạch',
+      async ({ path, table, sent }) => {
+        const putA = createDeferred<never>();
+        const rounds = new Map<string, number>();
+        const api = mockEmailReviewsApi({
+          items: [makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 })],
+          handler: (req) => {
+            if (req.method === 'PUT') return putA.promise;
+            if (req.path === '/me/preferences') {
+              return { screen_code: 'EM-01', columns_json: null, filters_json: null };
+            }
+            if (!req.path.startsWith('/emails') || req.path.startsWith('/emails/reviews')) {
+              return NOT_HANDLED;
+            }
+            const name = nameOf(req.path, req.query);
+            const round = (rounds.get(name) ?? 0) + 1;
+            rounds.set(name, round);
+            return round > 2
+              ? Promise.reject(apiError(500, 'INTERNAL_ERROR'))
+              : replyOf(name, round);
+          },
+        });
+        const { queryClient, router } = renderEmailReviews({ realMailboxRoutes: true });
+        await waitForCards([501]);
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => api.puts().length === 1, 'PUT A phải đã gửi');
+        act(() => router().navigate(path));
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+        await waitForSafe(
+          () => screenTexts().some((text) => text.includes(REVIEW_CANARY_SUBJECT)),
+          'Đối chứng: màn phải đang hiện thư B',
+        );
+        await settle();
+
+        const labelOf = createLabeler(
+          Object.fromEntries(
+            NAMES.flatMap((name) =>
+              [1, 2].map((round) => [`${name}#${round}`, replyOf(name, round)]),
+            ),
+          ),
+        );
+        const keys = Object.fromEntries(
+          queryClient
+            .getQueryCache()
+            .findAll({ queryKey: ['mailbox'], type: 'active' })
+            .map(({ queryKey }) => {
+              const [, kind, , query] = queryKey;
+              const isHandled = (query as { handled?: boolean } | null)?.handled === true;
+              const name = isHandled ? 'queue đã xử lý' : 'queue chưa xử lý';
+              return [kind === 'queue' ? name : String(kind), queryKey];
+            }),
+        );
+        const late = await holdLateGets(queryClient, keys, labelOf);
+        const mark = api.mark();
+
+        const read = createDeferred<unknown>();
+        const unsub = subscribeReviewAccess(() => {
+          // Ghi và đọc ngay sau khi lượt thu hồi chạy xong, trước khi màn dựng lại.
+          void Promise.resolve()
+            .then(() => {
+              late.release();
+              return { cache: late.cache(), observers: late.observers() };
+            })
+            .then(read.resolve, read.reject);
+        });
+        try {
+          await act(async () => {
+            putA.reject(apiError(403, 'FORBIDDEN'));
+            expect(await read.promise).toEqual({ cache: table, observers: table });
+          });
+        } finally {
+          unsub();
+        }
+        await settle();
+
+        late.expectLateWritten();
+        expect({ cache: late.cache(), observers: late.observers() }).toEqual({
+          cache: table,
+          observers: table,
+        });
+        expectNoSensitiveTextOnScreen();
+        expectUserCachesClean(queryClient);
+        expectRequestSet(api.since(mark), sent, 'Phải GET lại đúng các khóa của màn đang mở');
+      },
+    );
+  });
 });

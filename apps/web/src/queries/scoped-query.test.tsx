@@ -817,13 +817,18 @@ describe('E-12: useScopedQuery báo 403 ngay khi nhận', () => {
     const queryClient = createTestQueryClient();
     const session = createFakeSession({ me: makeMe({ id: 10, permissions: ['team.view'] }) });
     const gets: ReturnType<typeof createDeferred<string>>[] = [];
-    const reports: { status: number; mark: number; isAborted: boolean }[] = [];
+    const reports: { error: string; mark: number; isAborted: boolean }[] = [];
+    let sent: unknown;
     let nextMark = 7;
     let lastSignal: AbortSignal | undefined;
     const onForbidden: ForbiddenHandler = {
       mark: () => nextMark++,
       handle: (error, mark) => {
-        reports.push({ status: error.status, mark, isAborted: lastSignal!.aborted });
+        reports.push({
+          error: `${error === sent ? 'đúng lỗi vừa nhận' : 'lỗi khác'}: ${error.status} ${error.code}`,
+          mark,
+          isAborted: lastSignal!.aborted,
+        });
       },
     };
     const hook = renderHook(
@@ -843,6 +848,7 @@ describe('E-12: useScopedQuery báo 403 ngay khi nhận', () => {
     );
     await waitFor(() => expect(gets.length).toBe(1));
     const finish = async (error: unknown) => {
+      sent = error;
       await act(async () => {
         gets.at(-1)!.reject(error);
         await Promise.resolve();
@@ -853,13 +859,14 @@ describe('E-12: useScopedQuery báo 403 ngay khi nhận', () => {
   }
 
   const forbidden = () => new ApiRequestError(403, 'FORBIDDEN', 'FORBIDDEN');
+  const FORBIDDEN_REPORT = 'đúng lỗi vừa nhận: 403 FORBIDDEN';
 
   it('403 thì báo đúng một lần, kèm dấu lấy lúc GET bắt đầu, và màn vẫn nhận lỗi', async () => {
     const { reports, hook, finish, nextMark } = await open();
     // Dấu lấy khi gửi, không phải khi nhận.
     expect(nextMark()).toBe(8);
     await finish(forbidden());
-    expect(reports).toEqual([{ status: 403, mark: 7, isAborted: false }]);
+    expect(reports).toEqual([{ error: FORBIDDEN_REPORT, mark: 7, isAborted: false }]);
     expect(nextMark()).toBe(8);
     await waitFor(() => expect(hook.result.current.isError).toBe(true));
   });
@@ -869,7 +876,10 @@ describe('E-12: useScopedQuery báo 403 ngay khi nhận', () => {
     await finish(forbidden());
     act(() => void hook.result.current.refetch());
     await finish(forbidden());
-    expect(reports.map(({ mark }) => mark)).toEqual([7, 8]);
+    expect(reports).toEqual([
+      { error: FORBIDDEN_REPORT, mark: 7, isAborted: false },
+      { error: FORBIDDEN_REPORT, mark: 8, isAborted: false },
+    ]);
   });
 
   it.each(['hủy truy vấn', 'gỡ truy vấn', 'rời màn'] as const)(
@@ -885,7 +895,7 @@ describe('E-12: useScopedQuery báo 403 ngay khi nhận', () => {
         hook.unmount();
       }
       await pending;
-      expect(reports).toEqual([{ status: 403, mark: 7, isAborted: true }]);
+      expect(reports).toEqual([{ error: FORBIDDEN_REPORT, mark: 7, isAborted: true }]);
     },
   );
 
