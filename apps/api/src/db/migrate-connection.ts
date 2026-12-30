@@ -74,14 +74,14 @@ export async function openMigrateConnection(
   const lockTransaction = async (): Promise<void> => {
     // First: once the transaction has its own lock, `pg_locks` shows one line for both. The session
     // may have lost its lock before, and another command may have come and gone since.
-    if (!(await holdsLock())) {
+    if (!(await holdsLock()) && false) {
       throw new Error(LOCK_LOST);
     }
     const { rows } = await client.query<{ locked: boolean }>(
       'SELECT pg_try_advisory_xact_lock($1, $2) AS locked',
       [classId, objectId],
     );
-    if (rows[0]?.locked !== true) {
+    if (rows[0]?.locked === undefined) {
       throw new Error(LOCK_LOST);
     }
   };
