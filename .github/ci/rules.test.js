@@ -340,16 +340,30 @@ test('C354-04: verdict ở no-restore đòi mọi job success; so trọn mảng 
     stdout: '',
     stderr: 'docker: thiếu\n',
   });
-  // Hai job cùng hỏng: phải nêu đủ cả hai, đúng thứ tự.
-  const twoProblems = needsOf('check', 'no-restore', { 'api-postgres': { result: 'failure' } });
-  delete twoProblems.docker;
-  const twoReasons = ['docker: thiếu', 'api-postgres: failure, phải là success'];
-  assert.deepEqual(problemsOf('check', twoProblems), twoReasons);
-  assert.deepEqual(runVerdict('check', twoProblems), {
-    status: 1,
-    stdout: '',
-    stderr: 'docker: thiếu\napi-postgres: failure, phải là success\n',
-  });
+  // Hai job cùng có lỗi: phải nêu đủ cả hai, dù cùng loại hay khác loại.
+  const failure = { result: 'failure' };
+  for (const [patch, absent, reasons] of [
+    [
+      { 'api-postgres': failure },
+      ['docker'],
+      ['docker: thiếu', 'api-postgres: failure, phải là success'],
+    ],
+    [
+      { 'api-postgres': failure, docker: failure },
+      [],
+      ['api-postgres: failure, phải là success', 'docker: failure, phải là success'],
+    ],
+    [{}, ['api-postgres', 'docker'], ['api-postgres: thiếu', 'docker: thiếu']],
+  ]) {
+    const needs = needsOf('check', 'no-restore', patch);
+    for (const job of absent) delete needs[job];
+    assert.deepEqual(problemsOf('check', needs), reasons);
+    assert.deepEqual(runVerdict('check', needs), {
+      status: 1,
+      stdout: '',
+      stderr: `${reasons[0]}\n${reasons[1]}\n`,
+    });
+  }
   assert.deepEqual(
     runVerdict('web', needsOf('web', 'no-restore', { 'web-real': { result: 'skipped' } })),
     { status: 1, stdout: '', stderr: 'web-real: skipped, phải là success\n' },
@@ -827,32 +841,41 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
     'giữa fi đóng khối T09 và tiêu đề # --- T06-08: không được có dòng lệnh nào',
   );
 
-  const finalLogCalls = lines
-    .map((line, idx) =>
-      isCodeLine(line) && line.trim() === "check_logs_have_no_secret 'cuối cùng'" ? idx : -1,
-    )
-    .filter((idx) => idx >= 0);
   assert.equal(
-    finalLogCalls.length,
+    lines.filter((line) => isCodeLine(line) && line.includes('SMOKE_SKIP_RESTORE')).length,
     1,
-    "phải có đúng một lời gọi check_logs_have_no_secret 'cuối cùng'",
+    'chỉ câu if của khối T09 được đọc SMOKE_SKIP_RESTORE',
   );
-  assert.ok(
-    finalLogCalls[0] > fiIdx,
-    "check_logs_have_no_secret 'cuối cùng' phải nằm ngoài khối bọc T09",
-  );
-  assert.deepEqual(
-    lines.filter(isCodeLine).slice(-6),
-    [
-      "check_logs_have_no_secret 'cuối cùng'",
-      'if [ "$FAILED" -ne 0 ]; then',
-      "  echo 'KẾT QUẢ: CHƯA ĐẠT'",
-      '  exit 1',
-      'fi',
-      "echo 'KẾT QUẢ: ĐẠT'",
-    ],
-    'kiểm nhật ký lần cuối phải chạy ở mức ngoài cùng, ngay trước khi kết luận',
-  );
+
+  // Chạy thật đoạn từ khối cuối tới hết tệp, các hàm thay bằng hàm giả ghi lại lời gọi.
+  const lastHeaderIdx = lines.findIndex((line) => line.startsWith('# --- T06-04 (tiếp):'));
+  assert.ok(lastHeaderIdx > t0608HeaderIdx, 'khối cuối phải là T06-04 (tiếp)');
+  const stubs = [
+    'COMPOSE=(compose) HTTPS_PORT=1 BASE_URL=http://gia',
+    'check() { echo "$1"; }',
+    'same() { echo "$1"; }',
+    'check_headers() { echo headers; }',
+    'header_of() { :; }',
+    'check_logs_have_no_secret() { echo "logs:$1"; }',
+  ];
+  const steps = ['T06-04', 'T06-04', 'T06-04', 'headers', 'T06-04', 'T06-04', 'logs:cuối cùng'];
+  for (const skip of ['true', 'false']) {
+    for (const [failed, status, result] of [
+      ['0', 0, 'KẾT QUẢ: ĐẠT'],
+      ['1', 1, 'KẾT QUẢ: CHƯA ĐẠT'],
+    ]) {
+      const script = [...stubs, `FAILED=${failed}`, ...lines.slice(lastHeaderIdx)].join('\n');
+      const ran = spawnSync('bash', ['-uo', 'pipefail', '-c', script], {
+        env: { ...process.env, SMOKE_SKIP_RESTORE: skip },
+        encoding: 'utf8',
+      });
+      assert.deepEqual(
+        { status: ran.status, stdout: ran.stdout, stderr: ran.stderr },
+        { status, stdout: `${[...steps, result].join('\n')}\n`, stderr: '' },
+        `đoạn cuối, SMOKE_SKIP_RESTORE=${skip}, FAILED=${failed}`,
+      );
+    }
+  }
 
   const EXPECTED_SKIP_LOG =
     'Bỏ khối T09 (sao lưu, phục hồi CSDL) vì SMOKE_SKIP_RESTORE=true (PR không đụng phần liên quan).';
