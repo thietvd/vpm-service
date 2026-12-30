@@ -117,6 +117,10 @@ describe.skipIf(!HAS_POSTGRES)('pg-boss nối bằng vai trò ứng dụng', { t
         return Promise.resolve();
       });
       await boss.schedule('t12.tick', '* * * * *', { from: 'cron' });
+      // A new schedule waits for the next full minute. This makes the last one due.
+      await testDb.owner.db.execute(
+        sql`UPDATE pgboss.schedule SET sent_on = sent_on - interval '2 minutes' WHERE name = 't12.tick'`,
+      );
       await vi.waitFor(() => expect(delivered[0]).toBe('{"from":"cron"}'), WAIT);
       await boss.unschedule('t12.tick');
 
