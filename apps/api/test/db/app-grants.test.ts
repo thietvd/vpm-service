@@ -1,36 +1,51 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { migrateDatabase } from '../../src/cli/migrate.js';
 import {
   APPEND_ONLY_TABLES,
   APP_ROLE,
+  AppRoleError,
   applyAppGrants,
   assertAppRole,
+  assertNoExtraRights,
   markNotReady,
 } from '../../src/db/app-grants.js';
-import type { Db, DbHandle } from '../../src/db/client.js';
+import { createDb, type Db, type DbHandle } from '../../src/db/client.js';
 import {
+  accessListsOf,
   createAppRoleDb,
   HAS_POSTGRES,
   linesOf,
   sqlCodeOf,
   type AppRoleDb,
 } from '../helpers/app-role.js';
+import { pgUrlOf } from '../helpers/pg-url.js';
 
 /** Schemas that a person made. All others belong to PostgreSQL. */
 const OWN_SCHEMA = sql`n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
 
-/** What is granted to the role itself, on every object, as `kind name privilege`. */
+/**
+ * What is granted to the role itself, on every object, as `kind name privilege`. An object without an
+ * access list has the default one, which only names its owner and `PUBLIC`.
+ */
 function directGrants(db: Db, role: string): Promise<string[]> {
+  return grantsTo(db, sql`(SELECT oid FROM pg_roles WHERE rolname = ${role})`);
+}
+
+const publicGrants = (db: Db): Promise<string[]> => grantsTo(db, sql`0`);
+
+function grantsTo(db: Db, grantee: SQL): Promise<string[]> {
   return linesOf(
     db,
     sql`
       WITH acl AS (
-        SELECT 'database' AS kind, 'current' AS name, d.datacl AS items
+        SELECT 'database' AS kind, 'current' AS name,
+               coalesce(d.datacl, acldefault('d', d.datdba)) AS items
           FROM pg_database d WHERE d.datname = current_database()
         UNION ALL
-        SELECT 'schema', n.nspname::text, n.nspacl FROM pg_namespace n
+        SELECT 'schema', n.nspname::text, coalesce(n.nspacl, acldefault('n', n.nspowner))
+          FROM pg_namespace n
         UNION ALL
         SELECT CASE c.relkind WHEN 'S' THEN 'sequence' ELSE 'table' END,
                n.nspname || '.' || c.relname, c.relacl
@@ -41,12 +56,14 @@ function directGrants(db: Db, role: string): Promise<string[]> {
           JOIN pg_class c ON c.oid = a.attrelid
           JOIN pg_namespace n ON n.oid = c.relnamespace
         UNION ALL
-        SELECT 'routine', p.oid::regprocedure::text, p.proacl FROM pg_proc p
+        SELECT 'routine', p.oid::regprocedure::text,
+               coalesce(p.proacl, acldefault('f', p.proowner))
+          FROM pg_proc p
       )
       SELECT acl.kind, acl.name,
              g.privilege_type || CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END
       FROM acl CROSS JOIN LATERAL aclexplode(acl.items) g
-      WHERE g.grantee = (SELECT oid FROM pg_roles WHERE rolname = ${role})
+      WHERE g.grantee = ${grantee}
     `,
   );
 }
@@ -99,15 +116,23 @@ function namesOf(db: Db, kinds: string): Promise<string[]> {
   );
 }
 
-/** The table of section B of the plan. Every privilege is written out here on purpose. */
+/**
+ * The table of section B of the plan. Every privilege is written out here on purpose, for each schema
+ * by its name: an object anywhere else, or another one in `drizzle`, gets nothing.
+ */
 async function plannedGrants(db: Db): Promise<string[]> {
-  const lines = ['schema public USAGE', 'schema pgboss USAGE', 'schema drizzle USAGE'];
+  const lines = [
+    'schema public USAGE',
+    'schema pgboss USAGE',
+    'schema drizzle USAGE',
+    'table drizzle.__drizzle_migrations SELECT',
+    'table public.audit_log SELECT',
+    'table public.audit_log INSERT',
+  ];
+  const isIn = (name: string, schemas: string[]) =>
+    schemas.some((schema) => name.startsWith(`${schema}.`));
   for (const table of await namesOf(db, 'r,p,v,m,f')) {
-    if (table === 'drizzle.__drizzle_migrations') {
-      lines.push(`table ${table} SELECT`);
-    } else if (table === 'public.audit_log') {
-      lines.push(`table ${table} SELECT`, `table ${table} INSERT`);
-    } else {
+    if (isIn(table, ['public', 'pgboss']) && table !== 'public.audit_log') {
       lines.push(
         `table ${table} SELECT`,
         `table ${table} INSERT`,
@@ -117,7 +142,7 @@ async function plannedGrants(db: Db): Promise<string[]> {
     }
   }
   for (const sequence of await namesOf(db, 'S')) {
-    if (sequence !== 'drizzle.__drizzle_migrations_id_seq') {
+    if (isIn(sequence, ['public', 'pgboss'])) {
       lines.push(`sequence ${sequence} USAGE`, `sequence ${sequence} SELECT`);
     }
   }
@@ -163,7 +188,7 @@ describe('app-grants', () => {
     };
     const db = { execute: count, transaction: count } as unknown as Db;
     for (const name of ['', 'Vpm', '1vpm', 'vpm-app', 'vpm"', 'vpm app', 'a'.repeat(64)]) {
-      for (const run of [assertAppRole, markNotReady, applyAppGrants]) {
+      for (const run of [assertAppRole, markNotReady, assertNoExtraRights, applyAppGrants]) {
         const err = await run(db, name).then(
           () => null,
           (reason: unknown) => reason,
@@ -243,26 +268,49 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     const role = sql.identifier(testDb.role);
     const [name] = await linesOf(db, sql`SELECT quote_ident(current_database())`);
     const database = sql.raw(name!);
-    // One extra right for each kind of object that `applyAppGrants` must clean up.
-    const extras = [
-      sql`GRANT CREATE ON DATABASE ${database} TO ${role}`,
-      sql`GRANT CREATE ON SCHEMA public, pgboss, drizzle TO ${role}`,
-      sql`GRANT ALL ON ALL TABLES IN SCHEMA public, pgboss, drizzle TO ${role}`,
-      sql`GRANT UPDATE (new_value) ON audit_log TO ${role}`,
-      sql`GRANT ALL ON ALL SEQUENCES IN SCHEMA public, pgboss, drizzle TO ${role}`,
-      sql`GRANT EXECUTE ON ALL ROUTINES IN SCHEMA public, pgboss, drizzle TO ${role}`,
-    ];
-    const planned = await plannedGrants(db);
-    for (const extra of extras) {
-      const before = await directGrants(db, testDb.role);
-      await db.execute(extra);
-      expect((await directGrants(db, testDb.role)).length).toBeGreaterThan(before.length);
+    const schemas = ['public', 'pgboss', 'drizzle'].map((schema) => sql.identifier(schema));
+    // Not every schema has an object of every kind.
+    for (const schema of schemas) {
+      await db.execute(sql`CREATE TABLE ${schema}.t12_extra (id integer)`);
+      await db.execute(sql`CREATE SEQUENCE ${schema}.t12_extra_seq`);
+      await db.execute(
+        sql`CREATE FUNCTION ${schema}.t12_extra_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
+      );
     }
+    // One extra right for each kind of object, in each schema, that `applyAppGrants` must clean up.
+    const extras = [
+      sql`GRANT CONNECT ON DATABASE ${database} TO ${role}`,
+      sql`GRANT TEMPORARY ON DATABASE ${database} TO ${role}`,
+      sql`GRANT CREATE ON DATABASE ${database} TO ${role}`,
+      sql`GRANT UPDATE (new_value) ON audit_log TO ${role}`,
+      ...schemas.flatMap((schema) => [
+        sql`GRANT CREATE ON SCHEMA ${schema} TO ${role}`,
+        sql`GRANT ALL ON ALL TABLES IN SCHEMA ${schema} TO ${role}`,
+        sql`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`,
+        sql`GRANT EXECUTE ON ALL ROUTINES IN SCHEMA ${schema} TO ${role}`,
+      ]),
+    ];
+    try {
+      const everybody = await publicGrants(db);
+      expect(everybody).toContain('database current CONNECT');
+      for (const extra of extras) {
+        const before = await directGrants(db, testDb.role);
+        await db.execute(extra);
+        expect((await directGrants(db, testDb.role)).length).toBeGreaterThan(before.length);
+      }
 
-    await applyAppGrants(db, testDb.role);
-    await expectPlannedRights(db, testDb.role);
-    await applyAppGrants(db, testDb.role);
-    expect(await directGrants(db, testDb.role)).toEqual(planned);
+      for (let run = 1; run <= 2; run += 1) {
+        await applyAppGrants(db, testDb.role);
+        await expectPlannedRights(db, testDb.role);
+        expect(await publicGrants(db)).toEqual(everybody);
+      }
+    } finally {
+      for (const schema of schemas) {
+        await db.execute(sql`DROP TABLE ${schema}.t12_extra`);
+        await db.execute(sql`DROP SEQUENCE ${schema}.t12_extra_seq`);
+        await db.execute(sql`DROP FUNCTION ${schema}.t12_extra_fn()`);
+      }
+    }
   });
 
   it('T12-06: bảng tạo sau được cấp quyền ở lần chạy kế tiếp', async () => {
@@ -293,5 +341,291 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       await db.execute(sql`DROP TABLE t12_later`);
       await db.execute(sql`DROP SEQUENCE t12_later_seq`);
     }
+  });
+
+  describe('Quyền không đến từ câu cấp thẳng', () => {
+    let admin: DbHandle;
+
+    beforeAll(async () => {
+      // Some of these need the administrator of the server.
+      admin = await createDb({
+        kind: 'pg',
+        url: pgUrlOf(process.env['TEST_DATABASE_URL']!, {
+          database: new URL(testDb.ownerUrl).pathname.slice(1),
+        }),
+      });
+    }, 60_000);
+
+    afterAll(async () => {
+      await admin?.close();
+    }, 60_000);
+
+    /** `:app`, `:owner` and `:db` stand for the names of this file. */
+    async function statementOf(text: string): Promise<SQL> {
+      const [database] = await linesOf(admin.db, sql`SELECT quote_ident(current_database())`);
+      return sql.raw(
+        text
+          .replace(/:app\b/g, `"${testDb.role}"`)
+          .replace(/:owner\b/g, `"${testDb.ownerRole}"`)
+          .replace(/:db\b/g, database!),
+      );
+    }
+
+    class Rollback extends Error {}
+
+    /**
+     * Runs the statements in a transaction that never commits, so that nobody else sees them: some
+     * hold for the whole server, where other files run at the same time.
+     */
+    async function withStatements(texts: readonly string[], run: (tx: Db) => Promise<void>) {
+      const statements = await Promise.all(texts.map(statementOf));
+      await admin.db
+        .transaction(async (tx) => {
+          for (const statement of statements) {
+            await tx.execute(statement);
+          }
+          await run(tx);
+          throw new Rollback();
+        })
+        .catch((err: unknown) => {
+          if (!(err instanceof Rollback)) {
+            throw err;
+          }
+        });
+    }
+
+    async function codeOf(run: () => Promise<void>): Promise<string | null> {
+      let roleError: string | null = null;
+      const code = await sqlCodeOf(() =>
+        run().catch((err: unknown) => {
+          if (!(err instanceof AppRoleError)) {
+            throw err;
+          }
+          roleError = err.message;
+        }),
+      );
+      return roleError ?? code;
+    }
+
+    it.each([
+      ['không có gì dư', []],
+      ['có quyền ở CSDL khác', ['GRANT CONNECT ON DATABASE template1 TO :app']],
+      ['schema khác, không ai có quyền', ['CREATE SCHEMA t12_other']],
+      ['cài đặt của vai trò khác', ['ALTER ROLE :owner SET session_replication_role = replica']],
+      [
+        'hàm SECURITY DEFINER không gọi được',
+        [
+          `CREATE FUNCTION t12_fn() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`,
+          'REVOKE EXECUTE ON FUNCTION t12_fn() FROM PUBLIC',
+        ],
+      ],
+    ])('%s: được chấp nhận', async (_name, texts) => {
+      await withStatements(texts, async (tx) => {
+        expect(await codeOf(() => assertNoExtraRights(tx, testDb.role))).toBe(null);
+      });
+    });
+
+    const OTHER_TABLE = 'CREATE TABLE drizzle.t12_other (id integer, note text)';
+    it.each<[string, ...string[]]>([
+      ['PUBLIC tạo được schema', 'GRANT CREATE ON DATABASE :db TO PUBLIC'],
+      ['PUBLIC tạo được bảng ở public', 'GRANT CREATE ON SCHEMA public TO PUBLIC'],
+      ['PUBLIC tạo được bảng ở pgboss', 'GRANT CREATE ON SCHEMA pgboss TO PUBLIC'],
+      ['PUBLIC tạo được bảng ở drizzle', 'GRANT CREATE ON SCHEMA drizzle TO PUBLIC'],
+      [
+        'PUBLIC dùng được schema khác',
+        'CREATE SCHEMA t12_other',
+        'GRANT USAGE ON SCHEMA t12_other TO PUBLIC',
+      ],
+      [
+        'PUBLIC tạo được bảng ở schema khác',
+        'CREATE SCHEMA t12_other',
+        'GRANT CREATE ON SCHEMA t12_other TO PUBLIC',
+      ],
+      ['PUBLIC làm rỗng được bảng ở public', 'GRANT TRUNCATE ON "user" TO PUBLIC'],
+      ['PUBLIC làm rỗng được bảng ở pgboss', 'GRANT TRUNCATE ON pgboss.job TO PUBLIC'],
+      [
+        'PUBLIC làm rỗng được bảng ở drizzle',
+        'GRANT TRUNCATE ON drizzle.__drizzle_migrations TO PUBLIC',
+      ],
+      ['PUBLIC tạo được trigger', 'GRANT TRIGGER ON "user" TO PUBLIC'],
+      ['PUBLIC bảo trì được bảng', 'GRANT MAINTAIN ON "user" TO PUBLIC'],
+      ['PUBLIC tạo được khóa ngoại', 'GRANT REFERENCES ON "user" TO PUBLIC'],
+      ['PUBLIC tạo được khóa ngoại trên cột', 'GRANT REFERENCES (id) ON "user" TO PUBLIC'],
+      ['PUBLIC sửa được nhật ký', 'GRANT UPDATE ON audit_log TO PUBLIC'],
+      ['PUBLIC sửa được một cột nhật ký', 'GRANT UPDATE (new_value) ON audit_log TO PUBLIC'],
+      ['PUBLIC xóa được nhật ký', 'GRANT DELETE ON audit_log TO PUBLIC'],
+      ['PUBLIC thêm được migration', 'GRANT INSERT ON drizzle.__drizzle_migrations TO PUBLIC'],
+      [
+        'PUBLIC thêm được migration theo cột',
+        'GRANT INSERT (hash) ON drizzle.__drizzle_migrations TO PUBLIC',
+      ],
+      ['PUBLIC sửa được migration', 'GRANT UPDATE ON drizzle.__drizzle_migrations TO PUBLIC'],
+      ['PUBLIC xóa được migration', 'GRANT DELETE ON drizzle.__drizzle_migrations TO PUBLIC'],
+      [
+        'PUBLIC đọc được bảng khác ở drizzle',
+        OTHER_TABLE,
+        'GRANT SELECT ON drizzle.t12_other TO PUBLIC',
+      ],
+      [
+        'PUBLIC đọc được một cột của bảng khác ở drizzle',
+        OTHER_TABLE,
+        'GRANT SELECT (note) ON drizzle.t12_other TO PUBLIC',
+      ],
+      [
+        'PUBLIC đặt lại được sequence ở public',
+        'CREATE SEQUENCE t12_seq',
+        'GRANT UPDATE ON SEQUENCE t12_seq TO PUBLIC',
+      ],
+      [
+        'PUBLIC đặt lại được sequence ở pgboss',
+        'CREATE SEQUENCE pgboss.t12_seq',
+        'GRANT UPDATE ON SEQUENCE pgboss.t12_seq TO PUBLIC',
+      ],
+      [
+        'PUBLIC dùng được sequence ở drizzle',
+        'GRANT USAGE ON SEQUENCE drizzle.__drizzle_migrations_id_seq TO PUBLIC',
+      ],
+      [
+        'PUBLIC đọc được sequence ở drizzle',
+        'GRANT SELECT ON SEQUENCE drizzle.__drizzle_migrations_id_seq TO PUBLIC',
+      ],
+      ['làm chủ một bảng', 'ALTER TABLE audit_log OWNER TO :app'],
+      ['làm chủ một schema', 'CREATE SCHEMA t12_other AUTHORIZATION :app'],
+      ['làm chủ CSDL', 'ALTER DATABASE :db OWNER TO :app'],
+      ['được cấp thẳng một hàm hệ thống', 'GRANT EXECUTE ON FUNCTION pg_read_file(text) TO :app'],
+      ['được cấp thẳng một cột', 'GRANT SELECT (id) ON "user" TO :app'],
+      [
+        'được đặt session_replication_role',
+        'GRANT SET ON PARAMETER session_replication_role TO :app',
+      ],
+      [
+        'PUBLIC đặt được session_replication_role',
+        'GRANT SET ON PARAMETER session_replication_role TO PUBLIC',
+      ],
+      [
+        'quyền mặc định cho vai trò',
+        'ALTER DEFAULT PRIVILEGES FOR ROLE :owner GRANT SELECT ON TABLES TO :app',
+      ],
+      [
+        'quyền mặc định của bảng cho PUBLIC',
+        'ALTER DEFAULT PRIVILEGES FOR ROLE :owner GRANT SELECT ON TABLES TO PUBLIC',
+      ],
+      [
+        'quyền mặc định của sequence cho PUBLIC',
+        'ALTER DEFAULT PRIVILEGES FOR ROLE :owner GRANT USAGE ON SEQUENCES TO PUBLIC',
+      ],
+      [
+        'quyền mặc định của schema cho PUBLIC',
+        'ALTER DEFAULT PRIVILEGES FOR ROLE :owner GRANT USAGE ON SCHEMAS TO PUBLIC',
+      ],
+      [
+        'phiên của vai trò tắt sẵn trigger',
+        'ALTER ROLE :app SET session_replication_role = replica',
+      ],
+      [
+        'phiên vào CSDL này tắt sẵn trigger',
+        'ALTER DATABASE :db SET session_replication_role = replica',
+      ],
+      [
+        'gọi được hàm SECURITY DEFINER',
+        `CREATE FUNCTION t12_fn() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`,
+      ],
+    ])('%s: APP_ROLE_UNSAFE', async (_name, ...texts) => {
+      await withStatements(texts, async (tx) => {
+        expect(await codeOf(() => assertNoExtraRights(tx, testDb.role))).toBe('APP_ROLE_UNSAFE');
+      });
+    });
+
+    it.each([
+      ['đọc bảng migration', 'GRANT SELECT ON drizzle.__drizzle_migrations TO PUBLIC'],
+      ['đọc một cột migration', 'GRANT SELECT (id) ON drizzle.__drizzle_migrations TO PUBLIC'],
+      ['thêm hàng đợi', 'GRANT INSERT ON pgboss.queue TO PUBLIC'],
+      ['sửa hàng đợi', 'GRANT UPDATE ON pgboss.queue TO PUBLIC'],
+      ['sửa một cột hàng đợi', 'GRANT UPDATE (table_name) ON pgboss.queue TO PUBLIC'],
+      ['xóa hàng đợi', 'GRANT DELETE ON pgboss.queue TO PUBLIC'],
+      ['làm rỗng hàng đợi', 'GRANT TRUNCATE ON pgboss.queue TO PUBLIC'],
+    ])('markNotReady: PUBLIC còn %s thì báo lỗi, không đổi quyền nào', async (_name, text) => {
+      await withStatements([text], async (tx) => {
+        const before = await accessListsOf(tx);
+        expect(await codeOf(() => markNotReady(tx, testDb.role))).toBe('APP_ROLE_UNSAFE');
+        expect(await accessListsOf(tx)).toEqual(before);
+      });
+    });
+
+    it('markNotReady: thu đúng quyền đọc bảng migration và quyền ghi hàng đợi', async () => {
+      await withStatements([], async (tx) => {
+        const before = await directGrants(tx, testDb.role);
+        expect(await codeOf(() => markNotReady(tx, testDb.role))).toBe(null);
+        const taken = [
+          'table drizzle.__drizzle_migrations SELECT',
+          'table pgboss.queue INSERT',
+          'table pgboss.queue UPDATE',
+          'table pgboss.queue DELETE',
+        ];
+        expect(before).toEqual(expect.arrayContaining(taken));
+        expect(await directGrants(tx, testDb.role)).toEqual(
+          before.filter((line) => !taken.includes(line)),
+        );
+      });
+    });
+
+    it.each<[string, string, string, string]>([
+      [
+        'có quyền dư từ PUBLIC',
+        'APP_ROLE_UNSAFE',
+        'GRANT TRUNCATE ON "user" TO PUBLIC',
+        'REVOKE TRUNCATE ON "user" FROM PUBLIC',
+      ],
+      [
+        'vai trò không hợp lệ',
+        'APP_ROLE_UNSAFE',
+        'ALTER ROLE :app CREATEDB',
+        'ALTER ROLE :app NOCREATEDB',
+      ],
+      [
+        'lỗi giữa giao dịch',
+        '42P01',
+        'ALTER TABLE audit_log RENAME TO audit_log_away',
+        'ALTER TABLE audit_log_away RENAME TO audit_log',
+      ],
+    ])('applyAppGrants: %s thì dừng, mọi quyền y như trước', async (_name, code, spoil, repair) => {
+      const { db } = testDb.owner;
+      // Now a grant that is not taken back would show.
+      await markNotReady(db, testDb.role);
+      await admin.db.execute(await statementOf(spoil));
+      try {
+        const before = await accessListsOf(db);
+        let checks = 0;
+        const run = () =>
+          applyAppGrants(db, testDb.role, () => {
+            checks += 1;
+            return Promise.resolve();
+          });
+        expect(await codeOf(run)).toBe(code);
+        expect(await accessListsOf(db)).toEqual(before);
+        expect(checks).toBe(0);
+      } finally {
+        await admin.db.execute(await statementOf(repair));
+        await applyAppGrants(db, testDb.role);
+      }
+    });
+
+    it('applyAppGrants: phép kiểm cuối thấy quyền mới, và hỏng thì mọi quyền y như trước', async () => {
+      const { db } = testDb.owner;
+      await markNotReady(db, testDb.role);
+      const before = await accessListsOf(db);
+      const seenByApp: (string | null)[] = [];
+      const run = () =>
+        applyAppGrants(db, testDb.role, async () => {
+          // Another connection: nothing is committed yet.
+          seenByApp.push(await sqlCodeOf(() => app.pendingMigrations()));
+          throw Object.assign(new Error('check'), { severity: 'ERROR', code: 'P0001' });
+        });
+      expect(await codeOf(run)).toBe('P0001');
+      expect(seenByApp).toEqual(['42501']);
+      expect(await accessListsOf(db)).toEqual(before);
+      await applyAppGrants(db, testDb.role);
+      expect(await sqlCodeOf(() => app.pendingMigrations())).toBe(null);
+    });
   });
 });
