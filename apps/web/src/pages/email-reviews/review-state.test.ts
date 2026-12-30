@@ -1381,4 +1381,38 @@ describe('reviewReducer (pure state machine)', () => {
       'Đang xung đột STALE_VERSION phải bỏ qua sự kiện sửa và giữ nguyên tham chiếu state',
     );
   });
+
+  it('T05-40 (reducer): mailGone always increments goneGen even when already hidden; saveFinished(gone) hides without incrementing goneGen', () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    let state = initState();
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemA],
+    });
+    state = applyEdits(state, itemA, { note: 'Nháp A' });
+    const seq = state.entries[501]!.seq;
+    state = reviewReducer(state, { type: 'saveStarted', id: 501, seq });
+
+    // 422 EMAIL_STATE_NOT_ALLOWED -> saveFinished(gone) hides A without incrementing goneGen.
+    state = reviewReducer(state, {
+      type: 'saveFinished',
+      ownerKey: OWNER,
+      view: VIEW,
+      id: 501,
+      seq,
+      outcome: { kind: 'gone', error: apiError(422, 'EMAIL_STATE_NOT_ALLOWED') },
+    });
+    expectSafe(state.hidden[501] === true, 'saveFinished(gone) phải ẩn thư A');
+    expect(state.goneGen[501]).toBeUndefined();
+
+    // mailGone arriving while hidden[501] is already true MUST still increment goneGen!
+    state = reviewReducer(state, { type: 'mailGone', id: 501 });
+    expect(state.goneGen[501]).toBe(1);
+
+    // A second mailGone while still hidden MUST increment goneGen again!
+    state = reviewReducer(state, { type: 'mailGone', id: 501 });
+    expect(state.goneGen[501]).toBe(2);
+  });
 });

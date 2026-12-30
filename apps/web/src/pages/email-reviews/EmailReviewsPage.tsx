@@ -52,6 +52,7 @@ import { translateApiError } from '../../i18n/api-error';
 import {
   denyReviews,
   emailReviewKeys,
+  forgetReviewedMail,
   nextReviewView,
   refreshReviewsAfterCancel,
   subscribeReviewAccess,
@@ -59,6 +60,7 @@ import {
   useListEmailReviews,
   type EmailReviewHandle,
 } from '../../queries/email-reviews';
+import { subscribeMailHidden } from '../../queries/mail-marks';
 import { mailboxKeys } from '../../queries/mailbox';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
@@ -108,6 +110,7 @@ function dateErrorText(
 
 export function EmailReviewsPage() {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
+  const queryClient = useQueryClient();
   const {
     ready: sessionReady,
     userId,
@@ -165,16 +168,22 @@ export function EmailReviewsPage() {
       if (event.userId !== userId) {
         return;
       }
-      if (event.type === 'denied') {
-        if (blockerRef.current.state === 'blocked') {
-          blockerRef.current.reset();
-        }
-        dispatch({ type: 'denied', error: event.error });
+      if (blockerRef.current.state === 'blocked') {
+        blockerRef.current.reset();
+      }
+      dispatch({ type: 'denied', error: event.error });
+    });
+  }, [userId, dispatch]);
+
+  useLayoutEffect(() => {
+    return subscribeMailHidden((event) => {
+      if (event.userId !== userId || stateRef.current.denied !== null) {
         return;
       }
       dispatch({ type: 'mailGone', id: event.emailId });
+      forgetReviewedMail(queryClient, userId, event.emailId);
     });
-  }, [userId, dispatch]);
+  }, [queryClient, userId, dispatch]);
 
   useEffect(() => {
     if (!sessionReady && state.intent !== null) {

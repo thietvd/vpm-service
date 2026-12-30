@@ -34,9 +34,7 @@ import {
   type ScopedWriteResult,
 } from './scoped-write';
 
-export type ReviewAccessEvent =
-  | { type: 'denied'; userId: number | null; error: ApiRequestError }
-  | { type: 'gone'; userId: number | null; emailId: number };
+export type ReviewAccessEvent = { type: 'denied'; userId: number | null; error: ApiRequestError };
 
 const reviewAccessListeners = new Set<(event: ReviewAccessEvent) => void>();
 const revokedReviewViews = new Map<number | null, number>();
@@ -207,10 +205,23 @@ function dropMailFromMailboxCache(
 }
 
 /**
+ * Scrubs `emailId` from cached review lists/summary and cancels in-flight review GETs before
+ * invalidating. Called by the mounted EM-03 screen when `subscribeMailHidden` fires.
+ */
+export function forgetReviewedMail(
+  queryClient: QueryClient,
+  userId: number | null,
+  emailId: number,
+): void {
+  scrubReviewCacheForMail(queryClient, userId, emailId);
+  refreshReviewsAfterCancel(queryClient, userId);
+}
+
+/**
  * Single path for a PUT returning 404 (mail missing or moved out of scope).
- * Runs synchronously in order: notifies EM-03 and hides any open detail screen for `emailId`,
- * scrubs review caches, updates mailbox caches without wiping other emails' drafts, drops
- * equipment searches, then cancels in-flight review GETs before reloading.
+ * Marks mail hidden (which synchronously notifies mounted EM-03 screens via `subscribeMailHidden`),
+ * revokes equipment scope, updates mailbox caches without wiping other emails' drafts, and drops
+ * equipment searches.
  */
 export function dropReviewedMail(
   queryClient: QueryClient,
@@ -221,11 +232,8 @@ export function dropReviewedMail(
 ): void {
   markMailHidden(userId, scope, emailId, error);
   markEquipmentRevoked(userId);
-  notifyReviewAccess({ type: 'gone', userId, emailId });
-  scrubReviewCacheForMail(queryClient, userId, emailId);
   dropMailFromMailboxCache(queryClient, userId, emailId);
   dropEquipmentSearches(queryClient, userId);
-  refreshReviewsAfterCancel(queryClient, userId);
 }
 
 /** Monotonic view token so stale responses from a denied view never resurface on retry. */

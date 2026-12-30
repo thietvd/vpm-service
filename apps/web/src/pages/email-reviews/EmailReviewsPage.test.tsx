@@ -51,7 +51,7 @@ import enMailbox from '../../i18n/en/mailbox.json';
 import viMailbox from '../../i18n/vi/mailbox.json';
 import { getNavItems } from '../../layout/nav-items';
 import { equipmentKeys } from '../../queries/equipment';
-import { clearMailMarks } from '../../queries/mail-marks';
+import { clearMailMarks, markMailHidden } from '../../queries/mail-marks';
 import { currentQueueEpoch, mailboxKeys } from '../../queries/mailbox';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
@@ -6026,5 +6026,214 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
       'Phải hiện thông báo đã lưu sau khi đóng hộp',
     );
+  });
+
+  it(
+    'T05-40a: reprocess A on detail -> switch to EM-03 while pending -> reprocess returns 404 or left-scope (email: null) hides A immediately with 0 source GET / 0 PUT from old handle; fresh GET returning A lets A read source and save',
+    SLOW,
+    async () => {
+      for (const mode of ['404', 'leftScope'] as const) {
+        const reprocessA = createDeferred<{ email: EmailDetailDto | null }>();
+        const freshList = createDeferred<Page<EmailReviewItemDto>>();
+        let reprocessStarted = false;
+        let listCalls = 0;
+        let sourceAGets = 0;
+        let putACalls = 0;
+
+        const detailA = makeQueued({ id: 501, subject: 'Thư A chạy lại', version: 3 });
+        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+        const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+        mockEmailReviewsApi({
+          items: [itemA, itemB],
+          handler: (req) => {
+            if (req.method === 'GET' && req.path === '/emails/501') {
+              return detailA;
+            }
+            if (req.method === 'POST' && req.path === '/emails/501/reprocess') {
+              reprocessStarted = true;
+              return reprocessA.promise;
+            }
+            if (req.method === 'GET' && req.path === '/emails/501/source') {
+              sourceAGets += 1;
+              return DEFAULT_SOURCE;
+            }
+            if (req.method === 'GET' && req.path === '/emails/reviews') {
+              listCalls += 1;
+              if (listCalls === 1) {
+                return { total: 2, items: [itemA, itemB] };
+              }
+              if (listCalls === 2) {
+                return freshList.promise;
+              }
+              return { total: 1, items: [itemB] };
+            }
+            if (req.method === 'PUT' && req.path === '/emails/501/review') {
+              putACalls += 1;
+              return {
+                ...itemA,
+                review: {
+                  version: 1,
+                  stale: false,
+                  correct: allCorrect(),
+                  note: null,
+                  reviewed_at: '2026-12-28T10:00:00.000Z',
+                  reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+                },
+              };
+            }
+            return NOT_HANDLED;
+          },
+        });
+
+        const { router, queryClient, unmount } = renderEmailReviews({
+          initialPath: '/hop-thu/501',
+          realMailboxRoutes: true,
+        });
+        await waitForSafe(
+          () => screen.queryByTestId('email-actions') !== null,
+          'Trang chi tiết A phải mở xong',
+        );
+
+        // Start reprocess on detail A, then navigate to EM-03 while reprocess is still pending.
+        fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
+        await waitForSafe(() => reprocessStarted, 'Lệnh chạy lại thư A phải đã gửi');
+
+        act(() => {
+          router().navigate('/kiem-tra-doc-thu');
+        });
+        await waitForCards([501, 502]);
+
+        // Open source panel on A and mark all correct so old Save button and source observer exist.
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
+        await waitForSafe(
+          () =>
+            within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !==
+            null,
+          'Khung thư gốc A phải mở xong trên EM-03',
+        );
+        expect(sourceAGets).toBe(1);
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        const oldSaveBtn = cardScope(501).getByRole('button', { name: 'Lưu' });
+
+        const sourceKeyA = mailboxKeys.source(ME_ID, 501);
+        const sourceQueryA = queryClient
+          .getQueryCache()
+          .find({ queryKey: sourceKeyA, exact: true });
+        expectSafe(sourceQueryA !== undefined, 'Phải có khóa thư gốc A trong cache');
+        const sourceObserverA = sourceQueryA!.observers[0]!;
+        const staleSourceOptions = { ...sourceObserverA.options };
+        const sourceHashA = sourceQueryA!.queryHash;
+
+        // Replay stale source setOptions and click old Save right when mailbox hide removes sourceKeyA!
+        let replayed = false;
+        const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+          if (!replayed && event.type === 'removed' && event.query.queryHash === sourceHashA) {
+            replayed = true;
+            sourceObserverA.setOptions(staleSourceOptions);
+            fireEvent.click(oldSaveBtn);
+          }
+        });
+
+        try {
+          if (mode === '404') {
+            reprocessA.reject(apiError(404, 'NOT_FOUND'));
+          } else {
+            reprocessA.resolve({ email: null });
+          }
+          await waitForCards([502]);
+          await settle();
+        } finally {
+          unsubscribe();
+        }
+
+        expectSafe(replayed, 'Phải đã phát lại tay cầm cũ sau khi lệnh chạy lại báo mất thư');
+        expect(sourceAGets).toBe(1);
+        expect(putACalls).toBe(0);
+        expect(listCalls).toBe(2);
+
+        // Fresh list GET still returns A -> A reappears with new openSeq, reads source & saves!
+        freshList.resolve({ total: 2, items: [itemA, itemB] });
+        await waitForCards([501, 502]);
+        await settle();
+
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
+        await waitForSafe(
+          () =>
+            within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !==
+            null,
+          'Thư A hiện lại từ GET mới phải đọc lại được thư gốc',
+        );
+        expect(sourceAGets).toBe(2);
+
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => putACalls === 1, 'Thư A hiện lại từ GET mới phải lưu được');
+        await waitForCards([502]);
+        unmount();
+      }
+    },
+  );
+
+  it('T05-40b: when A is marked hidden and returns from fresh GET within the SAME act (never leaving DOM), card remounts via goneGen and still reads source and saves', async () => {
+    let sourceAGets = 0;
+    let putACalls = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/501/source') {
+          sourceAGets += 1;
+          return DEFAULT_SOURCE;
+        }
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putACalls += 1;
+          return {
+            ...itemA,
+            review: {
+              version: 1,
+              stale: false,
+              correct: allCorrect(),
+              note: null,
+              reviewed_at: '2026-12-28T10:00:00.000Z',
+              reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+            },
+          };
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient } = renderEmailReviews();
+    await waitForCards([501]);
+
+    const listQuery = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['emailReviews', 'list'] })[0]!;
+    expectSafe(listQuery !== undefined, 'Phải có khóa danh sách kiểm tay trong cache');
+
+    // Mark A hidden AND deliver fresh list response [A] inside the SAME synchronous act so A never leaves DOM!
+    act(() => {
+      markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
+      listQuery.setData({ total: 1, items: [itemA] });
+    });
+    await settle();
+
+    expectSafe(cardIds().join() === '501', 'Thẻ A phải đang hiện trên màn');
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () =>
+        within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !==
+        null,
+      'Thẻ A dựng lại trong cùng act phải đọc được thư gốc',
+    );
+    expect(sourceAGets).toBe(1);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putACalls === 1, 'Thẻ A dựng lại trong cùng act phải lưu được');
   });
 });

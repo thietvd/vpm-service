@@ -20,12 +20,21 @@ import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../test/helpers/safe-expect';
 import { equipmentKeys } from './equipment';
-import { clearMailMarks, currentMarkSeq, useMailMarks } from './mail-marks';
+import {
+  clearMailMarks,
+  currentMarkSeq,
+  isMailHiddenSince,
+  markMailHidden,
+  subscribeMailHidden,
+  useMailMarks,
+  type MailHiddenEvent,
+} from './mail-marks';
 import { currentQueueEpoch, mailboxKeys } from './mailbox';
 import {
   denyReviews,
   dropReviewedMail,
   emailReviewKeys,
+  forgetReviewedMail,
   nextReviewView,
   reviewLockId,
   subscribeReviewAccess,
@@ -472,7 +481,28 @@ describe('email review query and write hooks', () => {
     );
   });
 
-  it('dropReviewedMail notifies gone, marks mail hidden, scrubs review list & clears summary, preserves other mail detail, drops equipment searches, and cancels in-flight GET before invalidating', async () => {
+  it('subscribeMailHidden fires synchronously once right after markMailHidden sets the mark', () => {
+    const seqBefore = currentMarkSeq();
+    const seen: { event: MailHiddenEvent; alreadyHidden: boolean }[] = [];
+    const unsubscribe = subscribeMailHidden((event) => {
+      seen.push({
+        event,
+        alreadyHidden: isMailHiddenSince(event.userId, event.scope, event.emailId, seqBefore),
+      });
+    });
+    try {
+      markMailHidden(ME_ID, 2, 501, apiError(404, 'NOT_FOUND'));
+    } finally {
+      unsubscribe();
+    }
+    expectSafeEqual(
+      seen,
+      [{ event: { userId: ME_ID, scope: 2, emailId: 501 }, alreadyHidden: true }],
+      'markMailHidden phải đặt dấu xong rồi phát đồng bộ đúng một lần',
+    );
+  });
+
+  it('dropReviewedMail marks hidden, notifies subscribeMailHidden, preserves other mail detail, drops equipment searches; forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating', async () => {
     const firstGet = createDeferred<Page<EmailReviewItemDto>>();
     const secondGet = createDeferred<Page<EmailReviewItemDto>>();
     let listCalls = 0;
@@ -517,21 +547,28 @@ describe('email review query and write hooks', () => {
     await settle();
     expect(listCalls).toBe(1);
 
-    const events: ReviewAccessEvent[] = [];
-    const unsubscribe = subscribeReviewAccess((event) => events.push(event));
+    const hiddenEvents: MailHiddenEvent[] = [];
+    const accessEvents: ReviewAccessEvent[] = [];
+    const unsubHidden = subscribeMailHidden((event) => hiddenEvents.push(event));
+    const unsubAccess = subscribeReviewAccess((event) => accessEvents.push(event));
     try {
       act(() => {
         dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
       });
       await settle();
     } finally {
-      unsubscribe();
+      unsubHidden();
+      unsubAccess();
     }
 
     expectSafeEqual(
-      events,
-      [{ type: 'gone', userId: ME_ID, emailId: 501 }],
-      'dropReviewedMail phải phát sự kiện gone đúng userId và emailId',
+      hiddenEvents,
+      [{ userId: ME_ID, scope: 0, emailId: 501 }],
+      'dropReviewedMail phải phát sự kiện qua subscribeMailHidden đúng userId, scope, emailId',
+    );
+    expectSafe(
+      accessEvents.length === 0,
+      'dropReviewedMail không được phát thêm sự kiện gone qua subscribeReviewAccess',
     );
     expectSafe(
       result.current.marks.hidden?.error?.status === 404,
@@ -550,12 +587,24 @@ describe('email review query and write hooks', () => {
       'Chi tiết thư khác (502) phải giữ nguyên dữ liệu và chỉ đánh dấu cũ',
     );
     expectSafe(
-      queryClient.getQueryCache().find({ queryKey: summaryKey }) === undefined,
-      'Tổng hợp không có người theo dõi phải bị gỡ',
-    );
-    expectSafe(
       queryClient.getQueryCache().findAll({ queryKey: ['equipment'] }).length === 0,
       'dropReviewedMail phải gọi dropEquipmentSearches',
+    );
+    // dropReviewedMail no longer scrubs or refreshes review cache by itself; forgetReviewedMail does.
+    expectSafe(
+      queryClient.getQueryCache().find({ queryKey: summaryKey }) !== undefined,
+      'dropReviewedMail không tự dọn cache tổng hợp khi màn EM-03 chưa gọi forgetReviewedMail',
+    );
+    expect(listCalls).toBe(1);
+
+    // Now forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating.
+    act(() => {
+      forgetReviewedMail(queryClient, ME_ID, 501);
+    });
+    await settle();
+    expectSafe(
+      queryClient.getQueryCache().find({ queryKey: summaryKey }) === undefined,
+      'forgetReviewedMail phải gỡ tổng hợp không có người theo dõi',
     );
     expect(listCalls).toBe(2);
 
@@ -649,8 +698,8 @@ describe('email review query and write hooks', () => {
     const queryClient = createTestQueryClient();
     const wrapper = session.createWrapper(queryClient);
 
-    const events: ReviewAccessEvent[] = [];
-    const unsubscribe = subscribeReviewAccess((event) => events.push(event));
+    const events: MailHiddenEvent[] = [];
+    const unsubscribe = subscribeMailHidden((event) => events.push(event));
 
     try {
       const v1 = nextReviewView();
@@ -664,7 +713,7 @@ describe('email review query and write hooks', () => {
       expectSafe(res1.status === 'error', 'PUT 404 cùng phiên phải trả error');
       expectSafeEqual(
         events,
-        [{ type: 'gone', userId: ME_ID, emailId: 501 }],
+        [{ userId: ME_ID, scope: scope1, emailId: 501 }],
         'Lớp ghi vẫn phải gọi dropReviewedMail sau khi component tháo',
       );
 

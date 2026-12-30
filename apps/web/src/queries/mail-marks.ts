@@ -17,11 +17,18 @@ export interface RevocationMarks {
   equipment: number;
 }
 
+export interface MailHiddenEvent {
+  userId: number | null;
+  scope: number;
+  emailId: number;
+}
+
 const NO_MARKS: MailMarks = { hidden: null, outdated: null };
 const NO_REVOCATIONS: RevocationMarks = { mails: 0, equipment: 0 };
 const mailMarks = new Map<string, MailMarks>();
 const revocations = new Map<number | null, RevocationMarks>();
 const listeners = new Set<() => void>();
+const mailHiddenListeners = new Set<(event: MailHiddenEvent) => void>();
 /** Không đếm lại từ đầu khi dọn kho, vì lượt đang mở so dấu theo số này. */
 let lastSeq = 0;
 
@@ -67,6 +74,14 @@ export function isMailHiddenSince(
   return hidden !== null && hidden.seq > since;
 }
 
+/** Nghe sự kiện mất thư ngay khi `markMailHidden` đặt dấu xong (phát đồng bộ, đúng một lần). */
+export function subscribeMailHidden(listener: (event: MailHiddenEvent) => void): () => void {
+  mailHiddenListeners.add(listener);
+  return () => {
+    mailHiddenListeners.delete(listener);
+  };
+}
+
 /** Chỉ giữ mã HTTP và mã lỗi, đủ để dịch câu báo. Lời và chi tiết của lỗi có thể chứa dữ liệu. */
 export function markMailHidden(
   userId: number | null,
@@ -81,6 +96,10 @@ export function markMailHidden(
       error: error === null ? null : new ApiRequestError(error.status, error.code, error.code),
     },
   });
+  const event: MailHiddenEvent = { userId, scope, emailId: id };
+  for (const listener of Array.from(mailHiddenListeners)) {
+    listener(event);
+  }
 }
 
 export function markMailOutdated(userId: number | null, scope: number, id: number): void {
