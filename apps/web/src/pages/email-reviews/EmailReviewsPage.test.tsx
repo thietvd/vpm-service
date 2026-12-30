@@ -7468,4 +7468,196 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       unsub();
     }
   });
+
+  it('T05-46 (A2): B in STALE_VERSION with in-flight source GET -> fresh list drops B & source GET returns 403 in same act before unmount -> denies whole screen, cleans caches, 0 extra source GETs; source 403 for another userId does not deny', async () => {
+    // Part 1: B in STALE_VERSION, source GET in flight, list drops B, source returns 403 in same act.
+    {
+      const sourceB = createDeferred<EmailSourceDto>();
+      const bgList = createDeferred<Page<EmailReviewItemDto>>();
+      let listCalls = 0;
+      let sourceBGets = 0;
+
+      const itemA = makeReviewItem({
+        id: 501,
+        subject: 'Thư A cùng màn A2',
+        reading_hash: REVIEW_HASH_1,
+        review: {
+          version: 1,
+          stale: false,
+          correct: allCorrect(),
+          note: null,
+          reviewed_by: { id: 8, full_name: 'Người Kiểm A' },
+          reviewed_at: '2026-12-27T12:00:00+07:00',
+        },
+      });
+      const itemB = makeReviewItem({
+        id: 502,
+        subject: 'Thư B xung đột A2',
+        reading_hash: REVIEW_HASH_2,
+        review: {
+          version: 1,
+          stale: false,
+          correct: allCorrect(),
+          note: null,
+          reviewed_by: { id: 8, full_name: 'Người Kiểm B' },
+          reviewed_at: '2026-12-27T12:00:00+07:00',
+        },
+      });
+
+      mockEmailReviewsApi({
+        items: [itemA, itemB],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            if (req.query['status'] !== 'DONE') {
+              return { total: 0, items: [] };
+            }
+            listCalls += 1;
+            return listCalls === 1 ? { total: 2, items: [itemA, itemB] } : bgList.promise;
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/review') {
+            return Promise.reject(apiError(409, 'STALE_VERSION', { current_version: 2 }));
+          }
+          if (req.method === 'GET' && req.path === '/emails/502/source') {
+            sourceBGets += 1;
+            return sourceB.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { queryClient, unmount } = renderEmailReviews();
+      fireEvent.click(screen.getByTestId('review-tab-DONE'));
+      await waitForCards([501, 502]);
+      expect(listCalls).toBe(1);
+
+      // Put B into STALE_VERSION conflict.
+      pickFieldAnswer(502, 'equipment', false);
+      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(
+        () => cardScope(502).queryByRole('button', { name: 'Tải bản mới' }) !== null,
+        'Thẻ B phải vào trạng thái xung đột STALE_VERSION',
+      );
+
+      // Open source on B while its GET hangs.
+      fireEvent.click(cardScope(502).getByRole('button', { name: 'Xem thư gốc' }));
+      await waitForSafe(() => sourceBGets === 1, 'GET thư gốc B phải đang chạy');
+
+      // Seed mailbox & equipment caches to prove full wipe on 403.
+      seedMailboxAndEquipmentCaches(queryClient);
+
+      // Start background list GET #2.
+      const doneQuery = queryClient
+        .getQueryCache()
+        .findAll({
+          queryKey: ['emailReviews', 'list'],
+          predicate: (q) => (q.queryKey[4] as { status?: string } | null)?.status === 'DONE',
+        })[0]!;
+      void queryClient.refetchQueries({ queryKey: doneQuery.queryKey, exact: true });
+      await waitForSafe(() => listCalls === 2, 'GET danh sách #2 phải đang chạy');
+
+      // Track exact proof that when source 403 arrives on QueryCache, listLoaded already ran (1 item)
+      // while EmailSourcePanel was still mounted (before React unmount).
+      let listItemCountAtSource403 = -1;
+      const unsubCache = queryClient.getQueryCache().subscribe((event) => {
+        if (
+          event.type === 'updated' &&
+          event.action.type === 'error' &&
+          event.query.queryKey[0] === 'mailbox' &&
+          event.query.queryKey[1] === 'source'
+        ) {
+          listItemCountAtSource403 =
+            (doneQuery.state.data as ReviewListPage | undefined)?.items.length ?? -2;
+        }
+      });
+
+      // In the SAME act: bgList takes 5 microtasks to setData/listLoaded, sourceB takes 4 microtasks
+      // to emit error -> 1 await between them puts sourceB 403 right AFTER listLoaded deletes
+      // openSource[502] and BEFORE React commits/unmounts EmailSourcePanel!
+      try {
+        await act(async () => {
+          bgList.resolve({ total: 1, items: [itemA] });
+          await Promise.resolve();
+          sourceB.reject(apiError(403, 'FORBIDDEN'));
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      } finally {
+        unsubCache();
+      }
+      await settle();
+
+      expectSafe(
+        listItemCountAtSource403 === 1,
+        'Đối chứng rằng danh sách mới (1 thư, thiếu B) đã chạy listLoaded trước khi nguồn 403 tới',
+      );
+
+      expectSafe(
+        countTextOccurrences('Bạn không có quyền thực hiện thao tác này.') === 1,
+        'GET nguồn trả 403 sau khi openSource[B] vừa xóa vẫn phải thu hồi toàn màn EM-03',
+      );
+      expectExactIdSet(cardIds(), [], 'Toàn bộ thẻ phải biến mất sau khi thu hồi');
+      const bodyText = document.body.textContent ?? '';
+      expectSafe(
+        !bodyText.includes('Thư A cùng màn A2') && !bodyText.includes('Thư B xung đột A2'),
+        'Không được còn dữ liệu thư nào trên màn sau 403',
+      );
+      expectSafe(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ['emailReviews'] })
+          .every((q) => q.state.data === undefined),
+        'Cache danh sách và tổng hợp kiểm tay phải được dọn sạch',
+      );
+      expectSafe(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ['mailbox'] })
+          .every((q) => q.state.data === undefined),
+        'Cache hộp thư của người dùng phải được dọn sạch',
+      );
+      expectSafe(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ['equipment'] })
+          .every((q) => q.state.data === undefined),
+        'Cache tìm máy của người dùng phải được dọn sạch',
+      );
+      expect(sourceBGets).toBe(1);
+      unmount();
+    }
+
+    // Part 2: Source 403 belonging to ANOTHER userId must NOT deny the mounted EM-03 screen!
+    {
+      const itemA = makeReviewItem({
+        id: 501,
+        subject: 'Thư A của user hiện tại',
+        reading_hash: REVIEW_HASH_1,
+      });
+      mockEmailReviewsApi({ items: [itemA] });
+
+      const { queryClient } = renderEmailReviews();
+      await waitForCards([501]);
+
+      await act(async () => {
+        await queryClient
+          .fetchQuery({
+            queryKey: mailboxKeys.source(ME_ID + 1, 502),
+            queryFn: () => Promise.reject(apiError(403, 'FORBIDDEN')),
+            retry: false,
+          })
+          .catch(() => undefined);
+      });
+      await settle();
+
+      expectExactIdSet(
+        cardIds(),
+        [501],
+        'Lỗi 403 của khóa thư gốc thuộc userId khác không được thu hồi màn EM-03',
+      );
+      expect(countTextOccurrences('Bạn không có quyền thực hiện thao tác này.')).toBe(0);
+    }
+  });
 });

@@ -61,7 +61,6 @@ import {
   type ReviewListPage,
 } from '../../queries/email-reviews';
 import { currentMarkSeq, subscribeMailHidden } from '../../queries/mail-marks';
-import { mailboxKeys } from '../../queries/mailbox';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
@@ -91,6 +90,16 @@ const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize 
 
 const is403 = (error: unknown): error is ApiRequestError =>
   error instanceof ApiRequestError && error.status === 403;
+
+function isSourceQueryOf(queryKey: readonly unknown[], userId: number | null): boolean {
+  return (
+    queryKey.length === 4 &&
+    queryKey[0] === 'mailbox' &&
+    queryKey[1] === 'source' &&
+    queryKey[2] === userId &&
+    typeof queryKey[3] === 'number'
+  );
+}
 
 const isLine = (value: unknown): value is ReviewLine => REVIEW_LINES.some((code) => code === value);
 
@@ -339,8 +348,8 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
   }, []);
 
   // Listen to QueryCache directly:
-  // - `success` for current list key -> `listLoaded` (fires even when data reference is shared).
-  // - `error` 403 for current list, summary, or any open source panel -> `denyReviews`.
+  // - `success` for current list key (non-orphan) -> `listLoaded` (fires even when data reference is shared).
+  // - `error` 403 for current list, summary, or any source query of `userId` -> `denyReviews`.
   useLayoutEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated') {
@@ -366,17 +375,15 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
       if (event.action.type !== 'error' || !is403(event.action.error)) {
         return;
       }
-      const isCurrentReviewQuery = queryHash === listKeyHash || queryHash === summaryKeyHash;
-      const isOpenSourceQuery =
-        !isCurrentReviewQuery &&
-        Object.keys(stateRef.current.openSource).some(
-          (idStr) => hashKey(mailboxKeys.source(userId, Number(idStr))) === queryHash,
-        );
-      if (isCurrentReviewQuery || isOpenSourceQuery) {
+      if (
+        queryHash === listKeyHash ||
+        queryHash === summaryKeyHash ||
+        isSourceQueryOf(event.query.queryKey, userId)
+      ) {
         denyReviews(queryClient, userId, event.action.error);
       }
     });
-  }, [queryClient, listKeyHash, summaryKeyHash, userId, ownerKey, view, stateRef, dispatch]);
+  }, [queryClient, listKeyHash, summaryKeyHash, userId, ownerKey, view, dispatch]);
 
   const listData = listQuery.data;
   const summaryData: EmailReviewSummaryDto | undefined = summaryQuery.data;
