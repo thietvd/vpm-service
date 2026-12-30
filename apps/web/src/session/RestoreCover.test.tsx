@@ -147,8 +147,9 @@ function setupMeQueue(
       const idx = reqIndex++;
       const entry = ensure(idx + 1);
       entry.signal = opts?.signal;
-      const { signal: _signal, ...withoutSignal } = opts ?? {};
-      const promise = origRequest(method, path, ignoreAbort ? withoutSignal : opts);
+      const sentOpts = { ...opts };
+      if (ignoreAbort) delete sentOpts.signal;
+      const promise = origRequest(method, path, sentOpts);
       promise.then(
         () => {
           entry.coveredOnSettle = isCoverActive();
