@@ -14,7 +14,7 @@ interface MailMarks {
 
 export interface RevocationMarks {
   mails: number;
-  equipment: number;
+  denied: number;
 }
 
 export interface MailHiddenEvent {
@@ -24,7 +24,7 @@ export interface MailHiddenEvent {
 }
 
 const NO_MARKS: MailMarks = { hidden: null, outdated: null };
-const NO_REVOCATIONS: RevocationMarks = { mails: 0, equipment: 0 };
+const NO_REVOCATIONS: RevocationMarks = { mails: 0, denied: 0 };
 const mailMarks = new Map<string, MailMarks>();
 const revocations = new Map<number | null, RevocationMarks>();
 const listeners = new Set<() => void>();
@@ -107,18 +107,18 @@ export function markMailOutdated(userId: number | null, scope: number, id: numbe
   patchMarks(keyOf(userId, scope, id), { outdated: lastSeq });
 }
 
-/** Người dùng vừa mất quyền xem thư: mọi hộp, thư gốc, thông báo đang mở phải mất ngay, không chờ GET. Gồm cả tín hiệu máy. */
+/** Người dùng vừa mất quyền xem thư (403): đóng mọi hộp/thư gốc/thông báo và bỏ kết quả lệnh đang gửi. */
 export function markMailsRevoked(userId: number | null): void {
   lastSeq += 1;
-  revocations.set(userId, { mails: lastSeq, equipment: lastSeq });
+  revocations.set(userId, { mails: lastSeq, denied: lastSeq });
   notify();
 }
 
-/** Có máy vừa ra khỏi phạm vi: máy đã chọn trong nháp phải chọn lại. */
-export function markEquipmentRevoked(userId: number | null): void {
+/** Phạm vi xem thư vừa thay đổi (404 ở luồng khác): đóng hộp/thư gốc và tải lại, vẫn xử lý lệnh đã gửi. */
+export function markMailsReloaded(userId: number | null): void {
   lastSeq += 1;
   const prev = revocations.get(userId) ?? NO_REVOCATIONS;
-  revocations.set(userId, { mails: prev.mails, equipment: lastSeq });
+  revocations.set(userId, { mails: lastSeq, denied: prev.denied });
   notify();
 }
 
@@ -128,7 +128,7 @@ export function getRevocations(userId: number | null): RevocationMarks {
 }
 
 /** Số thứ tự của lần cuối; 0 khi chưa có. Dùng chung `lastSeq`, đọc bằng `useSyncExternalStore`; ảnh chụp phải giữ nguyên tham chiếu khi số không đổi. */
-export function useRevocations(userId: number | null): { mails: number; equipment: number } {
+export function useRevocations(userId: number | null): RevocationMarks {
   return useSyncExternalStore(subscribe, () => getRevocations(userId));
 }
 

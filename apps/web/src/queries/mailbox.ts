@@ -279,7 +279,7 @@ export function useListEmailQueue(
 /**
  * Ba lệnh ghi của mọi thư dùng chung khóa này vì máy chủ tính lại cả chuỗi thư cùng sự cố; lệnh
  * kiểm tay ở EM-03 khóa riêng từng thư nên khi thu hồi quyền hoặc phạm vi sẽ báo trực tiếp qua
- * `mail-marks` để đóng hộp hoặc buộc chọn lại máy.
+ * `mail-marks` để đóng hộp đang mở và tải lại dữ liệu.
  */
 export const MAILBOX_LOCK_ID = 'mailbox-write';
 

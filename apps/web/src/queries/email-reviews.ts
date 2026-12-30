@@ -20,8 +20,8 @@ import type { CustomerWriteBase } from './customers';
 import {
   currentMarkSeq,
   isMailHiddenSince,
-  markEquipmentRevoked,
   markMailHidden,
+  markMailsReloaded,
   markMailsRevoked,
 } from './mail-marks';
 import { dropEquipmentSearches, purgeMails, refreshMails } from './mailbox';
@@ -154,9 +154,10 @@ function scrubReviewCacheForMail(
 }
 
 /**
- * Drops mailbox cache entries for `emailId` without wiping other emails' detail data or drafts.
- * Active list/queue/queueAlert queries are emptied and refetched; other emails' detail queries
- * are only marked stale so any open manual-edit modal keeps its draft intact.
+ * Drops mailbox cache entries for `emailId` and resets/reloads active mailbox views of `userId`.
+ * Other emails' detail queries without observers are removed; active ones are reset (cancelling any
+ * in-flight GET) and invalidated so the detail page closes any open modal and reloads fresh data.
+ * Other emails' source queries are left intact so open source panels on EM-03 cards are not disrupted.
  */
 function dropMailFromMailboxCache(
   queryClient: QueryClient,
@@ -164,7 +165,7 @@ function dropMailFromMailboxCache(
   emailId: number,
 ): void {
   const cache = queryClient.getQueryCache();
-  const otherDetailKeys: (readonly unknown[])[] = [];
+  const activeDetailKeys: (readonly unknown[])[] = [];
 
   for (const prefix of MAILBOX_ITEM_KEYS) {
     for (const query of cache.findAll({ queryKey: prefix })) {
@@ -175,7 +176,12 @@ function dropMailFromMailboxCache(
       if (target === emailId) {
         cache.remove(query);
       } else if (kind === 'detail') {
-        otherDetailKeys.push(query.queryKey);
+        if (query.getObserversCount() === 0) {
+          cache.remove(query);
+        } else {
+          query.reset();
+          activeDetailKeys.push(query.queryKey);
+        }
       }
     }
   }
@@ -199,7 +205,7 @@ function dropMailFromMailboxCache(
   for (const queryKey of activeListKeys) {
     void queryClient.invalidateQueries({ queryKey, exact: true });
   }
-  for (const queryKey of otherDetailKeys) {
+  for (const queryKey of activeDetailKeys) {
     void queryClient.invalidateQueries({ queryKey, exact: true });
   }
 }
@@ -220,8 +226,8 @@ export function forgetReviewedMail(
 /**
  * Single path for a PUT returning 404 (mail missing or moved out of scope).
  * Marks mail hidden (which synchronously notifies mounted EM-03 screens via `subscribeMailHidden`),
- * revokes equipment scope, updates mailbox caches without wiping other emails' drafts, and drops
- * equipment searches.
+ * marks mailbox views to close open modals and reload, updates mailbox caches, and drops equipment
+ * searches.
  */
 export function dropReviewedMail(
   queryClient: QueryClient,
@@ -231,7 +237,7 @@ export function dropReviewedMail(
   error: ApiRequestError | null,
 ): void {
   markMailHidden(userId, scope, emailId, error);
-  markEquipmentRevoked(userId);
+  markMailsReloaded(userId);
   dropMailFromMailboxCache(queryClient, userId, emailId);
   dropEquipmentSearches(queryClient, userId);
 }

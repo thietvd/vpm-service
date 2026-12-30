@@ -208,7 +208,6 @@
         "nonePicked": "Chưa chọn máy, hệ thống dùng máy khớp từ thư.",
         "picked": "Đang chọn: S/N {{serial}}, mã máy {{terminal}}, trạm {{station}}",
         "clear": "Bỏ chọn máy",
-        "repick": "Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.",
         "kept": "Máy đã chọn được giữ lại, cần quyền xem thiết bị để bỏ.",
         "searchBy": "Tìm máy theo",
         "modes": {
@@ -241,6 +240,7 @@
       "ignored": "Đã bỏ qua thư.",
       "handledElsewhere": "Thư này đã được người khác xử lý, nên không còn thao tác vừa chọn.",
       "dataHidden": "Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.",
+      "scopeChanged": "Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.",
       "reloadFailed": "Chưa tải lại được thư. Tải lại để dùng tiếp các thao tác.",
       "withReason": "{{text}}. Lý do: {{reason}}.",
       "reprocessed": {

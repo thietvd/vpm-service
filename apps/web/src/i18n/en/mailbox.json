@@ -208,7 +208,6 @@
         "nonePicked": "No device chosen, the system uses the one matched from the email.",
         "picked": "Chosen: S/N {{serial}}, terminal no. {{terminal}}, station {{station}}",
         "clear": "Remove device",
-        "repick": "Your equipment scope just changed. Search and pick the device again, or clear the choice.",
         "kept": "The chosen device is kept. You need permission to view devices to remove it.",
         "searchBy": "Search devices by",
         "modes": {
@@ -241,6 +240,7 @@
       "ignored": "Email ignored.",
       "handledElsewhere": "Someone else has already handled this email, so the action you chose is no longer available.",
       "dataHidden": "You can no longer see the device or contact of this email, so the dialog was closed.",
+      "scopeChanged": "Your email scope just changed, so the dialog was closed and the data reloaded. Open it again to continue.",
       "reloadFailed": "The email could not be reloaded. Reload it to keep using the actions.",
       "withReason": "{{text}}. Reason: {{reason}}.",
       "reprocessed": {

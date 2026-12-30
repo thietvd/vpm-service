@@ -4,14 +4,10 @@ import type { EmailDetailDto, ParsedEmailV1, UpdateEmailManualInput } from '@vpm
 import type { TFunction } from 'i18next';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AdminAlert } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
-import { useRevocations } from '../../queries/mail-marks';
-import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { useFieldErrors } from '../customers/useFieldErrors';
 import { ConflictAlert } from '../customers/WriteFeedback';
-import type { LatestRecord } from '../users/useLatestRecord';
 import { formatUserDateTime } from '../users/user-helpers';
 import {
   EmailEquipmentPicker,
@@ -37,22 +33,16 @@ interface ModalForm {
   base: EmailDetailDto;
   draft: ManualDraft;
   picked: PickedEquipment | null;
-  needsRepick: boolean;
 }
 
 const formOf = (base: EmailDetailDto): ModalForm => ({
   base,
   draft: draftFrom(base),
   picked: base.manual?.equipment ?? null,
-  needsRepick: false,
 });
-
-export type BaseEquipmentStatus = 'ok' | 'unconfirmed' | 'changed';
 
 export interface EmailManualModalProps extends EmailModalProps<UpdateEmailManualInput> {
   isMailAllowedNow?: () => boolean;
-  baseEquipment?: BaseEquipmentStatus;
-  latest?: LatestRecord<EmailDetailDto> & { reload: () => void };
 }
 
 export function EmailManualModal({
@@ -62,22 +52,18 @@ export function EmailManualModal({
   error,
   conflict,
   isMailAllowedNow,
-  baseEquipment = 'ok',
-  latest,
   onLoadLatest,
   onClose,
   onSubmit,
 }: EmailManualModalProps) {
   const { t } = useTranslation(['mailbox', 'customers']);
-  const { me } = useSession();
-  const revocations = useRevocations(me?.id ?? null);
-  const [seenEquipmentRevoked, setSeenEquipmentRevoked] = useState(() => revocations.equipment);
   const [stored, setForm] = useState<ModalForm>(() => formOf(base));
   // `base` chỉ đổi khi người dùng bấm "Tải bản mới", lúc đó nháp cũ bị thay.
-  let form = stored.base === base ? stored : formOf(base);
+  const form = stored.base === base ? stored : formOf(base);
   if (form !== stored) {
     setForm(form);
   }
+  const { draft } = form;
   const errors = useFieldErrors(MANUAL_FIELDS, error, {
     codeToField: { EMAIL_EQUIPMENT_INVALID: 'equipment_id' },
   });
@@ -86,31 +72,8 @@ export function EmailManualModal({
     base.parsed?.terminal_no ?? null,
     isMailAllowedNow,
   );
-  if (revocations.equipment > seenEquipmentRevoked) {
-    setSeenEquipmentRevoked(revocations.equipment);
-    const baseEquipmentId = base.manual?.equipment?.id ?? null;
-    if (search.isAllowed && form.picked !== null && form.picked.id !== baseEquipmentId) {
-      form = {
-        ...form,
-        draft: { ...form.draft, equipment_id: null },
-        picked: null,
-        needsRepick: true,
-      };
-      setForm(form);
-    }
-  }
-  const { draft } = form;
-  const needsRepick = form.needsRepick && search.isAllowed;
-  const hideBaseEquipment = baseEquipment !== 'ok';
-  const isBaseEquipmentUnconfirmed = baseEquipment === 'unconfirmed';
-  const baseEquipmentId = base.manual?.equipment?.id ?? null;
-  const displayedFormPicked =
-    hideBaseEquipment && form.picked !== null && form.picked.id === baseEquipmentId
-      ? null
-      : form.picked;
-  const displayedBaseEquipment = hideBaseEquipment ? null : (base.manual?.equipment ?? null);
   // Không chọn được máy thì gửi lại máy đang có, nên cũng hiện đúng máy đó.
-  const picked = search.isAllowed ? displayedFormPicked : displayedBaseEquipment;
+  const picked = search.isAllowed ? form.picked : (base.manual?.equipment ?? null);
   const timeRef = useRef<HTMLInputElement>(null);
   const reads = base.parsed === null ? null : readValues(t, base.parsed);
   const readText = (field: ManualField): string | null =>
@@ -128,13 +91,8 @@ export function EmailManualModal({
     setForm((prev) => ({ ...prev, draft: { ...prev.draft, ...patch } }));
   };
   const pickEquipment = (next: PickedEquipment | null) => {
-    errors.clear('equipment_id');
-    setForm((prev) => ({
-      ...prev,
-      draft: { ...prev.draft, equipment_id: next?.id ?? null },
-      picked: next,
-      needsRepick: false,
-    }));
+    change({ equipment_id: next?.id ?? null });
+    setForm((prev) => ({ ...prev, picked: next }));
   };
   const resetAll = () => {
     errors.clear(...MANUAL_FIELDS);
@@ -142,12 +100,7 @@ export function EmailManualModal({
     if (timeRef.current !== null) {
       timeRef.current.value = '';
     }
-    setForm((prev) => ({
-      ...prev,
-      draft: EMPTY_MANUAL_DRAFT,
-      picked: null,
-      needsRepick: false,
-    }));
+    setForm((prev) => ({ ...prev, draft: EMPTY_MANUAL_DRAFT, picked: null }));
   };
   const loadLatest = (latest: EmailDetailDto) => {
     errors.clear(...MANUAL_FIELDS);
@@ -155,9 +108,6 @@ export function EmailManualModal({
   };
 
   const handleSubmit = () => {
-    if (needsRepick || baseEquipment !== 'ok') {
-      return;
-    }
     const result = toManualInput(draft, base, { canViewEquipment: search.isAllowed });
     const fieldErrors = result.ok ? {} : result.errors;
     // Trình duyệt trả ô trống cho ngày gõ dở hoặc không có thật, gửi đi là mất giờ đang có.
@@ -183,25 +133,6 @@ export function EmailManualModal({
       change({ [field]: event.currentTarget.value }),
   });
 
-  const unconfirmedFailedNotice =
-    conflict === null && isBaseEquipmentUnconfirmed && latest?.status === 'failed' ? (
-      <AdminAlert
-        variant="warning"
-        action={
-          <Button
-            type="button"
-            variant="default"
-            className="vpm-touch-control"
-            onClick={latest.reload}
-          >
-            {t('customers:sync.reload')}
-          </Button>
-        }
-      >
-        {t('customers:sync.latestFailed')}
-      </AdminAlert>
-    ) : null;
-
   return (
     <FormModalShell
       opened
@@ -210,15 +141,9 @@ export function EmailManualModal({
       isSubmitting={isSubmitting}
       submitLabel={t('customers:sync.save')}
       cancelLabel={t('customers:sync.cancel')}
-      submitDisabled={isLocked || isBaseEquipmentUnconfirmed}
+      submitDisabled={isLocked}
       generalError={errors.general}
-      notice={
-        conflict !== null ? (
-          <ConflictAlert latest={conflict} onLoad={loadLatest} />
-        ) : (
-          unconfirmedFailedNotice
-        )
-      }
+      notice={conflict === null ? null : <ConflictAlert latest={conflict} onLoad={loadLatest} />}
       onClose={onClose}
       onSubmit={handleSubmit}
     >
@@ -239,13 +164,9 @@ export function EmailManualModal({
       <EmailEquipmentPicker
         search={search}
         picked={picked}
-        hiddenEquipmentId={hideBaseEquipment ? baseEquipmentId : null}
-        needsRepick={needsRepick}
         readText={readText('equipment_id')}
         isLocked={isLocked}
-        error={
-          needsRepick ? t('mailbox:actions.edit.equipment.repick') : errors.errorOf('equipment_id')
-        }
+        error={errors.errorOf('equipment_id')}
         onPick={pickEquipment}
       />
 

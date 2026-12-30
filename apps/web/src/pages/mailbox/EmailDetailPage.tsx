@@ -43,7 +43,7 @@ import { useLatestRecord } from '../users/useLatestRecord';
 import { formatUserDateTime } from '../users/user-helpers';
 import { EmailActionBar, type EmailAction } from './EmailActionBar';
 import { EmailIgnoreModal } from './EmailIgnoreModal';
-import { EmailManualModal, type BaseEquipmentStatus } from './EmailManualModal';
+import { EmailManualModal } from './EmailManualModal';
 import { EmailSourcePanel } from './EmailSourcePanel';
 import { EmailStateBadge } from './EmailStateBadge';
 import { announceLeftScope, useMailReturn } from './mail-return';
@@ -85,13 +85,12 @@ interface EmailModal {
   /** Bản gốc của nháp, nơi lấy `base_version`. */
   base: EmailDetailDto;
   hasConflict: boolean;
-  isBaseEquipmentStale: boolean;
   error: unknown;
 }
 
 /** Kết quả của lệnh vừa xong, để báo trên trang. */
 type Notice =
-  | { kind: 'saved' | 'ignored' | 'handledElsewhere' | 'dataHidden' }
+  | { kind: 'saved' | 'ignored' | 'handledElsewhere' | 'dataHidden' | 'scopeChanged' }
   | { kind: 'reprocessed'; state: string; reason: string | null }
   | { kind: 'error'; error: unknown };
 
@@ -112,6 +111,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
   );
   const revocations = useRevocations(userId);
   const [seenMailsRevoked, setSeenMailsRevoked] = useState(() => revocations.mails);
+  const [seenDeniedRevoked, setSeenDeniedRevoked] = useState(() => revocations.denied);
   const isMailAllowedNow = () => getRevocations(userId).mails === seenMailsRevoked;
 
   const denied = useDeniedQuery(detailKey);
@@ -135,28 +135,32 @@ function EmailDetail({ emailId }: { emailId: number }) {
    */
   const hasFreshEmail = latest.status === 'ready';
   const needsFreshEmail = isOutdated && !hasFreshEmail;
-  const [confirmedEquipmentSeq, setConfirmedEquipmentSeq] = useState(() =>
-    latest.status === 'ready' ? revocations.equipment : 0,
-  );
-  if (latest.status === 'ready' && revocations.equipment > confirmedEquipmentSeq) {
-    setConfirmedEquipmentSeq(revocations.equipment);
-  }
   useEffect(() => {
     if (hasFreshEmail) {
       clearOutdated();
     }
   }, [hasFreshEmail, clearOutdated]);
-  // Mất quyền xem thư từ luồng khác (ví dụ PUT 403 ở EM-03): đóng hộp, thư gốc và thông báo ngay.
+  // Quyền hoặc phạm vi xem thư thay đổi từ luồng khác (403 hoặc 404 ở EM-03):
+  // - 403 (`denied` tăng): đóng hộp, thư gốc và xóa thông báo ngay.
+  // - 404 (chỉ `mails` tăng): đóng hộp (báo `scopeChanged`) và đóng thư gốc; không có hộp thì giữ thông báo đang có.
   if (revocations.mails > seenMailsRevoked) {
+    const isDeniedBump = revocations.denied > seenDeniedRevoked;
     setSeenMailsRevoked(revocations.mails);
+    if (isDeniedBump) {
+      setSeenDeniedRevoked(revocations.denied);
+    }
     if (isSourceOpen) {
       setIsSourceOpen(false);
     }
     if (modal !== null) {
       setModal(null);
     }
-    if (notice !== null) {
-      setNotice(null);
+    if (isDeniedBump) {
+      if (notice !== null) {
+        setNotice(null);
+      }
+    } else if (modal !== null) {
+      setNotice({ kind: 'scopeChanged' });
     }
   }
   // Thư vừa ra khỏi phạm vi: thư gốc, hộp và nháp phải mất theo, và không tự mở lại sau khi thử lại.
@@ -168,20 +172,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
   if (modal !== null && email !== undefined && hidesMore(modal.base, email)) {
     setModal(null);
     setNotice({ kind: 'dataHidden' });
-  } else if (
-    modal !== null &&
-    modal.kind === 'EDIT' &&
-    email !== undefined &&
-    modal.base.manual?.equipment !== null &&
-    modal.base.manual?.equipment !== undefined &&
-    (email.manual?.equipment?.id ?? null) !== modal.base.manual.equipment.id &&
-    (!modal.isBaseEquipmentStale || (pending === null && !modal.hasConflict))
-  ) {
-    setModal({
-      ...modal,
-      isBaseEquipmentStale: true,
-      hasConflict: pending === null ? true : modal.hasConflict,
-    });
   }
   // Thư khác, danh sách và kết quả tìm máy có thể còn giữ phần vừa bị che, dù hộp có mở hay không.
   // Phải chừa chính thư này: bản đang hiện là bản mới nhất, bỏ nó thì trang trống.
@@ -239,7 +229,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
       openSeq: openSeqRef.current,
       base,
       hasConflict: false,
-      isBaseEquipmentStale: false,
       error: null,
     });
   };
@@ -255,7 +244,11 @@ function EmailDetail({ emailId }: { emailId: number }) {
       return;
     }
     const hasConflict = isStaleVersionError(error);
-    if (!isModalOpenRef.current || (isOutdatedMailError(error) && !hasConflict)) {
+    if (
+      !isModalOpenRef.current ||
+      !isMailAllowedNow() ||
+      (isOutdatedMailError(error) && !hasConflict)
+    ) {
       setModal(null);
       setNotice({ kind: 'error', error });
     } else {
@@ -274,17 +267,12 @@ function EmailDetail({ emailId }: { emailId: number }) {
     noticeOf: (saved: EmailDetailDto) => Notice,
   ): Promise<void> => {
     const expectedScope = scopeGenAtRender;
-    const sentRevoked = getRevocations(userId).mails;
-    const isBaseEquipmentUnconfirmedNow =
-      action === 'EDIT' &&
-      modal?.base.manual?.equipment != null &&
-      getRevocations(userId).equipment > confirmedEquipmentSeq;
-    // Bị từ chối thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
+    const sentDenied = getRevocations(userId).denied;
+    // Bị từ chối hoặc phạm vi vừa đổi thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
     if (
       submittingRef.current ||
       queryClient.getQueryData(detailKey) === undefined ||
-      !isMailAllowedNow() ||
-      isBaseEquipmentUnconfirmedNow
+      !isMailAllowedNow()
     ) {
       return;
     }
@@ -297,7 +285,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
       if (
         !mountedRef.current ||
         deps.getScopeGeneration() !== expectedScope ||
-        getRevocations(userId).mails !== sentRevoked
+        getRevocations(userId).denied !== sentDenied
       ) {
         return;
       }
@@ -346,9 +334,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
       return;
     }
     setModal((prev) =>
-      prev === null
-        ? prev
-        : { ...prev, base: record, hasConflict: false, isBaseEquipmentStale: false, error: null },
+      prev === null ? prev : { ...prev, base: record, hasConflict: false, error: null },
     );
   };
 
@@ -381,18 +367,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
       </Stack>
     );
   }
-
-  const isBaseEquipmentUnconfirmed =
-    modal !== null &&
-    modal.kind === 'EDIT' &&
-    modal.base.manual?.equipment !== null &&
-    modal.base.manual?.equipment !== undefined &&
-    revocations.equipment > confirmedEquipmentSeq;
-  const baseEquipment: BaseEquipmentStatus = modal?.isBaseEquipmentStale
-    ? 'changed'
-    : isBaseEquipmentUnconfirmed
-      ? 'unconfirmed'
-      : 'ok';
 
   const modalProps = {
     isSubmitting: pending !== null,
@@ -592,8 +566,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
           base={modal.base}
           error={modal.error}
           isMailAllowedNow={isMailAllowedNow}
-          baseEquipment={baseEquipment}
-          latest={latest}
           {...modalProps}
           onSubmit={saveManual}
         />
@@ -642,6 +614,7 @@ function noticeView(t: TFunction, notice: Notice): { variant: AdminAlertVariant;
       return { variant: 'success', text: t(`mailbox:actions.notice.${notice.kind}`) };
     case 'handledElsewhere':
     case 'dataHidden':
+    case 'scopeChanged':
       return { variant: 'warning', text: t(`mailbox:actions.notice.${notice.kind}`) };
     case 'error':
       return { variant: 'danger', text: translateApiError(t, notice.error) };
