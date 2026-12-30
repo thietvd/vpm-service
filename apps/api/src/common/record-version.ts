@@ -11,7 +11,7 @@ export function assertBaseVersion(
   baseVersion: number | null,
   currentVersion: number | null,
 ): void {
-  if (baseVersion !== currentVersion) {
+  if (baseVersion !== null && currentVersion !== null && baseVersion > currentVersion) {
     throw new ApiError(409, 'STALE_VERSION', `${label} version does not match latest version`, {
       current_version: currentVersion,
     });
