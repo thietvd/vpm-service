@@ -196,6 +196,8 @@ function sameIdentity(a: MeDto, b: MeDto) {
 function createSession(publish: (state: typeof initialState) => void) {
   let state = initialState;
   let mounted = false;
+  // Tăng mỗi lần ngắt, để lệnh đang chờ của lần nối trước không chạy tiếp ở lần nối sau.
+  let connection = 0;
   let epoch: Epoch = { id: 0, profileVersion: 0 };
   let scopeGeneration = 0;
   let lastVerifiedAt = 0;
@@ -427,10 +429,7 @@ function createSession(publish: (state: typeof initialState) => void) {
             continue;
           }
           if (restoredSeq !== coverSeq) {
-            if (!resumed) {
-              throw new Error('Missing restore gate while covered');
-            }
-            await resumed.promise;
+            await resumed?.promise;
             continue;
           }
           batch.again = false;
@@ -559,9 +558,6 @@ function createSession(publish: (state: typeof initialState) => void) {
 
   function connect() {
     mounted = true;
-    if (isCovered()) {
-      document.documentElement.dataset.vpmCovered = '';
-    }
     const off401 = http.onUnauthorized(() => {
       if (state.status !== 'authenticated') return;
       if (epoch.logout) epoch.logout.unauthorized = true;
@@ -590,12 +586,31 @@ function createSession(publish: (state: typeof initialState) => void) {
       if (current(owner)) background('boot');
     });
     return () => {
-      mounted = false;
+      // Ngắt là bỏ hẳn phiên trong bộ nhớ, nối lại thì bắt đầu như mở trang mới.
+      const hadSession = state.me !== null;
+      connection += 1;
       advanceEpoch();
       // Lệnh còn chờ phản hồi thuộc thế hệ cũ, nên không ghi lại được những gì vừa dọn.
       scopeGeneration += 1;
+      closeHttpGeneration(null);
+      // `me` chỉ về null sau khi clearScope dọn xong, nên chưa có `me` thì không có gì của phiên cũ.
+      // Lúc đó không dọn, để StrictMode không xóa truy vấn vừa bắt đầu.
+      if (hadSession) {
+        queryClient.clear();
+        clearDemoActionOnSessionEnd();
+        clearStationSyncState();
+      }
       clearScopedWriteState();
       clearMailMarks();
+      // Công bố trước khi ngắt, để màn đang ẩn không còn dữ liệu người cũ lúc hiện lại.
+      patch({
+        ...initialState,
+        endSeq: state.endSeq,
+        signInSeq: state.signInSeq,
+        scopeSeq: state.scopeSeq + Number(hadSession),
+        verifiedCover: coverSeq,
+      });
+      mounted = false;
       off401();
       off403();
       stopUserActivity();
@@ -606,7 +621,6 @@ function createSession(publish: (state: typeof initialState) => void) {
       restoredSeq = coverSeq;
       resumed?.resolve();
       resumed = undefined;
-      syncCsrf(null);
       delete document.documentElement.dataset.vpmCovered;
       channel?.removeEventListener('message', onMessage);
       channel?.close();
@@ -630,6 +644,7 @@ function createSession(publish: (state: typeof initialState) => void) {
   }
 
   async function signOut() {
+    const startConnection = connection;
     while (epoch.clearing) {
       const pendingClear = epoch.clearing;
       try {
@@ -637,7 +652,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       } catch {
         // Chờ dọn phạm vi kết thúc trước khi gửi lệnh đăng xuất theo phiên hiện hành.
       }
-      if (!mounted) return;
+      if (connection !== startConnection) return;
     }
     const owner = epoch;
     if (!state.me || owner.logout || state.status !== 'authenticated') return;
