@@ -458,13 +458,14 @@ describe('T11-15: X-VPM-Background header theo isUserActive', () => {
     await http.request('PATCH', '/ping', { body: { a: 1 } });
     await http.request('DELETE', '/ping');
 
-    expectSafe(seen.length === 7, 'Phải gửi đủ 7 yêu cầu');
-    expectSafe(seen[0]?.bg === null, 'Bỏ qua isUserActive không gửi X-VPM-Background');
-    expectSafe(seen[1]?.bg === null, 'GET khi active không gửi X-VPM-Background');
-    expectSafe(seen[2]?.bg === '1', 'GET khi inactive phải gửi X-VPM-Background: 1');
-    expectSafe(seen[3]?.bg === null, 'POST khi inactive không gửi X-VPM-Background');
-    expectSafe(seen[4]?.bg === null, 'PUT khi inactive không gửi X-VPM-Background');
-    expectSafe(seen[5]?.bg === null, 'PATCH khi inactive không gửi X-VPM-Background');
-    expectSafe(seen[6]?.bg === null, 'DELETE khi inactive không gửi X-VPM-Background');
+    expect(seen).toEqual([
+      { method: 'GET', bg: null },
+      { method: 'GET', bg: null },
+      { method: 'GET', bg: '1' },
+      { method: 'POST', bg: null },
+      { method: 'PUT', bg: null },
+      { method: 'PATCH', bg: null },
+      { method: 'DELETE', bg: null },
+    ]);
   });
 });

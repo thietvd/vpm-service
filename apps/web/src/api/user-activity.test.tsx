@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, waitFor } from '@testing-library/react';
 import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { afterAll, afterEach, beforeAll, describe, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { server } from '../mock/node';
 import { queryClient } from '../queries/query-client';
@@ -11,7 +11,12 @@ import { SessionProvider } from '../session/SessionProvider';
 import { useSession } from '../session/useSession';
 import { vpmTheme } from '../theme/theme';
 import { http } from './http';
-import { ACTIVITY_WINDOW_MS, isUserActive, startUserActivity } from './user-activity';
+import {
+  ACTIVITY_WINDOW_MS,
+  type ActivityClock,
+  isUserActive,
+  startUserActivity,
+} from './user-activity';
 
 function makeMe(): MeDto {
   return {
@@ -48,9 +53,10 @@ afterAll(() => {
 
 describe('T11-15: X-VPM-Background qua http thật khi đã dựng SessionProvider', () => {
   it('gửi X-VPM-Background: 1 cho GET sau 60.000 ms không thao tác, không gửi cho lệnh ghi, đặt lại mốc cho từng sự kiện thao tác và bỏ qua pointermove', async () => {
-    const baseTime = 1_800_000_000_000;
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(baseTime);
+    let wallNow = 1_800_000_000_000;
+    let monoNow = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+    vi.spyOn(performance, 'now').mockImplementation(() => monoNow);
 
     const captured: Array<{ method: string; bg: string | null }> = [];
     server.use(
@@ -83,94 +89,168 @@ describe('T11-15: X-VPM-Background qua http thật khi đã dựng SessionProvid
 
     await waitFor(() => expectSafe(currentStatus === 'authenticated', 'Phải xác thực được phiên'));
 
-    // Thao tác lúc 0 (đúng mốc baseTime)
+    // Thao tác lúc 0 (đúng mốc ban đầu)
     const target = view.getByTestId('activity-target');
     act(() => {
       target.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     });
 
-    // Đúng 60.000 ms: vẫn coi là còn thao tác -> không có header
-    vi.setSystemTime(baseTime + 60_000);
+    // 1. Đúng 60.000 ms: vẫn coi là còn thao tác -> không có header
+    wallNow += 60_000;
+    monoNow += 60_000;
     await http.request('GET', '/activity-probe');
-    expectSafe(captured.length === 1, 'Phải có 1 yêu cầu GET ở 60.000 ms');
-    expectSafe(captured[0]?.bg === null, 'GET ở đúng 60.000 ms không được có X-VPM-Background');
 
-    // 60.001 ms: quá hạn hoạt động -> GET có header '1'; POST/PUT/PATCH/DELETE không có
-    vi.setSystemTime(baseTime + 60_001);
+    // 2. 60.001 ms: quá hạn hoạt động -> GET có header '1'; POST/PUT/PATCH/DELETE không có
+    wallNow += 1;
+    monoNow += 1;
     await http.request('GET', '/activity-probe');
     await http.request('POST', '/activity-probe', { body: { a: 1 } });
     await http.request('PUT', '/activity-probe', { body: { a: 1 } });
     await http.request('PATCH', '/activity-probe', { body: { a: 1 } });
     await http.request('DELETE', '/activity-probe');
 
-    expectSafe(captured.length === 6, 'Phải ghi đủ 6 yêu cầu');
-    expectSafe(captured[1]?.bg === '1', 'GET ở 60.001 ms phải có X-VPM-Background: 1');
-    expectSafe(captured[2]?.bg === null, 'POST ở 60.001 ms không được có X-VPM-Background');
-    expectSafe(captured[3]?.bg === null, 'PUT ở 60.001 ms không được có X-VPM-Background');
-    expectSafe(captured[4]?.bg === null, 'PATCH ở 60.001 ms không được có X-VPM-Background');
-    expectSafe(captured[5]?.bg === null, 'DELETE ở 60.001 ms không được có X-VPM-Background');
-
-    // pointermove KHÔNG đặt lại mốc
-    let now = baseTime + 60_001;
+    // 3. pointermove KHÔNG đặt lại mốc
     act(() => {
       target.dispatchEvent(new Event('pointermove', { bubbles: true }));
     });
     await http.request('GET', '/activity-probe');
-    expectSafe(captured.at(-1)?.bg === '1', 'pointermove không được đặt lại mốc hoạt động');
 
-    // Từng loại sự kiện đặt lại mốc: pointerdown, keydown, wheel, touchstart (capture, kể cả khi không bubble)
+    expect(captured).toEqual([
+      { method: 'GET', bg: null },
+      { method: 'GET', bg: '1' },
+      { method: 'POST', bg: null },
+      { method: 'PUT', bg: null },
+      { method: 'PATCH', bg: null },
+      { method: 'DELETE', bg: null },
+      { method: 'GET', bg: '1' },
+    ]);
+
+    // 4. Từng loại sự kiện đặt lại mốc: pointerdown, keydown, wheel, touchstart (capture, kể cả khi không bubble)
     for (const eventName of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const) {
-      // Đang ở trạng thái inactive (> 60.000 ms)
+      captured.length = 0;
       act(() => {
         target.dispatchEvent(new Event(eventName, { bubbles: false }));
       });
       // Ngay sau sự kiện: active -> không có header
       await http.request('GET', '/activity-probe');
-      expectSafe(
-        captured.at(-1)?.bg === null,
-        'Sự kiện thao tác phải đặt lại mốc về đang hoạt động',
-      );
 
       // Đúng 60.000 ms sau sự kiện: vẫn active
-      now += 60_000;
-      vi.setSystemTime(now);
+      wallNow += 60_000;
+      monoNow += 60_000;
       await http.request('GET', '/activity-probe');
-      expectSafe(
-        captured.at(-1)?.bg === null,
-        'Đúng 60.000 ms sau sự kiện thao tác vẫn phải là đang hoạt động',
-      );
 
       // 60.001 ms sau sự kiện: hết hạn -> có header
-      now += 1;
-      vi.setSystemTime(now);
+      wallNow += 1;
+      monoNow += 1;
       await http.request('GET', '/activity-probe');
-      expectSafe(
-        captured.at(-1)?.bg === '1',
-        '60.001 ms sau sự kiện thao tác phải gửi X-VPM-Background: 1',
-      );
+
+      expect(captured, `Sự kiện ${eventName}`).toEqual([
+        { method: 'GET', bg: null },
+        { method: 'GET', bg: null },
+        { method: 'GET', bg: '1' },
+      ]);
     }
 
-    // Dọn listener khi gỡ SessionProvider: sự kiện sau khi gỡ không còn đặt lại mốc
+    // 5. Đồng hồ máy lùi 1 giờ, đơn điệu qua 60.001 ms -> vẫn tính là nền; thao tác kế tiếp đặt lại
+    captured.length = 0;
+    act(() => {
+      target.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    wallNow -= 3_600_000;
+    monoNow += 60_000;
+    await http.request('GET', '/activity-probe');
+    monoNow += 1;
+    await http.request('GET', '/activity-probe');
+
+    // 6. Đồng hồ đơn điệu đứng yên (máy ngủ), đồng hồ lịch qua 60.001 ms -> vẫn tính là nền
+    act(() => {
+      target.dispatchEvent(new Event('keydown', { bubbles: true }));
+    });
+    wallNow += 60_000;
+    await http.request('GET', '/activity-probe');
+    wallNow += 1;
+    await http.request('GET', '/activity-probe');
+
+    // 7. Đồng hồ lịch nhảy tới 1 giờ -> tính là nền, thao tác kế tiếp đặt lại
+    act(() => {
+      target.dispatchEvent(new Event('wheel', { bubbles: true }));
+    });
+    wallNow += 3_600_000;
+    monoNow += 1_000;
+    await http.request('GET', '/activity-probe');
+    act(() => {
+      target.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    });
+    await http.request('GET', '/activity-probe');
+
+    expect(captured).toEqual([
+      { method: 'GET', bg: null },
+      { method: 'GET', bg: '1' },
+      { method: 'GET', bg: null },
+      { method: 'GET', bg: '1' },
+      { method: 'GET', bg: '1' },
+      { method: 'GET', bg: null },
+    ]);
+
+    // 8. Dọn listener khi gỡ SessionProvider: sự kiện sau khi gỡ không còn đặt lại mốc
+    captured.length = 0;
+    wallNow += 60_001;
+    monoNow += 60_001;
     view.unmount();
     act(() => {
       window.dispatchEvent(new Event('pointerdown'));
     });
     await http.request('GET', '/activity-probe');
-    expectSafe(
-      captured.at(-1)?.bg === '1',
-      'Sau khi gỡ SessionProvider, sự kiện không được đặt lại mốc nữa',
-    );
+    expect(captured).toEqual([{ method: 'GET', bg: '1' }]);
   });
 
-  it('ACTIVITY_WINDOW_MS là 60_000 và startUserActivity đặt lại mốc khi gọi', () => {
-    let clock = 10_000;
-    const stop = startUserActivity(window, () => clock);
+  it('ACTIVITY_WINDOW_MS là 60_000; đồng hồ kép chịu lùi giờ, máy ngủ và đúng biên 60.000 ms', () => {
+    let wall = 1_000_000;
+    let mono = 10_000;
+    const clock: ActivityClock = {
+      wall: () => wall,
+      mono: () => mono,
+    };
+    const stop = startUserActivity(window, clock);
     try {
       expectSafe(ACTIVITY_WINDOW_MS === 60_000, 'ACTIVITY_WINDOW_MS phải đúng 60.000 ms');
-      clock = 70_000;
-      expectSafe(isUserActive(() => clock) === true, 'Đúng 60.000 ms vẫn còn hoạt động');
-      clock = 70_001;
-      expectSafe(isUserActive(() => clock) === false, '60.001 ms phải hết hạn hoạt động');
+
+      // Đúng 60.000 ms: còn hoạt động
+      wall += 60_000;
+      mono += 60_000;
+      expectSafe(isUserActive(clock) === true, 'Đúng 60.000 ms vẫn còn hoạt động');
+
+      // Quá 60.001 ms: nền
+      wall += 1;
+      mono += 1;
+      expectSafe(isUserActive(clock) === false, '60.001 ms phải hết hạn hoạt động');
+
+      // Lùi 1 giờ, đơn điệu qua 60.000 ms -> còn hoạt động; qua 60.001 ms -> nền
+      window.dispatchEvent(new Event('pointerdown'));
+      wall -= 3_600_000;
+      mono += 60_000;
+      expectSafe(
+        isUserActive(clock) === true,
+        'Lùi đồng hồ lịch nhưng đơn điệu đúng 60.000 ms vẫn phải còn hoạt động',
+      );
+      mono += 1;
+      expectSafe(
+        isUserActive(clock) === false,
+        'Lùi đồng hồ lịch một giờ và đơn điệu qua 60.001 ms phải là nền',
+      );
+
+      // Đơn điệu đứng yên (máy ngủ), lịch qua 60.000 ms -> còn hoạt động; qua 60.001 ms -> nền
+      window.dispatchEvent(new Event('keydown'));
+      wall += 60_000;
+      expectSafe(
+        isUserActive(clock) === true,
+        'Đơn điệu đứng yên và lịch đúng 60.000 ms vẫn phải còn hoạt động',
+      );
+      wall += 1;
+      expectSafe(
+        isUserActive(clock) === false,
+        'Đơn điệu đứng yên và lịch qua 60.001 ms phải là nền',
+      );
     } finally {
       stop();
     }
