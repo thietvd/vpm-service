@@ -617,6 +617,7 @@ export class TeamsService {
             team_id: id,
             version: sql`${users.version} + 1`,
             updated_at: now,
+            updated_by: caller.userId,
           })
           .where(inArray(users.id, toAdd));
 
