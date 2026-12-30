@@ -1219,7 +1219,8 @@ describe('queries/teams (AD-06)', () => {
         );
       }
       if (method === 'PUT' && url.endsWith('/teams/770')) {
-        const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
         putBodies.push(parsedBody);
         if (putBodies.length === 1) {
           return Promise.resolve(

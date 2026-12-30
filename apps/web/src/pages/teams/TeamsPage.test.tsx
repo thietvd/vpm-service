@@ -3878,7 +3878,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           return Promise.resolve(jsonRes(createdV1, 201));
         }
         if (method === 'PUT' && reqPath === '/teams/710') {
-          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(rawBody) as Record<string, unknown>;
           putBodies.push(body);
           if (putBodies.length === 1) {
             // Real fetch transport rejection (not ApiRequestError 500).

@@ -1494,8 +1494,10 @@ describe(
         expect(loadBtn.disabled).toBe(true);
 
         // Resolving stale pre-write GET #2 late with v1 MUST NOT enable Load latest or win!
-        act(() => stalePreWriteGet.resolve([stV1]));
-        await new Promise((r) => setTimeout(r, 20));
+        await act(async () => {
+          stalePreWriteGet.resolve([stV1]);
+          await Promise.resolve();
+        });
         expect(loadBtn.disabled).toBe(true);
         expect(getCount - getsAtPutReturn).toBe(1);
 
@@ -1511,14 +1513,17 @@ describe(
           ),
         );
 
-        // Round 2 (NO pre-write GET in flight): yields a macrotask before cancelQueries so React
+        // Round 2 (NO pre-write GET in flight): pauses cancelQueries via createDeferred so React
         // commits syncState=idle before invalidateQueries; proves isHandlingWrite keeps treeQuery
         // disabled across that window so default staleTime=0 fires 1 GET, not 2!
         const origCancelQueries = queryClient.cancelQueries.bind(queryClient);
+        const cancelReached = createDeferred<void>();
+        const cancelRelease = createDeferred<void>();
         const yieldCancelSpy = vi
           .spyOn(queryClient, 'cancelQueries')
           .mockImplementationOnce(async (filters, options) => {
-            await new Promise((r) => setTimeout(r, 0));
+            cancelReached.resolve();
+            await cancelRelease.promise;
             return origCancelQueries(filters, options);
           });
         const putDeferred2 = createDeferred<Response>();
@@ -1551,21 +1556,28 @@ describe(
         const getsBeforeRound2 = getCount;
         fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
         await waitFor(() => expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(2));
-        act(() => {
+        await act(async () => {
           putDeferred2.resolve(
             HttpResponse.json(
               { code: 'STALE_VERSION', message: 'stale', details: { current_version: 3 } },
               { status: 409 },
             ),
           );
+          await cancelReached.promise;
+        });
+        await act(async () => {
+          cancelRelease.resolve();
+          await Promise.resolve();
         });
         const loadBtn2 = await within(dialog).findByRole<HTMLButtonElement>('button', {
           name: 'Tải bản mới',
         });
         await waitFor(() => expect(getCount).toBe(getsBeforeRound2 + 1));
-        act(() => freshConflictGet2.resolve([{ ...stV2, name: 'Trạm M4 V3', version: 3 }]));
+        await act(async () => {
+          freshConflictGet2.resolve([{ ...stV2, name: 'Trạm M4 V3', version: 3 }]);
+          await Promise.resolve();
+        });
         await waitFor(() => expect(loadBtn2.disabled).toBe(false));
-        await new Promise((r) => setTimeout(r, 20));
         expect(getCount - getsBeforeRound2).toBe(1);
         yieldCancelSpy.mockRestore();
         fireEvent.click(loadBtn2);
@@ -1590,8 +1602,10 @@ describe(
         const getsBeforeOkSave = getCount;
         fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-        await waitFor(() => expect(getCount).toBe(getsBeforeOkSave + 1));
-        await new Promise((r) => setTimeout(r, 20));
+        await waitFor(() => {
+          expect(getCount).toBe(getsBeforeOkSave + 1);
+          expect(queryClient.isFetching({ queryKey: ['org', 'listStations'] })).toBe(0);
+        });
         expect(getCount).toBe(getsBeforeOkSave + 1);
       },
     );
