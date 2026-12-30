@@ -10,43 +10,198 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # Chế độ chạy và job nào được bỏ: xem .github/ci/rules.js. Lọc ở đây chứ không dùng `paths` của workflow, vì
+  # job bắt buộc mà không được tạo thì PR treo chờ mãi. Job này hỏng thì mọi job khác vẫn chạy.
+  scope:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm build
-      - run: pnpm test
-
-  web:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+          # Commit gộp thử của PR và hai cha của nó: đủ để so với nhánh đích.
+          fetch-depth: 2
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          # Tên nhánh do người mở PR đặt, nên đi qua biến chứ không ghép vào lệnh.
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          rules=$RUNNER_TEMP/rules.mjs
+          files=$RUNNER_TEMP/files
+          if [ "$EVENT" = pull_request ]; then
+            # Không đọc được nhánh đích thì job này hỏng, không dùng luật của PR thay vào.
+            found=$(git ls-tree --name-only HEAD^1 .github/ci/rules.js)
+            if [ -z "$found" ]; then
+              echo 'Nhánh đích chưa có luật: chạy đủ'
+              echo mode=full >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git show HEAD^1:.github/ci/rules.js >"$rules"
+            git diff --name-only --no-renames -z HEAD^1 HEAD >"$files"
+          else
+            cp .github/ci/rules.js "$rules"
+            : >"$files"
+          fi
+          mode=$(node "$rules" mode "$EVENT" "$BRANCH" <"$files")
+          # `contains` của GitHub không phân biệt hoa thường, nên chỉ nhận đúng bốn giá trị này.
+          case "$mode" in
+            mode=full | mode=docs | mode=trial-postgres | mode=trial-docker) ;;
+            *) echo 'Chế độ lạ'; exit 1 ;;
+          esac
+          echo "$mode" | tee -a "$GITHUB_OUTPUT"
+
+  check-static:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: node --test .github/ci/rules.test.js
+      - run: pnpm lint
+      - if: ${{ needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode) }}
+        run: pnpm typecheck
+      - if: ${{ needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode) }}
+        run: pnpm build
+
+  check-test:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Mọi gói còn lại, kể cả gói thêm sau này.
+          - name: con-lai
+            args: -r --filter "!@vpm/api" --filter "!@vpm/web" test
+          - name: api-1
+            args: --filter @vpm/api test --shard=1/2
+          - name: api-2
+            args: --filter @vpm/api test --shard=2/2
+          - name: web-1
+            args: --filter @vpm/web test --shard=1/3
+          - name: web-2
+            args: --filter @vpm/web test --shard=2/3
+          - name: web-3
+            args: --filter @vpm/web test --shard=3/3
+    name: check-test (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm build
+      - run: pnpm ${{ matrix.args }}
+
+  # `check` và `web` là tên job bắt buộc của nhánh `dev`, `main`: chỉ xanh khi mọi phần phải chạy đều xanh và
+  # chỉ đúng phần được bỏ mới bị bỏ. Luật ở .github/ci/rules.js. Nhánh đối chứng luôn đỏ ở đây.
+  check:
+    needs: [scope, check-static, check-test, api-postgres, docker]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.head_ref }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          rules=$RUNNER_TEMP/rules.mjs
+          if [ "$EVENT" = pull_request ]; then
+            found=$(git ls-tree --name-only HEAD^1 .github/ci/rules.js)
+            if [ -z "$found" ]; then
+              # Nhánh đích chưa có luật: mọi job đã chạy đủ, phải xanh hết; nhánh đối chứng vẫn không được gộp.
+              case "$BRANCH" in *doi-chung*) exit 1 ;; esac
+              node -e 'process.exit(Object.values(JSON.parse(process.env.NEEDS)).every((job) => job.result === "success") ? 0 : 1)'
+              exit 0
+            fi
+            git show HEAD^1:.github/ci/rules.js >"$rules"
+          else
+            cp .github/ci/rules.js "$rules"
+          fi
+          node "$rules" verdict check
+
+  web-demo:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - run: pnpm --filter @vpm/web exec playwright install --with-deps chromium
       - run: pnpm design:lint
       - run: pnpm --filter @vpm/web gen-theme && git diff --exit-code apps/web/src/theme/tokens.gen.ts
       - run: pnpm --filter @vpm/web test:build
       - run: pnpm --filter @vpm/web e2e
-      - run: pnpm --filter @vpm/web e2e:real
 
-  api-postgres:
+  web-real:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm --filter @vpm/web exec playwright install --with-deps chromium
+      - run: pnpm --filter @vpm/web e2e:real --shard=${{ matrix.shard }}/3
+
+  web:
+    needs: [scope, web-demo, web-real]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.head_ref }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          rules=$RUNNER_TEMP/rules.mjs
+          if [ "$EVENT" = pull_request ]; then
+            found=$(git ls-tree --name-only HEAD^1 .github/ci/rules.js)
+            if [ -z "$found" ]; then
+              # Nhánh đích chưa có luật: mọi job đã chạy đủ, phải xanh hết; nhánh đối chứng vẫn không được gộp.
+              case "$BRANCH" in *doi-chung*) exit 1 ;; esac
+              node -e 'process.exit(Object.values(JSON.parse(process.env.NEEDS)).every((job) => job.result === "success") ? 0 : 1)'
+              exit 0
+            fi
+            git show HEAD^1:.github/ci/rules.js >"$rules"
+          else
+            cp .github/ci/rules.js "$rules"
+          fi
+          node "$rules" verdict web
+
+  # GitHub coi job bắt buộc bị bỏ qua là đạt, nên `check` kiểm lại kết quả của hai job dưới đây.
+  api-postgres:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-docker"]'), needs.scope.outputs.mode)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17
@@ -61,12 +216,9 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - run: pnpm build
       - run: pnpm --filter @vpm/api test
         env:
@@ -74,6 +226,8 @@ jobs:
 
   # Dựng hai ảnh, chạy cả bốn dịch vụ rồi kiểm bằng deploy/smoke.sh. Không đẩy ảnh đi đâu.
   docker:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
