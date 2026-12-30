@@ -11,6 +11,7 @@ import type {
 import { createContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { http } from '../api/http';
+import { startUserActivity } from '../api/user-activity';
 import { clearDemoActionOnSessionEnd } from '../demo-bridge';
 import i18n from '../i18n';
 import { invalidateSelfAccountQueries } from '../queries/auth';
@@ -419,6 +420,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       channel.addEventListener('message', onMessage);
     }
     document.addEventListener('visibilitychange', onVisibility);
+    const stopUserActivity = startUserActivity();
     const owner = epoch;
     queueMicrotask(() => {
       if (current(owner)) background('boot');
@@ -432,6 +434,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       clearMailMarks();
       off401();
       off403();
+      stopUserActivity();
       document.removeEventListener('visibilitychange', onVisibility);
       channel?.removeEventListener('message', onMessage);
       channel?.close();

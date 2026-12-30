@@ -26,6 +26,7 @@ export interface Http {
 export interface CreateHttpOptions {
   baseUrl: string;
   fetchImpl?: typeof fetch;
+  isUserActive?: () => boolean;
 }
 
 const WRITE_METHODS = new Set<HttpMethod>(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -112,6 +113,9 @@ export function createHttp(opts: CreateHttpOptions): Http {
       }
       if (WRITE_METHODS.has(method) && csrfToken !== null && !isPublicLogin) {
         headers.set('X-CSRF-Token', csrfToken);
+      }
+      if (method === 'GET' && opts.isUserActive?.() === false) {
+        headers.set('X-VPM-Background', '1');
       }
 
       const init: RequestInit = {
