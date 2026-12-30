@@ -162,6 +162,7 @@ const station = (id: number, name: string, parent_id: number | null): StationDto
   province: null,
   city: null,
   active: true,
+  version: 1,
 });
 
 const STATIONS = [

@@ -1,6 +1,6 @@
 # ĐẶC TẢ HỆ THỐNG QUẢN LÝ DỊCH VỤ BẢO TRÌ THIẾT BỊ (VPM)
 
-Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 28/12/2026
+Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 30/12/2026
 Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiết kế, xây dựng và nghiệm thu hệ thống quản lý dịch vụ bảo trì thiết bị của công ty VPM.
 
 **Lịch sử sửa đổi**
@@ -28,6 +28,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1 | 26/12/2026 | Chủ dự án chốt cách làm việc với ngân hàng (D63–D68, sửa D5): tự tạo ticket ngay từ thư hợp lệ; hủy ticket phải được ngân hàng xác nhận; thư trả lời khi trùng mã sự cố; đầu mối ngân hàng xem, lọc, xuất ticket; giờ đếm cảnh báo lâu không có thư. Ngân hàng đề nghị sửa thông tin máy, VPM duyệt (#206) |
 | 0.1 | 28/12/2026 | Khép GĐ2 đợt 2.2 (#230): bỏ qua được thư chưa rõ khách hàng (FR-M5-10, 6.6; chủ dự án đồng ý 28/12/2026); nhật ký thư (3.3); phiên bản bản ghi của thư và mẫu (6.2); cột của `email_message`, `email_template` (6.6); ghi rõ phần nào của API Email và `EM-03` thuộc đợt 2.3 hoặc GĐ3 (8, 9.2) |
 | 0.1 | 29/12/2026 | Đợt 2.3 Task 04 (#294): API kiểm tay kết quả đọc thư (9.2), nhật ký và phiên bản của bản kiểm tay (3.3, 6.2) |
+| 0.1 | 30/12/2026 | Thêm cột `version` cho trạm (`station`) và nhóm KTV (`team`); `PUT /stations/{id}` và `PUT /teams/{id}` bắt buộc gửi `base_version`, lệch thì trả `409 STALE_VERSION`; đổi thành viên nhóm qua API nhóm hoặc người dùng đều tăng phiên bản nhóm liên quan (mục 6.2) (#134) |
 
 
 > **Cách đọc tài liệu**
@@ -1198,18 +1199,18 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 | `branch`       | `id`, `customer_id`, `name`\*, `address`, `type` (không bắt buộc, `ONSITE`, `OFFSITE`, `TEST` hoặc `NULL`, D54), `cit_company`, `latitude`, `longitude` |
 | `audit_log`    | `id`, `entity`, `entity_id`, `field`, `old_value`, `new_value`, `user_id`, `at`, `source` (WEB, APP, SYSTEM, EMAIL)                                                        |
 
-**Phiên bản bản ghi (#153, #166):** `user`, `role`, `customer`, `branch`, `contact`, `customer_config` và `equipment` (mục 6.3) có thêm cột `version` (int, bắt buộc, mặc định 1, luôn ≥ 1), dùng để chặn hai người cùng sửa ghi đè nhau.
+**Phiên bản bản ghi (#134, #153, #166):** `station`, `team`, `user`, `role`, `customer`, `branch`, `contact`, `customer_config` và `equipment` (mục 6.3) có thêm cột `version` (int, bắt buộc, mặc định 1, luôn ≥ 1), dùng để chặn hai người cùng sửa ghi đè nhau.
 
-- **Hợp đồng API:** phản hồi đọc và ghi của bảy loại này đều trả `version`. `PUT` bắt buộc gửi `base_version` (số nguyên ≥ 1) là phiên bản đang sửa, thiếu hoặc sai kiểu thì trả `400`. `POST` không nhận khóa này.
+- **Hợp đồng API:** phản hồi đọc và ghi của chín loại này đều trả `version`. `PUT` bắt buộc gửi `base_version` (số nguyên ≥ 1) là phiên bản đang sửa, thiếu hoặc sai kiểu thì trả `400`. `POST` không nhận khóa này.
 - **Thư và mẫu đọc thư (GĐ2):** `email_message`, `email_template` cũng có `version` và dùng cùng quy tắc lệch phiên bản, thứ tự kiểm dưới đây. Thư chỉ tăng phiên bản khi **người** sửa hoặc bỏ qua, không tăng khi nhận thư hay phân tích lại; `/manual`, `/ignore`, sửa mẫu, đổi chế độ bắt buộc gửi `base_version`, chạy lại thì không. Kết quả kiểm tay (`email_review`) có `version` riêng; `base_version` bằng 0 khi thư chưa có ai kiểm.
-- **Cấu hình khách hàng chưa lưu lần nào** thì chưa có dòng trong CSDL: `GET` trả cấu hình mặc định với `is_default: true`, `version: null`. `PUT` đầu tiên gửi `base_version: null` và lưu thành phiên bản 1. Sáu loại còn lại không nhận `null`.
+- **Cấu hình khách hàng chưa lưu lần nào** thì chưa có dòng trong CSDL: `GET` trả cấu hình mặc định với `is_default: true`, `version: null`. `PUT` đầu tiên gửi `base_version: null` và lưu thành phiên bản 1. Tám loại còn lại không nhận `null`.
 - **Khi lệch phiên bản:** trả `409 STALE_VERSION` kèm `details.current_version`, không ghi dữ liệu hay nhật ký, kể cả khi nội dung gửi lên trùng bản hiện tại. Hai lần sửa đồng thời từ cùng một phiên bản thì chỉ một lần thành công.
 - **Thứ tự kiểm:** đăng nhập, quyền gọi API và dữ liệu gửi lên → bản ghi không có hoặc ngoài phạm vi trả `404` (không lộ là bản ghi có tồn tại) → phiên bản → các quy tắc nghiệp vụ cần đọc CSDL (với `equipment`, gồm cả trạm mới không có hoặc ngoài phạm vi trả `404`) → không có gì thay đổi thì trả bản hiện tại.
-- **Khi nào tăng:** mỗi lần sửa làm đổi dữ liệu thì tăng đúng 1, chỉ ở bản ghi bị đổi. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, tự sửa hồ sơ, và được thêm hoặc gỡ khỏi nhóm ở `PUT /teams/{id}`. Với `role`, tính cả đổi quyền. Với `equipment`, tính cả khi chỉ đổi giá hoặc mật khẩu BIOS, và khi nhập thiết bị từ Excel làm đổi máy (tệp nhập không cần `base_version`).
-- **Không tăng:** đăng nhập, nhập sai mật khẩu, khóa tạm, đổi và cấp lại mật khẩu, đổi trưởng nhóm (với `user`). Sửa chi nhánh, liên hệ, cấu hình không tăng của khách hàng. Sửa quyền của vai trò không tăng của người giữ vai trò. Đổi liên hệ của máy, nhập module, nhập liên hệ và xem mật khẩu BIOS không tăng của `equipment`.
+- **Khi nào tăng:** mỗi lần sửa làm đổi dữ liệu thì tăng đúng 1, chỉ ở bản ghi bị đổi. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, tự sửa hồ sơ, và được thêm hoặc gỡ khỏi nhóm ở `PUT /teams/{id}`. Với `role`, tính cả đổi quyền. Với `team`, tính cả khi chỉ đổi thành viên; khi `PUT /teams/{id}` lấy một hay nhiều người từ nhóm khác đã ngừng thì nhóm kia cũng tăng đúng 1; `PUT /users/{id}` đổi `team_id` tăng nhóm cũ và nhóm mới (cái nào khác `null`); `POST /users` có `team_id` tăng nhóm đó. Với `station`, chỉ tăng trạm bị sửa, không tăng trạm cha hay trạm con. Với `equipment`, tính cả khi chỉ đổi giá hoặc mật khẩu BIOS, và khi nhập thiết bị từ Excel làm đổi máy (tệp nhập không cần `base_version`).
+- **Không tăng:** đăng nhập, nhập sai mật khẩu, khóa tạm, đổi và cấp lại mật khẩu, đổi trưởng nhóm (với `user`). `PUT /users/{id}` không đổi `team_id`, đổi tên thành viên hay trưởng nhóm không tăng của `team`. Sửa chi nhánh, liên hệ, cấu hình không tăng của khách hàng. Sửa quyền của vai trò không tăng của người giữ vai trò. Đổi liên hệ của máy, nhập module, nhập liên hệ và xem mật khẩu BIOS không tăng của `equipment`.
 - **Danh sách liên hệ của máy** không có phiên bản riêng. `PUT /equipment/{id}/contacts` bắt buộc gửi `base_contact_ids` là các liên hệ đang gắn lúc mở danh sách, thiếu hoặc sai kiểu thì trả `400`. Khác tập đang lưu (không xét thứ tự) thì trả `409 STALE_VERSION`, không kèm `details`, không ghi dữ liệu hay nhật ký.
-- `PUT /me` và `PUT /teams/{id}` không nhận `base_version`.
-- **Nhật ký:** không ghi trường `version` của bảy loại này, của `email_message` và `email_review` khi tạo, sửa hay xóa; `email_template` thì có ghi (FR-M5-04); các trường khác vẫn ghi theo FR-M1-05. Nhật ký phiên bản của cấu hình SLA và lịch (FR-M4-04) giữ nguyên.
+- `PUT /me` không nhận `base_version`.
+- **Nhật ký:** không ghi trường `version` của chín loại này, của `email_message` và `email_review` khi tạo, sửa hay xóa; `email_template` thì có ghi (FR-M5-04); nhóm bị tăng kéo theo không thêm dòng nhật ký; các trường khác vẫn ghi theo FR-M1-05. Nhật ký phiên bản của cấu hình SLA và lịch (FR-M4-04) giữ nguyên.
 
 
 ### 6.3 Thiết bị

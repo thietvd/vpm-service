@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { baseVersionSchema } from './base-version.js';
 
 export const STATION_TYPES = ['OPT', 'BRANCH'] as const;
 export type StationType = (typeof STATION_TYPES)[number];
@@ -34,6 +35,7 @@ export const updateStationSchema = z.strictObject({
   province: nullableLocationField.optional().default(null),
   city: nullableLocationField.optional().default(null),
   active: z.boolean(),
+  base_version: baseVersionSchema,
 });
 
 export type UpdateStationInput = z.infer<typeof updateStationSchema>;
@@ -46,6 +48,7 @@ export interface StationDto {
   province: string | null;
   city: string | null;
   active: boolean;
+  version: number;
   created_at: string;
   updated_at: string;
 }

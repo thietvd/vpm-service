@@ -9,6 +9,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
@@ -89,6 +90,7 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
     expect(missingParent.body).toMatchObject({ code: 'NOT_FOUND' });
 
     // Setting parent of HN to HN-1a -> 422 STATION_CYCLE
+    const hnVersion = await versionOf(testApp.db, 'station', hnId);
     const cycleRes = await request(server)
       .put(`/api/v1/stations/${hnId}`)
       .set('Cookie', adminUser.cookie)
@@ -100,6 +102,7 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
         province: 'Hà Nội',
         city: 'Hà Nội',
         active: true,
+        base_version: hnVersion,
       });
     expect(cycleRes.status).toBe(422);
     expect(cycleRes.body).toMatchObject({ code: 'STATION_CYCLE' });
@@ -116,6 +119,7 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
         province: 'Hà Nội',
         city: 'Hà Nội',
         active: true,
+        base_version: hnVersion,
       });
     expect(selfCycleRes.status).toBe(422);
     expect(selfCycleRes.body).toMatchObject({ code: 'STATION_CYCLE' });
@@ -152,7 +156,7 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/stations/${hcmId}`)
       .set('Cookie', coordUser.cookie)
       .set('X-CSRF-Token', coordUser.csrfToken)
-      .send({ parent_id: null, name: 'HCM-2', type: 'OPT', active: true });
+      .send({ parent_id: null, name: 'HCM-2', type: 'OPT', active: true, base_version: 1 });
     expect(coordPut.status).toBe(403);
 
     // Audit log has station entries
@@ -197,6 +201,7 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
     });
 
     // A11: Can edit name/active of root-of-scope station when parent_id is unchanged (even though parent is out of scope)
+    const dnVersion = await versionOf(testApp.db, 'station', dn.id);
     const editSameParent = await request(server)
       .put(`/api/v1/stations/${dn.id}`)
       .set('Cookie', localMgr.cookie)
@@ -208,6 +213,7 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
         province: 'Đà Nẵng',
         city: 'Đà Nẵng',
         active: true,
+        base_version: dnVersion,
       });
     expect(editSameParent.status).toBe(200);
     expect((editSameParent.body as { name: string; parent_id: number }).name).toBe(
@@ -247,15 +253,22 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/stations/${ct.id}`)
       .set('Cookie', localMgr.cookie)
       .set('X-CSRF-Token', localMgr.csrfToken)
-      .send({ parent_id: null, name: 'CT-Hacked', type: 'OPT', active: true });
+      .send({ parent_id: null, name: 'CT-Hacked', type: 'OPT', active: true, base_version: 1 });
     expect(outPut.status).toBe(404);
 
     // Cannot move in-scope station under out-of-scope parent -> 404
+    const dnChildVersion = (inCreate.body as { version: number }).version;
     const moveOut = await request(server)
       .put(`/api/v1/stations/${dnChildId}`)
       .set('Cookie', localMgr.cookie)
       .set('X-CSRF-Token', localMgr.csrfToken)
-      .send({ parent_id: ct.id, name: 'DN-Child', type: 'BRANCH', active: true });
+      .send({
+        parent_id: ct.id,
+        name: 'DN-Child',
+        type: 'BRANCH',
+        active: true,
+        base_version: dnChildVersion,
+      });
     expect(moveOut.status).toBe(404);
   });
 
@@ -265,6 +278,8 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
     const stA = await insertTestStation(testApp.db, { name: 'Race-A', type: 'OPT' });
     const stB = await insertTestStation(testApp.db, { name: 'Race-B', type: 'OPT' });
 
+    const stAVersion = await versionOf(testApp.db, 'station', stA.id);
+    const stBVersion = await versionOf(testApp.db, 'station', stB.id);
     const [resA, resB] = await raceWithAdvisoryLockBarrier(
       {
         db: testApp.db,
@@ -276,13 +291,25 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
           .put(`/api/v1/stations/${stA.id}`)
           .set('Cookie', adminUser.cookie)
           .set('X-CSRF-Token', adminUser.csrfToken)
-          .send({ parent_id: stB.id, name: 'Race-A', type: 'OPT', active: true }),
+          .send({
+            parent_id: stB.id,
+            name: 'Race-A',
+            type: 'OPT',
+            active: true,
+            base_version: stAVersion,
+          }),
       () =>
         request(server)
           .put(`/api/v1/stations/${stB.id}`)
           .set('Cookie', adminUser.cookie)
           .set('X-CSRF-Token', adminUser.csrfToken)
-          .send({ parent_id: stA.id, name: 'Race-B', type: 'OPT', active: true }),
+          .send({
+            parent_id: stA.id,
+            name: 'Race-B',
+            type: 'OPT',
+            active: true,
+            base_version: stBVersion,
+          }),
     );
 
     const statuses = [resA.status, resB.status].sort((a, b) => a - b);

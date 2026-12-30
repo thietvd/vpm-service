@@ -57,6 +57,7 @@ export function updateTeam(
       lead_user_id: parsed.lead_user_id,
       active: parsed.active,
       member_ids: parsed.member_ids,
+      base_version: parsed.base_version,
     },
     ...(signal ? { signal } : {}),
   });

@@ -56,6 +56,7 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
       province: null,
       city: null,
       active: false,
+      version: 1,
       created_at: '2026-12-19T08:00:00+07:00',
       updated_at: '2026-12-19T08:00:00+07:00',
     };
@@ -118,6 +119,7 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
       province: 'Hà Nội',
       city: null,
       active: false,
+      version: 2,
       created_at: '2026-12-19T08:00:00+07:00',
       updated_at: '2026-12-19T09:00:00+07:00',
     };
@@ -139,6 +141,7 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
       province: 'Hà Nội',
       city: null,
       active: false,
+      base_version: 1,
     };
 
     const result = await updateStation(http, 25, input, controller.signal);
@@ -167,6 +170,7 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
       province: 'Hà Nội',
       city: null,
       active: false,
+      base_version: 1,
     });
   });
 
@@ -203,6 +207,7 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
         province: null,
         city: null,
         active: true,
+        base_version: 1,
       }),
     ).rejects.toMatchObject({
       status: 422,
@@ -245,6 +250,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
           { id: 8, full_name: 'KTV A' },
           { id: 9, full_name: 'KTV B' },
         ],
+        version: 1,
         created_at: '2026-12-20T08:00:00+07:00',
         updated_at: '2026-12-20T09:00:00+07:00',
       },
@@ -276,6 +282,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
           returnedTeam?.lead_user_id === expectedTeam.lead_user_id &&
           returnedTeam?.lead_full_name === expectedTeam.lead_full_name &&
           returnedTeam?.active === expectedTeam.active &&
+          returnedTeam?.version === expectedTeam.version &&
           returnedTeam?.created_at === expectedTeam.created_at &&
           returnedTeam?.updated_at === expectedTeam.updated_at,
         'GET /teams response metadata must match',
@@ -322,6 +329,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       lead_full_name: 'Trưởng Nhóm',
       active: false,
       members: [],
+      version: 1,
       created_at: '2026-12-20T08:00:00+07:00',
       updated_at: '2026-12-20T08:00:00+07:00',
     };
@@ -352,6 +360,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         createdResult?.lead_user_id === created.lead_user_id &&
         createdResult?.lead_full_name === created.lead_full_name &&
         createdResult?.active === created.active &&
+        createdResult?.version === created.version &&
         createdResult?.created_at === created.created_at &&
         createdResult?.updated_at === created.updated_at,
       'POST /teams result metadata must match',
@@ -410,6 +419,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         { id: 31, full_name: 'KTV 1' },
         { id: 32, full_name: 'KTV 2' },
       ],
+      version: 2,
       created_at: '2026-12-20T08:00:00+07:00',
       updated_at: '2026-12-20T09:00:00+07:00',
     };
@@ -417,6 +427,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       ...updatedWithMembers,
       active: false,
       members: [],
+      version: 3,
     };
 
     const fetchMock = vi
@@ -440,6 +451,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       lead_user_id: 15,
       active: true,
       member_ids: [31, 32],
+      base_version: 1,
     };
     const firstResult = await updateTeam(http, 201, firstInput, controller.signal);
     expectSafeTeam(
@@ -449,6 +461,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         firstResult?.lead_user_id === updatedWithMembers.lead_user_id &&
         firstResult?.lead_full_name === updatedWithMembers.lead_full_name &&
         firstResult?.active === updatedWithMembers.active &&
+        firstResult?.version === updatedWithMembers.version &&
         firstResult?.created_at === updatedWithMembers.created_at &&
         firstResult?.updated_at === updatedWithMembers.updated_at,
       'PUT with selected members metadata must match',
@@ -475,6 +488,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       lead_user_id: 15,
       active: false,
       member_ids: [],
+      base_version: 2,
     };
     const secondResult = await updateTeam(http, 201, secondInput, controller.signal);
     expectSafeTeam(
@@ -484,6 +498,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         secondResult?.lead_user_id === updatedEmpty.lead_user_id &&
         secondResult?.lead_full_name === updatedEmpty.lead_full_name &&
         secondResult?.active === updatedEmpty.active &&
+        secondResult?.version === updatedEmpty.version &&
         secondResult?.created_at === updatedEmpty.created_at &&
         secondResult?.updated_at === updatedEmpty.updated_at,
       'PUT with empty membership metadata must match',
@@ -522,6 +537,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       lead_user_id: 15,
       active: true,
       member_ids: [31, 32],
+      base_version: 1,
     });
     expect('station_id' in sentFirst).toBe(false);
 
@@ -532,6 +548,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       lead_user_id: 15,
       active: false,
       member_ids: [],
+      base_version: 2,
     });
   });
 
@@ -584,7 +601,14 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       'createTeam must surface 403 FORBIDDEN',
     );
     await expectApiError(
-      () => updateTeam(http, 999, { name: 'N1', lead_user_id: 2, active: true, member_ids: [] }),
+      () =>
+        updateTeam(http, 999, {
+          name: 'N1',
+          lead_user_id: 2,
+          active: true,
+          member_ids: [],
+          base_version: 1,
+        }),
       404,
       'NOT_FOUND',
       'updateTeam must surface 404 NOT_FOUND',
@@ -602,13 +626,27 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       'createTeam must surface 422 TEAM_LEAD_OUT_OF_SCOPE',
     );
     await expectApiError(
-      () => updateTeam(http, 5, { name: 'N1', lead_user_id: 2, active: true, member_ids: [99] }),
+      () =>
+        updateTeam(http, 5, {
+          name: 'N1',
+          lead_user_id: 2,
+          active: true,
+          member_ids: [99],
+          base_version: 1,
+        }),
       422,
       'TEAM_MEMBER_OUT_OF_SCOPE',
       'updateTeam must surface 422 TEAM_MEMBER_OUT_OF_SCOPE',
     );
     await expectApiError(
-      () => updateTeam(http, 5, { name: 'N1', lead_user_id: 2, active: true, member_ids: [88] }),
+      () =>
+        updateTeam(http, 5, {
+          name: 'N1',
+          lead_user_id: 2,
+          active: true,
+          member_ids: [88],
+          base_version: 1,
+        }),
       409,
       'CONFLICT',
       'updateTeam must surface 409 CONFLICT',

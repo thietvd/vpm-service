@@ -18,8 +18,11 @@ import { orgKeys, useListCandidates } from '../../queries/org';
 import type { ScopedSyncPhase } from '../../queries/scoped-write';
 import { readSettledQuery } from '../../queries/settled-query';
 import { tokens } from '../../theme/tokens.gen';
+import { ConflictAlert } from '../customers/WriteFeedback';
+import type { LatestRecord } from '../users/useLatestRecord';
 import {
   filterEligibleLeads,
+  isUsableTeam,
   MAX_TEAM_MEMBERS,
   normalizeMemberIds,
   TEAM_ERROR_CODE_TO_FIELD,
@@ -72,10 +75,13 @@ export interface TeamFormModalProps {
   isRetryingSession?: boolean;
   syncPhase: ScopedSyncPhase;
   submitError: unknown;
+  conflict: (LatestRecord<TeamDto> & { reload: () => void }) | null;
   partialCreatedTeam: TeamDto | null;
+  needsMembers?: boolean;
   settledTeam: TeamDto | undefined;
   isTeamsListFetching?: boolean;
   deniedCandidateStations?: ReadonlySet<number>;
+  onLatestLoaded: (record: TeamDto) => void;
   onClose: () => void;
   onStationChanged?: (nextStationId: number | null, stationSelectionSeq: number) => void;
   onCandidatesDenied?: (stationId: number) => void;
@@ -103,10 +109,13 @@ function TeamFormBody({
   isRetryingSession = false,
   syncPhase,
   submitError,
+  conflict,
   partialCreatedTeam,
+  needsMembers = false,
   settledTeam,
   isTeamsListFetching = false,
   deniedCandidateStations,
+  onLatestLoaded,
   onClose,
   onStationChanged,
   onCandidatesDenied,
@@ -121,6 +130,7 @@ function TeamFormBody({
     getInitialValueInEffect: false,
   });
 
+  const [base, setBase] = useState<TeamDto | null>(() => baseTeam);
   const [stationId, setStationId] = useState<number | null>(() =>
     baseTeam ? baseTeam.station_id : target.kind === 'create' ? target.initialStationId : null,
   );
@@ -138,18 +148,15 @@ function TeamFormBody({
   const [nameRequiredError, setNameRequiredError] = useState(false);
   const [leadRequiredError, setLeadRequiredError] = useState(false);
 
-  const effectiveStationId = partialCreatedTeam
-    ? partialCreatedTeam.station_id
-    : baseTeam
-      ? baseTeam.station_id
-      : stationId;
+  const savedTeam = partialCreatedTeam ?? base;
+
+  const effectiveStationId = savedTeam ? savedTeam.station_id : stationId;
 
   const stationInScope =
     effectiveStationId !== null && stations.some((s) => s.id === effectiveStationId);
 
   const isStationCandidatesDenied =
     effectiveStationId !== null && (deniedCandidateStations?.has(effectiveStationId) ?? false);
-  const savedTeam = partialCreatedTeam ?? baseTeam;
 
   const candidatesEnabled =
     canManageTeams &&
@@ -318,8 +325,7 @@ function TeamFormBody({
     [submitError, t],
   );
 
-  const currentTeamId =
-    partialCreatedTeam !== null ? partialCreatedTeam.id : baseTeam !== null ? baseTeam.id : null;
+  const currentTeamId = savedTeam !== null ? savedTeam.id : null;
 
   const requiresSettledTeam = target.kind === 'edit' || partialCreatedTeam !== null;
   const isBlockedByUnsettled = requiresSettledTeam && settledTeam === undefined;
@@ -328,12 +334,42 @@ function TeamFormBody({
 
   const submitDisabled =
     isSubmitting ||
+    conflict !== null ||
     isLockedBySync ||
     isBlockedByUnsettled ||
     isMembersMaxExceeded ||
     !canManageTeams ||
     !candidatesReady ||
     effectiveStationId === null;
+
+  const memberItems = useMemo(() => {
+    const candidateIds = new Set(activeCandidates.map((c) => c.id));
+    const retained = (savedTeam?.members ?? [])
+      .filter((m) => !candidateIds.has(m.id))
+      .map((m) => ({
+        id: m.id,
+        full_name: m.full_name,
+        team_id: savedTeam?.id ?? null,
+      }));
+    return [...activeCandidates, ...retained];
+  }, [activeCandidates, savedTeam]);
+
+  const loadLatest = (record: TeamDto) => {
+    if (!isUsableTeam(record)) {
+      return;
+    }
+    if (target.kind === 'edit') {
+      setBase(record);
+    }
+    setName(record.name);
+    setLeadUserId(record.lead_user_id);
+    setMemberIds(normalizeMemberIds(record.members.map((m) => m.id)));
+    setActive(record.active);
+    setStationRequiredError(false);
+    setNameRequiredError(false);
+    setLeadRequiredError(false);
+    onLatestLoaded(record);
+  };
 
   const handleStationSelectChange = (val: string | null) => {
     if (target.kind !== 'create' || partialCreatedTeam !== null) {
@@ -390,7 +426,7 @@ function TeamFormBody({
     const validLeadSelected =
       leadUserId !== null &&
       (eligibleLeads.some((c) => c.id === leadUserId) ||
-        (baseTeam !== null && leadUserId === baseTeam.lead_user_id));
+        (savedTeam !== null && leadUserId === savedTeam.lead_user_id));
     if (!validLeadSelected || leadUserId === null) {
       setLeadRequiredError(true);
       invalid = true;
@@ -407,7 +443,7 @@ function TeamFormBody({
       memberIds.filter(
         (id) =>
           candidateIdSet.has(id) ||
-          (baseTeam !== null && baseTeam.members.some((m) => m.id === id)),
+          (savedTeam !== null && savedTeam.members.some((m) => m.id === id)),
       ),
     );
     if (filteredMembers.length > MAX_TEAM_MEMBERS) {
@@ -415,6 +451,9 @@ function TeamFormBody({
     }
 
     if (partialCreatedTeam !== null) {
+      if (!isUsableTeam(partialCreatedTeam)) {
+        return;
+      }
       void onSubmit({
         kind: 'continue-members',
         openSeq: target.openSeq,
@@ -425,23 +464,28 @@ function TeamFormBody({
           lead_user_id: leadUserId,
           active,
           member_ids: filteredMembers,
+          base_version: partialCreatedTeam.version,
         },
       });
       return;
     }
 
-    if (target.kind === 'edit' && baseTeam !== null) {
+    if (target.kind === 'edit' && base !== null) {
+      if (!isUsableTeam(base)) {
+        return;
+      }
       void onSubmit({
         kind: 'edit',
         openSeq: target.openSeq,
-        id: baseTeam.id,
-        stationId: baseTeam.station_id,
-        beforeTeam: baseTeam,
+        id: base.id,
+        stationId: base.station_id,
+        beforeTeam: base,
         input: {
           name: trimmedName,
           lead_user_id: leadUserId,
           active,
           member_ids: filteredMembers,
+          base_version: base.version,
         },
       });
       return;
@@ -480,11 +524,29 @@ function TeamFormBody({
   const leadDisabled =
     isSubmitting || !canManageTeams || effectiveStationId === null || !candidatesReady;
 
+  const isSessionRecovery =
+    syncPhase === 'session_refresh_failed' || syncPhase === 'refreshing_session';
+  const isLegacyConflictError =
+    submitError instanceof ApiRequestError && submitError.code === 'CONFLICT';
   const showInDialogSessionRefreshFailed = syncPhase === 'session_refresh_failed';
+  const showCreatedWithoutMembers =
+    conflict === null &&
+    needsMembers &&
+    submitError !== null &&
+    (!isSessionRecovery || isLegacyConflictError);
+  const showReloadInCreatedWithoutMembers =
+    showCreatedWithoutMembers && isBlockedByUnsettled && !isSessionRecovery;
   const showInDialogUnsettledAlert =
-    isBlockedByUnsettled &&
-    syncPhase !== 'session_refresh_failed' &&
-    syncPhase !== 'refreshing_session';
+    conflict === null && !showCreatedWithoutMembers && isBlockedByUnsettled && !isSessionRecovery;
+  const effectiveGeneralError =
+    conflict !== null || showCreatedWithoutMembers || (isSessionRecovery && !isLegacyConflictError)
+      ? null
+      : mappedErrors.general;
+  const hasAnyNotice =
+    conflict !== null ||
+    showCreatedWithoutMembers ||
+    showInDialogSessionRefreshFailed ||
+    showInDialogUnsettledAlert;
 
   return (
     <FormModalShell
@@ -492,21 +554,51 @@ function TeamFormBody({
       title={title}
       isSubmitting={isSubmitting}
       submitLabel={isSubmitting ? t('teams:teams.actions.saving') : t('teams:teams.actions.save')}
-      cancelLabel={t('teams:teams.actions.cancel')}
+      cancelLabel={
+        conflict?.status === 'missing' ? t('common:close') : t('teams:teams.actions.cancel')
+      }
       submitDisabled={submitDisabled}
-      generalError={mappedErrors.general}
+      generalError={effectiveGeneralError}
       notice={
-        partialCreatedTeam !== null ||
-        showInDialogSessionRefreshFailed ||
-        showInDialogUnsettledAlert ? (
+        hasAnyNotice ? (
           <>
-            {partialCreatedTeam !== null ? (
-              <AdminAlert variant="warning">
+            {conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
+
+            {showCreatedWithoutMembers && partialCreatedTeam !== null ? (
+              <AdminAlert
+                variant="warning"
+                action={
+                  showReloadInCreatedWithoutMembers && onRetryTeamsList && !isTeamsListFetching ? (
+                    <Button
+                      type="button"
+                      variant="default"
+                      className="vpm-touch-control"
+                      onClick={onRetryTeamsList}
+                    >
+                      {t('teams:teams.actions.retryReload')}
+                    </Button>
+                  ) : undefined
+                }
+              >
                 <span style={WRAPPABLE_NOTICE_STYLE}>
                   {t('teams:teams.notices.createdWithoutMembers', {
                     name: partialCreatedTeam.name,
                   })}
                 </span>
+                {mappedErrors.general ? (
+                  <>
+                    <br />
+                    <span style={WRAPPABLE_NOTICE_STYLE}>{mappedErrors.general}</span>
+                  </>
+                ) : null}
+                {showReloadInCreatedWithoutMembers ? (
+                  <>
+                    <br />
+                    <span style={WRAPPABLE_NOTICE_STYLE}>
+                      {t('teams:teams.form.membersNotReady')}
+                    </span>
+                  </>
+                ) : null}
               </AdminAlert>
             ) : null}
 
@@ -730,68 +822,73 @@ function TeamFormBody({
           >
             {t('teams:teams.form.candidatesNotReady')}
           </AdminAlert>
-        ) : activeCandidates.length === 0 ? (
-          <Text size="sm" c={tokens.colors.muted}>
-            {t('teams:teams.form.membersEmpty')}
-          </Text>
         ) : (
-          <Box
-            data-testid="team-members-list"
-            style={{
-              border: `1px solid ${tokens.colors.border}`,
-              borderRadius: tokens.rounded.md,
-              padding: tokens.spacing.xs,
-              minWidth: 0,
-              ...(isDesktop ? { maxHeight: '14rem', overflowY: 'auto' as const } : {}),
-            }}
-          >
-            <Stack gap={2} style={{ minWidth: 0 }}>
-              {activeCandidates.map((candidate) => {
-                const checked = memberIds.includes(candidate.id);
-                const inOtherTeam =
-                  candidate.team_id !== null &&
-                  (currentTeamId === null || candidate.team_id !== currentTeamId);
+          <>
+            {activeCandidates.length === 0 ? (
+              <Text size="sm" c={tokens.colors.muted}>
+                {t('teams:teams.form.membersEmpty')}
+              </Text>
+            ) : null}
+            {memberItems.length > 0 ? (
+              <Box
+                data-testid="team-members-list"
+                style={{
+                  border: `1px solid ${tokens.colors.border}`,
+                  borderRadius: tokens.rounded.md,
+                  padding: tokens.spacing.xs,
+                  minWidth: 0,
+                  ...(isDesktop ? { maxHeight: '14rem', overflowY: 'auto' as const } : {}),
+                }}
+              >
+                <Stack gap={2} style={{ minWidth: 0 }}>
+                  {memberItems.map((candidate) => {
+                    const checked = memberIds.includes(candidate.id);
+                    const inOtherTeam =
+                      candidate.team_id !== null &&
+                      (currentTeamId === null || candidate.team_id !== currentTeamId);
 
-                return (
-                  <Checkbox
-                    key={candidate.id}
-                    label={
-                      inOtherTeam
-                        ? `${candidate.full_name} (${t('teams:teams.form.memberInAnotherTeam')})`
-                        : candidate.full_name
-                    }
-                    checked={checked}
-                    disabled={isSubmitting || !canManageTeams}
-                    onChange={(e) => toggleMember(candidate.id, e.currentTarget.checked)}
-                    styles={{
-                      root: {
-                        minHeight: tokens.spacing['touch-target'],
-                        display: 'flex',
-                        alignItems: 'center',
-                      },
-                      body: {
-                        width: '100%',
-                        alignItems: 'center',
-                      },
-                      labelWrapper: {
-                        flex: 1,
-                        minWidth: 0,
-                      },
-                      label: {
-                        display: 'flex',
-                        alignItems: 'center',
-                        minHeight: tokens.spacing['touch-target'],
-                        minWidth: tokens.spacing['touch-target'],
-                        width: '100%',
-                        overflowWrap: 'anywhere',
-                        cursor: isSubmitting ? 'not-allowed' : 'pointer',
-                      },
-                    }}
-                  />
-                );
-              })}
-            </Stack>
-          </Box>
+                    return (
+                      <Checkbox
+                        key={candidate.id}
+                        label={
+                          inOtherTeam
+                            ? `${candidate.full_name} (${t('teams:teams.form.memberInAnotherTeam')})`
+                            : candidate.full_name
+                        }
+                        checked={checked}
+                        disabled={isSubmitting || !canManageTeams}
+                        onChange={(e) => toggleMember(candidate.id, e.currentTarget.checked)}
+                        styles={{
+                          root: {
+                            minHeight: tokens.spacing['touch-target'],
+                            display: 'flex',
+                            alignItems: 'center',
+                          },
+                          body: {
+                            width: '100%',
+                            alignItems: 'center',
+                          },
+                          labelWrapper: {
+                            flex: 1,
+                            minWidth: 0,
+                          },
+                          label: {
+                            display: 'flex',
+                            alignItems: 'center',
+                            minHeight: tokens.spacing['touch-target'],
+                            minWidth: tokens.spacing['touch-target'],
+                            width: '100%',
+                            overflowWrap: 'anywhere',
+                            cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                          },
+                        }}
+                      />
+                    );
+                  })}
+                </Stack>
+              </Box>
+            ) : null}
+          </>
         )}
       </Stack>
 
@@ -850,7 +947,9 @@ function EditTeamModalHost(props: EditTeamModalHostProps) {
   } = props;
 
   const matchingSettled =
-    settledTeam !== undefined && settledTeam.id === target.teamId ? settledTeam : null;
+    settledTeam !== undefined && settledTeam.id === target.teamId && isUsableTeam(settledTeam)
+      ? settledTeam
+      : null;
 
   const [latchedBaseTeam, setLatchedBaseTeam] = useState<TeamDto | null>(() => matchingSettled);
 

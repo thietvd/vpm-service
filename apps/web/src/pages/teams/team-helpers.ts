@@ -1,6 +1,9 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ROLE_CODES, type TeamCandidateDto, type TeamDto } from '@vpm/shared';
 import { readSettledQuery } from '../../queries/settled-query';
+import { isUsableTeam } from '../../queries/teams';
+
+export { isUsableTeam };
 
 export const TEAM_COLUMNS = ['station', 'lead', 'members', 'active', 'updated_at'] as const;
 
@@ -53,7 +56,7 @@ export function readSettledTeamForEdit(
     return undefined;
   }
   const found = list.find((item) => item.id === teamId);
-  if (!found || !Array.isArray(found.members)) {
+  if (!isUsableTeam(found)) {
     return undefined;
   }
   return found;

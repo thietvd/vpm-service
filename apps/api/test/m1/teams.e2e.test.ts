@@ -252,6 +252,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [],
+          base_version: teamA.version,
         });
       expect(changeLeadRes.status).toBe(200);
       expect((changeLeadRes.body as TeamDto).lead_user_id).toBe(leadHn2.id);
@@ -267,6 +268,7 @@ describe(
           lead_user_id: leadHn1.id,
           active: true,
           member_ids: [],
+          base_version: (changeLeadRes.body as TeamDto).version,
         });
       expect(restoreLeadRes.status).toBe(200);
 
@@ -280,6 +282,7 @@ describe(
           lead_user_id: leadHn1.id,
           active: true,
           member_ids: [],
+          base_version: (restoreLeadRes.body as TeamDto).version,
         });
       expect(unchangedRes.status).toBe(200);
       expect(unchangedRes.body).toMatchObject({
@@ -303,6 +306,7 @@ describe(
           lead_user_id: leadHcm.id,
           active: true,
           member_ids: [],
+          base_version: (restoreLeadRes.body as TeamDto).version,
         });
       expect(coordHcmEditHn.status).toBe(404);
       expect(coordHcmEditHn.body).toMatchObject({ code: 'NOT_FOUND' });
@@ -353,11 +357,13 @@ describe(
           lead_user_id: leadHn1.id,
           active: true,
           member_ids: [engHn1.id],
+          base_version: team1.version,
         });
       expect(assignRes.status).toBe(200);
       expect((assignRes.body as TeamDto).members).toEqual([
         { id: engHn1.id, full_name: engHn1.full_name },
       ]);
+      const team1V2 = (assignRes.body as TeamDto).version;
 
       // Member at HCM -> 422 TEAM_MEMBER_OUT_OF_SCOPE (details.user_ids)
       const outOfScopeMember = await request(server)
@@ -369,6 +375,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [engHcm.id],
+          base_version: team2.version,
         });
       expect(outOfScopeMember.status).toBe(422);
       expect(outOfScopeMember.body).toMatchObject({
@@ -387,6 +394,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [99_999],
+          base_version: team2.version,
         });
       expect(unknownMember.status).toBe(422);
       expect(unknownMember.body).toEqual({
@@ -405,6 +413,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [signerUser.id],
+          base_version: team2.version,
         });
       expect(signerMember.status).toBe(422);
       expect(signerMember.body).toEqual({
@@ -424,6 +433,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [engHn1.id, engHcm.id],
+          base_version: team2.version,
         });
       expect(scopeBeforeConflict.status).toBe(422);
       expect(scopeBeforeConflict.body).toEqual({
@@ -442,6 +452,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [engHn1.id],
+          base_version: team2.version,
         });
       expect(conflictRes.status).toBe(409);
       expect(conflictRes.body).toMatchObject({
@@ -459,6 +470,7 @@ describe(
           lead_user_id: leadHn1.id,
           active: false,
           member_ids: [engHn1.id],
+          base_version: team1V2,
         });
       expect(deactivateTeam1.status).toBe(200);
 
@@ -471,6 +483,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [engHn1.id],
+          base_version: team2.version,
         });
       expect(moveFromInactive.status).toBe(200);
 
@@ -484,6 +497,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [],
+          base_version: (moveFromInactive.body as TeamDto).version,
         });
       expect(removeMember.status).toBe(200);
       expect((removeMember.body as TeamDto).members).toEqual([]);
@@ -542,6 +556,7 @@ describe(
           lead_user_id: leadHn2.id,
           active: true,
           member_ids: [memberLead.id],
+          base_version: hostTeam.version,
         });
       expect(addMemberLeadRes.status).toBe(200);
 
@@ -941,6 +956,7 @@ describe(
               lead_user_id: leadHn1.id,
               active: true,
               member_ids: [raceEng.id],
+              base_version: t1.version,
             }),
         () =>
           request(server)
@@ -952,6 +968,7 @@ describe(
               lead_user_id: leadHn2.id,
               active: true,
               member_ids: [raceEng.id],
+              base_version: t2.version,
             }),
       );
 
@@ -1080,6 +1097,7 @@ describe(
               lead_user_id: leadHn1.id,
               active: true,
               member_ids: [],
+              base_version: reverifyTeam.version,
             }),
       );
 
@@ -1176,6 +1194,7 @@ describe(
           lead_user_id: 99_999,
           active: true,
           member_ids: [],
+          base_version: a1Team.version,
         });
       const putHcmLead = await request(server)
         .put(`/api/v1/teams/${a1Team.id}`)
@@ -1186,6 +1205,7 @@ describe(
           lead_user_id: leadHcm.id,
           active: true,
           member_ids: [],
+          base_version: a1Team.version,
         });
       expect(putNonexistent.status).toBe(422);
       expect(putHcmLead.status).toBe(422);
@@ -1227,6 +1247,7 @@ describe(
               lead_user_id: leadHn1.id,
               active: true,
               member_ids: [engHcm.id],
+              base_version: a1Team.version,
             });
           expect(fastPut.status).toBe(422);
           expect(fastPut.body).toEqual({
@@ -1288,8 +1309,10 @@ describe(
           lead_user_id: leadHcm.id,
           active: true,
           member_ids: [dualEng.id],
+          base_version: hcmTeam.version,
         });
       expect(assignHcm.status).toBe(200);
+      const hcmTeamV2 = (assignHcm.body as TeamDto).version;
 
       // GET /teams/candidates for COORD HN: dualEng appears with team_id = null (hcmTeam is out of scope)
       const coordCands = await request(server)
@@ -1324,6 +1347,7 @@ describe(
           lead_user_id: leadHn1.id,
           active: true,
           member_ids: [dualEng.id],
+          base_version: hnTeam.version,
         });
       expect(coordStealActive.status).toBe(422);
       expect(coordStealActive.body).toEqual({
@@ -1351,6 +1375,7 @@ describe(
           lead_user_id: leadHcm.id,
           active: false,
           member_ids: [dualEng.id],
+          base_version: hcmTeamV2,
         });
       expect(deactivateHcm.status).toBe(200);
 
@@ -1367,6 +1392,7 @@ describe(
           lead_user_id: leadHn1.id,
           active: true,
           member_ids: [dualEng.id],
+          base_version: hnTeam.version,
         });
       expect(coordStealInactive.status).toBe(422);
       expect(coordStealInactive.body).toEqual(coordStealActive.body);
@@ -1393,6 +1419,7 @@ describe(
           lead_user_id: leadHn1.id,
           active: true,
           member_ids: [dualEng.id],
+          base_version: hnTeam.version,
         });
       expect(adminMoveFromInactive.status).toBe(200);
       expect((adminMoveFromInactive.body as TeamDto).members.map((m) => m.id)).toContain(

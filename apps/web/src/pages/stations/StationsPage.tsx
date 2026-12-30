@@ -23,20 +23,25 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import type { StationDto } from '@vpm/shared';
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isStaleVersionError } from '../../api/stale-version';
+import { AdminAlert } from '../../components/admin/AdminAlert';
 import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { orgKeys, useListStations } from '../../queries/org';
+import { listStationsPrefix, orgKeys, useListStations } from '../../queries/org';
 import { useStationMutations } from '../../queries/stations';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { useLatestRecord, type LatestRecord } from '../users/useLatestRecord';
 import {
   buildStationTree,
   collectBranchStationIds,
   filterStationTree,
+  isUsableStation,
   type StationTreeNode,
 } from './station-tree';
 import {
@@ -44,6 +49,22 @@ import {
   type StationFormSubmitPayload,
   type StationModalTarget,
 } from './StationFormModal';
+
+type PickedUsableStation = { usable: true; record: StationDto } | { usable: false };
+
+function pickStationById(
+  list: readonly StationDto[],
+  targetId: number | null,
+): PickedUsableStation | undefined {
+  if (targetId === null) {
+    return undefined;
+  }
+  const found = list.find((item) => item.id === targetId);
+  if (!found) {
+    return undefined;
+  }
+  return isUsableStation(found) ? { usable: true, record: found } : { usable: false };
+}
 
 const MOBILE_MAX_INDENT_DEPTH = 3;
 const DESKTOP_MAX_INDENT_DEPTH = 6;
@@ -274,8 +295,8 @@ function StationNodeView({
 }
 
 export function StationsPage() {
-  const { t } = useTranslation(['teams', 'common', 'errors']);
-  const { me, status, isLoggingOut, isRevalidating, can } = useSession();
+  const { t } = useTranslation(['teams', 'customers', 'common', 'errors']);
+  const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
   const queryClient = useQueryClient();
   const mountedRef = useRef(true);
 
@@ -305,14 +326,39 @@ export function StationsPage() {
     syncState.phase === 'refreshing_session' ||
     syncState.phase === 'session_refresh_failed';
 
-  const treeQueryEnabled = sessionReady && !blockingSessionSync;
+  const [isHandlingWrite, setIsHandlingWrite] = useState(false);
+  const treeQueryEnabled = sessionReady && !blockingSessionSync && !isHandlingWrite;
   const stationsQuery = useListStations(treeQueryEnabled);
 
   const [search, setSearch] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [modalTarget, setModalTarget] = useState<StationModalTarget | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
+  const [conflictSeq, setConflictSeq] = useState<number | null>(null);
   const [savedStationName, setSavedStationName] = useState<string | null>(null);
+  const [unusableEditError, setUnusableEditError] = useState(false);
+
+  const openSeqRef = useRef(0);
+  const activeModalRef = useRef<StationModalTarget | null>(null);
+  const conflictSeqRef = useRef<number | null>(null);
+  const handlingWriteRef = useRef(false);
+  const wasFetchingStationsRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      wasFetchingStationsRef.current &&
+      !stationsQuery.isFetching &&
+      stationsQuery.status === 'success'
+    ) {
+      setUnusableEditError(false);
+    }
+    wasFetchingStationsRef.current = stationsQuery.isFetching;
+  }, [stationsQuery.isFetching, stationsQuery.status]);
+
+  useInsertionEffect(() => {
+    activeModalRef.current = modalTarget;
+    conflictSeqRef.current = conflictSeq;
+  }, [modalTarget, conflictSeq]);
 
   const stationsQueryState =
     userId !== null ? queryClient.getQueryState(orgKeys.listStations(userId)) : undefined;
@@ -366,58 +412,186 @@ export function StationsPage() {
     if (!canCreateRoot || actionsLocked) {
       return;
     }
+    setUnusableEditError(false);
+    openSeqRef.current += 1;
+    const next: StationModalTarget = { kind: 'create-root', openSeq: openSeqRef.current };
+    activeModalRef.current = next;
+    conflictSeqRef.current = null;
     setSubmitError(null);
-    setModalTarget({ kind: 'create-root' });
+    setConflictSeq(null);
+    setModalTarget(next);
   };
 
   const openCreateChild = (node: StationTreeNode) => {
     if (actionsLocked) {
       return;
     }
+    setUnusableEditError(false);
+    openSeqRef.current += 1;
+    const next: StationModalTarget = {
+      kind: 'create-child',
+      parent: node.station,
+      openSeq: openSeqRef.current,
+    };
+    activeModalRef.current = next;
+    conflictSeqRef.current = null;
     setSubmitError(null);
-    setModalTarget({ kind: 'create-child', parent: node.station });
+    setConflictSeq(null);
+    setModalTarget(next);
   };
 
   const openEdit = (node: StationTreeNode) => {
     if (actionsLocked) {
       return;
     }
+    if (!isUsableStation(node.station)) {
+      setUnusableEditError(true);
+      return;
+    }
+    setUnusableEditError(false);
+    openSeqRef.current += 1;
+    const next: StationModalTarget = {
+      kind: 'edit',
+      station: node.station,
+      openSeq: openSeqRef.current,
+    };
+    activeModalRef.current = next;
+    conflictSeqRef.current = null;
     setSubmitError(null);
-    setModalTarget({ kind: 'edit', station: node.station });
+    setConflictSeq(null);
+    setModalTarget(next);
   };
 
   const closeModal = () => {
+    openSeqRef.current += 1;
+    activeModalRef.current = null;
+    conflictSeqRef.current = null;
     setModalTarget(null);
     setSubmitError(null);
+    setConflictSeq(null);
   };
 
-  const handleSubmit = async (payload: StationFormSubmitPayload) => {
+  const handleLatestLoaded = useCallback((openSeq: number, record: StationDto) => {
+    const active = activeModalRef.current;
+    if (
+      active === null ||
+      active.kind !== 'edit' ||
+      active.openSeq !== openSeq ||
+      active.station.id !== record.id ||
+      !isUsableStation(record)
+    ) {
+      return;
+    }
+    conflictSeqRef.current = null;
+    setConflictSeq(null);
     setSubmitError(null);
-    const result =
-      payload.kind === 'create'
-        ? await mutations.create(payload.input)
-        : await mutations.update(payload.id, payload.input);
+  }, []);
 
-    if (!mountedRef.current) {
+  const activeOpenSeq = modalTarget?.openSeq ?? 0;
+  const onModalLatestLoaded = useCallback(
+    (record: StationDto) => {
+      handleLatestLoaded(activeOpenSeq, record);
+    },
+    [handleLatestLoaded, activeOpenSeq],
+  );
+
+  const stationsQueryKey = useMemo(() => orgKeys.listStations(userId), [userId]);
+  const editStationId = modalTarget?.kind === 'edit' ? modalTarget.station.id : null;
+  const latestStationResult = useLatestRecord<StationDto[], PickedUsableStation>({
+    queryKey: stationsQueryKey,
+    query: stationsQuery,
+    pick: (list) => pickStationById(list, editStationId),
+  });
+  const latestStation: LatestRecord<StationDto> & { reload: () => void } =
+    latestStationResult.status !== 'ready'
+      ? latestStationResult
+      : latestStationResult.record.usable
+        ? {
+            status: 'ready',
+            record: latestStationResult.record.record,
+            reload: latestStationResult.reload,
+          }
+        : { status: 'failed', reload: latestStationResult.reload };
+  const hasConflict =
+    modalTarget !== null &&
+    modalTarget.kind === 'edit' &&
+    conflictSeq === modalTarget.openSeq &&
+    syncState.phase === 'idle';
+
+  const handleSubmit = async (payload: StationFormSubmitPayload) => {
+    if (handlingWriteRef.current) {
+      return;
+    }
+    const currentModal = activeModalRef.current;
+    if (!currentModal || currentModal.openSeq !== payload.openSeq) {
+      return;
+    }
+    if (conflictSeqRef.current === payload.openSeq) {
+      return;
+    }
+    if (
+      payload.kind === 'edit' &&
+      (currentModal.kind !== 'edit' ||
+        currentModal.station.id !== payload.id ||
+        !Number.isSafeInteger(payload.input.base_version) ||
+        payload.input.base_version < 1)
+    ) {
       return;
     }
 
-    if (result.status === 'succeeded') {
-      setModalTarget(null);
-      setSubmitError(null);
-      setSavedStationName(result.station.name);
-      return;
-    }
+    const capturedScope = getScopeGeneration();
+    handlingWriteRef.current = true;
+    setSubmitError(null);
+    setIsHandlingWrite(true);
+    try {
+      const result =
+        payload.kind === 'create'
+          ? await mutations.create(payload.input)
+          : await mutations.update(payload.id, payload.input);
 
-    if (result.status === 'session_refresh_failed') {
-      setModalTarget(null);
-      setSubmitError(null);
-      setSavedStationName(result.station.name);
-      return;
-    }
+      if (!mountedRef.current) {
+        return;
+      }
 
-    if (result.status === 'error') {
-      setSubmitError(result.error);
+      const isSameOpen = activeModalRef.current?.openSeq === payload.openSeq;
+
+      if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
+        setSavedStationName(result.station.name);
+        if (isSameOpen) {
+          openSeqRef.current += 1;
+          activeModalRef.current = null;
+          conflictSeqRef.current = null;
+          setModalTarget(null);
+          setSubmitError(null);
+          setConflictSeq(null);
+        }
+        return;
+      }
+
+      if (!isSameOpen) {
+        return;
+      }
+
+      if (result.status === 'error') {
+        if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
+          conflictSeqRef.current = payload.openSeq;
+          await queryClient.cancelQueries({ queryKey: listStationsPrefix() });
+          if (!mountedRef.current || getScopeGeneration() !== capturedScope) {
+            return;
+          }
+          void queryClient.invalidateQueries({ queryKey: listStationsPrefix() });
+          if (activeModalRef.current?.openSeq === payload.openSeq) {
+            setConflictSeq(payload.openSeq);
+          }
+        } else {
+          setSubmitError(result.error);
+        }
+      }
+    } finally {
+      handlingWriteRef.current = false;
+      if (mountedRef.current) {
+        setIsHandlingWrite(false);
+      }
     }
   };
 
@@ -446,6 +620,12 @@ export function StationsPage() {
   const hideTreeOnError = stationsQuery.isError && (!awaitingFreshTree || stations.length === 0);
   const retryTreeReload = () => {
     void stationsQuery.refetch();
+  };
+  const handleReloadUnusable = async () => {
+    const res = await stationsQuery.refetch();
+    if (mountedRef.current && !res.isError) {
+      setUnusableEditError(false);
+    }
   };
 
   return (
@@ -652,6 +832,27 @@ export function StationsPage() {
         <ErrorState error={stationsQuery.error} onRetry={retryTreeReload} />
       ) : null}
 
+      {unusableEditError && !hideStaleTreeForSessionSync && !stationsQuery.isError ? (
+        <AdminAlert
+          variant="warning"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              disabled={stationsQuery.isFetching}
+              onClick={() => {
+                void handleReloadUnusable();
+              }}
+            >
+              {t('customers:sync.reload')}
+            </Button>
+          }
+        >
+          {t('customers:sync.latestFailed')}
+        </AdminAlert>
+      ) : null}
+
       {showSessionRefreshFailed ? null : hideStaleTreeForSessionSync || stationsQuery.isPending ? (
         <LoadingState rows={6} />
       ) : hideTreeOnError ? null : stations.length === 0 ? (
@@ -687,7 +888,10 @@ export function StationsPage() {
         stations={stations}
         canSelectRoot={canCreateRoot}
         isSubmitting={mutations.isSaving}
+        writeLocked={isHandlingWrite}
         submitError={submitError}
+        conflict={hasConflict ? latestStation : null}
+        onLatestLoaded={onModalLatestLoaded}
         onClose={closeModal}
         onSubmit={handleSubmit}
       />

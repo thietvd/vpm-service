@@ -41,6 +41,7 @@ export function updateStation(
       province: parsed.province,
       city: parsed.city,
       active: parsed.active,
+      base_version: parsed.base_version,
     },
     ...(signal ? { signal } : {}),
   });
