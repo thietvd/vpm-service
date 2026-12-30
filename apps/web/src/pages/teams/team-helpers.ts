@@ -43,6 +43,19 @@ export function filterEligibleLeads(candidates: readonly TeamCandidateDto[]): Te
   return candidates.filter((candidate) => candidate.roles.includes(TEAM_LEAD_ROLE_CODE));
 }
 
+export function isUsableTeam(record: unknown): record is TeamDto {
+  if (typeof record !== 'object' || record === null) {
+    return false;
+  }
+  const candidate = record as Partial<TeamDto>;
+  return (
+    Array.isArray(candidate.members) &&
+    typeof candidate.version === 'number' &&
+    Number.isSafeInteger(candidate.version) &&
+    candidate.version >= 1
+  );
+}
+
 export function readSettledTeamForEdit(
   queryClient: QueryClient,
   queryKey: QueryKey,
@@ -53,7 +66,7 @@ export function readSettledTeamForEdit(
     return undefined;
   }
   const found = list.find((item) => item.id === teamId);
-  if (!found || !Array.isArray(found.members)) {
+  if (!isUsableTeam(found)) {
     return undefined;
   }
   return found;

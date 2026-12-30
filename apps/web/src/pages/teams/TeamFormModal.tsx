@@ -22,6 +22,7 @@ import { ConflictAlert } from '../customers/WriteFeedback';
 import type { LatestRecord } from '../users/useLatestRecord';
 import {
   filterEligibleLeads,
+  isUsableTeam,
   MAX_TEAM_MEMBERS,
   normalizeMemberIds,
   TEAM_ERROR_CODE_TO_FIELD,
@@ -339,7 +340,22 @@ function TeamFormBody({
     !candidatesReady ||
     effectiveStationId === null;
 
+  const memberItems = useMemo(() => {
+    const candidateIds = new Set(activeCandidates.map((c) => c.id));
+    const retained = (savedTeam?.members ?? [])
+      .filter((m) => !candidateIds.has(m.id))
+      .map((m) => ({
+        id: m.id,
+        full_name: m.full_name,
+        team_id: savedTeam?.id ?? null,
+      }));
+    return [...activeCandidates, ...retained];
+  }, [activeCandidates, savedTeam]);
+
   const loadLatest = (record: TeamDto) => {
+    if (!isUsableTeam(record)) {
+      return;
+    }
     if (target.kind === 'edit') {
       setBase(record);
     }
@@ -433,6 +449,9 @@ function TeamFormBody({
     }
 
     if (partialCreatedTeam !== null) {
+      if (!isUsableTeam(partialCreatedTeam)) {
+        return;
+      }
       void onSubmit({
         kind: 'continue-members',
         openSeq: target.openSeq,
@@ -450,6 +469,9 @@ function TeamFormBody({
     }
 
     if (target.kind === 'edit' && base !== null) {
+      if (!isUsableTeam(base)) {
+        return;
+      }
       void onSubmit({
         kind: 'edit',
         openSeq: target.openSeq,
@@ -501,11 +523,18 @@ function TeamFormBody({
     isSubmitting || !canManageTeams || effectiveStationId === null || !candidatesReady;
 
   const showInDialogSessionRefreshFailed = syncPhase === 'session_refresh_failed';
+  const showCreatedWithoutMembers =
+    conflict === null && partialCreatedTeam !== null && submitError !== null;
   const showInDialogUnsettledAlert =
     conflict === null &&
     isBlockedByUnsettled &&
     syncPhase !== 'session_refresh_failed' &&
     syncPhase !== 'refreshing_session';
+  const hasAnyNotice =
+    conflict !== null ||
+    showCreatedWithoutMembers ||
+    showInDialogSessionRefreshFailed ||
+    showInDialogUnsettledAlert;
 
   return (
     <FormModalShell
@@ -519,14 +548,11 @@ function TeamFormBody({
       submitDisabled={submitDisabled}
       generalError={conflict !== null ? null : mappedErrors.general}
       notice={
-        conflict !== null ||
-        partialCreatedTeam !== null ||
-        showInDialogSessionRefreshFailed ||
-        showInDialogUnsettledAlert ? (
+        hasAnyNotice ? (
           <>
             {conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
 
-            {partialCreatedTeam !== null ? (
+            {showCreatedWithoutMembers && partialCreatedTeam !== null ? (
               <AdminAlert variant="warning">
                 <span style={WRAPPABLE_NOTICE_STYLE}>
                   {t('teams:teams.notices.createdWithoutMembers', {
@@ -756,68 +782,73 @@ function TeamFormBody({
           >
             {t('teams:teams.form.candidatesNotReady')}
           </AdminAlert>
-        ) : activeCandidates.length === 0 ? (
-          <Text size="sm" c={tokens.colors.muted}>
-            {t('teams:teams.form.membersEmpty')}
-          </Text>
         ) : (
-          <Box
-            data-testid="team-members-list"
-            style={{
-              border: `1px solid ${tokens.colors.border}`,
-              borderRadius: tokens.rounded.md,
-              padding: tokens.spacing.xs,
-              minWidth: 0,
-              ...(isDesktop ? { maxHeight: '14rem', overflowY: 'auto' as const } : {}),
-            }}
-          >
-            <Stack gap={2} style={{ minWidth: 0 }}>
-              {activeCandidates.map((candidate) => {
-                const checked = memberIds.includes(candidate.id);
-                const inOtherTeam =
-                  candidate.team_id !== null &&
-                  (currentTeamId === null || candidate.team_id !== currentTeamId);
+          <>
+            {activeCandidates.length === 0 ? (
+              <Text size="sm" c={tokens.colors.muted}>
+                {t('teams:teams.form.membersEmpty')}
+              </Text>
+            ) : null}
+            {memberItems.length > 0 ? (
+              <Box
+                data-testid="team-members-list"
+                style={{
+                  border: `1px solid ${tokens.colors.border}`,
+                  borderRadius: tokens.rounded.md,
+                  padding: tokens.spacing.xs,
+                  minWidth: 0,
+                  ...(isDesktop ? { maxHeight: '14rem', overflowY: 'auto' as const } : {}),
+                }}
+              >
+                <Stack gap={2} style={{ minWidth: 0 }}>
+                  {memberItems.map((candidate) => {
+                    const checked = memberIds.includes(candidate.id);
+                    const inOtherTeam =
+                      candidate.team_id !== null &&
+                      (currentTeamId === null || candidate.team_id !== currentTeamId);
 
-                return (
-                  <Checkbox
-                    key={candidate.id}
-                    label={
-                      inOtherTeam
-                        ? `${candidate.full_name} (${t('teams:teams.form.memberInAnotherTeam')})`
-                        : candidate.full_name
-                    }
-                    checked={checked}
-                    disabled={isSubmitting || !canManageTeams}
-                    onChange={(e) => toggleMember(candidate.id, e.currentTarget.checked)}
-                    styles={{
-                      root: {
-                        minHeight: tokens.spacing['touch-target'],
-                        display: 'flex',
-                        alignItems: 'center',
-                      },
-                      body: {
-                        width: '100%',
-                        alignItems: 'center',
-                      },
-                      labelWrapper: {
-                        flex: 1,
-                        minWidth: 0,
-                      },
-                      label: {
-                        display: 'flex',
-                        alignItems: 'center',
-                        minHeight: tokens.spacing['touch-target'],
-                        minWidth: tokens.spacing['touch-target'],
-                        width: '100%',
-                        overflowWrap: 'anywhere',
-                        cursor: isSubmitting ? 'not-allowed' : 'pointer',
-                      },
-                    }}
-                  />
-                );
-              })}
-            </Stack>
-          </Box>
+                    return (
+                      <Checkbox
+                        key={candidate.id}
+                        label={
+                          inOtherTeam
+                            ? `${candidate.full_name} (${t('teams:teams.form.memberInAnotherTeam')})`
+                            : candidate.full_name
+                        }
+                        checked={checked}
+                        disabled={isSubmitting || !canManageTeams}
+                        onChange={(e) => toggleMember(candidate.id, e.currentTarget.checked)}
+                        styles={{
+                          root: {
+                            minHeight: tokens.spacing['touch-target'],
+                            display: 'flex',
+                            alignItems: 'center',
+                          },
+                          body: {
+                            width: '100%',
+                            alignItems: 'center',
+                          },
+                          labelWrapper: {
+                            flex: 1,
+                            minWidth: 0,
+                          },
+                          label: {
+                            display: 'flex',
+                            alignItems: 'center',
+                            minHeight: tokens.spacing['touch-target'],
+                            minWidth: tokens.spacing['touch-target'],
+                            width: '100%',
+                            overflowWrap: 'anywhere',
+                            cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                          },
+                        }}
+                      />
+                    );
+                  })}
+                </Stack>
+              </Box>
+            ) : null}
+          </>
         )}
       </Stack>
 
