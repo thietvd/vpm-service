@@ -24,6 +24,7 @@ import {
 } from '../../../test/helpers/customers';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { makeMe } from '../../../test/helpers/session';
 import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
@@ -273,6 +274,71 @@ describe('CU-01 CustomersPage', () => {
     );
     expectSafe(bodyIs(filters, { active: true }), 'Chỉ được lưu lọc trạng thái');
     await waitForSafe(() => !pageShows('khach.20@example.com'), 'Cột vừa bỏ phải ẩn');
+  });
+
+  it('10-3.12: đổi cột, lưu, gỡ màn rồi mở lại thì hiện đúng cột đã lưu ở CU-01', async () => {
+    // Như máy chủ: mỗi mã màn một bản riêng, chưa lưu thì trả null.
+    const saved = new Map<unknown, Record<string, unknown>>([
+      ['AD-06', { screen_code: 'AD-06', columns_json: ['updated_at'], filters_json: {} }],
+    ]);
+    const { gets, preferenceWrites } = mockCustomerApi({
+      handler: ({ method, path, query, body }) => {
+        if (path !== '/me/preferences') return NOT_HANDLED;
+        // Như API thật: chỉ GET là đọc, chỉ PUT là lưu.
+        if (method === 'PUT') {
+          saved.set(body['screen_code'], body);
+          return body;
+        }
+        if (method !== 'GET') {
+          return Promise.reject(new Error('Phương thức tùy chọn ngoài dự kiến'));
+        }
+        const code = query['screen_code'];
+        return saved.get(code) ?? { screen_code: code, columns_json: null, filters_json: null };
+      },
+    });
+    const headers = () =>
+      screen.queryAllByRole('columnheader', { hidden: true }).map((cell) => cell.textContent ?? '');
+
+    const first = renderCustomers();
+    await row(20);
+    await waitForSafe(() => headers().length === 8, 'Chưa lưu thì phải hiện đủ cột');
+    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    const box = await screen.findByRole('dialog');
+    for (const name of ['Email', 'Tên khác', 'Cập nhật lúc']) {
+      fireEvent.click(await within(box).findByRole('checkbox', { name }));
+    }
+    fireEvent.click(within(box).getByRole('button', { name: 'Lưu tùy chọn' }));
+    await waitForSafe(() => preferenceWrites().length === 1 && noDialog(), 'Phải lưu xong');
+    expectSafeEqual(
+      preferenceWrites()[0]!.body,
+      {
+        screen_code: 'CU-01',
+        columns_json: ['register_address', 'level', 'active'],
+        filters_json: {},
+      },
+      'Phải lưu đúng cột đang chọn vào mã màn CU-01',
+    );
+
+    first.unmount();
+    expectSafe(headers().length === 0, 'Màn phải được gỡ');
+    const readsBefore = gets('/me/preferences').length;
+    // Bộ nhớ truy vấn mới, nên cột chỉ có thể lấy từ máy chủ.
+    renderCustomers();
+    await row(20);
+    expectSafeEqual(
+      gets('/me/preferences')
+        .slice(readsBefore)
+        .map(({ query }) => query['screen_code']),
+      ['CU-01'],
+      'Mở lại phải đọc tùy chọn của CU-01',
+    );
+    expectSafeEqual(
+      headers(),
+      ['Tên khách hàng', 'Địa chỉ đăng ký', 'Mức khách hàng', 'Trạng thái', 'Thao tác'],
+      'Mở lại phải hiện đúng các cột đã lưu',
+    );
+    expectSafe(!pageShows('khach.20@example.com'), 'Cột đã bỏ không được hiện dữ liệu');
+    expectSafe(preferenceWrites().length === 1, 'Mở lại không được ghi tùy chọn');
   });
 
   it('10-3.10: cột hiện đúng chữ theo ngôn ngữ, ô trống và mức chưa xếp có nhãn riêng', async () => {
