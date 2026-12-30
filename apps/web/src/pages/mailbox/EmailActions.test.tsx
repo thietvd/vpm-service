@@ -891,8 +891,61 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       expectWrites(page, [RERUN_COMMAND]);
     });
 
+    /** Thư bị từ chối hoặc ẩn một lần, bấm Thử lại thì xem lại được, rồi mới gửi Chạy lại. */
+    const setupRerunAfterDenial = async (cause: keyof typeof deny) => {
+      const page = await setup();
+      if (cause !== 'dấu ẩn') {
+        page.state.get = 'hold';
+        await page.refetch();
+      }
+      await act(() => deny[cause](page));
+      await settle();
+      expectSafe(!isShown(301), 'Lần từ chối đầu phải ẩn thư');
+      page.state.heldGet = createDeferred<void>();
+      page.state.get = 'serve';
+      await clickButton('Thử lại');
+      await waitForDetail();
+      await settle();
+      page.state.write = 'hold';
+      page.answerWith({
+        email: makeQueued({ version: 4, state: 'HANG_DOI_TAY', reason: 'NHIEU_THIET_BI' }),
+      });
+      await RERUN_COMMAND.send();
+      await waitForSafe(() => page.writes().length === 1, 'Chạy lại phải đang chờ');
+      page.state.get = 'hold';
+      return page;
+    };
+    const ALL_CAUSES = ['GET 403', ...CAUSES] as const;
+
+    it.each(ALL_CAUSES)(
+      '%s lần hai, bấm Thử lại, rồi mới 200: vẫn không lộ chi tiết',
+      async (cause) => {
+        const page = await setupRerunAfterDenial(cause);
+        await page.refetch();
+        await act(() => deny[cause](page));
+        await settle();
+        if (cause !== 'dấu ẩn') page.state.heldGet = createDeferred<void>();
+        await clickButton('Thử lại');
+        await settle();
+        await page.release('heldWrite');
+        expectSafeEqual(noticeTexts(), [RERUN_GENERIC], 'Bị từ chối lần hai thì chỉ có câu chung');
+        expectNoRerunDetail();
+        expectWrites(page, [RERUN_COMMAND]);
+      },
+    );
+
+    it.each(ALL_CAUSES)(
+      '%s trước khi gửi, lúc chờ không bị từ chối: vẫn báo đủ chi tiết',
+      async (cause) => {
+        const page = await setupRerunAfterDenial(cause);
+        await page.release('heldWrite');
+        expectSafeEqual(noticeTexts(), [RERUN_DETAIL], 'Lệnh mới của thư đang xem phải báo đủ');
+        expectWrites(page, [RERUN_COMMAND]);
+      },
+    );
+
     it.each(
-      (['GET 403', ...CAUSES] as const).flatMap((cause) =>
+      ALL_CAUSES.flatMap((cause) =>
         [404, 500].map((status) => ({
           cause,
           status,

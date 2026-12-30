@@ -1474,10 +1474,10 @@ describe('email review query and write hooks', () => {
     // Bản mới khác bản cũ ở mọi số đếm, để bản cũ quay lại không bị nhận nhầm là bản mới.
     const oldSummary = makeSummary([itemA, itemB]);
     const newSummary = makeSummary([itemB, itemC], {
-      total: 7,
+      total: 8,
       reviewed: 4,
       stale: 1,
-      unreviewed: 2,
+      unreviewed: 3,
       unmatched: 3,
       unknown_line: 5,
       meets_target: false,
@@ -1497,7 +1497,7 @@ describe('email review query and write hooks', () => {
         }
         if (req.method === 'GET' && req.path === '/emails/reviews/summary') {
           summaryCalls += 1;
-          return summaryCalls === 1 ? oldSummary : reloadSummary.promise;
+          return summaryCalls === 1 ? structuredClone(oldSummary) : reloadSummary.promise;
         }
         return NOT_HANDLED;
       },
@@ -1541,6 +1541,11 @@ describe('email review query and write hooks', () => {
         { total: 11, items: [itemA, itemB], startedSeq },
         'Trước khi mất thư, cả hai nơi xem phải có đủ A và B',
       );
+      expectSafeEqual(
+        result.current.summary.data,
+        oldSummary,
+        'Trước khi mất thư, cả hai nơi xem phải có tổng hợp cũ',
+      );
     }
 
     // One mail is lost: later GETs start after the mark, so they carry a newer startedSeq.
@@ -1565,7 +1570,7 @@ describe('email review query and write hooks', () => {
     expect([observersOf(listKey), observersOf(summaryKey)]).toEqual([2, 2]);
 
     reloadList.resolve({ total: 9, items: [itemB, itemC] });
-    reloadSummary.resolve(newSummary);
+    reloadSummary.resolve(structuredClone(newSummary));
     await settle();
 
     const seqAfterMark = currentMarkSeq();
