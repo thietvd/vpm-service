@@ -196,6 +196,21 @@ export async function countPendingMigrations(
   return Math.max(0, totalMigrations - appliedMigrations);
 }
 
+/** What `createDb` gives, on the one connection of the caller. The caller opens and closes it. */
+export function dbOfClient(
+  client: pg.Client,
+  migrationsDir?: string,
+): Pick<DbHandle, 'db' | 'migrate' | 'pendingMigrations'> {
+  const migrationsFolder = resolveMigrationsDir(migrationsDir);
+  const db = drizzlePg(client, { schema });
+  const typedDb = db as unknown as Db;
+  return {
+    db: typedDb,
+    migrate: () => migratePg(db, { migrationsFolder }),
+    pendingMigrations: () => countPendingMigrations(typedDb, migrationsFolder),
+  };
+}
+
 export async function createDb(
   cfg: DbConfig,
   opts?: {

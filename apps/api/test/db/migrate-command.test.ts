@@ -18,21 +18,42 @@ interface Fakes {
   /** The step that fails, with its error. */
   fail: Record<string, Error | undefined>;
   pending: number;
+  /** Another command holds the lock. */
+  busy: boolean;
+  safeQueues: boolean;
+  waitingBuilds: boolean;
+  /** The step during which the connection ends. */
+  lostAt: string | null;
+  ended: AbortController;
   /** How a command of pg-boss ends, when it does not end well. */
   child: Record<string, { code: number | string | null } | undefined>;
   spawned: { file: string; args: string[]; options: Record<string, unknown> }[];
 }
 
-const fakes = vi.hoisted((): Fakes => ({
+const newFakes = vi.hoisted(() => (): Fakes => ({
   calls: [],
   fail: {},
   pending: 0,
+  busy: false,
+  safeQueues: true,
+  waitingBuilds: false,
+  lostAt: null,
+  ended: new AbortController(),
   child: {},
   spawned: [],
 }));
+const fakes = vi.hoisted((): Fakes => newFakes());
 
 function step(name: string): Promise<void> {
   fakes.calls.push(name);
+  if (fakes.ended.signal.aborted && name !== 'close') {
+    return Promise.reject(new Error(HIDDEN));
+  }
+  if (fakes.lostAt === name) {
+    // As in `pg`: the statement fails, and only then the client reports the end.
+    setImmediate(() => fakes.ended.abort());
+    return Promise.reject(serverError('57P01'));
+  }
   const err = fakes.fail[name];
   return err === undefined ? Promise.resolve() : Promise.reject(err);
 }
@@ -47,37 +68,68 @@ vi.mock('node:child_process', () => ({
     const command = args[1]!;
     fakes.calls.push(`pg-boss ${command}`);
     fakes.spawned.push({ file, args, options });
+    if (fakes.lostAt === `pg-boss ${command}`) {
+      // The real one runs until it is done, unless the signal stops it.
+      const signal = options['signal'] as AbortSignal | undefined;
+      let stopped = false;
+      signal?.addEventListener('abort', () => (stopped = true));
+      fakes.ended.abort();
+      done(
+        stopped ? Object.assign(new Error(HIDDEN), { code: 'ABORT_ERR' }) : null,
+        HIDDEN,
+        HIDDEN,
+      );
+      return;
+    }
     const end = fakes.child[command];
     done(end ? Object.assign(new Error(HIDDEN), end) : null, HIDDEN, HIDDEN);
   },
 }));
 
-vi.mock('../../src/db/client.js', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  createDb: () =>
-    Promise.resolve({
-      db: {},
-      migrate: () => step('migrate'),
-      pendingMigrations: () => step('pendingMigrations').then(() => fakes.pending),
-      close: () => step('close'),
-    }),
+vi.mock('../../src/db/migrate-connection.js', () => ({
+  openMigrateConnection: () =>
+    step('open').then(() =>
+      fakes.busy
+        ? null
+        : {
+            db: {},
+            signal: fakes.ended.signal,
+            isLost: () => Promise.resolve(fakes.ended.signal.aborted || fakes.lostAt !== null),
+            migrate: () => step('migrate'),
+            pendingMigrations: () => step('pendingMigrations').then(() => fakes.pending),
+            close: () => step('close'),
+          },
+    ),
+}));
+
+vi.mock('../../src/db/boss-checks.js', () => ({
+  hasSafeQueueTables: () => step('hasSafeQueueTables').then(() => fakes.safeQueues),
+  hasWaitingBuilds: () => step('hasWaitingBuilds').then(() => fakes.waitingBuilds),
 }));
 
 vi.mock('../../src/db/app-grants.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   assertAppRole: () => step('assertAppRole'),
   markNotReady: () => step('markNotReady'),
-  applyAppGrants: () => step('applyAppGrants'),
+  applyAppGrants: async (_db: unknown, _role: unknown, beforeCommit?: () => Promise<void>) => {
+    await step('applyAppGrants');
+    await beforeCommit?.();
+    fakes.calls.push('commit');
+  },
 }));
 
 const ALL_STEPS = [
+  'open',
   'assertAppRole',
   'markNotReady',
   'migrate',
+  'hasSafeQueueTables',
   'pg-boss migrate',
   'pg-boss doctor',
+  'hasWaitingBuilds',
   'applyAppGrants',
   'pendingMigrations',
+  'commit',
 ];
 
 /** What the command prints and returns, and the steps that it took. */
@@ -117,11 +169,7 @@ function serverError(code: string): Error {
 
 describe('Lệnh migrate', () => {
   beforeEach(() => {
-    fakes.calls = [];
-    fakes.fail = {};
-    fakes.pending = 0;
-    fakes.child = {};
-    fakes.spawned = [];
+    Object.assign(fakes, newFakes());
   });
 
   it('chạy đủ sáu bước đúng thứ tự rồi in Database ready', async () => {
@@ -156,6 +204,8 @@ describe('Lệnh migrate', () => {
     ['assertAppRole', 'ROLE'],
     ['markNotReady', 'ROLE'],
     ['migrate', 'MIGRATE'],
+    ['hasSafeQueueTables', 'BOSS_MIGRATE'],
+    ['hasWaitingBuilds', 'BOSS_DOCTOR'],
     ['applyAppGrants', 'GRANTS'],
     ['pendingMigrations', 'VERIFY'],
   ])('%s hỏng: dừng ngay, in %s và mã', async (name, label) => {
@@ -190,6 +240,41 @@ describe('Lệnh migrate', () => {
   it('còn migration chưa chạy ở bước cuối: VERIFY PENDING', async () => {
     fakes.pending = 1;
     expect(await run()).toEqual(failedAt('VERIFY PENDING', 'pendingMigrations'));
+  });
+
+  it('lệnh khác đang giữ khóa: ROLE BUSY, không làm bước nào', async () => {
+    fakes.busy = true;
+    expect(await run()).toEqual({ code: 1, stdout: '', stderr: 'ROLE BUSY\n', calls: ['open'] });
+  });
+
+  it('không mở được kết nối: ROLE và mã, không làm bước nào', async () => {
+    fakes.fail = { open: serverError('28P01') };
+    expect(await run()).toEqual({ code: 1, stdout: '', stderr: 'ROLE 28P01\n', calls: ['open'] });
+  });
+
+  it('phân vùng của hàng đợi không an toàn: chưa chạy lệnh con', async () => {
+    fakes.safeQueues = false;
+    expect(await run()).toEqual(failedAt('BOSS_MIGRATE QUEUE_UNSAFE', 'hasSafeQueueTables'));
+  });
+
+  it('còn chỉ mục chờ dựng: BOSS_DOCTOR BUILDING, không cấp quyền', async () => {
+    fakes.waitingBuilds = true;
+    expect(await run()).toEqual(failedAt('BOSS_DOCTOR BUILDING', 'hasWaitingBuilds'));
+  });
+
+  it.each([
+    ['assertAppRole', 'ROLE'],
+    ['markNotReady', 'ROLE'],
+    ['migrate', 'MIGRATE'],
+    ['hasSafeQueueTables', 'BOSS_MIGRATE'],
+    ['pg-boss migrate', 'BOSS_MIGRATE'],
+    ['pg-boss doctor', 'BOSS_DOCTOR'],
+    ['hasWaitingBuilds', 'BOSS_DOCTOR'],
+    ['applyAppGrants', 'GRANTS'],
+    ['pendingMigrations', 'VERIFY'],
+  ])('mất kết nối giữ khóa ở %s: dừng ngay với %s LOCK_LOST', async (name, label) => {
+    fakes.lostAt = name;
+    expect(await run()).toEqual(failedAt(`${label} LOCK_LOST`, name));
   });
 
   it('đóng kết nối hỏng: không che kết quả, không in lỗi', async () => {

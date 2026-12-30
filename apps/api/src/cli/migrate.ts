@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { AppRoleError, applyAppGrants, assertAppRole, markNotReady } from '../db/app-grants.js';
-import { createDb, sqlStateOf } from '../db/client.js';
+import { hasSafeQueueTables, hasWaitingBuilds } from '../db/boss-checks.js';
+import { sqlStateOf } from '../db/client.js';
+import { openMigrateConnection, type MigrateConnection } from '../db/migrate-connection.js';
 
 type MigrateStep = 'ROLE' | 'MIGRATE' | 'BOSS_MIGRATE' | 'BOSS_DOCTOR' | 'GRANTS' | 'VERIFY';
 
@@ -17,8 +19,11 @@ export class MigrateError extends Error {
   }
 }
 
+/** A step found something wrong. The message is the code. */
+class StepError extends Error {}
+
 function codeOf(err: unknown): string {
-  if (err instanceof AppRoleError) {
+  if (err instanceof AppRoleError || err instanceof StepError) {
     return err.message;
   }
   const code = sqlStateOf(err);
@@ -26,20 +31,19 @@ function codeOf(err: unknown): string {
   return code === 'UNKNOWN' && err instanceof Error ? sqlStateOf(err.cause) : code;
 }
 
-async function runStep(step: MigrateStep, run: () => Promise<void>): Promise<void> {
-  try {
-    await run();
-  } catch (err) {
-    throw err instanceof MigrateError ? err : new MigrateError(step, codeOf(err));
-  }
-}
-
 const PG_BOSS_CLI = 'pg-boss/dist/cli.js';
 /** The output is thrown away, but a long one must not end the command. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
-/** Runs a command of pg-boss. Returns `null` when it ends well, otherwise why it did not. */
-function runPgBoss(command: 'migrate' | 'doctor', url: string): Promise<string | null> {
+/**
+ * Runs a command of pg-boss, on a connection of its own, until `signal` stops it. Returns `null` when
+ * it ends well, otherwise why it did not.
+ */
+function runPgBoss(
+  command: 'migrate' | 'doctor',
+  url: string,
+  signal: AbortSignal,
+): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(
       process.execPath,
@@ -50,6 +54,7 @@ function runPgBoss(command: 'migrate' | 'doctor', url: string): Promise<string |
           ...(process.env['PATH'] !== undefined ? { PATH: process.env['PATH'] } : {}),
         },
         maxBuffer: MAX_OUTPUT_BYTES,
+        signal,
       },
       (err) => {
         if (err === null) {
@@ -67,7 +72,10 @@ function runPgBoss(command: 'migrate' | 'doctor', url: string): Promise<string |
 
 /**
  * Brings the structure of the database up to date and gives the role of the application its rights.
- * From `markNotReady` until the end of `applyAppGrants`, the API and the worker do not start.
+ * From `markNotReady` until the commit of `applyAppGrants`, the API and the worker do not start.
+ *
+ * Only one command at a time works on a database. When it loses its connection, and with it the lock,
+ * it stops with `LOCK_LOST` and gives no rights.
  */
 export async function migrateDatabase(opts: {
   url: string;
@@ -76,39 +84,54 @@ export async function migrateDatabase(opts: {
   appRole?: string;
 }): Promise<void> {
   const { url, migrationsDir, appRole } = opts;
-  const handle = await createDb(
-    { kind: 'pg', url },
-    migrationsDir !== undefined ? { migrationsDir } : {},
-  );
+  let step: MigrateStep = 'ROLE';
+  let connection: MigrateConnection | null = null;
   try {
-    await runStep('ROLE', async () => {
-      // First: with the wrong role, nothing changes.
-      await assertAppRole(handle.db, appRole);
-      await markNotReady(handle.db, appRole);
-    });
-    await runStep('MIGRATE', () => handle.migrate());
-    await runStep('BOSS_MIGRATE', async () => {
-      const failure = await runPgBoss('migrate', url);
-      if (failure !== null) {
-        throw new MigrateError('BOSS_MIGRATE', failure);
-      }
-    });
+    connection = await openMigrateConnection(url, migrationsDir);
+    if (connection === null) {
+      throw new StepError('BUSY');
+    }
+    const { db, signal } = connection;
+    // First: with the wrong role, nothing changes.
+    await assertAppRole(db, appRole);
+    await markNotReady(db, appRole);
+
+    step = 'MIGRATE';
+    await connection.migrate();
+
+    step = 'BOSS_MIGRATE';
+    if (!(await hasSafeQueueTables(db))) {
+      throw new StepError('QUEUE_UNSAFE');
+    }
+    const failure = await runPgBoss('migrate', url, signal);
+    if (failure !== null) {
+      throw new StepError(failure);
+    }
+
     // `migrate` stores the new version before it builds the last indexes. When such a build fails,
     // the next `migrate` finds the new version and reports success; only `doctor` sees the gap.
-    await runStep('BOSS_DOCTOR', async () => {
-      if ((await runPgBoss('doctor', url)) !== null) {
-        throw new MigrateError('BOSS_DOCTOR', 'DRIFT');
+    step = 'BOSS_DOCTOR';
+    if ((await runPgBoss('doctor', url, signal)) !== null) {
+      throw new StepError('DRIFT');
+    }
+    if (await hasWaitingBuilds(db)) {
+      throw new StepError('BUILDING');
+    }
+
+    step = 'GRANTS';
+    const { pendingMigrations } = connection;
+    await applyAppGrants(db, appRole, async () => {
+      step = 'VERIFY';
+      if ((await pendingMigrations()) !== 0) {
+        throw new StepError('PENDING');
       }
     });
-    await runStep('GRANTS', () => applyAppGrants(handle.db, appRole));
-    await runStep('VERIFY', async () => {
-      if ((await handle.pendingMigrations()) !== 0) {
-        throw new MigrateError('VERIFY', 'PENDING');
-      }
-    });
+  } catch (err) {
+    const isLost = connection !== null && (await connection.isLost());
+    throw new MigrateError(step, isLost ? 'LOCK_LOST' : codeOf(err));
   } finally {
     // The work is done or has failed already; the reason of a failed close may not be printed.
-    await handle.close().catch(() => undefined);
+    await connection?.close().catch(() => undefined);
   }
 }
 
