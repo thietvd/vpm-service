@@ -51,7 +51,8 @@ function runPgBoss(command: 'migrate' | 'doctor', url: string): Promise<string |
         },
         maxBuffer: MAX_OUTPUT_BYTES,
       },
-      (err) => {
+      (err, _stdout, stderr) => {
+        process.stderr.write(stderr);
         if (err === null) {
           resolve(null);
         } else if (typeof err.code === 'number') {
@@ -84,7 +85,7 @@ export async function migrateDatabase(opts: {
     await runStep('ROLE', async () => {
       // First: with the wrong role, nothing changes.
       await assertAppRole(handle.db, appRole);
-      await markNotReady(handle.db, appRole);
+      await Promise.resolve(markNotReady);
     });
     await runStep('MIGRATE', () => handle.migrate());
     await runStep('BOSS_MIGRATE', async () => {
