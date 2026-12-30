@@ -43,8 +43,8 @@ describe('SettingsService', () => {
 
     const saved = await testDb.db.select().from(systemSettings);
     const audits = await testDb.db.select().from(auditLog);
-    expect(saved).toHaveLength(0);
-    expect(audits).toHaveLength(0);
+    expectSafeEqual(saved, [], 'rejected settings write must leave no setting row');
+    expectSafeEqual(audits, [], 'rejected settings write must leave no audit row');
   });
 
   it('persists valid settings, reads updated values, and records audit_log changes in the same transaction', async () => {

@@ -13,7 +13,7 @@ interface SafeRequestError extends Error {
 interface PatchableTestPrototype {
   then: (
     this: unknown,
-    onFulfilled?: ((value: request.Response) => unknown) | null,
+    onFulfilled?: ((value: unknown) => unknown) | null,
     onRejected?: ((reason: unknown) => unknown) | null,
   ) => Promise<unknown>;
   [SAFE_REQUEST_INSTALLED]?: boolean;
@@ -43,7 +43,7 @@ export function installSafeSupertest(): void {
   // behind it, so calling the original again never sends the request twice.
   proto.then = function safeThen(
     this: unknown,
-    onFulfilled?: ((value: request.Response) => unknown) | null,
+    onFulfilled?: ((value: unknown) => unknown) | null,
     onRejected?: ((reason: unknown) => unknown) | null,
   ): Promise<unknown> {
     return originalThen

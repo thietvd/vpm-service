@@ -1,6 +1,8 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { ApiError } from '../../src/common/errors.js';
 import { extractRows } from '../../src/db/pg-utils.js';
 import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
@@ -257,7 +259,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'catalog'));
-    expect(auditsAfterConflict).toHaveLength(auditsBeforeConflict.length);
+    expectSafe(
+      auditsAfterConflict.length === auditsBeforeConflict.length,
+      'rejected catalog create must not add an audit row',
+    );
   });
 
   it('rejects adding new codes to non-extensible groups (GENDER) with 422 CATALOG_NOT_EXTENSIBLE', async () => {
@@ -290,7 +295,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'catalog'));
-    expect(auditsAfter).toHaveLength(auditsBefore.length);
+    expectSafe(
+      auditsAfter.length === auditsBefore.length,
+      'rejected catalog update must not add an audit row',
+    );
   });
 
   it('updates label_vi with audit_log, deactivates DEMO, respects include_inactive, and enforces CatalogService.assertCode', async () => {
@@ -555,7 +563,7 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
       .select({ id: catalogs.id })
       .from(catalogs)
       .where(eq(catalogs.group, 'OS'));
-    expect(beforeRows).toHaveLength(0);
+    expectSafeEqual(beforeRows, [], 'catalog code must not exist before the first create');
 
     const insertedCodes: string[] = [];
     const origTransaction = testApp.db.transaction.bind(testApp.db);
@@ -641,7 +649,7 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         .select({ id: catalogs.id })
         .from(catalogs)
         .where(eq(catalogs.group, 'OS'));
-      expect(beforeRows).toHaveLength(0);
+      expectSafeEqual(beforeRows, [], 'catalog code must not exist before the second create');
 
       const [maxAuditRow] = await testApp.db
         .select({ maxId: sql<number>`coalesce(max(${auditLog.id}), 0)::int` })

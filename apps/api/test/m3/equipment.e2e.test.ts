@@ -534,7 +534,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(noopPut.status).toBe(200);
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeNoop)).toEqual([]);
+    expectSafeEqual(
+      await getAuditRowsAfter(testApp.db, maxBeforeNoop),
+      [],
+      'no-op equipment update must not add an audit row',
+    );
   });
 
   it('filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries', async () => {
@@ -747,7 +751,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .send({ contact_ids: [contactA1Id, contactB1Id], base_contact_ids: [] });
     expect(badContactRes.status).toBe(422);
     expect(badContactRes.body).toMatchObject({ code: 'CONTACT_NOT_OF_CUSTOMER' });
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeBadContact)).toEqual([]);
+    expectSafeEqual(
+      await getAuditRowsAfter(testApp.db, maxBeforeBadContact),
+      [],
+      'rejected contact attach must not add an audit row',
+    );
 
     // Attach [A1, A2] -> exact 2 audit rows across entire audit_log
     const maxBeforeAttach = await getMaxAuditId(testApp.db);
@@ -962,7 +970,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(detailAfterBlocked.status).toBe(200);
     expect((detailAfterBlocked.body as EquipmentDetailDto).customer_id).toBe(customerAId);
 
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeBlocked)).toEqual([]);
+    expectSafeEqual(
+      await getAuditRowsAfter(testApp.db, maxBeforeBlocked),
+      [],
+      'blocked customer change must not add an audit row',
+    );
 
     // Unlink contacts first, then change customer_id -> 200
     const maxBeforeUnlink = await getMaxAuditId(testApp.db);

@@ -6,6 +6,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createAdminUser, runCreateAdminCli } from '../../src/cli/create-admin.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
@@ -278,7 +279,7 @@ describe(
         .select({ id: users.id })
         .from(users)
         .where(eq(users.username, 'admin.limited'));
-      expect(notCreated).toHaveLength(0);
+      expectSafeEqual(notCreated, [], 'rejected user create must leave no user row');
       expect(await auditCount()).toBe(before);
 
       const createGlobal = await request(server)
@@ -1475,7 +1476,11 @@ describe(
         .from(users)
         .where(eq(users.id, mgr1.id))
         .limit(1);
-      expect(dbMgr1).toEqual({ locked: true, full_name: 'C2 Manager Lock' });
+      expectSafeEqual(
+        dbMgr1,
+        { locked: true, full_name: 'C2 Manager Lock' },
+        'rejected self update must leave the locked manager unchanged',
+      );
 
       // C2 (ii): ADMIN removes user.manage from C2_BARRIER_MGR while mgr2's PUT /users/{victim} waits on RBAC_ADMIN -> 403
       const barrierRoleVersion = await versionOf(testApp.db, 'role', barrierRoleId);
@@ -1798,9 +1803,15 @@ describe(
           }),
       );
       expect(postNoTeamCapture.result.status).toBe(201);
-      expect(postNoTeamCapture.queries.filter((q) => /"station_id"/i.test(q.sql))).toHaveLength(0);
-      expect(postNoTeamCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql))).toHaveLength(
-        0,
+      expectSafeEqual(
+        postNoTeamCapture.queries.filter((q) => /"station_id"/i.test(q.sql)),
+        [],
+        'create without team must not read station rows',
+      );
+      expectSafeEqual(
+        postNoTeamCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql)),
+        [],
+        'create without team must not take a shared row lock',
       );
     });
 

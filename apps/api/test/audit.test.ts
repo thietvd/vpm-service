@@ -316,7 +316,7 @@ describe('AuditService and audit_log append-only enforcement', () => {
     ).rejects.toThrow('force rollback');
 
     const rows = await testDb.db.select().from(auditLog);
-    expect(rows).toHaveLength(0);
+    expectSafeEqual(rows, [], 'rolled back transaction must leave no audit row');
   });
 
   it('writes rows on commit, masks default secret fields on write, and rejects UPDATE, DELETE and TRUNCATE as append-only', async () => {

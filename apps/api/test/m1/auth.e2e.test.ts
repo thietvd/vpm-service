@@ -3,6 +3,7 @@ import { Controller, Get } from '@nestjs/common';
 import { asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { Public } from '../../src/modules/m1-platform/core/auth.guard.js';
@@ -1266,7 +1267,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select({ id: userSessions.id })
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id));
-    expect(sessions).toHaveLength(0);
+    expectSafeEqual(sessions, [], 'no user_session row must be created');
   });
 
   it('shares failed_login_count lockout on changePassword: locks on 5th wrong current_password, revokes all sessions, audits CURRENT_PASSWORD_INVALID and LOCKED, blocks locked user, and resets counter on success', async () => {

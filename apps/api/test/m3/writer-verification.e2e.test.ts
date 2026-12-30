@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import * as cryptoModule from '../../src/common/crypto.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import {
@@ -209,14 +210,14 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       .select()
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, baseEqId));
-    expect(links).toHaveLength(0);
+    expectSafeEqual(links, [], 'rejected writer must leave no equipment_contact link');
 
     const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
       entity: 'equipment_contact',
       entityId: String(baseEqId),
       userId: m3Writer.id,
     });
-    expect(audits).toHaveLength(0);
+    expectSafeEqual(audits, [], 'rejected writer must not add an audit row (contact attach)');
   });
 
   describe.runIf(HAS_POSTGRES)('PostgreSQL real concurrency races (M3 & GET BIOS)', () => {
@@ -266,7 +267,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         entityId: String(baseEqId),
         userId: actor.id,
       });
-      expect(audits).toHaveLength(0);
+      expectSafeEqual(audits, [], 'rejected writer must not add an audit row (terminal update)');
     });
 
     it('revoke-first (GET BIOS permission revoked): blocks on role lock, returns 403 BEFORE decryptSecret and writes zero BIOS_PASSWORD_VIEWED audit', async () => {
@@ -317,7 +318,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           entityId: String(baseEqId),
           userId: actor.id,
         });
-        expect(audits).toHaveLength(0);
+        expectSafeEqual(audits, [], 'rejected writer must not add an audit row (BIOS read)');
       } finally {
         decryptSpy.mockRestore();
       }
@@ -360,7 +361,11 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           entityId: String(baseEqId),
           userId: actor.id,
         });
-        expect(audits).toHaveLength(0);
+        expectSafeEqual(
+          audits,
+          [],
+          'rejected writer must not add an audit row (BIOS read after revoke)',
+        );
       } finally {
         decryptSpy.mockRestore();
       }
@@ -628,14 +633,14 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .select()
         .from(equipmentContacts)
         .where(eq(equipmentContacts.equipment_id, eqId));
-      expect(links).toHaveLength(0);
+      expectSafeEqual(links, [], 'rolled back writer must leave no equipment_contact link');
 
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'equipment_contact',
         entityId: String(eqId),
         userId: actor.id,
       });
-      expect(audits).toHaveLength(0);
+      expectSafeEqual(audits, [], 'rolled back writer must not add an audit row');
 
       const followUp = await request(server)
         .put(`/api/v1/equipment/${eqId}/contacts`)

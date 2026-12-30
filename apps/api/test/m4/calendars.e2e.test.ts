@@ -170,7 +170,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .where(eq(holidays.calendar_id, v1.id))
       .orderBy(asc(holidays.date));
     expect(dbV1Before).toBeDefined();
-    expect(dbV1HolidaysBefore).toHaveLength(0);
+    expectSafeEqual(dbV1HolidaysBefore, [], 'new calendar version 1 must have no holiday row');
 
     // Verify exact audit_log rows for v1 create
     const v1Audit = await auditRowsAfter(auditBeforeV1);
@@ -328,8 +328,12 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .from(holidays)
       .where(eq(holidays.calendar_id, v1.id))
       .orderBy(asc(holidays.date));
-    expect(dbV1AfterV2).toEqual(dbV1Before);
-    expect(dbV1HolidaysAfterV2).toEqual(dbV1HolidaysBefore);
+    expectSafeEqual(dbV1AfterV2, dbV1Before, 'calendar v1 row must be unchanged after creating v2');
+    expectSafeEqual(
+      dbV1HolidaysAfterV2,
+      dbV1HolidaysBefore,
+      'calendar v1 holidays must be unchanged after creating v2',
+    );
 
     // Capture DB snapshot of v2 right after v2 creation (before v3/v4)
     const [dbV2Before] = await testApp.db
@@ -505,10 +509,26 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .from(holidays)
       .where(eq(holidays.calendar_id, v2.id))
       .orderBy(asc(holidays.date));
-    expect(dbV1After).toEqual(dbV1Before);
-    expect(dbV1HolidaysAfter).toEqual(dbV1HolidaysBefore);
-    expect(dbV2After).toEqual(dbV2Before);
-    expect(dbV2HolidaysAfter).toEqual(dbV2HolidaysBefore);
+    expectSafeEqual(
+      dbV1After,
+      dbV1Before,
+      'calendar v1 row must be unchanged after a later version',
+    );
+    expectSafeEqual(
+      dbV1HolidaysAfter,
+      dbV1HolidaysBefore,
+      'calendar v1 holidays must be unchanged after a later version',
+    );
+    expectSafeEqual(
+      dbV2After,
+      dbV2Before,
+      'calendar v2 row must be unchanged after a later version',
+    );
+    expectSafeEqual(
+      dbV2HolidaysAfter,
+      dbV2HolidaysBefore,
+      'calendar v2 holidays must be unchanged after a later version',
+    );
 
     // GET /sla/calendars/:id reads v2 accurately
     const getV2 = await request(server)
@@ -649,7 +669,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       });
     expect(sameEffNoop.status).toBe(200);
     expect((sameEffNoop.body as WorkCalendarResponse).version).toBe(6);
-    expect(await auditRowsAfter(auditBeforeSameEff)).toEqual([]);
+    expectSafeEqual(
+      await auditRowsAfter(auditBeforeSameEff),
+      [],
+      'same effective date rejection must not add an audit row',
+    );
 
     // 9. PUT /sla/holidays changing ONLY effective_from (holidays identical) -> creates v7 + exact 2 audit rows (Review round 2 item 2)
     const newHolEff = '2026-08-01T00:00:00+07:00';
@@ -1294,7 +1318,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
-    expect(await calendarState(customerId)).toEqual(before);
+    expectSafeEqual(
+      await calendarState(customerId),
+      before,
+      'calendar state must be unchanged after the first rejected write',
+    );
   });
 
   it('PUT /sla/holidays: id bản cũ vẫn 409 khi nội dung trùng bản mới nhất (#154)', async () => {
@@ -1309,7 +1337,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
-    expect(await calendarState(customerId)).toEqual(before);
+    expectSafeEqual(
+      await calendarState(customerId),
+      before,
+      'calendar state must be unchanged after the second rejected write',
+    );
   });
 
   it('PUT /sla/calendars/:id: id bản cũ kèm base_version mới nhất -> 409, ngày lễ bản mới nhất còn nguyên (#154)', async () => {
@@ -1325,7 +1357,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
-    expect(await calendarState(customerId)).toEqual(before);
+    expectSafeEqual(
+      await calendarState(customerId),
+      before,
+      'calendar state must be unchanged after the third rejected write',
+    );
   });
 
   it('id mới nhất kèm base_version cũ -> 409 ở cả hai đường, không ghi gì (#154)', async () => {
@@ -1353,8 +1389,16 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     });
     expect(calRes.body).toMatchObject(stale);
     expect(holRes.body).toMatchObject(stale);
-    expect(calAfter).toEqual(calBefore);
-    expect(holAfter).toEqual(holBefore);
+    expectSafeEqual(
+      calAfter,
+      calBefore,
+      'calendar rows must be unchanged after concurrent rejections',
+    );
+    expectSafeEqual(
+      holAfter,
+      holBefore,
+      'holiday rows must be unchanged after concurrent rejections',
+    );
   });
 
   it('[Hồi quy] id và base_version mới nhất vẫn ghi được: sửa lịch giữ ngày lễ, sửa ngày lễ giữ giờ (#154)', async () => {

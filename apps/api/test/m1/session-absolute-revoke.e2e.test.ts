@@ -4,6 +4,7 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
@@ -1203,7 +1204,7 @@ describe(
           await testApp.db.delete(userSessions).where(eq(userSessions.id, lateSessionId));
           updateCalls.length = 0;
           expect((await putSettings(admin, { [settingKey]: secondValue })).status).toBe(200);
-          expect(updateCalls).toEqual([]);
+          expectSafeEqual(updateCalls, [], 'no update statement must be issued');
         } finally {
           txSpy.mockRestore();
         }
@@ -1519,7 +1520,7 @@ describe(
           const committedSettings = await timeoutApp.db
             .select({ key: systemSettings.key, value: systemSettings.value })
             .from(systemSettings);
-          expect(committedSettings).toEqual([]);
+          expectSafeEqual(committedSettings, [], 'rolled back settings must not be committed');
           const readBack = await getSettings(timeoutAdmin, timeoutApp);
           expect(readBack.status).toBe(200);
           expect(readBack.body).toMatchObject({
@@ -1732,7 +1733,7 @@ describe(
                 'auth.session_absolute_hours',
               ]),
             );
-          expect(settingRows).toEqual([]);
+          expectSafeEqual(settingRows, [], 'timed out settings write must leave no setting row');
           expect(await getRevokedAt(target.sessionId)).toBeNull();
 
           // Subsequent normal request succeeds -> pool recovered cleanly from terminated connection

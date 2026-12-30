@@ -3,6 +3,7 @@ import { PERMISSIONS } from '@vpm/shared';
 import { asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { parseAuditJson } from '../helpers/audit-json.js';
 import { RequirePermission } from '../../src/modules/m1-platform/core/require-permission.js';
@@ -111,7 +112,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       .select()
       .from(rolePermissions)
       .where(eq(rolePermissions.role_id, adminRole!.id));
-    expect(adminPermRows).toHaveLength(0);
+    expectSafeEqual(adminPermRows, [], 'ADMIN must have no role_permission row');
   });
 
   it('rejects non-admin roles calling /roles endpoints with 403 FORBIDDEN', async () => {
@@ -522,13 +523,16 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       .select()
       .from(rolePermissions)
       .where(eq(rolePermissions.role_id, signerRole!.id));
-    expect(signerPermRows).toHaveLength(0);
+    expectSafeEqual(signerPermRows, [], 'CUSTOMER_SIGNER must have no role_permission row');
 
     const auditsAfterRejected = await testApp.db
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'role'));
-    expect(auditsAfterRejected).toHaveLength(auditsBefore.length);
+    expectSafe(
+      auditsAfterRejected.length === auditsBefore.length,
+      'rejected role update must not add an audit row',
+    );
 
     // Non-ADMIN role.manage caller lacking customer.view gets 403 FORBIDDEN (checked before 422 ROLE_PROTECTED)
     const narrowRoleRes = await request(server)

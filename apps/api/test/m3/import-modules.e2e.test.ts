@@ -263,7 +263,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect(body.errors[1]?.message).toBe(body.errors[2]?.message);
 
     // X1 modules and all tables + audit_log untouched
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeScope);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeScope,
+      'out of scope module import must leave all tables unchanged',
+    );
   });
 
   it('imports iService Export Modules Inquiry format (row 1 Model, 10 headers, row 3 data, serial_no & parent_id NULL)', async () => {
@@ -311,12 +315,14 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect((numRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'CELL_MUST_BE_TEXT' }),
     ]);
-    expect(
+    expectSafeEqual(
       await testApp.db
         .select()
         .from(equipmentModules)
         .where(eq(equipmentModules.equipment_id, eq123!.id)),
-    ).toEqual([]);
+      [],
+      'numeric cell module import must write no module',
+    );
 
     const header10 = [
       'No.',
@@ -724,7 +730,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await snapshotAllTables(testApp)).toEqual(snapBefore51Dry);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBefore51Dry,
+      'module import dry run must leave all tables unchanged',
+    );
     expect(
       (
         await testApp.db
@@ -809,7 +819,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       ],
       warnings: [],
     });
-    expect(await getAuditAfter(testApp, auditBeforeAllBad)).toEqual([]);
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeAllBad),
+      [],
+      'all-invalid module import must not add an audit row',
+    );
 
     // 5. Mixed: M1 row 2 valid (P1), row 3 empty sparepart_code; M2 row 4 valid (P2)
     const mixedBuf = await buildRawXlsx([
@@ -835,7 +849,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       ],
       warnings: [],
     });
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeAon);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeAon,
+      'all-or-nothing module import must leave all tables unchanged',
+    );
 
     // VALID_ONLY -> row 2 gets EQUIPMENT_HAS_ERRORS (column: null), row 3 VALIDATION_FAILED, M1 keeps P0, M2 gets P2
     const auditBeforeVo = await getMaxAuditId(testApp);
@@ -955,7 +973,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const resErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resErr.status).toBe(500);
     expect((resErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'module import failing on insert must roll back all tables',
+    );
     expect(
       (
         await testApp.db
@@ -985,7 +1007,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const resApiErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resApiErr.status).toBe(500);
     expect((resApiErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'module import failing on audit must roll back all tables',
+    );
     expect(
       (
         await testApp.db

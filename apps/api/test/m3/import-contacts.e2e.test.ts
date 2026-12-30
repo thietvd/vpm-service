@@ -2,6 +2,7 @@ import type { ImportResult } from '@vpm/shared';
 import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
 import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { ApiError } from '../../src/common/errors.js';
@@ -218,7 +219,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect(body.errors[0]?.message).toBe(body.errors[1]?.message);
     expect(body.errors[1]?.message).toBe(body.errors[2]?.message);
 
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeScope);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeScope,
+      'out of scope contact import must leave all tables unchanged',
+    );
   });
 
   it('nhận cột giới tính bằng mã, nhãn tiếng Việt và nhãn tiếng Anh, giá trị lạ vẫn báo lỗi dòng', async () => {
@@ -337,7 +342,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeDry);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeDry,
+      'contact import dry run must leave all tables unchanged',
+    );
 
     const auditBeforeReal = await getMaxAuditId(testApp);
     const realRes = await postContactsImport(testApp, admin, buf1, 'VALID_ONLY', 'false');
@@ -426,8 +435,15 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((badRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'mobile_phone', code: 'VALIDATION_FAILED' }),
     ]);
-    expect(await testApp.db.select().from(contacts)).toHaveLength(3);
-    expect(await getAuditAfter(testApp, auditBeforeBad)).toEqual([]);
+    expectSafe(
+      (await testApp.db.select().from(contacts)).length === 3,
+      'invalid contact import must not add a contact',
+    );
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeBad),
+      [],
+      'invalid contact import must not add an audit row',
+    );
 
     // 3a. Item 7 (plan exact data): 2 contacts BOTH named 'C1' with phone '0900000123' under same customer -> REF_AMBIGUOUS at name
     await testApp.db
@@ -449,7 +465,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((exactAmbigRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
     ]);
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeExactAmbig);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeExactAmbig,
+      'ambiguous contact import must leave all tables unchanged',
+    );
 
     // 3b. Case-insensitive + formatted-phone ambiguous contacts ('C-Case' vs 'c-case' with same digits) -> REF_AMBIGUOUS at name
     await testApp.db.insert(contacts).values([
@@ -472,7 +492,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((caseAmbigRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
     ]);
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeCaseAmbig);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeCaseAmbig,
+      'case-ambiguous contact import must leave all tables unchanged',
+    );
 
     // 4. Item 6: BOTH '123' and '00123' exist -> numeric 123 fails CELL_MUST_BE_TEXT (links to neither);
     //    text "00123" and "  ''00123 " link ONLY to '00123' (leaving '123' untouched)
@@ -510,7 +534,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((numContactRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'CELL_MUST_BE_TEXT' }),
     ]);
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeNum);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeNum,
+      'numeric cell contact import must leave all tables unchanged',
+    );
 
     const auditBeforeZeros = await getMaxAuditId(testApp);
     const leadingZeroContactBuf = await buildXlsx(
@@ -538,12 +566,14 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(
+    expectSafeEqual(
       await testApp.db
         .select()
         .from(equipmentContacts)
         .where(eq(equipmentContacts.equipment_id, eq123!.id)),
-    ).toEqual([]);
+      [],
+      'rejected contact import must leave no equipment_contact link',
+    );
     const [cZ1] = await testApp.db.select().from(contacts).where(eq(contacts.name, 'C-Z1'));
     const [cZ2] = await testApp.db.select().from(contacts).where(eq(contacts.name, 'C-Z2'));
     const eq00123Links = await testApp.db
@@ -646,7 +676,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((quoteContactRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'VALIDATION_FAILED' }),
     ]);
-    expect(await getAuditAfter(testApp, auditBeforeQuote)).toEqual([]);
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeQuote),
+      [],
+      'quoted value contact import must not add an audit row',
+    );
   });
 
   it('enforces max 200 contacts per equipment limit (Task 7 limit)', async () => {
@@ -827,7 +861,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((resErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
     expect(observedContactsInTx).toBe(2);
     expect(observedLinksInTx).toBe(2);
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'contact import failing on the second row must roll back all tables',
+    );
 
     // 2. Unexpected write-phase ApiError(422) AFTER links inserted -> 500 INTERNAL_ERROR + full rollback
     observedLinksInTx = 0;
@@ -850,7 +888,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((resApiErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
     expect(observedContactsInTx).toBe(2);
     expect(observedLinksInTx).toBe(2);
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'contact import failing on audit must roll back all tables',
+    );
 
     spy.mockRestore();
   });

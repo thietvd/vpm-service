@@ -2815,7 +2815,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
       warnings: [],
     });
-    expect(await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN B'))).toEqual([]);
+    expectSafeEqual(
+      await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN B')),
+      [],
+      'rejected import must not create the branch',
+    );
     const [cnA] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN A'));
     const [eqC1] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C1'));
     const [eqC2] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C2'));
