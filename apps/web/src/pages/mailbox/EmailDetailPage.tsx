@@ -43,7 +43,7 @@ import { useLatestRecord } from '../users/useLatestRecord';
 import { formatUserDateTime } from '../users/user-helpers';
 import { EmailActionBar, type EmailAction } from './EmailActionBar';
 import { EmailIgnoreModal } from './EmailIgnoreModal';
-import { EmailManualModal } from './EmailManualModal';
+import { EmailManualModal, type BaseEquipmentStatus } from './EmailManualModal';
 import { EmailSourcePanel } from './EmailSourcePanel';
 import { EmailStateBadge } from './EmailStateBadge';
 import { announceLeftScope, useMailReturn } from './mail-return';
@@ -135,6 +135,12 @@ function EmailDetail({ emailId }: { emailId: number }) {
    */
   const hasFreshEmail = latest.status === 'ready';
   const needsFreshEmail = isOutdated && !hasFreshEmail;
+  const [confirmedEquipmentSeq, setConfirmedEquipmentSeq] = useState(() =>
+    latest.status === 'ready' ? revocations.equipment : 0,
+  );
+  if (latest.status === 'ready' && revocations.equipment > confirmedEquipmentSeq) {
+    setConfirmedEquipmentSeq(revocations.equipment);
+  }
   useEffect(() => {
     if (hasFreshEmail) {
       clearOutdated();
@@ -265,11 +271,16 @@ function EmailDetail({ emailId }: { emailId: number }) {
   ): Promise<void> => {
     const expectedScope = scopeGenAtRender;
     const sentRevoked = getRevocations(userId).mails;
+    const isBaseEquipmentUnconfirmedNow =
+      action === 'EDIT' &&
+      modal?.base.manual?.equipment != null &&
+      getRevocations(userId).equipment > confirmedEquipmentSeq;
     // Bị từ chối thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
     if (
       submittingRef.current ||
       queryClient.getQueryData(detailKey) === undefined ||
-      !isMailAllowedNow()
+      !isMailAllowedNow() ||
+      isBaseEquipmentUnconfirmedNow
     ) {
       return;
     }
@@ -366,6 +377,18 @@ function EmailDetail({ emailId }: { emailId: number }) {
       </Stack>
     );
   }
+
+  const isBaseEquipmentUnconfirmed =
+    modal !== null &&
+    modal.kind === 'EDIT' &&
+    modal.base.manual?.equipment !== null &&
+    modal.base.manual?.equipment !== undefined &&
+    revocations.equipment > confirmedEquipmentSeq;
+  const baseEquipment: BaseEquipmentStatus = modal?.isBaseEquipmentStale
+    ? 'changed'
+    : isBaseEquipmentUnconfirmed
+      ? 'unconfirmed'
+      : 'ok';
 
   const modalProps = {
     isSubmitting: pending !== null,
@@ -565,7 +588,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
           base={modal.base}
           error={modal.error}
           isMailAllowedNow={isMailAllowedNow}
-          isBaseEquipmentStale={modal.isBaseEquipmentStale}
+          baseEquipment={baseEquipment}
+          latest={latest}
           {...modalProps}
           onSubmit={saveManual}
         />

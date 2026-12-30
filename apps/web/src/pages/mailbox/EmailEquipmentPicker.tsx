@@ -106,6 +106,7 @@ export function useEquipmentSearch(
 export interface EmailEquipmentPickerProps {
   search: ReturnType<typeof useEquipmentSearch>;
   picked: PickedEquipment | null;
+  hiddenEquipmentId?: number | null;
   needsRepick: boolean;
   /** Mã máy hệ thống đọc từ thư, đã thành câu. `null` khi thư chưa được đọc. */
   readText: string | null;
@@ -117,6 +118,7 @@ export interface EmailEquipmentPickerProps {
 export function EmailEquipmentPicker({
   search,
   picked,
+  hiddenEquipmentId = null,
   needsRepick,
   readText,
   isLocked,
@@ -177,7 +179,11 @@ export function EmailEquipmentPicker({
     },
   ];
 
-  const devices = source.data?.items ?? [];
+  const rawDevices = source.data?.items ?? [];
+  const devices =
+    hiddenEquipmentId === null
+      ? rawDevices
+      : rawDevices.filter((item) => item.id !== hiddenEquipmentId);
   const totalPages = Math.max(1, Math.ceil((source.data?.total ?? 0) / PAGE_SIZE));
 
   return (
