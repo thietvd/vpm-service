@@ -189,7 +189,11 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
     );
     expect(accepted.status).toBe(200);
     const after = await storedUser(testApp.db, target.id);
-    expect(after.stationRows.map((row) => row.station_id)).toEqual([hnChildId, hnGrandchildId]);
+    expectSafeEqual(
+      after.stationRows.map((row) => row.station_id),
+      [hnChildId, hnGrandchildId],
+      'the accepted PUT must store exactly the two stations',
+    );
     const audit = await awaitSensitiveDb(
       'read audit',
       getAuditRowsAfter(testApp.db, auditStart, {}),
@@ -329,11 +333,11 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
         filters_json: filters,
       });
       expect(res.status, screenCode).toBe(200);
-      expect(res.body, screenCode).toEqual({
-        screen_code: screenCode,
-        columns_json: columns,
-        filters_json: filters,
-      });
+      expectSafeEqual(
+        res.body,
+        { screen_code: screenCode, columns_json: columns, filters_json: filters },
+        'PUT /me/preferences must answer with the saved screen only',
+      );
     };
     const read = async () => {
       const out: unknown[] = [];
@@ -351,31 +355,47 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
     };
 
     await save('EQ-01', ['serial_no'], { has_sla: true });
-    expect(await read(), 'AD-06 is still unsaved').toEqual([
-      { screen_code: 'EQ-01', columns_json: ['serial_no'], filters_json: { has_sla: true } },
-      { screen_code: 'AD-06', columns_json: null, filters_json: null },
-    ]);
+    expectSafeEqual(
+      await read(),
+      [
+        { screen_code: 'EQ-01', columns_json: ['serial_no'], filters_json: { has_sla: true } },
+        { screen_code: 'AD-06', columns_json: null, filters_json: null },
+      ],
+      'AD-06 is still unsaved',
+    );
 
     await save('AD-06', ['station'], { active: true });
-    expect(await read(), 'the first save of AD-06 keeps EQ-01').toEqual([
-      { screen_code: 'EQ-01', columns_json: ['serial_no'], filters_json: { has_sla: true } },
-      { screen_code: 'AD-06', columns_json: ['station'], filters_json: { active: true } },
-    ]);
+    expectSafeEqual(
+      await read(),
+      [
+        { screen_code: 'EQ-01', columns_json: ['serial_no'], filters_json: { has_sla: true } },
+        { screen_code: 'AD-06', columns_json: ['station'], filters_json: { active: true } },
+      ],
+      'the first save of AD-06 keeps EQ-01',
+    );
 
     await save('EQ-01', ['model', 'os'], { has_sla: false });
-    expect(await read(), 'an edit of EQ-01 keeps AD-06').toEqual([
-      { screen_code: 'EQ-01', columns_json: ['model', 'os'], filters_json: { has_sla: false } },
-      { screen_code: 'AD-06', columns_json: ['station'], filters_json: { active: true } },
-    ]);
+    expectSafeEqual(
+      await read(),
+      [
+        { screen_code: 'EQ-01', columns_json: ['model', 'os'], filters_json: { has_sla: false } },
+        { screen_code: 'AD-06', columns_json: ['station'], filters_json: { active: true } },
+      ],
+      'an edit of EQ-01 keeps AD-06',
+    );
 
     await save('AD-06', ['lead', 'members'], { active: false });
-    expect(await read(), 'an edit of AD-06 keeps EQ-01').toEqual([
-      { screen_code: 'EQ-01', columns_json: ['model', 'os'], filters_json: { has_sla: false } },
-      {
-        screen_code: 'AD-06',
-        columns_json: ['lead', 'members'],
-        filters_json: { active: false },
-      },
-    ]);
+    expectSafeEqual(
+      await read(),
+      [
+        { screen_code: 'EQ-01', columns_json: ['model', 'os'], filters_json: { has_sla: false } },
+        {
+          screen_code: 'AD-06',
+          columns_json: ['lead', 'members'],
+          filters_json: { active: false },
+        },
+      ],
+      'an edit of AD-06 keeps EQ-01',
+    );
   });
 });

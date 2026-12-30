@@ -8,6 +8,7 @@ import { extractRows } from '../../src/db/pg-utils.js';
 import { catalogs } from '../../src/modules/m1-platform/schema.js';
 import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import {
   createAndLoginUser,
   insertTestCustomer,
@@ -54,12 +55,9 @@ async function expectAuditRows(
   expectSafeEqual(actual.sort(), wanted.sort(), 'audit rows differ (values withheld)');
 }
 
-/** Now by the clock of the database, cut to the millisecond like the stored `at`. */
-async function dbNow(db: Db): Promise<string> {
-  const res = await db.execute<{ now: string }>(
-    sql`SELECT date_trunc('milliseconds', clock_timestamp())::text AS now`,
-  );
-  return extractRows<{ now: string }>(res)[0]!.now;
+/** Now by the clock of the application, which is the one that writes `at` (`audit.service.ts`). */
+function appNow(): string {
+  return new Date().toISOString();
 }
 
 /** Counts the audit rows after `afterId` before, inside and after the window, in the database. */
@@ -82,6 +80,22 @@ interface CatalogUse {
   record: 'branch' | 'contact' | 'equipment';
 }
 
+/**
+ * The only fields that a save of a new name may change. The name field comes first.
+ * No response of these records carries `updated_by`.
+ */
+const CHANGED_BY_SAVE: Record<CatalogUse['record'], readonly string[]> = {
+  branch: ['name', 'version', 'updated_at'],
+  contact: ['name', 'version', 'updated_at'],
+  equipment: ['serial_no', 'version', 'updated_at'],
+};
+
+function keptBySave(use: CatalogUse, record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !CHANGED_BY_SAVE[use.record].includes(key)),
+  );
+}
+
 /** Every field of a record that takes a code from a catalog group. */
 const CATALOG_USES: CatalogUse[] = [
   { group: 'BRANCH_TYPE', code: 'TEST', field: 'type', record: 'branch' },
@@ -98,12 +112,24 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
   let admin: LoggedInTestUser;
   let stationId: number;
   let customerId: number;
+  let equipmentBranchId: number;
+  let slaLevelId: number;
 
   beforeAll(async () => {
     testApp = await createTestApp();
     server = testApp.app.getHttpServer();
     stationId = (await insertTestStation(testApp.db, { name: 'EV Audit HN' })).id;
     customerId = (await insertTestCustomer(testApp.db, { name: 'EV Bank' })).id;
+    const [branch] = await testApp.db
+      .insert(branches)
+      .values({ customer_id: customerId, name: 'EV Equipment Branch' })
+      .returning({ id: branches.id });
+    equipmentBranchId = branch!.id;
+    const [slaLevel] = await testApp.db
+      .insert(slaLevels)
+      .values({ name: 'EV SLA', active: true })
+      .returning({ id: slaLevels.id });
+    slaLevelId = slaLevel!.id;
     admin = await createAndLoginUser(testApp.db, server, {
       username: 'ev.audit.admin',
       all_stations: true,
@@ -115,9 +141,9 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
     await testApp.close();
   });
 
-  it('EV-05a: the at of every audit row lies between the database clock before and after the action', async () => {
+  it('EV-05a: the at of every audit row lies between the application clock before and after the action', async () => {
     const startCreate = await getMaxAuditId(testApp.db);
-    const beforeCreate = await dbNow(testApp.db);
+    const beforeCreate = appNow();
     const created = await sendJson(server, admin, 'post', '/stations', {
       parent_id: null,
       name: 'EV Window',
@@ -126,7 +152,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       city: null,
       active: true,
     });
-    const afterCreate = await dbNow(testApp.db);
+    const afterCreate = appNow();
     expect(created.status).toBe(201);
     // name, type, province, active
     expect(
@@ -136,7 +162,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
 
     const { id } = created.body as { id: number };
     const startUpdate = await getMaxAuditId(testApp.db);
-    const beforeUpdate = await dbNow(testApp.db);
+    const beforeUpdate = appNow();
     const updated = await sendJson(server, admin, 'put', `/stations/${id}`, {
       parent_id: null,
       name: 'EV Window Renamed',
@@ -146,7 +172,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       active: true,
       base_version: 1,
     });
-    const afterUpdate = await dbNow(testApp.db);
+    const afterUpdate = appNow();
     expect(updated.status).toBe(200);
     // name, type
     expect(
@@ -172,7 +198,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
           parent_code: null,
           label_vi: 'Mẫu B',
           label_en: 'Model B',
-          sort: 902,
+          sort: 0,
           active: false,
         },
       ],
@@ -199,7 +225,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
         ['catalog', b, 'code', null, 'EV_MODEL_B'],
         ['catalog', b, 'label_vi', null, 'Mẫu B'],
         ['catalog', b, 'label_en', null, 'Model B'],
-        ['catalog', b, 'sort', null, '902'],
+        ['catalog', b, 'sort', null, '0'],
         ['catalog', b, 'active', null, 'false'],
       ],
       'create catalog codes',
@@ -216,6 +242,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
     const leadA = await person('ev.lead.a', 'TEAM_LEAD');
     const leadB = await person('ev.lead.b', 'TEAM_LEAD');
     const member = await person('ev.member', 'ENG');
+    const newMember = await person('ev.member.b', 'ENG');
 
     const createStart = await getMaxAuditId(testApp.db);
     const created = await sendJson(server, admin, 'post', '/teams', {
@@ -261,18 +288,86 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       ],
       'edit team',
     );
+
+    // One member leaves and another joins; nothing else of the team changes.
+    const swapStart = await getMaxAuditId(testApp.db);
+    const swapped = await sendJson(server, admin, 'put', `/teams/${id}`, {
+      name: 'EV Team Renamed',
+      lead_user_id: leadB.id,
+      active: false,
+      member_ids: [newMember.id],
+      base_version: 2,
+    });
+    expect(swapped.status).toBe(200);
+    await expectAuditRows(
+      testApp.db,
+      swapStart,
+      admin.id,
+      [
+        ['team', id, 'member_ids', `[${member.id}]`, `[${newMember.id}]`],
+        ['user', member.id, 'team_id', String(id), null],
+        ['user', newMember.id, 'team_id', null, String(id)],
+      ],
+      'swap a member',
+    );
   });
 
-  /** Create body of a record. `extra` sets the code under test; other codes stay active. */
+  /**
+   * Create body of a record. Every field that the create schema lets a caller write has its own
+   * value, so a save that drops or mixes up one of them shows. The code under test replaces the
+   * default of its field; the other codes stay active.
+   */
   function recordBody(use: CatalogUse, name: string): Record<string, unknown> {
     const base = {
-      branch: { name },
-      contact: { name, mobile_phone: '0900000501' },
+      branch: {
+        name,
+        address: 'EV Branch Address',
+        type: 'ONSITE',
+        cit_company: 'EV CIT Company',
+        latitude: 21.028511,
+        longitude: 105.804817,
+      },
+      contact: {
+        name,
+        gender: 'MALE',
+        title: 'EV Title',
+        duty: 'EV Duty',
+        office_phone: '0900000502',
+        mobile_phone: '0900000501',
+        home_phone: '0900000503',
+        email: 'ev.record@example.com',
+      },
       equipment: {
         serial_no: name,
+        terminal_no: 'EV-TERMINAL',
         equipment_type: 'I60XL',
+        model: 'EV Model',
+        manufacturer: 'EV Manufacturer',
+        distributor: 'EV Distributor',
         customer_id: customerId,
+        branch_id: equipmentBranchId,
         station_id: stationId,
+        equipment_status: 'IN_USE',
+        service_status: 'IN_SERVICE',
+        sla_level_id: slaLevelId,
+        contract_no: 'EV-CONTRACT',
+        install_date: '2026-01-02',
+        service_date: '2026-01-03',
+        relocation_date: '2026-01-04',
+        manufacture_date: '2025-11-05',
+        ship_date: '2025-12-06',
+        warranty_start: '2026-02-07',
+        warranty_end: '2027-02-08',
+        software_version: 'EV-SOFTWARE',
+        firmware_version: 'EV-FIRMWARE',
+        os: 'WIN_10',
+        os_version: 'EV-OS-VERSION',
+        note: 'EV Note',
+        bios_password: 'EvidenceBios#2026',
+        list_price: 101,
+        sales_price: 102,
+        settlement_price: 103,
+        cost_price: 104,
       },
     }[use.record];
     return { ...base, [use.field]: use.code };
@@ -291,7 +386,10 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
     const res = await sendJson(server, admin, 'get', path);
     expect(res.status).toBe(200);
     if (use.record === 'equipment') {
-      return res.body as Record<string, unknown>;
+      // The detail only says whether there is a BIOS password; its value has its own route.
+      const bios = await sendJson(server, admin, 'get', `/equipment/${id}/bios-password`);
+      expect(bios.status).toBe(200);
+      return { ...(res.body as object), ...(bios.body as object) };
     }
     const list = (
       use.record === 'branch' ? res.body : (res.body as { items: unknown }).items
@@ -308,15 +406,16 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
     'EV-06: a deactivated $group code is refused for a new record but kept by an old $record',
     async (use) => {
       const path = collectionPath(use);
-      const old = await sendJson(
-        server,
-        admin,
-        'post',
-        path,
-        recordBody(use, `EV-OLD-${use.group}`),
-      );
+      const sent = recordBody(use, `EV-OLD-${use.group}`);
+      const old = await sendJson(server, admin, 'post', path, sent);
       expect(old.status, 'the code is accepted while it is active').toBe(201);
       const { id } = old.body as { id: number };
+      const before = await readRecord(use, id);
+      expectSafeEqual(
+        Object.fromEntries(Object.keys(sent).map((key) => [key, before[key]])),
+        sent,
+        'every field sent on create must be stored as sent',
+      );
 
       const [item] = await testApp.db
         .select()
@@ -351,16 +450,28 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       );
       expect(await countRecords(use), 'a refused record is not stored').toBe(countBefore);
 
-      expect((await readRecord(use, id))[use.field], 'read after deactivation').toBe(use.code);
+      const afterDeactivation = await readRecord(use, id);
+      expectSafeEqual(afterDeactivation[use.field], use.code, 'read after deactivation');
+      expectSafeEqual(afterDeactivation, before, 'deactivation must not change the old record');
       const saved = await sendJson(server, admin, 'put', `${path}/${id}`, {
         ...recordBody(use, `EV-SAVED-${use.group}`),
         base_version: 1,
       });
       expect(saved.status, 'the old record can still be saved').toBe(200);
       const reread = await readRecord(use, id);
-      expect(reread[use.field], 'read after saving').toBe(use.code);
-      const nameField = use.record === 'equipment' ? 'serial_no' : 'name';
-      expect(reread[nameField], 'the other change was saved').toBe(`EV-SAVED-${use.group}`);
+      expectSafeEqual(reread[use.field], use.code, 'read after saving');
+      const nameField = CHANGED_BY_SAVE[use.record][0]!;
+      expectSafeEqual(reread[nameField], `EV-SAVED-${use.group}`, 'the other change was saved');
+      expectSafeEqual(
+        [before['version'], reread['version']],
+        [1, 2],
+        'the save must raise the version by exactly 1',
+      );
+      expectSafeEqual(
+        keptBySave(use, reread),
+        keptBySave(use, before),
+        'a save of the name must keep every other field',
+      );
     },
   );
 });

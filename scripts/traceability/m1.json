@@ -451,7 +451,7 @@
         "tests": [
           {
             "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
-            "title": "EV-05a: the at of every audit row lies between the database clock before and after the action"
+            "title": "EV-05a: the at of every audit row lies between the application clock before and after the action"
           }
         ]
       },
