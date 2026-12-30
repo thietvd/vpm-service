@@ -73,7 +73,10 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
         gender: 'MALE',
       });
     expect(missingPhone.status).toBe(400);
-    expect((missingPhone.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((missingPhone.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'missingPhone.body.code must match the expected value (value withheld)',
+    );
 
     // COORD creates contact -> 201 with audit_log
     const createRes = await request(server)

@@ -56,7 +56,10 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       !Object.hasOwn(defaultRes.body as object, 'signature_stage'),
       'GET default config must not return signature_stage',
     );
-    expect((defaultRes.body as CustomerConfigDto).version).toBeNull();
+    expectSafe(
+      Object.is((defaultRes.body as CustomerConfigDto).version, null),
+      'defaultRes.body.version must match the expected value (value withheld)',
+    );
     expectSafe(
       isDeepStrictEqual(defaultRes.body, {
         bank_notify_config: {
@@ -123,7 +126,10 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(sigStageRes.status).toBe(400);
-    expect((sigStageRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((sigStageRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'sigStageRes.body.code must match the expected value (value withheld)',
+    );
 
     // PUT with unknown event CLOSE -> 400
     const badEventRes = await request(server)

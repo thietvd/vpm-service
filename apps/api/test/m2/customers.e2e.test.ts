@@ -9,6 +9,8 @@ import { branches } from '../../src/modules/m2-customers/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -58,7 +60,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         name: 'No Address Bank',
       });
     expect(missingAddrRes.status).toBe(400);
-    expect((missingAddrRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((missingAddrRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'missingAddrRes.body.code must match the expected value (value withheld)',
+    );
 
     // Unknown bank_account field (D25) -> 400 (zod strict)
     const extraFieldRes = await request(server)
@@ -71,7 +76,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         bank_account: '123456789',
       });
     expect(extraFieldRes.status).toBe(400);
-    expect((extraFieldRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((extraFieldRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'extraFieldRes.body.code must match the expected value (value withheld)',
+    );
 
     // Valid create with leading single quote and spaces
     const createRes = await request(server)
@@ -180,8 +188,12 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(inactiveRes.status).toBe(200);
     expect((inactiveRes.body as { total: number; items: Array<{ name: string }> }).total).toBe(1);
-    expect((inactiveRes.body as { items: Array<{ name: string }> }).items[0]?.name).toBe(
-      'Other Bank',
+    expectSafe(
+      Object.is(
+        (inactiveRes.body as { items: Array<{ name: string }> }).items[0]?.name,
+        'Other Bank',
+      ),
+      'inactiveRes.body.items[0].name must match the expected value (value withheld)',
     );
   });
 
@@ -270,8 +282,14 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'customer', customerId),
       });
     expect(updateRes.status).toBe(200);
-    expect((updateRes.body as { level: string; alias: string }).level).toBe('MEDIUM');
-    expect((updateRes.body as { alias: string }).alias).toBe('TPBank');
+    expectSafe(
+      Object.is((updateRes.body as { level: string; alias: string }).level, 'MEDIUM'),
+      'updateRes.body.level must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is((updateRes.body as { alias: string }).alias, 'TPBank'),
+      'updateRes.body.alias must match the expected value (value withheld)',
+    );
 
     const logs = await testApp.db
       .select()
@@ -339,15 +357,25 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       latitude: number | null;
       longitude: number | null;
     };
-    expect(branch).toMatchObject({
-      customer_id: customerId,
-      name: 'CN Hoan Kiem',
-      type: 'ONSITE',
-      latitude: 21.028511,
-      longitude: 105.804817,
-    });
-    expect(typeof branch.latitude).toBe('number');
-    expect(typeof branch.longitude).toBe('number');
+    expectSafeMatch(
+      branch,
+      {
+        customer_id: customerId,
+        name: 'CN Hoan Kiem',
+        type: 'ONSITE',
+        latitude: 21.028511,
+        longitude: 105.804817,
+      },
+      'branch must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(typeof branch.latitude, 'number'),
+      'typeof branch.latitude must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(typeof branch.longitude, 'number'),
+      'typeof branch.longitude must match the expected value (value withheld)',
+    );
 
     // COORD can list branches (flat array)
     const coordBranches = await request(server)
@@ -355,7 +383,11 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .set('Cookie', coordUser.cookie);
     expect(coordBranches.status).toBe(200);
     expect(Array.isArray(coordBranches.body)).toBe(true);
-    expect((coordBranches.body as Array<{ id: number }>).map((b) => b.id)).toEqual([branch.id]);
+    expectSafeEqual(
+      (coordBranches.body as Array<{ id: number }>).map((b) => b.id),
+      [branch.id],
+      'coordBranches.body.map b must match the expected value (value withheld)',
+    );
 
     // Update branch
     const updateBranchRes = await request(server)
@@ -372,7 +404,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'branch', branch.id),
       });
     expect(updateBranchRes.status).toBe(200);
-    expect((updateBranchRes.body as { type: string }).type).toBe('OFFSITE');
+    expectSafe(
+      Object.is((updateBranchRes.body as { type: string }).type, 'OFFSITE'),
+      'updateBranchRes.body.type must match the expected value (value withheld)',
+    );
 
     // Service methods for downstream modules (Task 6, 7, 8)
     const customersService = testApp.app.get(CustomersService);
@@ -423,11 +458,20 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .send({ name: 'CN A', type: null });
     expect(resA.status).toBe(201);
     const branchA = resA.body as { id: number; name: string; type: string | null };
-    expect(branchA.name).toBe('CN A');
-    expect(branchA.type).toBeNull();
+    expectSafe(
+      Object.is(branchA.name, 'CN A'),
+      'branchA.name must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(branchA.type, null),
+      'branchA.type must match the expected value (value withheld)',
+    );
 
     const [dbA] = await testApp.db.select().from(branches).where(eq(branches.id, branchA.id));
-    expect(dbA?.type).toBeNull();
+    expectSafe(
+      Object.is(dbA?.type, null),
+      'dbA.type must match the expected value (value withheld)',
+    );
 
     expectSafeEqual(
       await getAuditAfter(auditBeforeA),
@@ -458,11 +502,20 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .send({ name: 'CN B' });
     expect(resB.status).toBe(201);
     const branchB = resB.body as { id: number; name: string; type: string | null };
-    expect(branchB.name).toBe('CN B');
-    expect(branchB.type).toBeNull();
+    expectSafe(
+      Object.is(branchB.name, 'CN B'),
+      'branchB.name must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(branchB.type, null),
+      'branchB.type must match the expected value (value withheld)',
+    );
 
     const [dbB] = await testApp.db.select().from(branches).where(eq(branches.id, branchB.id));
-    expect(dbB?.type).toBeNull();
+    expectSafe(
+      Object.is(dbB?.type, null),
+      'dbB.type must match the expected value (value withheld)',
+    );
 
     // GET list returns type: null for both
     const list1 = await request(server)
@@ -492,7 +545,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'branch', branchA.id),
       });
     expect(upA1.status).toBe(200);
-    expect((upA1.body as { type: string | null }).type).toBe('ONSITE');
+    expectSafe(
+      Object.is((upA1.body as { type: string | null }).type, 'ONSITE'),
+      'upA1.body.type must match the expected value (value withheld)',
+    );
 
     const upB1 = await request(server)
       .put(`/api/v1/customers/${d54CustomerId}/branches/${branchB.id}`)
@@ -504,7 +560,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'branch', branchB.id),
       });
     expect(upB1.status).toBe(200);
-    expect((upB1.body as { type: string | null }).type).toBe('ONSITE');
+    expectSafe(
+      Object.is((upB1.body as { type: string | null }).type, 'ONSITE'),
+      'upB1.body.type must match the expected value (value withheld)',
+    );
 
     // Clear both back to null: CN A with type: null, CN B omitting type
     const auditBeforeClearA = await getMaxAuditId();
@@ -518,7 +577,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'branch', branchA.id),
       });
     expect(upA2.status).toBe(200);
-    expect((upA2.body as { type: string | null }).type).toBeNull();
+    expectSafe(
+      Object.is((upA2.body as { type: string | null }).type, null),
+      'upA2.body.type must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       await getAuditAfter(auditBeforeClearA),
       [
@@ -539,7 +601,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ name: 'CN B', base_version: await versionOf(testApp.db, 'branch', branchB.id) });
     expect(upB2.status).toBe(200);
-    expect((upB2.body as { type: string | null }).type).toBeNull();
+    expectSafe(
+      Object.is((upB2.body as { type: string | null }).type, null),
+      'upB2.body.type must match the expected value (value withheld)',
+    );
 
     const list2 = await request(server)
       .get(`/api/v1/customers/${d54CustomerId}/branches`)
@@ -565,8 +630,14 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .select()
       .from(branches)
       .where(eq(branches.id, branchB.id));
-    expect(dbACleared?.type).toBeNull();
-    expect(dbBCleared?.type).toBeNull();
+    expectSafe(
+      Object.is(dbACleared?.type, null),
+      'dbACleared.type must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(dbBCleared?.type, null),
+      'dbBCleared.type must match the expected value (value withheld)',
+    );
 
     // 3. POST CN C with type: 'onsite', then PUT same name with type: 'XYZ' -> 400 VALIDATION_FAILED, keeps ONSITE
     const resC = await request(server)
@@ -576,7 +647,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .send({ name: 'CN C', type: 'onsite' });
     expect(resC.status).toBe(201);
     const branchC = resC.body as { id: number; type: string | null };
-    expect(branchC.type).toBe('ONSITE');
+    expectSafe(
+      Object.is(branchC.type, 'ONSITE'),
+      'branchC.type must match the expected value (value withheld)',
+    );
 
     const auditBeforeBadC = await getMaxAuditId();
     const badUpC = await request(server)
@@ -589,10 +663,16 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'branch', branchC.id),
       });
     expect(badUpC.status).toBe(400);
-    expect((badUpC.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((badUpC.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'badUpC.body.code must match the expected value (value withheld)',
+    );
 
     const [dbC] = await testApp.db.select().from(branches).where(eq(branches.id, branchC.id));
-    expect(dbC?.type).toBe('ONSITE');
+    expectSafe(
+      Object.is(dbC?.type, 'ONSITE'),
+      'dbC.type must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       await getAuditAfter(auditBeforeBadC),
       [],

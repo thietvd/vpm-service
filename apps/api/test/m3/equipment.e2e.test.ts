@@ -25,6 +25,7 @@ import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 interface SimpleAuditRow {
   entity: string;
@@ -371,27 +372,31 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       });
     expect(createdRes.status).toBe(201);
     const created = createdRes.body as EquipmentDetailDto;
-    expect(created).toMatchObject({
-      serial_no: 'SN-0001',
-      terminal_no: null,
-      equipment_type: 'I60XL',
-      equipment_line: 'VTM',
-      model: 'VTM Pro',
-      customer_id: customerAId,
-      customer: { id: customerAId, name: 'Bank Alpha Test' },
-      branch_id: null,
-      branch: null,
-      station_id: stationHnId,
-      station: { id: stationHnId, name: 'HN M3' },
-      sla_level_id: null,
-      sla_level: null,
-      equipment_status: 'IN_USE',
-      service_status: 'IN_SERVICE',
-      os: 'WIN_10',
-      has_bios_password: false,
-      module_count: 0,
-      contacts: [],
-    });
+    expectSafeMatch(
+      created,
+      {
+        serial_no: 'SN-0001',
+        terminal_no: null,
+        equipment_type: 'I60XL',
+        equipment_line: 'VTM',
+        model: 'VTM Pro',
+        customer_id: customerAId,
+        customer: { id: customerAId, name: 'Bank Alpha Test' },
+        branch_id: null,
+        branch: null,
+        station_id: stationHnId,
+        station: { id: stationHnId, name: 'HN M3' },
+        sla_level_id: null,
+        sla_level: null,
+        equipment_status: 'IN_USE',
+        service_status: 'IN_SERVICE',
+        os: 'WIN_10',
+        has_bios_password: false,
+        module_count: 0,
+        contacts: [],
+      },
+      'created must match the expected value (value withheld)',
+    );
 
     // Duplicate serial_no -> 409 CONFLICT { field: 'serial_no' }
     const dupRes = await request(server)
@@ -642,7 +647,10 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       sla_level_id: null,
       equipment_status: 'IN_USE',
     });
-    expect(eqNoLine.equipment_line).toBeNull();
+    expectSafe(
+      Object.is(eqNoLine.equipment_line, null),
+      'eqNoLine.equipment_line must match the expected value (value withheld)',
+    );
 
     // Insert 2-level module tree on eqVtm1
     const now = new Date();
@@ -678,7 +686,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(lineRes.status).toBe(200);
     const linePage = lineRes.body as Page<EquipmentListItemDto>;
     expect(linePage.total).toBe(2);
-    expect(linePage.items.map((i) => i.serial_no)).toEqual(['FLT-01-I60XL', 'FLT-02-H68VL']);
+    expectSafeEqual(
+      linePage.items.map((i) => i.serial_no),
+      ['FLT-01-I60XL', 'FLT-02-H68VL'],
+      'linePage.items.map i must match the expected value (value withheld)',
+    );
     expect(linePage.items.every((i) => i.equipment_line === 'VTM')).toBe(true);
 
     // has_sla=true / has_sla=false
@@ -686,28 +698,32 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .get(`/api/v1/equipment?station_id=${stationDnId}&has_sla=true`)
       .set('Cookie', adminUser.cookie);
     expect(withSla.status).toBe(200);
-    expect((withSla.body as Page<EquipmentListItemDto>).items.map((i) => i.serial_no)).toEqual([
-      'FLT-01-I60XL',
-      'FLT-03-CDM',
-    ]);
+    expectSafeEqual(
+      (withSla.body as Page<EquipmentListItemDto>).items.map((i) => i.serial_no),
+      ['FLT-01-I60XL', 'FLT-03-CDM'],
+      'withSla.body.items.map i must match the expected value (value withheld)',
+    );
 
     const withoutSla = await request(server)
       .get(`/api/v1/equipment?station_id=${stationDnId}&has_sla=false`)
       .set('Cookie', adminUser.cookie);
     expect(withoutSla.status).toBe(200);
-    expect((withoutSla.body as Page<EquipmentListItemDto>).items.map((i) => i.serial_no)).toEqual([
-      'FLT-02-H68VL',
-      'FLT-04-CM200',
-    ]);
+    expectSafeEqual(
+      (withoutSla.body as Page<EquipmentListItemDto>).items.map((i) => i.serial_no),
+      ['FLT-02-H68VL', 'FLT-04-CM200'],
+      'withoutSla.body.items.map i must match the expected value (value withheld)',
+    );
 
     // has_modules=true / has_modules=false
     const withMods = await request(server)
       .get(`/api/v1/equipment?station_id=${stationDnId}&has_modules=true`)
       .set('Cookie', adminUser.cookie);
     expect(withMods.status).toBe(200);
-    expect((withMods.body as Page<EquipmentListItemDto>).items.map((i) => i.id)).toEqual([
-      eqVtm1.id,
-    ]);
+    expectSafeEqual(
+      (withMods.body as Page<EquipmentListItemDto>).items.map((i) => i.id),
+      [eqVtm1.id],
+      'withMods.body.items.map i must match the expected value (value withheld)',
+    );
 
     const withoutMods = await request(server)
       .get(`/api/v1/equipment?station_id=${stationDnId}&has_modules=false`)
@@ -736,9 +752,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .get('/api/v1/equipment?contract_no=alpha-2026')
       .set('Cookie', adminUser.cookie);
     expect(byContract.status).toBe(200);
-    expect((byContract.body as Page<EquipmentListItemDto>).items.map((i) => i.id)).toEqual([
-      eqVtm1.id,
-    ]);
+    expectSafeEqual(
+      (byContract.body as Page<EquipmentListItemDto>).items.map((i) => i.id),
+      [eqVtm1.id],
+      'byContract.body.items.map i must match the expected value (value withheld)',
+    );
 
     const wildcardRes = await request(server)
       .get('/api/v1/equipment?serial_no=%25')
@@ -753,7 +771,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(page1Res.status).toBe(200);
     const page1 = page1Res.body as Page<EquipmentListItemDto>;
     expect(page1.total).toBe(4);
-    expect(page1.items.map((i) => i.serial_no)).toEqual(['FLT-01-I60XL', 'FLT-02-H68VL']);
+    expectSafeEqual(
+      page1.items.map((i) => i.serial_no),
+      ['FLT-01-I60XL', 'FLT-02-H68VL'],
+      'page1.items.map i must match the expected value (value withheld)',
+    );
 
     const page2Res = await request(server)
       .get(`/api/v1/equipment?station_id=${stationDnId}&page=2&page_size=2`)
@@ -761,7 +783,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(page2Res.status).toBe(200);
     const page2 = page2Res.body as Page<EquipmentListItemDto>;
     expect(page2.total).toBe(4);
-    expect(page2.items.map((i) => i.serial_no)).toEqual(['FLT-03-CDM', 'FLT-04-CM200']);
+    expectSafeEqual(
+      page2.items.map((i) => i.serial_no),
+      ['FLT-03-CDM', 'FLT-04-CM200'],
+      'page2.items.map i must match the expected value (value withheld)',
+    );
 
     const pageTooLarge = await request(server)
       .get('/api/v1/equipment?page_size=201')
@@ -774,19 +800,27 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .set('Cookie', adminUser.cookie);
     expect(modsRes.status).toBe(200);
     const tree = modsRes.body as EquipmentModuleNodeDto[];
-    expect(tree).toHaveLength(1);
-    expect(tree[0]).toMatchObject({
-      id: rootMod!.id,
-      parent_id: null,
-      sparepart_code: 'SP-ROOT-1',
-    });
-    expect(tree[0]?.children).toHaveLength(1);
-    expect(tree[0]?.children[0]).toMatchObject({
-      id: childMod!.id,
-      parent_id: rootMod!.id,
-      sparepart_code: 'SP-CHILD-1',
-      children: [],
-    });
+    expect(tree.length).toBe(1);
+    expectSafeMatch(
+      tree[0],
+      {
+        id: rootMod!.id,
+        parent_id: null,
+        sparepart_code: 'SP-ROOT-1',
+      },
+      'tree[0] must match the expected value (value withheld)',
+    );
+    expect(tree[0]?.children.length).toBe(1);
+    expectSafeMatch(
+      tree[0]?.children[0],
+      {
+        id: childMod!.id,
+        parent_id: rootMod!.id,
+        sparepart_code: 'SP-CHILD-1',
+        children: [],
+      },
+      'tree[0].children[0] must match the expected value (value withheld)',
+    );
 
     // GET /equipment/{id}/tickets returns { total: 0, items: [] }
     const ticketsRes = await request(server)
@@ -826,10 +860,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ contact_ids: [contactA1Id, contactA2Id], base_contact_ids: [] });
     expect(setContacts1.status).toBe(200);
-    expect((setContacts1.body as ContactDto[]).map((c) => c.id)).toEqual([
-      contactA1Id,
-      contactA2Id,
-    ]);
+    expectSafeEqual(
+      (setContacts1.body as ContactDto[]).map((c) => c.id),
+      [contactA1Id, contactA2Id],
+      'setContacts1.body.map c must match the expected value (value withheld)',
+    );
     const attachAuditRows = await getAuditRowsAfter(testApp.db, maxBeforeAttach);
     expectSafeEqual(
       normalizeAuditRows(attachAuditRows),
@@ -860,7 +895,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ contact_ids: [contactA2Id], base_contact_ids: [contactA1Id, contactA2Id] });
     expect(setContacts2.status).toBe(200);
-    expect((setContacts2.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
+    expectSafeEqual(
+      (setContacts2.body as ContactDto[]).map((c) => c.id),
+      [contactA2Id],
+      'setContacts2.body.map c must match the expected value (value withheld)',
+    );
     const detachAuditRows = await getAuditRowsAfter(testApp.db, maxBeforeDetach);
     expectSafeEqual(
       normalizeAuditRows(detachAuditRows),
@@ -880,7 +919,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .get(`/api/v1/equipment/${eqVtm1.id}/contacts`)
       .set('Cookie', adminUser.cookie);
     expect(getContacts.status).toBe(200);
-    expect((getContacts.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
+    expectSafeEqual(
+      (getContacts.body as ContactDto[]).map((c) => c.id),
+      [contactA2Id],
+      'getContacts.body.map c must match the expected value (value withheld)',
+    );
 
     // Check GET /equipment/{id}/log returns those exact equipment_contact rows
     const eqLogRes = await request(server)
@@ -983,9 +1026,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       },
       'sameCustPut body must match the expected value (body withheld)',
     );
-    expect((sameCustPut.body as EquipmentDetailDto).contacts.map((c) => c.id)).toEqual([
-      contactA1Id,
-    ]);
+    expectSafeEqual(
+      (sameCustPut.body as EquipmentDetailDto).contacts.map((c) => c.id),
+      [contactA1Id],
+      'sameCustPut.body.contacts.map c must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeSameCust)),
       [
@@ -1031,7 +1076,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .select()
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, id));
-    expect(remainingLinks.map((l) => l.contact_id)).toEqual([contactA1Id]);
+    expectSafeEqual(
+      remainingLinks.map((l) => l.contact_id),
+      [contactA1Id],
+      'remainingLinks.map l must match the expected value (value withheld)',
+    );
 
     const detailAfterBlocked = await request(server)
       .get(`/api/v1/equipment/${id}`)

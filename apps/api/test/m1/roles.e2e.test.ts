@@ -82,29 +82,50 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       updated_at: string;
     }>;
 
-    expect(items.map((r) => r.code)).toEqual([
-      'ADMIN',
-      'COORD',
-      'TEAM_LEAD',
-      'ENG',
-      'CUSTOMER_SIGNER',
-    ]);
+    expectSafeEqual(
+      items.map((r) => r.code),
+      ['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG', 'CUSTOMER_SIGNER'],
+      'items.map r must match the expected value (value withheld)',
+    );
 
     const byCode = new Map(items.map((r) => [r.code, r]));
-    expect(byCode.get('ADMIN')?.permissions).toEqual([...PERMISSIONS]);
-    expect(byCode.get('COORD')?.permissions).toEqual([
-      'team.view',
-      'team.manage',
-      'audit.view',
-      'customer.view',
-      'contact.manage',
-      'equipment.view',
-      'email.handle',
-    ]);
-    expect(byCode.get('TEAM_LEAD')?.permissions).toEqual(['team.view']);
-    expect(byCode.get('ENG')?.permissions).toEqual([]);
-    expect(byCode.get('CUSTOMER_SIGNER')?.permissions).toEqual([]);
-    expect(byCode.get('ADMIN')?.created_at).toMatch(/\+07:00$/);
+    expectSafeEqual(
+      byCode.get('ADMIN')?.permissions,
+      [...PERMISSIONS],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('COORD')?.permissions,
+      [
+        'team.view',
+        'team.manage',
+        'audit.view',
+        'customer.view',
+        'contact.manage',
+        'equipment.view',
+        'email.handle',
+      ],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('TEAM_LEAD')?.permissions,
+      ['team.view'],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('ENG')?.permissions,
+      [],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('CUSTOMER_SIGNER')?.permissions,
+      [],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafe(
+      /\+07:00$/.test(String(byCode.get('ADMIN')?.created_at)),
+      'byCode.get .created_at must match the expected value (value withheld)',
+    );
 
     // Verify ADMIN has zero rows in role_permission table (implicit all permissions)
     const adminRole = byCode.get('ADMIN');
@@ -201,7 +222,10 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', coordRole!.id),
       });
     expect(addRes.status).toBe(200);
-    expect((addRes.body as { permissions: string[] }).permissions).toContain('sla.manage');
+    expectSafe(
+      (addRes.body as { permissions: string[] }).permissions.includes('sla.manage'),
+      'added permission must be returned (value withheld)',
+    );
 
     // Without re-login, existing COORD session can now call sla-only!
     const afterAdd = await request(server)

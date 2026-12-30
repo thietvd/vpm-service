@@ -24,6 +24,7 @@ import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 async function buildXlsx(headers: string[], dataRows: Row[]): Promise<Buffer> {
   const headerRow: Row = headers.map((h) => ({ value: h, type: String }));
@@ -230,7 +231,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       { filename: 'fake.xlsx', mode: 'VALID_ONLY', dry_run: 'false' },
     );
     expect(csvRes.status).toBe(400);
-    expect((csvRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((csvRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'csvRes.body.code must match the expected value (value withheld)',
+    );
 
     // 2. mode=OTHER -> 400
     const validBuf = await buildXlsx(
@@ -242,7 +246,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(badModeRes.status).toBe(400);
-    expect((badModeRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((badModeRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'badModeRes.body.code must match the expected value (value withheld)',
+    );
 
     // 3. 20,001 rows under 10 MB -> 400 VALIDATION_FAILED
     const manyRows: Row[] = Array.from({ length: 20_001 }, (_, idx) => [
@@ -257,7 +264,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(tooManyRowsRes.status).toBe(400);
-    expect((tooManyRowsRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((tooManyRowsRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'tooManyRowsRes.body.code must match the expected value (value withheld)',
+    );
 
     // 4. 11 MB file -> 413 PAYLOAD_TOO_LARGE
     const elevenMb = Buffer.alloc(11 * 1024 * 1024, 0x41);
@@ -270,7 +280,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(largeRes.status).toBe(413);
-    expect((largeRes.body as { code: string }).code).toBe('PAYLOAD_TOO_LARGE');
+    expectSafe(
+      Object.is((largeRes.body as { code: string }).code, 'PAYLOAD_TOO_LARGE'),
+      'largeRes.body.code must match the expected value (value withheld)',
+    );
 
     // 5. ZIP bomb declaring >50MB entry -> 400 VALIDATION_FAILED before read-excel-file (Sol 1)
     const nameBuf = Buffer.from('xl/sheet1.xml', 'utf8');
@@ -296,7 +309,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(zipBombRes.status).toBe(400);
-    expect((zipBombRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((zipBombRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'zipBombRes.body.code must match the expected value (value withheld)',
+    );
 
     // 6. Isolated multipart limits (Item 5 & Sol 5): each request exceeds ONLY one Multer limit and asserts
     //    exact Multer error message (NO Zod details), so removing ANY limit turns the test RED!
@@ -427,7 +443,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'true',
     });
     expect(sensBeforeLimitRes.status).toBe(403);
-    expect((sensBeforeLimitRes.body as { code: string }).code).toBe('FORBIDDEN');
+    expectSafe(
+      Object.is((sensBeforeLimitRes.body as { code: string }).code, 'FORBIDDEN'),
+      'sensBeforeLimitRes.body.code must match the expected value (value withheld)',
+    );
 
     expectSameSnapshot('Thiếu quyền nhập giá', await countRows(f.testApp), beforeSensLimit);
 
@@ -523,7 +542,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(coordRes.status).toBe(403);
-    expect((coordRes.body as { code: string }).code).toBe('FORBIDDEN');
+    expectSafe(
+      Object.is((coordRes.body as { code: string }).code, 'FORBIDDEN'),
+      'coordRes.body.code must match the expected value (value withheld)',
+    );
 
     // Create custom role with ONLY equipment.manage
     const createRoleRes = await request(server)
@@ -617,7 +639,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         create_missing_branches: 'true',
       });
       expect(forbiddenCreateBranch.status).toBe(403);
-      expect((forbiddenCreateBranch.body as { code: string }).code).toBe('FORBIDDEN');
+      expectSafe(
+        Object.is((forbiddenCreateBranch.body as { code: string }).code, 'FORBIDDEN'),
+        'forbiddenCreateBranch.body.code must match the expected value (value withheld)',
+      );
     }
 
     // Sensitive column (even empty cell!) without equipment.view_sensitive -> 403 on BOTH dry_run and real
@@ -636,7 +661,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
           dry_run: dryRun,
         });
         expect(res.status).toBe(403);
-        expect((res.body as { code: string }).code).toBe('FORBIDDEN');
+        expectSafe(
+          Object.is((res.body as { code: string }).code, 'FORBIDDEN'),
+          'res.body.code must match the expected value (value withheld)',
+        );
       }
     }
 
@@ -2939,7 +2967,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(crashRes.status).toBe(500);
-    expect((crashRes.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expectSafe(
+      Object.is((crashRes.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'crashRes.body.code must match the expected value (value withheld)',
+    );
     expectSameSnapshot('Hoàn tác khi lỗi CSDL', await countRows(f.testApp), baseline);
 
     // Item 1 (Astra 1): Unexpected ApiError(422, ...) during write step must also roll back & return 500 (NOT 422)!
@@ -2958,7 +2989,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(apiErrCrashRes.status).toBe(500);
-    expect((apiErrCrashRes.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expectSafe(
+      Object.is((apiErrCrashRes.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'apiErrCrashRes.body.code must match the expected value (value withheld)',
+    );
     expectSameSnapshot('Hoàn tác khi gặp ApiError', await countRows(f.testApp), baseline);
 
     eqSpy.mockRestore();
@@ -3401,7 +3435,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'true',
     });
     expect(res3Eq.status).toBe(429);
-    expect((res3Eq.body as { code: string }).code).toBe('RATE_LIMITED');
+    expectSafe(
+      Object.is((res3Eq.body as { code: string }).code, 'RATE_LIMITED'),
+      'res3Eq.body.code must match the expected value (value withheld)',
+    );
 
     // Concurrent modules import shares the same import concurrency slot -> 429 RATE_LIMITED
     const res3Mod = await request(f.testApp.app.getHttpServer())
@@ -3412,7 +3449,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .field('dry_run', 'true')
       .attach('file', modBuf, 'modules.xlsx');
     expect(res3Mod.status).toBe(429);
-    expect((res3Mod.body as { code: string }).code).toBe('RATE_LIMITED');
+    expectSafe(
+      Object.is((res3Mod.body as { code: string }).code, 'RATE_LIMITED'),
+      'res3Mod.body.code must match the expected value (value withheld)',
+    );
 
     // Release one by one so single-connection PGlite never runs overlapping transactions
     releaseGate1();

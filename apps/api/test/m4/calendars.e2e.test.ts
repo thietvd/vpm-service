@@ -13,6 +13,7 @@ import {
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 interface HolidayResponse {
   id: number;
@@ -119,20 +120,24 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(listRes.status).toBe(200);
     const seeded = listRes.body as WorkCalendarResponse[];
     expect(seeded.length).toBe(1);
-    expect(seeded[0]).toMatchObject({
-      customer_id: null,
-      station_id: null,
-      weekday_start: '08:30',
-      weekday_end: '18:00',
-      saturday_start: '08:30',
-      saturday_end: '12:00',
-      sunday_start: null,
-      sunday_end: null,
-      timezone: '+07:00',
-      version: 1,
-      effective_from: '2000-01-01T00:00:00+07:00',
-      holidays: [],
-    });
+    expectSafeMatch(
+      seeded[0],
+      {
+        customer_id: null,
+        station_id: null,
+        weekday_start: '08:30',
+        weekday_end: '18:00',
+        saturday_start: '08:30',
+        saturday_end: '12:00',
+        sunday_start: null,
+        sunday_end: null,
+        timezone: '+07:00',
+        version: 1,
+        effective_from: '2000-01-01T00:00:00+07:00',
+        holidays: [],
+      },
+      'seeded[0] must match the expected value (value withheld)',
+    );
 
     // 2. Create calendar for customer A (accepts past effective_from)
     const pastEffective = '2025-01-01T00:00:00+07:00';
@@ -157,8 +162,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(createRes.status).toBe(201);
     const v1 = createRes.body as WorkCalendarResponse;
     expect(v1.version).toBe(1);
-    expect(v1.effective_from).toBe(pastEffective);
-    expect(v1.holidays).toEqual([]);
+    expectSafe(
+      Object.is(v1.effective_from, pastEffective),
+      'v1.effective_from must match the expected value (value withheld)',
+    );
+    expectSafeEqual(v1.holidays, [], 'v1.holidays must match the expected value (value withheld)');
 
     // Capture DB snapshot of v1 IMMEDIATELY after POST (Review round 2 item 3)
     const [dbV1Before] = await testApp.db
@@ -281,7 +289,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
         holidays: [],
       });
     expect(dupScopeRes.status).toBe(409);
-    expect((dupScopeRes.body as { code: string }).code).toBe('CONFLICT');
+    expectSafe(
+      Object.is((dupScopeRes.body as { code: string }).code, 'CONFLICT'),
+      'dupScopeRes.body.code must match the expected value (value withheld)',
+    );
 
     // 4. PUT /sla/holidays adds 2027-01-01 -> v2 has holiday, v1 remains untouched
     const auditBeforeV2 = await maxAuditId();
@@ -298,13 +309,23 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(holV2Res.status).toBe(200);
     const v2 = holV2Res.body as WorkCalendarResponse;
     expect(v2.version).toBe(2);
-    expect(v2.weekday_start).toBe('08:00');
-    expect(v2.weekday_end).toBe('17:30');
-    expect(v2.holidays).toHaveLength(1);
-    expect(v2.holidays[0]).toMatchObject({
-      date: '2027-01-01',
-      name: 'Tết Dương lịch',
-    });
+    expectSafe(
+      Object.is(v2.weekday_start, '08:00'),
+      'v2.weekday_start must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(v2.weekday_end, '17:30'),
+      'v2.weekday_end must match the expected value (value withheld)',
+    );
+    expect(v2.holidays.length).toBe(1);
+    expectSafeMatch(
+      v2.holidays[0],
+      {
+        date: '2027-01-01',
+        name: 'Tết Dương lịch',
+      },
+      'v2.holidays[0] must match the expected value (value withheld)',
+    );
 
     // Check GET /sla/holidays?calendar_id= for v1 and v2
     const holV1Get = await request(server)
@@ -321,7 +342,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .get(`/api/v1/sla/holidays?calendar_id=${v2.id}`)
       .set('Cookie', adminUser.cookie);
     expect(holV2Get.status).toBe(200);
-    expect((holV2Get.body as HolidayResponse[]).map((h) => h.date)).toEqual(['2027-01-01']);
+    expectSafeEqual(
+      (holV2Get.body as HolidayResponse[]).map((h) => h.date),
+      ['2027-01-01'],
+      'holV2Get.body.map h must match the expected value (value withheld)',
+    );
 
     // Verify v1 is still identical to its post-POST snapshot right after v2 creation (Review round 2 item 3)
     const [dbV1AfterV2] = await testApp.db
@@ -351,7 +376,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .where(eq(holidays.calendar_id, v2.id))
       .orderBy(asc(holidays.date));
     expect(dbV2Before).toBeDefined();
-    expect(dbV2HolidaysBefore).toHaveLength(1);
+    expect(dbV2HolidaysBefore.length).toBe(1);
 
     // Verify exact audit_log rows for v2 holiday update
     const v2Audit = await auditRowsAfter(auditBeforeV2);
@@ -494,7 +519,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(v4Res.status).toBe(200);
     const v4 = v4Res.body as WorkCalendarResponse;
     expect(v4.version).toBe(4);
-    expect(v4.holidays.map((h) => h.date)).toEqual(['2027-01-01']);
+    expectSafeEqual(
+      v4.holidays.map((h) => h.date),
+      ['2027-01-01'],
+      'v4.holidays.map h must match the expected value (value withheld)',
+    );
 
     // resolve(customerAId, null, now) returns v4 (v3 is next year)
     const resolved = await calendarsService.resolve(customerAId, null, new Date());
@@ -549,9 +578,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(getV2.status).toBe(200);
     expect((getV2.body as WorkCalendarResponse).version).toBe(2);
-    expect((getV2.body as WorkCalendarResponse).holidays.map((h) => h.date)).toEqual([
-      '2027-01-01',
-    ]);
+    expectSafeEqual(
+      (getV2.body as WorkCalendarResponse).holidays.map((h) => h.date),
+      ['2027-01-01'],
+      'getV2.body.holidays.map h must match the expected value (value withheld)',
+    );
 
     // GET /sla/calendars returns only the latest version (v4) for customer A scope
     const listAfterRes = await request(server)
@@ -561,7 +592,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     const custACals = (listAfterRes.body as WorkCalendarResponse[]).filter(
       (c) => c.customer_id === customerAId && c.station_id === null,
     );
-    expect(custACals).toHaveLength(1);
+    expect(custACals.length).toBe(1);
     expect(custACals[0]?.version).toBe(4);
 
     // PUT /sla/holidays with multiple holidays, then reversed order -> no-op (no new version, no audit)
@@ -580,7 +611,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(multiHolRes.status).toBe(200);
     const v5 = multiHolRes.body as WorkCalendarResponse;
     expect(v5.version).toBe(5);
-    expect(v5.holidays.map((h) => h.date)).toEqual(['2027-01-01', '2027-04-30']);
+    expectSafeEqual(
+      v5.holidays.map((h) => h.date),
+      ['2027-01-01', '2027-04-30'],
+      'v5.holidays.map h must match the expected value (value withheld)',
+    );
 
     const auditBeforeReordered = await testApp.db
       .select()
@@ -631,7 +666,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(effOnlyRes.status).toBe(200);
     const v6 = effOnlyRes.body as WorkCalendarResponse;
     expect(v6.version).toBe(6);
-    expect(v6.effective_from).toBe(newEff);
+    expectSafe(
+      Object.is(v6.effective_from, newEff),
+      'v6.effective_from must match the expected value (value withheld)',
+    );
 
     const v6Audit = await auditRowsAfter(auditBeforeV6);
     expect(v6Audit).toHaveLength(2);
@@ -707,7 +745,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(holEffOnlyRes.status).toBe(200);
     const v7 = holEffOnlyRes.body as WorkCalendarResponse;
     expect(v7.version).toBe(7);
-    expect(v7.effective_from).toBe(newHolEff);
+    expectSafe(
+      Object.is(v7.effective_from, newHolEff),
+      'v7.effective_from must match the expected value (value withheld)',
+    );
 
     const v7Audit = await auditRowsAfter(auditBeforeV7);
     expect(v7Audit).toHaveLength(2);
@@ -761,7 +802,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       });
     expect(postRes.status).toBe(201);
     const v1 = postRes.body as WorkCalendarResponse;
-    expect(v1.effective_from).toBe('2026-03-01T08:00:00+07:00');
+    expectSafe(
+      Object.is(v1.effective_from, '2026-03-01T08:00:00+07:00'),
+      'v1.effective_from must match the expected value (value withheld)',
+    );
 
     // PUT /sla/calendars/:id sending back the exact effective_from returned by API -> no-op
     const auditBeforeCalPut = await testApp.db
@@ -806,7 +850,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(holV2Res.status).toBe(200);
     const v2 = holV2Res.body as WorkCalendarResponse;
     expect(v2.version).toBe(2);
-    expect(v2.effective_from).toBe('2026-03-02T09:00:00+07:00');
+    expectSafe(
+      Object.is(v2.effective_from, '2026-03-02T09:00:00+07:00'),
+      'v2.effective_from must match the expected value (value withheld)',
+    );
 
     const auditBeforeHolPut = await testApp.db
       .select()
@@ -922,7 +969,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send(missingCustomerId);
     expect(missingCustRes.status).toBe(400);
-    expect((missingCustRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((missingCustRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'missingCustRes.body.code must match the expected value (value withheld)',
+    );
 
     const missingStationId = {
       customer_id: customerBId,
@@ -941,7 +991,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send(missingStationId);
     expect(missingStRes.status).toBe(400);
-    expect((missingStRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((missingStRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'missingStRes.body.code must match the expected value (value withheld)',
+    );
 
     // Explicit null customer_id with valid station_id -> 201 (Item 1)
     const explicitNullCustRes = await request(server)
@@ -969,7 +1022,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
         base_version: 1,
       });
     expect(changeCustScopeRes.status).toBe(400);
-    expect((changeCustScopeRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((changeCustScopeRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'changeCustScopeRes.body.code must match the expected value (value withheld)',
+    );
 
     const changeStationScopeRes = await request(server)
       .put(`/api/v1/sla/calendars/${stationOnlyCal.id}`)
@@ -987,7 +1043,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
         base_version: 1,
       });
     expect(changeStationScopeRes.status).toBe(400);
-    expect((changeStationScopeRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((changeStationScopeRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'changeStationScopeRes.body.code must match the expected value (value withheld)',
+    );
 
     // PUT /sla/calendars/:id with non-existent id -> 404 (Item 10)
     const putMissingCalRes = await request(server)
@@ -1212,7 +1271,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect([postA.status, postB.status].sort((a, b) => a - b)).toEqual([201, 409]);
     const winner = postA.status === 201 ? postA : postB;
     const loser = postA.status === 409 ? postA : postB;
-    expect((loser.body as { code: string }).code).toBe('CONFLICT');
+    expectSafe(
+      Object.is((loser.body as { code: string }).code, 'CONFLICT'),
+      'loser.body.code must match the expected value (value withheld)',
+    );
     const calId = (winner.body as WorkCalendarResponse).id;
 
     // Verify DB has exactly one version row after concurrent POST (Item 10)
@@ -1257,7 +1319,10 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     expect([putA.status, putB.status].sort((a, b) => a - b)).toEqual([200, 409]);
     const putLoser = putA.status === 409 ? putA : putB;
-    expect((putLoser.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((putLoser.body as { code: string }).code, 'STALE_VERSION'),
+      'putLoser.body.code must match the expected value (value withheld)',
+    );
 
     // Verify DB has exactly two versions (only one new version created) (Item 10)
     const rowsAfterPut = await testApp.db
@@ -1443,8 +1508,16 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     });
     expect(calRes.status).toBe(200);
     const v3 = calRes.body as WorkCalendarResponse;
-    expect(v3).toMatchObject({ ...newHours, version: 3 });
-    expect(v3.holidays.map((h) => h.date)).toEqual(['2027-01-01']);
+    expectSafeMatch(
+      v3,
+      { ...newHours, version: 3 },
+      'v3 must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      v3.holidays.map((h) => h.date),
+      ['2027-01-01'],
+      'v3.holidays.map h must match the expected value (value withheld)',
+    );
 
     const holRes = await send('put', '/api/v1/sla/holidays', {
       calendar_id: v3.id,
@@ -1453,7 +1526,15 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     });
     expect(holRes.status).toBe(200);
     const v4 = holRes.body as WorkCalendarResponse;
-    expect(v4).toMatchObject({ ...newHours, version: 4 });
-    expect(v4.holidays.map((h) => h.date)).toEqual(['2027-04-30']);
+    expectSafeMatch(
+      v4,
+      { ...newHours, version: 4 },
+      'v4 must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      v4.holidays.map((h) => h.date),
+      ['2027-04-30'],
+      'v4.holidays.map h must match the expected value (value withheld)',
+    );
   });
 });

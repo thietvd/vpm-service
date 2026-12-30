@@ -144,7 +144,10 @@ describe(
           userStationIds.length === 1 &&
           userStationIds[0] === hn1Id,
       ).toBe(true);
-      expect(body.user['created_at']).toMatch(/\+07:00$/);
+      expectSafe(
+        /\+07:00$/.test(String(body.user['created_at'])),
+        'body.user[] must match the expected value (value withheld)',
+      );
 
       // Login with temp_password
       const loginRes = await request(server)
@@ -181,7 +184,11 @@ describe(
         'equipment.view',
         'email.handle',
       ];
-      expect(loginBody.user.permissions).toEqual(expectedPermissions);
+      expectSafeEqual(
+        loginBody.user.permissions,
+        expectedPermissions,
+        'loginBody.user.permissions must match the expected value (value withheld)',
+      );
 
       const { cookiePair } = extractSessionCookie(loginRes.headers['set-cookie']);
 
@@ -1236,7 +1243,11 @@ describe(
         items: Array<Record<string, unknown> & { id: number }>;
       };
       expect(hcmBody.total).toBe(1);
-      expect(hcmBody.items.map((u) => u.id)).toEqual([outScopeEng.id]);
+      expectSafeEqual(
+        hcmBody.items.map((u) => u.id),
+        [outScopeEng.id],
+        'hcmBody.items.map u must match the expected value (value withheld)',
+      );
       expect(hasNoPasswordHash(hcmBody.items[0])).toBe(true);
 
       // Query filters: q, role, locked, wildcard escape
@@ -1244,9 +1255,11 @@ describe(
         .get('/api/v1/users?q=hn1a&role=ENG&locked=false')
         .set('Cookie', adminUser.cookie);
       expect(byQuery.status).toBe(200);
-      expect((byQuery.body as { items: Array<{ id: number }> }).items.map((u) => u.id)).toEqual([
-        inScopeEng.id,
-      ]);
+      expectSafeEqual(
+        (byQuery.body as { items: Array<{ id: number }> }).items.map((u) => u.id),
+        [inScopeEng.id],
+        'byQuery.body.items.map u must match the expected value (value withheld)',
+      );
 
       const pctQuery = await request(server)
         .get('/api/v1/users?q=%25')
@@ -1823,7 +1836,10 @@ describe(
           }),
       );
       expect(detachCapture.result.status).toBe(200);
-      expect((detachCapture.result.body as { team_id: number | null }).team_id).toBeNull();
+      expectSafe(
+        Object.is((detachCapture.result.body as { team_id: number | null }).team_id, null),
+        'detachCapture.result.body.team_id must match the expected value (value withheld)',
+      );
       const detachLockQueries = detachCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
       expect(detachLockQueries).toHaveLength(1);
       expect(detachLockQueries[0]!.sql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);

@@ -8,6 +8,7 @@ import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '..
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 
@@ -254,7 +255,10 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
       },
       'res body must match the expected value (body withheld)',
     );
-    expect(typeof (res.body as { message?: unknown }).message).toBe('string');
+    expectSafe(
+      Object.is(typeof (res.body as { message?: unknown }).message, 'string'),
+      'typeof res.body.message must match the expected value (value withheld)',
+    );
     expect(responseAt).toBeLessThan(blockerReleasedAt);
     expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 

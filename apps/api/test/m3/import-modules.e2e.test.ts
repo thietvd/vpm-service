@@ -19,6 +19,7 @@ const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 function textCell(
   v: string | null,
@@ -241,27 +242,53 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect(body.imported_rows).toBe(0);
     expect(body.created).toBe(0);
     expect(body.updated).toBe(0);
-    expect(body.branches_created).toEqual([]);
-    expect(body.warnings).toEqual([]);
-    expect(body.errors).toHaveLength(3);
+    expectSafeEqual(
+      body.branches_created,
+      [],
+      'body.branches_created must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      body.warnings,
+      [],
+      'body.warnings must match the expected value (value withheld)',
+    );
+    expect(body.errors.length).toBe(3);
     // All three have identical code, column, and message (no scope leak)
-    expect(body.errors[0]).toMatchObject({
-      row: 2,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[1]).toMatchObject({
-      row: 3,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[2]).toMatchObject({
-      row: 4,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[0]?.message).toBe(body.errors[1]?.message);
-    expect(body.errors[1]?.message).toBe(body.errors[2]?.message);
+    expectSafeMatch(
+      body.errors[0],
+      {
+        row: 2,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[0] must match the expected value (value withheld)',
+    );
+    expectSafeMatch(
+      body.errors[1],
+      {
+        row: 3,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[1] must match the expected value (value withheld)',
+    );
+    expectSafeMatch(
+      body.errors[2],
+      {
+        row: 4,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[2] must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(body.errors[0]?.message, body.errors[1]?.message),
+      'body.errors[0].message must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(body.errors[1]?.message, body.errors[2]?.message),
+      'body.errors[1].message must match the expected value (value withheld)',
+    );
 
     // X1 modules and all tables + audit_log untouched
     expectSafeEqual(
@@ -1029,7 +1056,10 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     });
     const resErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resErr.status).toBe(500);
-    expect((resErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expectSafe(
+      Object.is((resErr.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'resErr.body.code must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       baseline,
@@ -1063,7 +1093,10 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     });
     const resApiErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resApiErr.status).toBe(500);
-    expect((resApiErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expectSafe(
+      Object.is((resApiErr.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'resApiErr.body.code must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       baseline,

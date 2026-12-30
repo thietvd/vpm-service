@@ -61,92 +61,124 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         sort: number;
         active: boolean;
       }>;
-      expect(items.map((i) => i.code)).toEqual([
-        'IN_USE',
-        'TO_BE_INSTALLED',
-        'SUSPENDED_SERVICE',
-        'SCRAPPED',
-        'RETURNED_BACK',
-        'DEMO',
-        'PILOT',
-        'TEST',
-      ]);
-      expect(items[0]).toMatchObject({
-        code: 'IN_USE',
-        label_vi: 'Đang sử dụng',
-        label_en: 'In Use',
-        sort: 1,
-        active: true,
-      });
+      expectSafeEqual(
+        items.map((i) => i.code),
+        [
+          'IN_USE',
+          'TO_BE_INSTALLED',
+          'SUSPENDED_SERVICE',
+          'SCRAPPED',
+          'RETURNED_BACK',
+          'DEMO',
+          'PILOT',
+          'TEST',
+        ],
+        'items.map i must match the expected value (value withheld)',
+      );
+      expectSafeMatch(
+        items[0],
+        {
+          code: 'IN_USE',
+          label_vi: 'Đang sử dụng',
+          label_en: 'In Use',
+          sort: 1,
+          active: true,
+        },
+        'items[0] must match the expected value (value withheld)',
+      );
     }
 
     // Seeded SERVICE_STATUS, BRANCH_TYPE, GENDER, OS, and empty EQUIPMENT_TYPE
     const osRes = await request(server).get('/api/v1/catalog/OS').set('Cookie', adminUser.cookie);
     expect(osRes.status).toBe(200);
-    expect((osRes.body as Array<{ code: string }>).map((i) => i.code)).toEqual([
-      'WIN_XP',
-      'WIN_2000',
-      'WIN_NT',
-      'WIN_XPE',
-      'WIN_7',
-      'WIN_10',
-    ]);
+    expectSafeEqual(
+      (osRes.body as Array<{ code: string }>).map((i) => i.code),
+      ['WIN_XP', 'WIN_2000', 'WIN_NT', 'WIN_XPE', 'WIN_7', 'WIN_10'],
+      'osRes.body.map i must match the expected value (value withheld)',
+    );
 
     const eqLineRes = await request(server)
       .get('/api/v1/catalog/EQUIPMENT_LINE')
       .set('Cookie', adminUser.cookie);
     expect(eqLineRes.status).toBe(200);
-    expect(
+    expectSafeEqual(
       (eqLineRes.body as Array<{ code: string; label_vi: string; label_en: string }>).map((i) => ({
         code: i.code,
         label_vi: i.label_vi,
         label_en: i.label_en,
       })),
-    ).toEqual([
-      { code: 'VTM', label_vi: 'VTM', label_en: 'VTM' },
-      { code: 'CDM', label_vi: 'CDM', label_en: 'CDM' },
-      { code: 'CRS', label_vi: 'CRS', label_en: 'CRS' },
-      { code: 'ATM', label_vi: 'ATM', label_en: 'ATM' },
-      { code: 'EKYC', label_vi: 'eKYC', label_en: 'eKYC' },
-    ]);
+      [
+        { code: 'VTM', label_vi: 'VTM', label_en: 'VTM' },
+        { code: 'CDM', label_vi: 'CDM', label_en: 'CDM' },
+        { code: 'CRS', label_vi: 'CRS', label_en: 'CRS' },
+        { code: 'ATM', label_vi: 'ATM', label_en: 'ATM' },
+        { code: 'EKYC', label_vi: 'eKYC', label_en: 'eKYC' },
+      ],
+      'eqLineRes.body.map i code i.code label_vi i.label_vi label_e must match the expected value (value withheld)',
+    );
 
     const eqTypeRes = await request(server)
       .get('/api/v1/catalog/EQUIPMENT_TYPE')
       .set('Cookie', adminUser.cookie);
     expect(eqTypeRes.status).toBe(200);
     const eqTypes = eqTypeRes.body as Array<{ code: string; parent_code: string | null }>;
-    expect(eqTypes.map((i) => i.code)).toEqual([
-      'CM100VA',
-      'CM200',
-      'CM200V',
-      'CM400',
-      'CM600',
-      'H22T',
-      'H34N',
-      'H34NL',
-      'H68N',
-      'H68NL',
-      'H68V',
-      'i62',
-      'i66',
-      'I93',
-      'PS2800L',
-      'STM1000',
-      'CDMP5500',
-      'I60XL',
-      'I60NL',
-      'H68VL',
-      'CRS',
-      'S005',
-    ]);
+    expectSafeEqual(
+      eqTypes.map((i) => i.code),
+      [
+        'CM100VA',
+        'CM200',
+        'CM200V',
+        'CM400',
+        'CM600',
+        'H22T',
+        'H34N',
+        'H34NL',
+        'H68N',
+        'H68NL',
+        'H68V',
+        'i62',
+        'i66',
+        'I93',
+        'PS2800L',
+        'STM1000',
+        'CDMP5500',
+        'I60XL',
+        'I60NL',
+        'H68VL',
+        'CRS',
+        'S005',
+      ],
+      'eqTypes.map i must match the expected value (value withheld)',
+    );
     const parentByCode = new Map(eqTypes.map((i) => [i.code, i.parent_code]));
-    expect(parentByCode.get('S005')).toBe('EKYC');
-    expect(parentByCode.get('CDMP5500')).toBe('CDM');
-    expect(parentByCode.get('I60XL')).toBe('VTM');
-    expect(parentByCode.get('H68VL')).toBe('VTM');
-    expect(parentByCode.get('CRS')).toBe('CRS');
-    expect(parentByCode.get('CM200')).toBeNull();
-    expect(parentByCode.get('i62')).toBeNull();
+    expectSafe(
+      Object.is(parentByCode.get('S005'), 'EKYC'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('CDMP5500'), 'CDM'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('I60XL'), 'VTM'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('H68VL'), 'VTM'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('CRS'), 'CRS'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('CM200'), null),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('i62'), null),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
   });
 
   it('returns 404 for unknown catalog groups and 403 when non-catalog.manage calls PUT', async () => {
@@ -213,15 +245,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       });
     expect(addRes.status).toBe(200);
     const osItems = addRes.body as Array<{ code: string }>;
-    expect(osItems.map((i) => i.code)).toEqual([
-      'WIN_XP',
-      'WIN_2000',
-      'WIN_NT',
-      'WIN_XPE',
-      'WIN_7',
-      'WIN_10',
-      'WIN_11',
-    ]);
+    expectSafeEqual(
+      osItems.map((i) => i.code),
+      ['WIN_XP', 'WIN_2000', 'WIN_NT', 'WIN_XPE', 'WIN_7', 'WIN_10', 'WIN_11'],
+      'osItems.map i must match the expected value (value withheld)',
+    );
 
     const auditsBeforeConflict = await testApp.db
       .select()
@@ -360,8 +388,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(activeOnly.status).toBe(200);
     const activeCodes = (activeOnly.body as Array<{ code: string }>).map((i) => i.code);
-    expect(activeCodes).not.toContain('DEMO');
-    expect(activeCodes).toContain('IN_USE');
+    expectSafe(
+      !activeCodes.includes('DEMO'),
+      'inactive codes must be hidden by default (value withheld)',
+    );
+    expectSafe(activeCodes.includes('IN_USE'), 'active codes must be listed (value withheld)');
 
     // include_inactive=true returns DEMO with active: false
     const withInactive = await request(server)
@@ -371,7 +402,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const demoItem = (withInactive.body as Array<{ code: string; active: boolean }>).find(
       (i) => i.code === 'DEMO',
     );
-    expect(demoItem).toMatchObject({ code: 'DEMO', active: false });
+    expectSafeMatch(
+      demoItem,
+      { code: 'DEMO', active: false },
+      'demoItem must match the expected value (value withheld)',
+    );
 
     // Audit log recorded label_vi change on IN_USE
     const audits = await testApp.db
@@ -441,7 +476,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const x1 = (addWithParent.body as Array<{ code: string; parent_code: string | null }>).find(
       (i) => i.code === 'X1',
     );
-    expect(x1?.parent_code).toBe('VTM');
+    expectSafe(
+      Object.is(x1?.parent_code, 'VTM'),
+      'x1.parent_code must match the expected value (value withheld)',
+    );
 
     // Unknown parent_code -> 422 CATALOG_PARENT_INVALID with details.field = 'parent_code'
     const badParent = await request(server)
@@ -535,7 +573,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const x1Cleared = (nullParent.body as Array<{ code: string; parent_code: string | null }>).find(
       (i) => i.code === 'X1',
     );
-    expect(x1Cleared?.parent_code).toBeNull();
+    expectSafe(
+      Object.is(x1Cleared?.parent_code, null),
+      'x1Cleared.parent_code must match the expected value (value withheld)',
+    );
 
     // Group without parentGroup (OS) keeps existing behavior with arbitrary parent_code
     const osWithParent = await request(server)
@@ -558,7 +599,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const osCustom = (
       osWithParent.body as Array<{ code: string; parent_code: string | null }>
     ).find((i) => i.code === 'WIN_CUSTOM');
-    expect(osCustom?.parent_code).toBe('ABC');
+    expectSafe(
+      Object.is(osCustom?.parent_code, 'ABC'),
+      'osCustom.parent_code must match the expected value (value withheld)',
+    );
   });
 });
 
@@ -664,7 +708,10 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
       const aSort = (mixedRes.body as Array<{ code: string; label_vi: string }>).find(
         (i) => i.code === 'a_sort',
       );
-      expect(aSort?.label_vi).toBe('A Updated');
+      expectSafe(
+        Object.is(aSort?.label_vi, 'A Updated'),
+        'aSort.label_vi must match the expected value (value withheld)',
+      );
     } finally {
       testApp.db.transaction = origTransaction;
     }

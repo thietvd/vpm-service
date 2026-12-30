@@ -12,6 +12,7 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 interface SlaConfigResponse {
   customer_id: number;
@@ -125,16 +126,23 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
       });
     expect(v1Res.status).toBe(200);
     const v1 = v1Res.body as SlaConfigResponse;
-    expect(v1).toEqual({
-      customer_id: customerId,
-      feedback_threshold_minutes: 45,
-      early_arrival_warn_minutes: 150,
-      subtract_pause: true,
-      running_hours_per_day: 14.5,
-      rule_version: 1,
-      is_default: false,
-    });
-    expect(typeof v1.running_hours_per_day).toBe('number');
+    expectSafeEqual(
+      v1,
+      {
+        customer_id: customerId,
+        feedback_threshold_minutes: 45,
+        early_arrival_warn_minutes: 150,
+        subtract_pause: true,
+        running_hours_per_day: 14.5,
+        rule_version: 1,
+        is_default: false,
+      },
+      'v1 must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(typeof v1.running_hours_per_day, 'number'),
+      'typeof v1.running_hours_per_day must match the expected value (value withheld)',
+    );
 
     const v1AuditRows = await auditRowsAfter(auditBeforeV1);
     expect(v1AuditRows).toHaveLength(5);
@@ -285,7 +293,10 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
         base_version: 1,
       });
     expect(staleRes.status).toBe(409);
-    expect((staleRes.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((staleRes.body as { code: string }).code, 'STALE_VERSION'),
+      'staleRes.body.code must match the expected value (value withheld)',
+    );
 
     // 5. PUT identical values -> no new version, no new audit rows
     const auditBeforeNoop = await testApp.db
@@ -345,7 +356,10 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
         base_version: 2,
       });
     expect(tinyRunningRes.status).toBe(400);
-    expect((tinyRunningRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((tinyRunningRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'tinyRunningRes.body.code must match the expected value (value withheld)',
+    );
 
     const extraPrecisionRunningRes = await request(server)
       .put(`/api/v1/customers/${customerId}/sla-config`)
@@ -359,7 +373,10 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
         base_version: 2,
       });
     expect(extraPrecisionRunningRes.status).toBe(400);
-    expect((extraPrecisionRunningRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((extraPrecisionRunningRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'extraPrecisionRunningRes.body.code must match the expected value (value withheld)',
+    );
 
     const validDecimalRunningRes = await request(server)
       .put(`/api/v1/customers/${customerId}/sla-config`)
@@ -426,7 +443,10 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
 
     expect([resA.status, resB.status].sort((a, b) => a - b)).toEqual([200, 409]);
     const loser = resA.status === 409 ? resA : resB;
-    expect((loser.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((loser.body as { code: string }).code, 'STALE_VERSION'),
+      'loser.body.code must match the expected value (value withheld)',
+    );
 
     // Verify DB has exactly one version row after concurrent PUT (Item 10)
     const rowsAfterRace = await testApp.db

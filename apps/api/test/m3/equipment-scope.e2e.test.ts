@@ -212,7 +212,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .set('X-CSRF-Token', coordHn.csrfToken)
       .send({ contact_ids: [contactId], base_contact_ids: [] });
     expect(coordContactsHn.status).toBe(200);
-    expect((coordContactsHn.body as ContactDto[]).map((c) => c.id)).toEqual([contactId]);
+    expectSafeEqual(
+      (coordContactsHn.body as ContactDto[]).map((c) => c.id),
+      [contactId],
+      'coordContactsHn.body.map c must match the expected value (value withheld)',
+    );
 
     const contactAudits = await testApp.db
       .select()
