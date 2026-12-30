@@ -27,6 +27,7 @@ import type { StationDto } from '@vpm/shared';
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isStaleVersionError } from '../../api/stale-version';
+import { AdminAlert } from '../../components/admin/AdminAlert';
 import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
@@ -294,7 +295,7 @@ function StationNodeView({
 }
 
 export function StationsPage() {
-  const { t } = useTranslation(['teams', 'common', 'errors']);
+  const { t } = useTranslation(['teams', 'customers', 'common', 'errors']);
   const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
   const queryClient = useQueryClient();
   const mountedRef = useRef(true);
@@ -335,10 +336,24 @@ export function StationsPage() {
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [conflictSeq, setConflictSeq] = useState<number | null>(null);
   const [savedStationName, setSavedStationName] = useState<string | null>(null);
+  const [unusableEditError, setUnusableEditError] = useState(false);
 
   const openSeqRef = useRef(0);
   const activeModalRef = useRef<StationModalTarget | null>(null);
   const conflictSeqRef = useRef<number | null>(null);
+  const handlingWriteRef = useRef(false);
+  const wasFetchingStationsRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      wasFetchingStationsRef.current &&
+      !stationsQuery.isFetching &&
+      stationsQuery.status === 'success'
+    ) {
+      setUnusableEditError(false);
+    }
+    wasFetchingStationsRef.current = stationsQuery.isFetching;
+  }, [stationsQuery.isFetching, stationsQuery.status]);
 
   useInsertionEffect(() => {
     activeModalRef.current = modalTarget;
@@ -397,6 +412,7 @@ export function StationsPage() {
     if (!canCreateRoot || actionsLocked) {
       return;
     }
+    setUnusableEditError(false);
     openSeqRef.current += 1;
     const next: StationModalTarget = { kind: 'create-root', openSeq: openSeqRef.current };
     activeModalRef.current = next;
@@ -410,6 +426,7 @@ export function StationsPage() {
     if (actionsLocked) {
       return;
     }
+    setUnusableEditError(false);
     openSeqRef.current += 1;
     const next: StationModalTarget = {
       kind: 'create-child',
@@ -424,9 +441,14 @@ export function StationsPage() {
   };
 
   const openEdit = (node: StationTreeNode) => {
-    if (actionsLocked || !isUsableStation(node.station)) {
+    if (actionsLocked) {
       return;
     }
+    if (!isUsableStation(node.station)) {
+      setUnusableEditError(true);
+      return;
+    }
+    setUnusableEditError(false);
     openSeqRef.current += 1;
     const next: StationModalTarget = {
       kind: 'edit',
@@ -497,6 +519,9 @@ export function StationsPage() {
     syncState.phase === 'idle';
 
   const handleSubmit = async (payload: StationFormSubmitPayload) => {
+    if (handlingWriteRef.current) {
+      return;
+    }
     const currentModal = activeModalRef.current;
     if (!currentModal || currentModal.openSeq !== payload.openSeq) {
       return;
@@ -515,6 +540,7 @@ export function StationsPage() {
     }
 
     const capturedScope = getScopeGeneration();
+    handlingWriteRef.current = true;
     setSubmitError(null);
     setIsHandlingWrite(true);
     try {
@@ -562,6 +588,7 @@ export function StationsPage() {
         }
       }
     } finally {
+      handlingWriteRef.current = false;
       if (mountedRef.current) {
         setIsHandlingWrite(false);
       }
@@ -593,6 +620,12 @@ export function StationsPage() {
   const hideTreeOnError = stationsQuery.isError && (!awaitingFreshTree || stations.length === 0);
   const retryTreeReload = () => {
     void stationsQuery.refetch();
+  };
+  const handleReloadUnusable = async () => {
+    const res = await stationsQuery.refetch();
+    if (mountedRef.current && !res.isError) {
+      setUnusableEditError(false);
+    }
   };
 
   return (
@@ -797,6 +830,27 @@ export function StationsPage() {
 
       {stationsQuery.isError && !hideStaleTreeForSessionSync ? (
         <ErrorState error={stationsQuery.error} onRetry={retryTreeReload} />
+      ) : null}
+
+      {unusableEditError && !hideStaleTreeForSessionSync && !stationsQuery.isError ? (
+        <AdminAlert
+          variant="warning"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              disabled={stationsQuery.isFetching}
+              onClick={() => {
+                void handleReloadUnusable();
+              }}
+            >
+              {t('customers:sync.reload')}
+            </Button>
+          }
+        >
+          {t('customers:sync.latestFailed')}
+        </AdminAlert>
       ) : null}
 
       {showSessionRefreshFailed ? null : hideStaleTreeForSessionSync || stationsQuery.isPending ? (
