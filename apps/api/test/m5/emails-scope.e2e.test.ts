@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 import { ApiError } from '../../src/common/errors.js';
 import type { WriteCaller } from '../../src/common/request-context.js';
-import { rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
+import { rolePermissions, roles, userSessions } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
 import { emlKeyOf } from '../../src/storage/eml-store.js';
@@ -243,7 +243,16 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
     it('the service checks it again in the transaction that reads', async () => {
       const service = testApp.app.get(EmailQueryService, { strict: false });
       const { id: userId } = viewers.get('eng')!;
-      const caller: WriteCaller = { userId, sessionId: 'x', actor: { userId, source: 'WEB' } };
+      const [session] = await testApp.db
+        .select({ id: userSessions.id })
+        .from(userSessions)
+        .where(eq(userSessions.user_id, userId))
+        .limit(1);
+      const caller: WriteCaller = {
+        userId,
+        sessionId: session!.id,
+        actor: { userId, source: 'WEB' },
+      };
       const statusOf = async (read: Promise<unknown>) => {
         try {
           await read;

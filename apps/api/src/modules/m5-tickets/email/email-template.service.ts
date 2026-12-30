@@ -29,6 +29,7 @@ import { auditDiff } from '../../m1-platform/core/audit-diff.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../../m1-platform/core/caller-verification.service.js';
 import { PermissionService } from '../../m1-platform/core/permission.service.js';
+import { SessionService } from '../../m1-platform/core/session.service.js';
 import { CustomersService } from '../../m2-customers/customers.service.js';
 import { emailTemplates, type EmailTemplateRow } from './schema.js';
 
@@ -205,6 +206,7 @@ export class EmailTemplateService {
     private readonly customersService: CustomersService,
     private readonly auditService: AuditService,
     private readonly callerVerification: CallerVerificationService,
+    private readonly sessionService: SessionService,
     private readonly permissionService: PermissionService,
   ) {}
 
@@ -429,11 +431,14 @@ export class EmailTemplateService {
     });
   }
 
-  /** Checks the rights in the same snapshot as the data: they may be gone since the guard ran. */
+  /** Checks the live session and rights in the same snapshot as the data: 401 -> 403. */
   private async inReadTx<T>(caller: WriteCaller, run: (tx: Db) => Promise<T>): Promise<T> {
     return withSafeErrors(() =>
       this.db.transaction(
         async (tx) => {
+          if (!(await this.sessionService.isLiveById(caller.sessionId, caller.userId, tx))) {
+            throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+          }
           const permissions = await this.permissionService.permissionsOf(caller.userId, tx);
           if (!permissions.includes('email_template.manage')) {
             throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
