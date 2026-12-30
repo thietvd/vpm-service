@@ -33,7 +33,25 @@
       },
       {
         "id": "FR-M2-01.level",
-        "text": "Mức chỉ nhận VIP, Medium, Normal hoặc trống",
+        "text": "Mức khách hàng lưu và đọc lại đúng VIP và Medium (kèm nhật ký đổi VIP → MEDIUM)",
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers.e2e.test.ts",
+            "title": "normalizes leading quotes/spaces on create, writes audit_log, and validates strict schema"
+          },
+          {
+            "file": "apps/api/test/m2/customers.e2e.test.ts",
+            "title": "updates customer and writes diff audit_log"
+          },
+          {
+            "file": "apps/web/e2e/real/customers.spec.ts",
+            "title": "10-4: tạo có khoảng trắng và dấu nháy đơn đầu, sửa riêng mức giữ các ô khác, ngừng dùng rồi lọc thấy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M2-01.level-normal-invalid",
+        "text": "Mức khách hàng nhận Normal hoặc trống (null) khi lưu qua API và từ chối giá trị ngoài danh mục",
         "gap": "#376"
       },
       {
@@ -130,8 +148,12 @@
     "conditions": [
       {
         "id": "FR-M2-02.create-edit",
-        "text": "Tạo và sửa liên hệ, đọc lại các trường bắt buộc và có nhật ký tên, ba số điện thoại, email",
+        "text": "Tạo liên hệ đủ tám trường, đọc lại đúng cả tám trường, sửa tên giữ nguyên bảy trường kia; sửa SĐT/email có nhật ký tên, ba SĐT và email",
         "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-06: a deactivated $group code is refused for a new record but kept by an old $record"
+          },
           {
             "file": "apps/api/test/m2/contacts.e2e.test.ts",
             "title": "rejects missing mobile_phone and allows COORD to create/update contacts with audit_log"
@@ -143,8 +165,8 @@
         ]
       },
       {
-        "id": "FR-M2-02.create-edit-all-fields",
-        "text": "Tạo và sửa liên hệ đủ cả tám trường (kể cả chức danh, công việc phụ trách, SĐT văn phòng, SĐT nhà, email), đọc lại đúng từng trường",
+        "id": "FR-M2-02.edit-all-fields-audit",
+        "text": "Sửa riêng từng trường còn lại của liên hệ (giới tính, chức danh, công việc phụ trách, SĐT văn phòng/nhà, email), đọc lại đủ cả tám trường sau PUT và khẳng định nhật ký cũ/mới của từng trường",
         "gap": "#376"
       },
       {
@@ -310,7 +332,7 @@
       },
       {
         "id": "FR-M2-03.stale",
-        "text": "Thiếu hoặc sai kiểu base_contact_ids thì 400; lệch tập đang lưu, kể cả hai người lưu cùng lúc, thì 409 STALE_VERSION, liên kết còn nguyên, phiên bản máy không đổi",
+        "text": "Thiếu hoặc sai kiểu base_contact_ids thì 400; lệch tập đang lưu thì 409 STALE_VERSION, liên kết còn nguyên, phiên bản máy không đổi; hai phiên độc lập lưu cùng lúc cho một 200, một 409 và giữ đúng tập liên kết của phiên thắng",
         "tests": [
           {
             "file": "apps/api/test/m3/record-version.e2e.test.ts",
@@ -325,6 +347,11 @@
             "title": "13V-9: a missing or invalid base_contact_ids is 400"
           }
         ]
+      },
+      {
+        "id": "FR-M2-03.stale-concurrent-code-version",
+        "text": "Trong lượt hai phiên độc lập cùng lưu PUT /equipment/:id/contacts: khẳng định phản hồi 409 trả đúng mã STALE_VERSION và phiên bản máy (equipment.version) không đổi",
+        "gap": "#376"
       }
     ]
   },
@@ -442,8 +469,12 @@
     "conditions": [
       {
         "id": "FR-M2-07.create-edit",
-        "text": "Tạo, sửa chi nhánh với tên, loại, hai tọa độ; có nhật ký",
+        "text": "Tạo chi nhánh đủ sáu trường (gồm địa chỉ, công ty CIT, loại, hai tọa độ) đọc lại đúng cả sáu trường; sửa tên giữ năm trường kia, sửa loại và tọa độ có nhật ký",
         "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-06: a deactivated $group code is refused for a new record but kept by an old $record"
+          },
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
             "title": "validates and manages branches under a customer, including coordinates, type, and service helpers"
@@ -453,14 +484,18 @@
             "title": "D54: allows null/omitted branch.type on POST and PUT, rejects invalid type preserving old value"
           },
           {
+            "file": "apps/api/test/m2/record-version.e2e.test.ts",
+            "title": "V-A2: coordinates that round to the stored value leave the branch unchanged"
+          },
+          {
             "file": "apps/web/e2e/real/customers.spec.ts",
             "title": "10-5: chi nhánh không loại, chọn loại, xóa loại, tọa độ 0, 0 và lỗi biên tại ô"
           }
         ]
       },
       {
-        "id": "FR-M2-07.create-edit-address-cit",
-        "text": "Tạo, sửa chi nhánh đọc lại đúng địa chỉ và công ty CIT, kèm nhật ký thay đổi các trường đó",
+        "id": "FR-M2-07.edit-address-cit-audit",
+        "text": "Sửa riêng địa chỉ (address) và công ty CIT (cit_company) của chi nhánh qua PUT, đọc lại đúng giá trị mới và có nhật ký cũ/mới hai trường đó",
         "gap": "#376"
       },
       {
@@ -621,7 +656,7 @@
       },
       {
         "id": "FR-M2-08.events",
-        "text": "Bật, tắt riêng từng sự kiện trong bảy sự kiện, đọc lại đúng từng cờ",
+        "text": "Khởi tạo đủ bảy cờ sự kiện đều tắt; bật được NEW, ASSIGN, ARRIVED, SOLVING, SOLVED, APPROVAL và tắt lại ASSIGN, đọc lại đúng qua GET",
         "tests": [
           {
             "file": "apps/api/test/m2/customer-config.e2e.test.ts",
@@ -634,8 +669,13 @@
         ]
       },
       {
+        "id": "FR-M2-08.events-toggle-all-seven",
+        "text": "Bật rồi tắt riêng từng cờ cho đủ cả bảy sự kiện (kể cả PAUSE chưa từng bật ở API/E2E và tắt lại NEW, ARRIVED, SOLVING, SOLVED, APPROVAL) rồi đọc lại đúng từng cờ",
+        "gap": "#376"
+      },
+      {
         "id": "FR-M2-08.review-rules",
-        "text": "Khởi tạo đúng hai quy tắc của D10; sửa được; danh sách rỗng đã lưu vẫn là rỗng",
+        "text": "Khởi tạo đúng hai quy tắc của D10; sửa được quy tắc qua API và đọc lại đúng; hàm đọc tx giữ nguyên danh sách rỗng khi bản ghi CSDL lưu []",
         "tests": [
           {
             "file": "apps/api/test/m2/customer-config.e2e.test.ts",
@@ -646,6 +686,11 @@
             "title": "T06-12: returns default rules when unconfigured, empty array when explicitly configured empty, custom rules when configured, and throws 404 when customer does not exist"
           }
         ]
+      },
+      {
+        "id": "FR-M2-08.review-rules-empty-api",
+        "text": "Lưu danh sách d10_review_rules rỗng ([]) qua PUT /customers/:id/config rồi đọc lại qua GET vẫn là [] (không rơi về hai quy tắc mặc định)",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-08.review-rules-used",
@@ -690,7 +735,7 @@
       },
       {
         "id": "FR-M2-08.audit",
-        "text": "Lưu cấu hình có dòng nhật ký đủ giá trị cũ, mới cho người có customer.manage; người khác thấy ***",
+        "text": "Lưu cấu hình tạo đủ dòng nhật ký cho bank_notify_config và d10_review_rules; người thiếu customer.manage thấy *** (vế cũ null giữ null); ADMIN thấy giá trị thật có chứa địa chỉ email đã lưu",
         "tests": [
           {
             "file": "apps/api/test/m2/customer-config.e2e.test.ts",
@@ -701,6 +746,11 @@
             "title": "10-7, 10-8: ADMIN lưu bộ mặc định, sửa cấu hình, tải lại đúng; nhật ký che theo quyền"
           }
         ]
+      },
+      {
+        "id": "FR-M2-08.audit-full-diff",
+        "text": "Đối chiếu trọn vẹn JSON cũ và mới (toàn bộ trường trong bank_notify_config và d10_review_rules) trên dòng nhật ký của ADMIN khi tạo và sửa cấu hình",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-08.stale",

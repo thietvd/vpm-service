@@ -18,7 +18,7 @@
       },
       {
         "id": "FR-M4-01.commitments",
-        "text": "Mỗi mức khai riêng ba giờ cho không thay và có thay linh kiện, đọc lại đúng cả sáu ô",
+        "text": "Mỗi mức khai riêng ba giờ cho không thay và có thay linh kiện; phản hồi PUT trả đủ sáu giá trị, cập nhật riêng nhánh không thay lên response_hours=8 khác nhánh có thay (4), và E2E kiểm tra đọc lại giờ TAT hai nhánh",
         "tests": [
           {
             "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
@@ -29,6 +29,11 @@
             "title": "11-2, 11-3, 11-4, 11-14, 11-15: 4 mức khởi tạo đủ 8 ô Chưa khai, tạo mức, trùng tên, hai nhánh, PUT sai không đổi dữ liệu, cột và nhật ký"
           }
         ]
+      },
+      {
+        "id": "FR-M4-01.commitments-readback-distinct",
+        "text": "Đọc lại qua GET /sla/levels đủ cả sáu ô giờ (response, handling, tat cho hai nhánh) với sáu giá trị đôi một khác nhau để chứng minh không nhầm ánh xạ",
+        "gap": "#376"
       },
       {
         "id": "FR-M4-01.unset",
@@ -139,7 +144,7 @@
     "conditions": [
       {
         "id": "FR-M4-03.hours",
-        "text": "Khai giờ ngày thường, thứ Bảy; nghỉ thì trống cả cặp; giờ sai bị từ chối",
+        "text": "Khai giờ ngày thường, thứ Bảy; nghỉ thì trống cả cặp (kể cả tạo lịch trống cả hai cặp cuối tuần); giờ sai bị từ chối",
         "tests": [
           {
             "file": "apps/api/test/m4/calendars.e2e.test.ts",
@@ -148,6 +153,10 @@
           {
             "file": "apps/api/test/m4/calendars.e2e.test.ts",
             "title": "validates HH:MM, paired weekend nulls, duplicate holidays, effective_from tz, 404 refs, and blocks COORD with 403"
+          },
+          {
+            "file": "apps/api/test/m4/calendar-scope.e2e.test.ts",
+            "title": "creates the calendar of the own station and of a station below"
           }
         ]
       },
@@ -172,7 +181,7 @@
       },
       {
         "id": "FR-M4-03.create-kinds",
-        "text": "Tạo được lịch theo khách hàng và trạm, theo khách hàng, theo trạm; trùng phạm vi, kể cả hai người tạo cùng lúc, thì từ chối",
+        "text": "Tạo được lịch theo khách hàng và trạm, theo khách hàng, theo trạm; trùng phạm vi, kể cả hai yêu cầu tạo cùng lúc trên cùng phiên, thì từ chối",
         "tests": [
           {
             "file": "apps/api/test/m4/calendars.e2e.test.ts",
@@ -195,6 +204,11 @@
             "title": "11-6, 11-7, 11-14, 11-15: lịch mặc định, tạo ba phạm vi, trùng phạm vi, chuỗi sửa ngày lễ và giờ, cột, nhật ký"
           }
         ]
+      },
+      {
+        "id": "FR-M4-03.create-kinds-concurrent-sessions",
+        "text": "Hai phiên độc lập cùng tạo lịch cho cùng một phạm vi đồng thời: một 201, một 409 CONFLICT, CSDL chỉ có một bản",
+        "gap": "#376"
       },
       {
         "id": "FR-M4-03.permission",
@@ -361,11 +375,15 @@
       },
       {
         "id": "FR-M4-04.calendar",
-        "text": "Đổi lịch làm việc thì có phiên bản mới, bản cũ còn nguyên, có nhật ký; không đổi thì không thêm phiên bản",
+        "text": "Đổi lịch làm việc thì có phiên bản mới, bản cũ còn nguyên, có nhật ký giờ làm việc; không đổi thì không thêm phiên bản",
         "tests": [
           {
             "file": "apps/api/test/m4/calendars.e2e.test.ts",
             "title": "seeds default calendar, creates customer calendar, versions holidays & base-copy PUT, preserves immutability, and enforces STALE_VERSION + no-op"
+          },
+          {
+            "file": "apps/web/e2e/real/sla.spec.ts",
+            "title": "11-6, 11-7, 11-14, 11-15: lịch mặc định, tạo ba phạm vi, trùng phạm vi, chuỗi sửa ngày lễ và giờ, cột, nhật ký"
           }
         ]
       },
@@ -391,7 +409,7 @@
       },
       {
         "id": "FR-M4-04.stale",
-        "text": "Lưu từ phiên bản cũ bị từ chối ở cả bốn loại, và hai người lưu cùng lúc bị từ chối ở cam kết, lịch, cấu hình",
+        "text": "Lưu từ phiên bản cũ bị từ chối ở cả bốn loại; hai yêu cầu lưu cùng lúc (cùng phiên) bị từ chối ở cam kết, lịch, và lần lưu đầu cấu hình SLA",
         "tests": [
           {
             "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
@@ -422,6 +440,11 @@
             "title": "id mới nhất kèm base_version cũ -> 409 ở cả hai đường, không ghi gì (#154)"
           }
         ]
+      },
+      {
+        "id": "FR-M4-04.stale-concurrent-sessions",
+        "text": "Hai phiên độc lập cùng lưu từ cùng phiên bản ở cam kết, lịch và cấu hình SLA (kể cả sửa bản đã có của cấu hình SLA): một 200, một 409 STALE_VERSION",
+        "gap": "#376"
       },
       {
         "id": "FR-M4-04.stale-holiday-concurrent",
@@ -468,7 +491,7 @@
       },
       {
         "id": "FR-M4-05.per-customer",
-        "text": "Lưu cấu hình SLA theo khách hàng, đọc lại đủ bốn giá trị",
+        "text": "Lưu cấu hình SLA theo khách hàng: phản hồi PUT v1 và bản ghi CSDL v1 khớp đủ bốn giá trị; sửa thành v2 ghi đủ nhật ký bốn trường và đọc lại GET đúng giờ hoạt động và phiên bản",
         "tests": [
           {
             "file": "apps/api/test/m4/sla-config.e2e.test.ts",
@@ -481,23 +504,29 @@
         ]
       },
       {
+        "id": "FR-M4-05.per-customer-readback",
+        "text": "Đọc lại qua GET /customers/:id/sla-config sau khi sửa cấu hình SLA khớp đủ cả bốn giá trị đã cập nhật",
+        "gap": "#376"
+      },
+      {
         "id": "FR-M4-05.per-customer-isolation",
         "text": "Lưu cấu hình SLA cho khách hàng này không làm thay đổi cấu hình của khách hàng khác",
         "gap": "#376"
       },
       {
         "id": "FR-M4-05.warn-per-level",
-        "text": "Ngưỡng cảnh báo sớm khai riêng được theo mức SLA",
+        "text": "Khai, giữ nguyên khi thiếu trường (400) và xóa về null ngưỡng cảnh báo sớm riêng cho nhánh cam kết của một mức SLA, độc lập với mức chưa khai",
         "tests": [
           {
             "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
             "title": "seeds Service Level A..D with null commitments, creates versioned commitments, keeps old versions immutable, and enforces STALE_VERSION + no-op"
-          },
-          {
-            "file": "apps/web/e2e/real/sla.spec.ts",
-            "title": "11-2, 11-3, 11-4, 11-14, 11-15: 4 mức khởi tạo đủ 8 ô Chưa khai, tạo mức, trùng tên, hai nhánh, PUT sai không đổi dữ liệu, cột và nhật ký"
           }
         ]
+      },
+      {
+        "id": "FR-M4-05.warn-per-level-independent",
+        "text": "Khai hai ngưỡng cảnh báo sớm khác nhau cho hai mức SLA đang dùng và đọc lại qua GET /sla/levels thấy đúng từng mức",
+        "gap": "#376"
       },
       {
         "id": "FR-M4-05.permission",
