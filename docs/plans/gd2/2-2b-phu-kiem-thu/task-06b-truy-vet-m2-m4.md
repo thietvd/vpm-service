@@ -24,7 +24,7 @@ Theo bốn bước ở "Cách điền M1" của Task 06. Thêm năm điểm rút
 
 Bảng dưới là đáp án viết từ đặc tả, không bớt điều kiện, không gộp; được tách thêm. Cột cuối ghi `later: GĐx` thì khai trường `later`, `text` lấy ở cột Nội dung; dòng ghi "Cả yêu cầu" thì khai `status: later` ở cấp yêu cầu. Nhiều mã trên một dòng: mỗi mã một điều kiện, `text` viết theo câu của dòng cho đúng loại đó. Thấy đặc tả và mã lệch nhau thì ghi vào PR, không sửa câu theo mã. Cột ứng viên chỉ tìm theo tiêu đề, **chưa đọc thân ca**.
 
-Tên ngắn: `m2/x`, `m3/x`, `m4/x` là `apps/api/test/<m>/x.e2e.test.ts` (trừ `m4/calendar-resolve`, `m3/system-helpers`, `m2/customer-config-tx` có đuôi `.test.ts`); `e2e:x` là `apps/web/e2e/real/x.spec.ts`.
+Tên ngắn: `m2/x`, `m3/x`, `m4/x` là `apps/api/test/<m>/x.e2e.test.ts` (trừ `m4/calendar-resolve`, `m3/system-helpers`, `m2/customer-config-tx` có đuôi `.test.ts`); `contracts/x` là `apps/api/test/contracts/x`; `e2e:x` là `apps/web/e2e/real/x.spec.ts`.
 
 ## M2 – Khách hàng, liên hệ
 
@@ -43,7 +43,7 @@ Tên ngắn: `m2/x`, `m3/x`, `m4/x` là `apps/api/test/<m>/x.e2e.test.ts` (trừ
 | `.permission` | Đọc danh bạ cần `customer.view`, ghi cần `contact.manage`; `CUSTOMER_SIGNER` không đọc, không ghi được | `m2/contacts`; `contracts/route-policy.test.ts` |
 | `.other-customer` | Sửa liên hệ qua đường dẫn của khách hàng khác thì `404`, dữ liệu không đổi | `m2/record-version` "V-A6: a branch or contact of another customer…" |
 | `.stale` | Lưu sau nhận `409`, không ghi đè | `m2/record-version` "V-A1: $name…" |
-| **FR-M2-03** `.link` | Gắn, gỡ liên hệ với máy; danh sách của máy đúng sau khi lưu; có nhật ký | `m3/equipment` ca gắn liên hệ; `e2e:equipment-detail` "13-E5…" |
+| **FR-M2-03** `.link` | Gắn, gỡ liên hệ với máy; danh sách của máy đúng sau khi lưu; có nhật ký | `m3/equipment` "filters GET /equipment by equipment_line…" (phần gắn liên hệ nằm trong ca này, không có ca riêng); `e2e:equipment-detail` "13-E5…" |
 | `.many` | Một liên hệ gắn được từ hai máy trở lên cùng lúc | tìm trong `m3/equipment`, `m3/import-contacts` |
 | `.same-customer` | Liên hệ của khách hàng khác không gắn được vào máy | tìm trong `m3/equipment` |
 | `.change-customer` | Máy còn liên hệ thì không đổi được khách hàng | `m3/equipment` "rejects changing customer_id…" |
@@ -89,7 +89,7 @@ Tên ngắn: `m2/x`, `m3/x`, `m4/x` là `apps/api/test/<m>/x.e2e.test.ts` (trừ
 | `.edit` | Sửa ghi đúng dòng nhật ký theo trường; không đổi gì thì không có nhật ký | `m3/equipment` "PUT /equipment/{id} does full replacement…" |
 | `.stale` | Lưu sau nhận `409 STALE_VERSION`, bản trước còn nguyên | `m3/record-version` "13V-1, 13V-2, 13V-9…", "13V-3…" |
 | `.write-permission` | Không có `equipment.manage` thì không tạo, không sửa được, dữ liệu không đổi | `m3/equipment-scope` "COORD scoped to HN…"; `e2e:equipment-detail` "13-E5…" |
-| `.read-permission` | Không có `equipment.view` thì danh sách, chi tiết và mọi API con của máy trả `403` | `contracts/route-policy.test.ts`; `e2e:equipment` "12-1…" |
+| `.read-permission` | Không có `equipment.view` thì danh sách, chi tiết và bốn API đọc bảng con của máy (`modules`, `contacts`, `log`, `tickets`) trả `403` | `contracts/route-policy.test.ts`; `e2e:equipment` "12-1…" |
 | `.scope` | Máy ngoài phạm vi trạm: đọc, sửa, chuyển trạm đều như không tồn tại | `m3/equipment-scope` "narrow-scope equipment.manage…" |
 | `.sensitive-read` | Bốn giá và BIOS chỉ trả cho người có quyền ở phiên `WEB`; xem BIOS có nhật ký | `m3/sensitive` "exposes price fields…", "GET /equipment/{id}/bios-password…" |
 | `.sensitive-write-deny` | Thiếu `equipment.view_sensitive`, hoặc ở phiên `APP` dù có quyền, mà gửi giá hay BIOS (kể cả `null`) thì `403`, dữ liệu không đổi | `m3/sensitive` "Điểm 2 & Fix 9…", "việc 35 (APP -> opposite web header)…" |
@@ -175,7 +175,7 @@ Tên ngắn: `m2/x`, `m3/x`, `m4/x` là `apps/api/test/<m>/x.e2e.test.ts` (trừ
 | `.scope-edit` | Người theo trạm chỉ tạo, sửa giờ, sửa ngày lễ ở lịch của trạm mình và trạm con; lịch trạm cha, lịch không gắn trạm `403`; trạm khác `404`; bị từ chối thì không ghi | `m4/calendar-scope` "%s: the five APIs…", "creates the calendar of the own station…" |
 | `.can-edit` | `can_edit` do máy chủ trả đúng với quyền sửa thật | `m4/calendar-scope` "%s: the list" |
 | `.resolve-any` | Chọn lịch để tính không phụ thuộc phạm vi người đang xem | `m4/calendar-scope` "`resolve` still finds…" |
-| `.count` | Đếm giờ làm việc đúng với cuối tuần, ngày lễ, không phụ thuộc múi giờ máy chủ | `packages/sla-engine/test/working-time.test.ts` |
+| `.count` | Đếm giờ làm việc đúng với cuối tuần, ngày lễ, không phụ thuộc múi giờ máy chủ | `packages/sla-engine/test/working-time.test.ts` "%s (%s -> %s)", "counts working time on Sunday…", "T06-09 produces same results…" |
 | `.use-in-sla` | Hạn SLA và cảnh báo sớm của ticket tính theo lịch được chọn | `later: GĐ3` |
 | **FR-M4-04** `.commitment`, `.calendar`, `.holiday`, `.config` | Mỗi loại: đổi thì có phiên bản mới, bản cũ còn nguyên, có nhật ký; không đổi thì không thêm phiên bản (bốn điều kiện) | `m4/sla-levels` "seeds…"; `m4/calendars` "seeds…"; `m4/sla-config` "returns default config…" |
 | `.stale` | Lưu từ phiên bản cũ bị từ chối ở cả bốn loại, kể cả hai người lưu cùng lúc | `m4/sla-levels`, `m4/sla-config`, `m4/calendars` ca "concurrent"; "PUT /sla/holidays: id bản cũ…" |
