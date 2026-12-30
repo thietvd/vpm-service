@@ -2443,10 +2443,7 @@ describe(
       recorder.stop();
     });
 
-    it('T10-17 (M14 Stations): late responses from previous openSeq on SAME station A and stale onLatestLoaded from A do not touch open modal B/reopened A', async () => {
-      // Note: In the live UI, StationsPage locks actionsLocked while syncState.phase === 'writing'
-      // and StationFormModal blocks onClose while isSubmitting. We spy useStationMutations so the
-      // page's openSeq guard can be exercised directly across closing and reopening the SAME station A.
+    const setupT1017StationsHarness = () => {
       const stA = makeStation({
         id: 1,
         parent_id: null,
@@ -2481,53 +2478,53 @@ describe(
         mswHttp.get('*/api/v1/stations', () => HttpResponse.json([stA, stParent])),
       );
 
-      const pageRender = renderPage();
-      await screen.findByText('Trạm A T17');
+      return { stA, stParent, deferreds };
+    };
 
-      const outcomes: Array<{
-        label: string;
-        result: stationMutationsModule.StationWriteResult;
-        expectSavedNotice: boolean;
-      }> = [
-        {
-          label: 'regular error',
-          result: { status: 'error', error: new Error('network failed') },
-          expectSavedNotice: false,
-        },
-        {
-          label: 'STALE_VERSION',
-          result: {
-            status: 'error',
-            error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
-          },
-          expectSavedNotice: false,
-        },
-        {
-          label: 'succeeded',
-          result: {
-            status: 'succeeded',
-            station: { ...stA, name: 'Trạm A Đã Lưu Cũ', version: 2 },
-          },
-          expectSavedNotice: true,
-        },
-      ];
+    it.each([
+      {
+        label: 'regular error',
+        makeResult: (): stationMutationsModule.StationWriteResult => ({
+          status: 'error',
+          error: new Error('network failed'),
+        }),
+        expectSavedNotice: false,
+      },
+      {
+        label: 'STALE_VERSION',
+        makeResult: (): stationMutationsModule.StationWriteResult => ({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        }),
+        expectSavedNotice: false,
+      },
+      {
+        label: 'succeeded',
+        makeResult: (stA: StationDto): stationMutationsModule.StationWriteResult => ({
+          status: 'succeeded',
+          station: { ...stA, name: 'Trạm A Đã Lưu Cũ', version: 2 },
+        }),
+        expectSavedNotice: true,
+      },
+    ])(
+      'T10-17a (M14 Stations): late $label from previous openSeq on SAME station A does not touch reopened A',
+      async ({ label, makeResult, expectSavedNotice }) => {
+        const { stA, deferreds } = setupT1017StationsHarness();
+        renderPage();
+        await screen.findByText('Trạm A T17');
 
-      for (const item of outcomes) {
-        // Open A (openSeq N), submit -> promise held.
         fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
         let dialog = await screen.findByRole('dialog');
         const beforeLoopUpdates = deferreds.length;
         fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
-        const pending = takeSingleNewDeferred(deferreds, beforeLoopUpdates, `T10-17 ${item.label}`);
+        const pending = takeSingleNewDeferred(deferreds, beforeLoopUpdates, `T10-17 ${label}`);
 
-        // Close A and immediately reopen the SAME station A (openSeq N + 2).
         fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
         fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
         dialog = await screen.findByRole('dialog');
 
-        // Modify all 6 fields in the reopened modal.
         const parentInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
           name: /Trạm cha/,
         });
@@ -2540,22 +2537,20 @@ describe(
         const activeBox = within(dialog).getByLabelText<HTMLInputElement>('Đang hoạt động');
 
         selectMantineOption(parentInput, 'Trạm Cha T17');
-        fireEvent.change(nameInput, { target: { value: `Nháp Mới ${item.label}` } });
+        fireEvent.change(nameInput, { target: { value: `Nháp Mới ${label}` } });
         selectMantineOption(typeInput, 'Chi nhánh (BRANCH)');
         fireEvent.change(provinceInput, { target: { value: 'Nghệ An' } });
         fireEvent.change(cityInput, { target: { value: 'Vinh' } });
         fireEvent.click(activeBox);
 
-        // Settle the old request from the closed modal.
         await act(async () => {
-          pending.resolve(item.result);
+          pending.resolve(makeResult(stA));
           await pending.promise;
         });
 
-        // Reopened modal must stay open with all 6 edited fields, no error, no conflict alert.
         expect(screen.getByRole('dialog')).toBeTruthy();
         expect(parentInput.value).toBe('Trạm Cha T17');
-        expect(nameInput.value).toBe(`Nháp Mới ${item.label}`);
+        expect(nameInput.value).toBe(`Nháp Mới ${label}`);
         expect(typeInput.value).toBe('Chi nhánh (BRANCH)');
         expect(provinceInput.value).toBe('Nghệ An');
         expect(cityInput.value).toBe('Vinh');
@@ -2563,15 +2558,18 @@ describe(
         expect(within(dialog).queryByRole('alert')).toBeNull();
         expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
 
-        if (item.expectSavedNotice) {
+        if (expectSavedNotice) {
           expect(screen.getByText('Đã lưu trạm "Trạm A Đã Lưu Cũ".')).toBeTruthy();
         }
+      },
+    );
 
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
-        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      }
+    it('T10-17b (M14 Stations): late STALE_VERSION from A, stale onLatestLoaded from A/B, and openSeq key remount do not touch open modal', async () => {
+      const { stA, stParent, deferreds } = setupT1017StationsHarness();
+      const pageRender = renderPage();
+      await screen.findByText('Trạm A T17');
 
-      // Also verify closing A and opening a DIFFERENT station B ignores late STALE_VERSION from A (T10-14).
+      // Closing A and opening a DIFFERENT station B ignores late STALE_VERSION from A.
       fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
       let dialogDiff = await screen.findByRole('dialog');
       const beforeDiffUpdates = deferreds.length;
@@ -2594,8 +2592,7 @@ describe(
       expect(within(dialogDiff).queryByRole('alert')).toBeNull();
       expect(within(dialogDiff).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
 
-      // M14: Capture onLatestLoaded from modal B (different id) AND from an earlier openSeq of SAME station A,
-      // then open A in conflict and invoke both stale callbacks -> A stays in conflict!
+      // Capture onLatestLoaded from modal B AND from earlier openSeq of SAME station A, then invoke when A is in conflict.
       const staleOnLatestLoadedFromB = stationModalSpyState.latestProps!.onLatestLoaded;
       fireEvent.click(within(dialogDiff).getByRole('button', { name: 'Hủy' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -2628,105 +2625,7 @@ describe(
         staleOnLatestLoadedFromSameA(stA);
       });
       expect(within(dialogAConflict).queryByRole('button', { name: 'Tải bản mới' })).not.toBeNull();
-
-      // M4 Constraint 3: Closing A & opening B while await cancelQueries is pending still refreshes list without marking B in conflict!
-      fireEvent.click(within(dialogAConflict).getByRole('button', { name: 'Hủy' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      const cancelDeferred = createDeferred<void>();
-      const cancelSpy = vi
-        .spyOn(queryClient, 'cancelQueries')
-        .mockImplementationOnce(() => cancelDeferred.promise);
-      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
-      invalidateSpy.mockClear();
-
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
-      const dialogACancel = await screen.findByRole('dialog');
-      const beforeACancelUpdates = deferreds.length;
-      fireEvent.click(within(dialogACancel).getByRole('button', { name: 'Lưu' }));
-      const pendingACancel = takeSingleNewDeferred(
-        deferreds,
-        beforeACancelUpdates,
-        'T10-17 A cancel',
-      );
-      await act(async () => {
-        pendingACancel.resolve({
-          status: 'error',
-          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
-        });
-        await pendingACancel.promise;
-      });
-      expect(cancelSpy).toHaveBeenCalledTimes(1);
-
-      // Close A and open B BEFORE cancelQueries resolves!
-      fireEvent.click(within(dialogACancel).getByRole('button', { name: 'Hủy' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Cha T17' }));
-      const dialogBWhileCancel = await screen.findByRole('dialog');
-
-      await act(async () => {
-        cancelDeferred.resolve();
-        await Promise.resolve();
-      });
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['org', 'listStations'] });
-      expect(within(dialogBWhileCancel).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
-      expect(within(dialogBWhileCancel).queryByRole('alert')).toBeNull();
-      cancelSpy.mockRestore();
-      invalidateSpy.mockRestore();
-
       pageRender.unmount();
-
-      // M4 Constraint 3 (session change during cancelQueries): changing session scope before cancelQueries settles must NOT invalidate for old session!
-      function ScopeBumpHarness() {
-        const { replaceSession } = useSession();
-        return (
-          <>
-            <button
-              type="button"
-              onClick={() => replaceSession(makeMe({ id: 2, stations: { all: false, ids: [1] } }))}
-            >
-              bump-scope-during-cancel
-            </button>
-            <StationsPage />
-          </>
-        );
-      }
-      const scopeRender = renderPage(<ScopeBumpHarness />);
-      await screen.findByText('Trạm A T17');
-      const cancelScopeDeferred = createDeferred<void>();
-      const cancelScopeSpy = vi
-        .spyOn(queryClient, 'cancelQueries')
-        .mockImplementationOnce(() => cancelScopeDeferred.promise);
-      const invalidateScopeSpy = vi.spyOn(queryClient, 'invalidateQueries');
-      invalidateScopeSpy.mockClear();
-
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
-      const dialogScope = await screen.findByRole('dialog');
-      const beforeScopeUpdates = deferreds.length;
-      fireEvent.click(within(dialogScope).getByRole('button', { name: 'Lưu' }));
-      const pendingScope = takeSingleNewDeferred(
-        deferreds,
-        beforeScopeUpdates,
-        'T10-17 scope cancel',
-      );
-      await act(async () => {
-        pendingScope.resolve({
-          status: 'error',
-          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
-        });
-        await pendingScope.promise;
-      });
-      expect(cancelScopeSpy).toHaveBeenCalledTimes(1);
-
-      // Change session BEFORE cancelQueries resolves -> invalidateQueries must NOT be called for old session!
-      fireEvent.click(screen.getByRole('button', { name: 'bump-scope-during-cancel' }));
-      await act(async () => {
-        cancelScopeDeferred.resolve();
-        await Promise.resolve();
-      });
-      expect(invalidateScopeSpy).not.toHaveBeenCalledWith({ queryKey: ['org', 'listStations'] });
-      cancelScopeSpy.mockRestore();
-      invalidateScopeSpy.mockRestore();
-      scopeRender.unmount();
 
       // Directly verify getTargetKey includes openSeq so switching openSeq on the SAME station id remounts draft.
       const { rerender, unmount } = render(
@@ -2770,6 +2669,105 @@ describe(
         within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>(/Tên trạm/).value,
       ).toBe('Trạm A T17');
       unmount();
+    });
+
+    it('T10-17c (M4 Constraint 3 Stations): closing A or changing session scope while cancelQueries is pending refreshes list safely', async () => {
+      const { deferreds } = setupT1017StationsHarness();
+      const pageRender = renderPage();
+      await screen.findByText('Trạm A T17');
+
+      const cancelDeferred = createDeferred<void>();
+      const cancelSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementationOnce(() => cancelDeferred.promise);
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      invalidateSpy.mockClear();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+      const dialogACancel = await screen.findByRole('dialog');
+      const beforeACancelUpdates = deferreds.length;
+      fireEvent.click(within(dialogACancel).getByRole('button', { name: 'Lưu' }));
+      const pendingACancel = takeSingleNewDeferred(
+        deferreds,
+        beforeACancelUpdates,
+        'T10-17 A cancel',
+      );
+      await act(async () => {
+        pendingACancel.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingACancel.promise;
+      });
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(within(dialogACancel).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Cha T17' }));
+      const dialogBWhileCancel = await screen.findByRole('dialog');
+
+      await act(async () => {
+        cancelDeferred.resolve();
+        await Promise.resolve();
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['org', 'listStations'] });
+      expect(within(dialogBWhileCancel).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+      expect(within(dialogBWhileCancel).queryByRole('alert')).toBeNull();
+      cancelSpy.mockRestore();
+      invalidateSpy.mockRestore();
+      pageRender.unmount();
+
+      // Session change during cancelQueries must NOT invalidate for old session.
+      function ScopeBumpHarness() {
+        const { replaceSession } = useSession();
+        return (
+          <>
+            <button
+              type="button"
+              onClick={() => replaceSession(makeMe({ id: 2, stations: { all: false, ids: [1] } }))}
+            >
+              bump-scope-during-cancel
+            </button>
+            <StationsPage />
+          </>
+        );
+      }
+      const scopeRender = renderPage(<ScopeBumpHarness />);
+      await screen.findByText('Trạm A T17');
+      const cancelScopeDeferred = createDeferred<void>();
+      const cancelScopeSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementationOnce(() => cancelScopeDeferred.promise);
+      const invalidateScopeSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      invalidateScopeSpy.mockClear();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+      const dialogScope = await screen.findByRole('dialog');
+      const beforeScopeUpdates = deferreds.length;
+      fireEvent.click(within(dialogScope).getByRole('button', { name: 'Lưu' }));
+      const pendingScope = takeSingleNewDeferred(
+        deferreds,
+        beforeScopeUpdates,
+        'T10-17 scope cancel',
+      );
+      await act(async () => {
+        pendingScope.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingScope.promise;
+      });
+      expect(cancelScopeSpy).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'bump-scope-during-cancel' }));
+      await act(async () => {
+        cancelScopeDeferred.resolve();
+        await Promise.resolve();
+      });
+      expect(invalidateScopeSpy).not.toHaveBeenCalledWith({ queryKey: ['org', 'listStations'] });
+      cancelScopeSpy.mockRestore();
+      invalidateScopeSpy.mockRestore();
+      scopeRender.unmount();
     });
   },
 );

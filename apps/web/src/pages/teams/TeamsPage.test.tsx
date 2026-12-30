@@ -6093,7 +6093,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     });
 
     it.each([403, 404] as const)(
-      'T10-19 (M1): HTTP %i closes modal, wipes all user names, and blocks writes at all 3 moments (regular partial error, post-Load-latest idle, denial before partial settles)',
+      'T10-19a (M1): HTTP %i closes modal, wipes user names, and blocks writes on regular partial error and post-Load-latest idle',
       async (status) => {
         const denial = new ApiRequestError(
           status,
@@ -6281,11 +6281,27 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           );
           expectNoCandidateNamesOnScreen('M1-2 no user names may remain on screen');
           expectSafe(writes.length === writesBefore, 'M1-2 must not issue any additional write');
-
-          cleanup();
-          vi.restoreAllMocks();
-          clearScopedWriteState();
         }
+      },
+    );
+
+    it.each([403, 404] as const)(
+      'T10-19b (M1): HTTP %i closes modal, wipes user names, and blocks PUT when denial arrives before partial settles or while POST is held',
+      async (status) => {
+        const denial = new ApiRequestError(
+          status,
+          status === 403 ? 'FORBIDDEN' : 'NOT_FOUND',
+          'denied',
+        );
+        const createdTeam = makeTeam({
+          id: 795,
+          station_id: STATION_A.id,
+          name: 'Nhóm T19',
+          lead_user_id: 101,
+          lead_full_name: CANDIDATES_A[0]!.full_name,
+          members: [],
+          version: 1,
+        });
 
         // Moment 3: GET /teams returns 403/404 BEFORE created_without_members settles in state -> closes modal and late partial result never re-opens data!
         {
@@ -6448,90 +6464,93 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           );
           expect(writes).toStrictEqual([{ method: 'POST', path: '/teams' }]);
           expectNoCandidateNamesOnScreen('M1-4 no user names after POST resolves');
-
-          cleanup();
-          vi.restoreAllMocks();
-          clearScopedWriteState();
         }
+      },
+    );
 
-        // Moment 5: Edit modal enters STALE_VERSION conflict, conflict reload GET /teams returns 403/404 -> closes modal immediately!
-        {
-          let denyList = false;
-          const writes: Array<{ method: string; path: string }> = [];
-          const existingTeam = makeTeam({
+    it.each([403, 404] as const)(
+      'T10-19c (M1): HTTP %i closes edit modal, wipes user names, and blocks writes when conflict reload GET is denied',
+      async (status) => {
+        const denial = new ApiRequestError(
+          status,
+          status === 403 ? 'FORBIDDEN' : 'NOT_FOUND',
+          'denied',
+        );
+        let denyList = false;
+        const writes: Array<{ method: string; path: string }> = [];
+        const existingTeam = makeTeam({
+          id: 796,
+          station_id: STATION_A.id,
+          name: 'Nhóm Xung Đột T19',
+          lead_user_id: 101,
+          lead_full_name: CANDIDATES_A[0]!.full_name,
+          members: [{ id: 103, full_name: 'KTV A1' }],
+          version: 1,
+        });
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+          if (method === 'POST' || method === 'PUT') {
+            writes.push({ method, path: reqPath });
+          }
+          if (method === 'GET' && reqPath === '/me/preferences')
+            return Promise.resolve(DEFAULT_PREF);
+          if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+          if (method === 'GET' && reqPath === '/teams') {
+            return denyList ? Promise.reject(denial) : Promise.resolve([existingTeam]);
+          }
+          if (method === 'GET' && reqPath === '/teams/candidates')
+            return Promise.resolve(CANDIDATES_A);
+          if (method === 'PUT' && reqPath === '/teams/796') {
+            denyList = true;
+            return Promise.reject(
+              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+            );
+          }
+          return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+        });
+
+        const session = createFakeSession({
+          me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+
+        await screen.findByTestId('team-row-796');
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Xung Đột T19' }));
+        const dialog = await screen.findByRole('dialog');
+        await within(dialog).findByLabelText('KTV A1');
+        fireEvent.change(within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/), {
+          target: { value: 'Nháp Sẽ Bị Đóng Khi 403/404' },
+        });
+        const capturedSubmit = modalSpyState.latestProps!.onSubmit;
+        const openSeq = modalSpyState.latestProps!.target!.openSeq;
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(
+          () => screen.queryByRole('dialog') === null,
+          'M1-5 denial while in conflict must close modal immediately',
+        );
+        expectNoCandidateNamesOnScreen('M1-5 no user names may remain after conflict denial');
+        const writesBeforeStaleCall = writes.length;
+        await act(async () => {
+          await capturedSubmit({
+            kind: 'edit',
+            openSeq,
             id: 796,
-            station_id: STATION_A.id,
-            name: 'Nhóm Xung Đột T19',
-            lead_user_id: 101,
-            lead_full_name: CANDIDATES_A[0]!.full_name,
-            members: [{ id: 103, full_name: 'KTV A1' }],
-            version: 1,
+            stationId: STATION_A.id,
+            beforeTeam: existingTeam,
+            input: {
+              name: 'Nháp Cũ',
+              lead_user_id: 101,
+              active: true,
+              member_ids: [103],
+              base_version: 1,
+            },
           });
-          vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
-            if (method === 'POST' || method === 'PUT') {
-              writes.push({ method, path: reqPath });
-            }
-            if (method === 'GET' && reqPath === '/me/preferences')
-              return Promise.resolve(DEFAULT_PREF);
-            if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
-            if (method === 'GET' && reqPath === '/teams') {
-              return denyList ? Promise.reject(denial) : Promise.resolve([existingTeam]);
-            }
-            if (method === 'GET' && reqPath === '/teams/candidates')
-              return Promise.resolve(CANDIDATES_A);
-            if (method === 'PUT' && reqPath === '/teams/796') {
-              denyList = true;
-              return Promise.reject(
-                new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
-              );
-            }
-            return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
-          });
-
-          const session = createFakeSession({
-            me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
-          });
-          const qc = createTestQueryClient();
-          renderTeamsPage(session, qc);
-
-          await screen.findByTestId('team-row-796');
-          fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Xung Đột T19' }));
-          const dialog = await screen.findByRole('dialog');
-          await within(dialog).findByLabelText('KTV A1');
-          fireEvent.change(within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/), {
-            target: { value: 'Nháp Sẽ Bị Đóng Khi 403/404' },
-          });
-          const capturedSubmit = modalSpyState.latestProps!.onSubmit;
-          const openSeq = modalSpyState.latestProps!.target!.openSeq;
-
-          fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
-          await waitForSafe(
-            () => screen.queryByRole('dialog') === null,
-            'M1-5 denial while in conflict must close modal immediately',
-          );
-          expectNoCandidateNamesOnScreen('M1-5 no user names may remain after conflict denial');
-          const writesBeforeStaleCall = writes.length;
-          await act(async () => {
-            await capturedSubmit({
-              kind: 'edit',
-              openSeq,
-              id: 796,
-              stationId: STATION_A.id,
-              beforeTeam: existingTeam,
-              input: {
-                name: 'Nháp Cũ',
-                lead_user_id: 101,
-                active: true,
-                member_ids: [103],
-                base_version: 1,
-              },
-            });
-          });
-          expectSafe(
-            writes.length === writesBeforeStaleCall,
-            'M1-5 closed conflict modal callback must send 0 writes',
-          );
-        }
+        });
+        expectSafe(
+          writes.length === writesBeforeStaleCall,
+          'M1-5 closed conflict modal callback must send 0 writes',
+        );
       },
     );
 
