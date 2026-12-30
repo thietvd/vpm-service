@@ -667,10 +667,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
             correct: allCorrect(),
             note: null,
           }),
-          listReq(),
           summaryReq(),
+          listReq(),
         ],
-        '404 phải gọi đúng PUT, GET danh sách và GET tổng hợp',
+        '404 phải gọi đúng PUT, GET tổng hợp và GET danh sách',
       );
     });
 
@@ -6661,20 +6661,22 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       const scopeChangedText =
         'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.';
 
-      // Fire 404 mark AND reject PUT B in the SAME act BEFORE React commits closing the modal!
-      // At the moment handleError runs, isModalOpenRef.current is still true, so ONLY !isMailAllowedNow() routes to notice!
-      await act(async () => {
-        markMailsReloaded(ME_ID);
-        putB.reject(
-          branch === '500' ? apiError(500, 'INTERNAL_ERROR') : apiError(409, 'STALE_VERSION'),
-        );
+      // Reject PUT B and step microtasks until run()'s continuation is ALREADY queued as the very
+      // next microtask, then fire markMailsReloaded so React's SyncLane flush queues BEHIND run().
+      // Result: handleError executes while isModalOpenRef.current is STILL true and isMailAllowedNow()
+      // is ALREADY false -> removing !isMailAllowedNow() loses the error to scopeChanged!
+      putB.reject(
+        branch === '500' ? apiError(500, 'INTERNAL_ERROR') : apiError(409, 'STALE_VERSION'),
+      );
+      const hops = branch === '409' ? 7 : 5;
+      for (let i = 0; i < hops; i += 1) {
         await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      }
+      expectSafe(
+        screen.queryByRole('dialog') !== null,
+        'Trước khi phát dấu cùng nhịp, hộp sửa B phải vẫn đang mở',
+      );
+      markMailsReloaded(ME_ID);
       await settle();
 
       expectSafe(screen.queryByRole('dialog') === null, 'Hộp sửa B phải đóng');
