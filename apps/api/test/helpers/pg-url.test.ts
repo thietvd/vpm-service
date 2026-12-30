@@ -22,7 +22,10 @@ describe('pgUrlOf', () => {
   it('bỏ mọi tham số có thể đổi tài khoản, máy chủ hay CSDL', () => {
     for (const name of ['user', 'password', 'host', 'port', 'dbname', 'database', 'options']) {
       const url = pgUrlOf(`postgres://a:b@127.0.0.1/c?${name}=x&ssl=true&${name}=y`);
-      expectSafe(url === 'postgres://a:b@127.0.0.1/c?ssl=true', `phải bỏ tham số ${name}`);
+      expectSafe(
+        url === 'postgres://a:b@127.0.0.1/c?ssl=true',
+        'phải bỏ mọi tham số đổi được nơi kết nối',
+      );
     }
   });
 

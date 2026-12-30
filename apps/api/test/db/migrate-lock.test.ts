@@ -131,21 +131,23 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
       const quick = await migrationsWith(insert);
       await db.execute(sql`CREATE TABLE t12_once (note text)`);
       try {
-        const first = runCommand(command(slow));
+        // What the application can do when the first command ends. The second one is not done by then:
+        // it still has to run pg-boss twice.
+        const first = runCommand(command(slow)).then(async (result) => ({
+          ...result,
+          appStart: await appStart(),
+        }));
         await waitForRow(sql`
           SELECT pid FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event = 'PgSleep'
         `);
         await cutLockHolder();
-        // Time for the first command to do something it must not do.
-        await Promise.race([first, new Promise((resolve) => setTimeout(resolve, 500))]);
-        expect(await appStart()).toBe('42501');
-
         // Not after the first one: without the lock connection, that one would still be asleep now.
         expect(await failureOf(() => migrate(quick))).toBe(null);
         const result = await first;
         expectSafe(result.code === 1, 'lệnh mất khóa phải thoát 1');
         expectSafe(result.output === 'MIGRATE LOCK_LOST\n', 'chỉ được in MIGRATE LOCK_LOST');
+        expect(result.appStart).toBe('42501');
         expect(await linesOf(db, sql`SELECT note FROM t12_once`)).toEqual(['x']);
         expect(await linesOf(db, LAST_MIGRATION)).not.toEqual([lastMigration]);
         expect(await appStart()).toBe(null);
@@ -160,14 +162,14 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
       await db.transaction(async (tx) => {
         // pg-boss reads this table first, so its command waits here and the lock connection is idle.
         await tx.execute(sql`LOCK TABLE pgboss.version IN ACCESS EXCLUSIVE MODE`);
-        running = runCommand(command());
+        let result: Awaited<ReturnType<typeof runCommand>> | undefined;
+        running = runCommand(command()).then((ended) => (result = ended));
         await waitForRow(waitersFor('pgboss.version'));
         await cutLockHolder();
-        const result = await Promise.race([
-          running,
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000)),
-        ]);
-        expectSafe(result !== null, 'lệnh phải dừng trong khi lệnh con còn chờ');
+        await vi.waitFor(
+          () => expectSafe(result !== undefined, 'lệnh phải dừng trong khi lệnh con còn chờ'),
+          { timeout: 5_000 },
+        );
         expectSafe(
           result!.code === 1 && result!.output === 'BOSS_MIGRATE LOCK_LOST\n',
           'chỉ được in BOSS_MIGRATE LOCK_LOST',

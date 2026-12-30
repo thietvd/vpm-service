@@ -32,8 +32,8 @@ async function errorOf(run: () => Promise<unknown>): Promise<unknown> {
   return undefined;
 }
 
-/** Everything that can go on without the migration has done so after this. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+/** The fakes answer at once, so whatever does not wait for the migration has gone on after this. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('T12-01: prepareDb', () => {
   it('true: chạy migration đúng một lần', async () => {
