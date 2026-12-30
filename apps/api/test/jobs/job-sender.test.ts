@@ -228,13 +228,13 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
     await boss.start();
     await sender.ensureStarted();
     // PostgreSQL inserts nothing when a BEFORE trigger returns NULL, as it does on a conflict.
-    await handle.db.execute(sql`
+    await testDb.owner!.db.execute(sql`
       CREATE FUNCTION skip_job() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         RETURN CASE WHEN NEW.data ->> 'email_id' = '2' THEN NULL ELSE NEW END;
       END $$
     `);
-    await handle.db.execute(sql`
+    await testDb.owner!.db.execute(sql`
       CREATE TRIGGER skip_job BEFORE INSERT ON pgboss.job
         FOR EACH ROW EXECUTE FUNCTION skip_job()
     `);
@@ -287,7 +287,7 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
     await boss.start();
     await sender.ensureStarted();
     const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
-    await handle.db.execute(sql`
+    await testDb.owner!.db.execute(sql`
       CREATE FUNCTION refuse_job() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         IF NEW.data ->> 'email_id' = '987654' THEN
@@ -296,7 +296,7 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
         RETURN NEW;
       END $$
     `);
-    await handle.db.execute(sql`
+    await testDb.owner!.db.execute(sql`
       CREATE TRIGGER refuse_job BEFORE INSERT ON pgboss.job
         FOR EACH ROW EXECUTE FUNCTION refuse_job()
     `);

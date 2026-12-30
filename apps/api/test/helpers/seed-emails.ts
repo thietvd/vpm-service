@@ -54,13 +54,18 @@ async function readSamples(files: readonly string[]): Promise<Map<string, Source
 }
 
 /** One for each `TestApp`: it adds a table, a customer and a template to the database of the app. */
-export async function createEmailSeeder({ app, db }: TestApp): Promise<EmailSeeder> {
+export async function createEmailSeeder({ app, db, owner }: TestApp): Promise<EmailSeeder> {
   const queue = new MemoryQueue(db);
-  const moduleRef: TestingModule = await createEmailModule(db, app.get<Env>(ENV), {
-    // The store the API reads, or `GET /emails/{id}/source` would not find the file.
-    store: () => app.get<EmlStore>(EML_STORE),
-    queue: () => queue,
-  });
+  const moduleRef: TestingModule = await createEmailModule(
+    db,
+    app.get<Env>(ENV),
+    {
+      // The store the API reads, or `GET /emails/{id}/source` would not find the file.
+      store: () => app.get<EmlStore>(EML_STORE),
+      queue: () => queue,
+    },
+    owner,
+  );
 
   const [customer] = await db
     .insert(customers)

@@ -271,7 +271,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
 
   it('V-A2: role codes that PostgreSQL sorts differently from JavaScript are still unchanged', async () => {
     const collate = (collation: 'und-x-icu' | 'default') =>
-      db.execute(
+      testApp.owner!.db.execute(
         sql`ALTER TABLE "role" ALTER COLUMN "code" TYPE text COLLATE ${sql.identifier(collation)}`,
       );
     await createCustomRole(db, { code: 'AX', permissions: [] });

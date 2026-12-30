@@ -15,6 +15,8 @@ import { createTestDb, type TestDb } from './test-db.js';
 export interface TestApp {
   app: INestApplication<Server>;
   db: Db;
+  /** See `TestDb.owner`. */
+  owner?: DbHandle;
   close(): Promise<void>;
 }
 
@@ -365,6 +367,7 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
     return {
       app: listeningApp,
       db: testDb.db,
+      ...(testDb.owner ? { owner: testDb.owner } : {}),
       close: async () => {
         if (closed) {
           return;

@@ -153,7 +153,9 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       return row!.id;
     };
     // Far from the ids of the mails and stations, so that one used as another cannot pass.
-    await db.execute(sql`SELECT setval(pg_get_serial_sequence('equipment', 'id'), 5000)`);
+    await testApp.owner!.db.execute(
+      sql`SELECT setval(pg_get_serial_sequence('equipment', 'id'), 5000)`,
+    );
     devices = {
       A: await addDevice('REVIEW-A', stations.A, TERMINAL),
       B: await addDevice('REVIEW-B', stations.B),
@@ -1255,10 +1257,15 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
 
   it('a mail from the pipeline: read, reviewed, processed again, still reviewed', async () => {
     const queue = new MemoryQueue(db);
-    const module = await createEmailModule(db, testApp.app.get<Env>(ENV), {
-      store: () => store,
-      queue: () => queue,
-    });
+    const module = await createEmailModule(
+      db,
+      testApp.app.get<Env>(ENV),
+      {
+        store: () => store,
+        queue: () => queue,
+      },
+      testApp.owner,
+    );
     try {
       const templates = module.get(EmailTemplateService);
       const system = { userId: null, source: 'SYSTEM' } as const;

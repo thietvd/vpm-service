@@ -73,10 +73,15 @@ describe('mail_source_state and the sweep', { timeout: 60_000 }, () => {
       await boss.enqueueEmail(tx, emailId);
       await afterEnqueue(tx, emailId);
     };
-    moduleRef = await createEmailModule(testDb.db, loadEnv({ NODE_ENV: 'test' }), {
-      store: () => store,
-      queue: () => ({ enqueueEmail: enqueue, enqueueEmailOnce: enqueue }),
-    });
+    moduleRef = await createEmailModule(
+      testDb.db,
+      loadEnv({ NODE_ENV: 'test' }),
+      {
+        store: () => store,
+        queue: () => ({ enqueueEmail: enqueue, enqueueEmailOnce: enqueue }),
+      },
+      testDb.owner,
+    );
     state = moduleRef.get(MailSourceStateService);
     const templates = moduleRef.get(EmailTemplateService);
     const actor = { userId: null, source: 'SYSTEM' } as const;

@@ -58,7 +58,7 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
   beforeAll(async () => {
     testApp = await createTestApp({ emlStore: store });
     const { db } = testApp;
-    mails = await insertVisibilityMails(db);
+    mails = await insertVisibilityMails(db, testApp.owner!);
     const { A, B } = mails.stations;
     const addViewer = async (
       name: Viewer,
@@ -502,10 +502,15 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
     beforeAll(async () => {
       const { app, db } = testApp;
       const queue = new MemoryQueue(db);
-      moduleRef = await createEmailModule(db, app.get<Env>(ENV), {
-        store: () => store,
-        queue: () => queue,
-      });
+      moduleRef = await createEmailModule(
+        db,
+        app.get<Env>(ENV),
+        {
+          store: () => store,
+          queue: () => queue,
+        },
+        testApp.owner,
+      );
       const customer = await insertTestCustomer(db, { name: 'Money Bank' });
       const templates = moduleRef.get(EmailTemplateService);
       const system = { userId: null, source: 'SYSTEM' } as const;

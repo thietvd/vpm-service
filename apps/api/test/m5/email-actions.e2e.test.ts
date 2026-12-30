@@ -172,10 +172,15 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     testApp = await createTestApp({ emlStore: store });
     db = testApp.db;
     queue = new MemoryQueue(db);
-    mailModule = await createEmailModule(db, testApp.app.get<Env>(ENV), {
-      store: () => store,
-      queue: () => queue,
-    });
+    mailModule = await createEmailModule(
+      db,
+      testApp.app.get<Env>(ENV),
+      {
+        store: () => store,
+        queue: () => queue,
+      },
+      testApp.owner,
+    );
     templates = mailModule.get(EmailTemplateService);
     processor = testApp.app.get(EmailProcessService, { strict: false });
     query = testApp.app.get(EmailQueryService, { strict: false });
@@ -855,11 +860,11 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         const bodies: unknown[] = [];
         const logs: string[] = [];
         for (const state of ['55P03', '22000']) {
-          await db.execute(
+          await testApp.owner!.db.execute(
             sql.raw(`CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
               BEGIN RAISE EXCEPTION 'forced failure' USING ERRCODE = '${state}'; END $$`),
           );
-          await db.execute(
+          await testApp.owner!.db.execute(
             sql.raw(`CREATE TRIGGER force_failure BEFORE UPDATE ON "email_message"
               FOR EACH ROW EXECUTE FUNCTION force_failure()`),
           );
@@ -871,7 +876,9 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
             });
             logs.push(output);
           } finally {
-            await db.execute(sql.raw(`DROP TRIGGER force_failure ON "email_message"`));
+            await testApp.owner!.db.execute(
+              sql.raw(`DROP TRIGGER force_failure ON "email_message"`),
+            );
           }
         }
         expect(statuses).toEqual([429, 500]);

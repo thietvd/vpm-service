@@ -219,22 +219,24 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
     state: string,
     run: () => Promise<T>,
   ): Promise<T> => {
-    await db.execute(
+    await testApp.owner!.db.execute(
       sql.raw(`CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'forced failure' USING ERRCODE = '${state}'; END $$`),
     );
-    await db.execute(
+    await testApp.owner!.db.execute(
       sql.raw(`CREATE TRIGGER force_failure BEFORE INSERT OR UPDATE ON "${table}"
         FOR EACH ROW EXECUTE FUNCTION force_failure()`),
     );
     try {
       return await run();
     } finally {
-      await db.execute(sql.raw(`DROP TRIGGER force_failure ON "${table}"`));
+      await testApp.owner!.db.execute(sql.raw(`DROP TRIGGER force_failure ON "${table}"`));
     }
   };
 
   it('T04-02: the API runs while pg-boss has no schema, and only the reprocess route needs it', async () => {
+    // Only the command `migrate` has made it, see `createTestDb`.
+    await testApp.owner!.db.execute(sql`DROP SCHEMA IF EXISTS pgboss CASCADE`);
     const [found] = extractRows<{ schema: string | null }>(
       await db.execute(sql`SELECT to_regnamespace('pgboss')::text AS schema`),
     );

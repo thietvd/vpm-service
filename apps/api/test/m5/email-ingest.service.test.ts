@@ -126,10 +126,15 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     testDb = await createTestDb();
-    moduleRef = await createEmailModule(testDb.db, env, {
-      store: () => store,
-      queue: () => queue,
-    });
+    moduleRef = await createEmailModule(
+      testDb.db,
+      env,
+      {
+        store: () => store,
+        queue: () => queue,
+      },
+      testDb.owner,
+    );
     service = moduleRef.get(EmailIngestService);
     templates = moduleRef.get(EmailTemplateService);
     customerId = (await insertTestCustomer(testDb.db, { name: 'Ingest Bank' })).id;
@@ -229,11 +234,11 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   };
 
   const withDdl = async <T>(up: string, down: string, run: () => Promise<T>): Promise<T> => {
-    await testDb.db.execute(sql.raw(up));
+    await testDb.owner!.db.execute(sql.raw(up));
     try {
       return await run();
     } finally {
-      await testDb.db.execute(sql.raw(down));
+      await testDb.owner!.db.execute(sql.raw(down));
     }
   };
 
@@ -2789,7 +2794,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   describe('a database error leaves ingest without SQL, parameters or cause', () => {
     // The database error names the sender, like the parameters Drizzle adds to it.
     const failInsert = async <T>(run: () => Promise<T>) => {
-      await testDb.db.execute(sql`
+      await testDb.owner!.db.execute(sql`
         CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'forced failure %', NEW.sender USING ERRCODE = '55P03'; END $$
       `);
