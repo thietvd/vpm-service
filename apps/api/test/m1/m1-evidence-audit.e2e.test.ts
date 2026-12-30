@@ -108,6 +108,10 @@ const KEPT_WHEN_NOT_SENT: Record<string, unknown> = {
   cost_price: 204,
 };
 
+function withoutKept(body: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(body).filter(([key]) => !(key in KEPT_WHEN_NOT_SENT)));
+}
+
 /** Every field of a record that takes a code from a catalog group. */
 const CATALOG_USES: CatalogUse[] = [
   { group: 'BRANCH_TYPE', code: 'TEST', field: 'type', record: 'branch' },
@@ -289,81 +293,68 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       'create team',
     );
 
-    const updateStart = await getMaxAuditId(testApp.db);
-    const updated = await sendJson(server, admin, 'put', `/teams/${id}`, {
-      name: 'EV Team Renamed',
-      lead_user_id: leadB.id,
-      active: false,
-      member_ids: [leaves.id, stays.id, leavesToo.id],
-      base_version: 1,
-    });
-    expect(updated.status).toBe(200);
-    await expectAuditRows(
-      testApp.db,
-      updateStart,
-      admin.id,
-      [
-        ['team', id, 'name', 'EV Team', 'EV Team Renamed'],
-        ['team', id, 'lead_user_id', String(leadA.id), String(leadB.id)],
-        ['team', id, 'active', 'true', 'false'],
-        ['team', id, 'member_ids', '[]', first],
-        ['user', leaves.id, 'team_id', null, String(id)],
-        ['user', stays.id, 'team_id', null, String(id)],
-        ['user', leavesToo.id, 'team_id', null, String(id)],
-      ],
-      'edit team',
-    );
-
-    // The one who joins still belongs to a closed team, so its old value is an id, not null.
+    // The one who joins last still belongs to a closed team, so its old value is an id, not null.
     const [closedTeam] = await testApp.db
       .insert(teams)
       .values({ station_id: stationId, name: 'EV Closed', lead_user_id: leadA.id, active: false })
       .returning({ id: teams.id });
     await testApp.db.update(users).set({ team_id: closedTeam!.id }).where(eq(users.id, joins.id));
 
-    // Two members leave, one stays and one joins; nothing else of the team changes.
-    const swapStart = await getMaxAuditId(testApp.db);
-    const swapped = await sendJson(server, admin, 'put', `/teams/${id}`, {
-      name: 'EV Team Renamed',
-      lead_user_id: leadB.id,
-      active: false,
-      member_ids: [stays.id, joins.id],
-      base_version: 2,
-    });
-    expect(swapped.status).toBe(200);
-    await expectAuditRows(
-      testApp.db,
-      swapStart,
-      admin.id,
+    // Each edit changes one thing only, so none of them is saved thanks to another change.
+    const body = {
+      name: 'EV Team',
+      lead_user_id: leadA.id,
+      active: true,
+      member_ids: [] as number[],
+    };
+    const edits: Array<[label: string, change: Partial<typeof body>, expected: AuditLine[]]> = [
+      ['rename', { name: 'EV Team 2' }, [['team', id, 'name', 'EV Team', 'EV Team 2']]],
       [
-        ['team', id, 'member_ids', first, second],
-        ['user', leaves.id, 'team_id', String(id), null],
-        ['user', leavesToo.id, 'team_id', String(id), null],
-        ['user', joins.id, 'team_id', String(closedTeam!.id), String(id)],
+        'change the lead',
+        { lead_user_id: leadB.id },
+        [['team', id, 'lead_user_id', String(leadA.id), String(leadB.id)]],
       ],
-      'swap members',
-    );
-
-    const emptyStart = await getMaxAuditId(testApp.db);
-    const emptied = await sendJson(server, admin, 'put', `/teams/${id}`, {
-      name: 'EV Team Renamed',
-      lead_user_id: leadB.id,
-      active: false,
-      member_ids: [],
-      base_version: 3,
-    });
-    expect(emptied.status).toBe(200);
-    await expectAuditRows(
-      testApp.db,
-      emptyStart,
-      admin.id,
       [
-        ['team', id, 'member_ids', second, '[]'],
-        ['user', stays.id, 'team_id', String(id), null],
-        ['user', joins.id, 'team_id', String(id), null],
+        'add members',
+        { member_ids: [leaves.id, stays.id, leavesToo.id] },
+        [
+          ['team', id, 'member_ids', '[]', first],
+          ['user', leaves.id, 'team_id', null, String(id)],
+          ['user', stays.id, 'team_id', null, String(id)],
+          ['user', leavesToo.id, 'team_id', null, String(id)],
+        ],
       ],
-      'remove every member',
-    );
+      ['close', { active: false }, [['team', id, 'active', 'true', 'false']]],
+      [
+        'swap members',
+        { member_ids: [stays.id, joins.id] },
+        [
+          ['team', id, 'member_ids', first, second],
+          ['user', leaves.id, 'team_id', String(id), null],
+          ['user', leavesToo.id, 'team_id', String(id), null],
+          ['user', joins.id, 'team_id', String(closedTeam!.id), String(id)],
+        ],
+      ],
+      [
+        'remove every member',
+        { member_ids: [] },
+        [
+          ['team', id, 'member_ids', second, '[]'],
+          ['user', stays.id, 'team_id', String(id), null],
+          ['user', joins.id, 'team_id', String(id), null],
+        ],
+      ],
+    ];
+    for (const [index, [label, change, expected]] of edits.entries()) {
+      Object.assign(body, change);
+      const start = await getMaxAuditId(testApp.db);
+      const edited = await sendJson(server, admin, 'put', `/teams/${id}`, {
+        ...body,
+        base_version: index + 1,
+      });
+      expect(edited.status, label).toBe(200);
+      await expectAuditRows(testApp.db, start, admin.id, expected, label);
+    }
   });
 
   /**
@@ -508,11 +499,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       expectSafeEqual(afterDeactivation[use.field], use.code, 'read after deactivation');
       expectSafeEqual(afterDeactivation, before, 'deactivation must not change the old record');
       const saved = await sendJson(server, admin, 'put', `${path}/${id}`, {
-        ...Object.fromEntries(
-          Object.entries(recordBody(use, `EV-SAVED-${use.group}`)).filter(
-            ([key]) => !(key in KEPT_WHEN_NOT_SENT),
-          ),
-        ),
+        ...withoutKept(recordBody(use, `EV-SAVED-${use.group}`)),
         base_version: 1,
       });
       expect(saved.status, 'the old record can still be saved').toBe(200);
@@ -531,18 +518,22 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
         'a save of the name must keep every other field',
       );
 
-      if (use.record === 'equipment') {
-        const savedAgain = await sendJson(server, admin, 'put', `${path}/${id}`, {
-          ...recordBody(use, `EV-SAVED-${use.group}`),
-          ...KEPT_WHEN_NOT_SENT,
-          base_version: 2,
-        });
-        expect(savedAgain.status, 'the old record can be saved with new prices').toBe(200);
-        expectSafeEqual(
-          keptBySave(use, await readRecord(use, id)),
-          { ...keptBySave(use, before), ...KEPT_WHEN_NOT_SENT },
-          'prices and BIOS password that are sent must be stored, each in its own field',
-        );
+      // One field at a time, so none of them is saved thanks to another change. The code that writes
+      // them does not depend on the catalog group, so one group is enough.
+      if (use.group === 'EQUIPMENT_TYPE') {
+        const expected = keptBySave(use, before);
+        for (const [index, [field, value]] of Object.entries(KEPT_WHEN_NOT_SENT).entries()) {
+          const savedAgain = await sendJson(server, admin, 'put', `${path}/${id}`, {
+            ...withoutKept(recordBody(use, `EV-SAVED-${use.group}`)),
+            [field]: value,
+            base_version: index + 2,
+          });
+          expect(savedAgain.status, `the old record can be saved with a new ${field}`).toBe(200);
+          expected[field] = value;
+          const now = await readRecord(use, id);
+          expectSafeEqual(keptBySave(use, now), expected, 'only the field that is sent may change');
+          expect(now['version'], `version after ${field}`).toBe(index + 3);
+        }
       }
     },
   );
