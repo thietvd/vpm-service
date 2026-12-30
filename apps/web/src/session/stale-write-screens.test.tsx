@@ -232,7 +232,12 @@ type DemoEvents = readonly (DemoActionEvent | null)[];
 
 /** So đủ trường, không phụ thuộc thứ tự trường, và không in tên người khi đỏ. */
 function expectEvents(actual: DemoEvents, expected: DemoEvents) {
-  expectSafe(chai.util.eql(actual, expected), 'Phải có đúng các sự kiện demo mong đợi');
+  const flat = (events: DemoEvents) =>
+    JSON.stringify(events.map((event) => event && Object.entries(event).sort()));
+  expectSafe(
+    chai.util.eql(actual, expected) && flat(actual) === flat(expected),
+    'Phải có đúng các sự kiện demo mong đợi',
+  );
 }
 
 function drawSignature() {

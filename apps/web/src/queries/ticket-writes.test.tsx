@@ -439,9 +439,16 @@ function expectStale(outcome: Outcome) {
   expectSafe(outcome.value instanceof StaleScopeError, 'Phải bị từ chối bằng StaleScopeError');
 }
 
+/**
+ * So mà không in chi tiết phiếu khi đỏ. `eql` phân biệt `undefined` với `null`; JSON bắt trường kế
+ * thừa, vốn không đi theo thân yêu cầu.
+ */
+const sameData = (actual: unknown, expected: unknown): boolean =>
+  chai.util.eql(actual, expected) && JSON.stringify(actual) === JSON.stringify(expected);
+
 function expectBankDetail(expected: 'current' | 'removed') {
   expectSafe(
-    chai.util.eql(
+    sameData(
       queryClient.getQueryData(BANK_KEY),
       expected === 'current' ? { id: 301, marker: 'current' } : undefined,
     ),
@@ -462,7 +469,7 @@ const errorFields = ({ name, message, status, code, details }: ApiRequestError) 
 
 function expectResolved(outcome: Outcome) {
   expect(outcome.state).toBe('resolved');
-  expectSafe(chai.util.eql(outcome.value, writeDetail), 'Kết quả phải đủ mọi trường của lệnh');
+  expectSafe(sameData(outcome.value, writeDetail), 'Kết quả phải đủ mọi trường của lệnh');
 }
 
 describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi hook', (row) => {
@@ -472,7 +479,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     t.reconnect();
     await waitForSafe(() => t.meGates.length === 2, 'Phải có đủ lượt GET /me');
@@ -496,7 +503,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     t.reconnect();
     await t.answerMe(2, 2);
@@ -514,7 +521,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     await t.refreshTo(2, 2);
     seedBankDetail();
@@ -532,7 +539,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     await t.answerMe(1, 1);
     const release = t.holdInvalidations();
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     await t.releaseWrite();
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(outcome.state).toBe('pending');
@@ -546,7 +553,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     expectStale(outcome);
     expect(cachedDetails().length).toBe(0);
     expectSafe(
-      chai.util.eql(t.detailWrites(), expectedDetails),
+      sameData(t.detailWrites(), expectedDetails),
       'Phải ghi chi tiết đúng một lần, đủ trường',
     );
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
@@ -561,7 +568,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     seedBankDetail();
     const release = t.holdInvalidations();
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     await t.releaseWrite();
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(outcome.state).toBe('pending');
@@ -572,13 +579,10 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     });
     expectResolved(outcome);
     expectSafe(
-      chai.util.eql(t.detailWrites(), expectedDetails),
+      sameData(t.detailWrites(), expectedDetails),
       'Phải ghi chi tiết đúng một lần, đủ trường',
     );
-    expectSafe(
-      chai.util.eql(cachedDetails(), expectedDetails),
-      'Cache phải có đúng chi tiết phiếu',
-    );
+    expectSafe(sameData(cachedDetails(), expectedDetails), 'Cache phải có đúng chi tiết phiếu');
     expectBankDetail(row.bank ? 'removed' : 'current');
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
@@ -591,7 +595,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       await t.answerMe(1, 1);
       const release = t.holdInvalidations();
       const outcome = t.send();
-      await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+      await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
       await t.releaseWrite();
       await act(async () => {
         row.invalidated.forEach((_, n) => {
@@ -614,7 +618,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       const t = setup(row);
       await t.answerMe(1, 1);
       const outcome = t.send();
-      await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+      await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
       t.reconnect();
       if (when === 'sau') await t.answerMe(2, 2);
       await t.failWrite(missingFields());
@@ -630,7 +634,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     await t.answerMe(1, 1);
     await t.refreshTo(2, 2);
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     await t.refreshTo(3, 3);
     expect(t.getSession().getScopeGeneration()).toBe(2);
     await t.failWrite(missingFields());
@@ -646,13 +650,13 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     if (generation === 1) await t.refreshTo(2, 2);
     expect(t.getSession().getScopeGeneration()).toBe(generation);
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     const error = missingFields();
     await t.failWrite(error);
     expect(outcome.state).toBe('rejected');
     expectSafe(outcome.value === error, 'Phải trả đúng đối tượng lỗi gốc');
     expectSafe(
-      chai.util.eql(errorFields(error), errorFields(missingFields())),
+      sameData(errorFields(error), errorFields(missingFields())),
       'Lỗi gốc phải giữ nguyên mọi trường',
     );
   });
@@ -661,19 +665,16 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitForSafe(() => chai.util.eql(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await waitForSafe(() => sameData(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     await t.refreshTo(2, 1);
     await t.releaseWrite();
     expectResolved(outcome);
     expectSafe(
-      chai.util.eql(t.detailWrites(), expectedDetails),
+      sameData(t.detailWrites(), expectedDetails),
       'Phải ghi chi tiết đúng một lần, đủ trường',
     );
-    expectSafe(
-      chai.util.eql(cachedDetails(), expectedDetails),
-      'Cache phải có đúng chi tiết phiếu',
-    );
+    expectSafe(sameData(cachedDetails(), expectedDetails), 'Cache phải có đúng chi tiết phiếu');
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
   });
