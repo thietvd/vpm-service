@@ -3092,6 +3092,14 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
 
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
+
       let shouldFailCancel = true;
       const origCancel = queryClient.cancelQueries.bind(queryClient);
       vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
