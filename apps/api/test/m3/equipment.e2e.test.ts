@@ -194,12 +194,20 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
   });
 
   it('StationsService.findSummariesByIds returns [] for empty input and skips non-existent IDs', async () => {
-    expect(await stationsService.findSummariesByIds([])).toEqual([]);
+    expectSafeEqual(
+      await stationsService.findSummariesByIds([]),
+      [],
+      'await stationsService.findSummariesByIds [] must match the expected value (value withheld)',
+    );
     const found = await stationsService.findSummariesByIds([stationHnId, 999_999, stationDnId]);
-    expect(found).toEqual([
-      { id: stationHnId, name: 'HN M3' },
-      { id: stationDnId, name: 'DN M3' },
-    ]);
+    expectSafeEqual(
+      found,
+      [
+        { id: stationHnId, name: 'HN M3' },
+        { id: stationDnId, name: 'DN M3' },
+      ],
+      'found must match the expected value (value withheld)',
+    );
   });
 
   it('validates required fields, strict schema, references, catalog codes, and text normalization on POST', async () => {
@@ -729,11 +737,13 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .get(`/api/v1/equipment?station_id=${stationDnId}&has_modules=false`)
       .set('Cookie', adminUser.cookie);
     expect(withoutMods.status).toBe(200);
-    expect((withoutMods.body as Page<EquipmentListItemDto>).items.map((i) => i.id)).toContain(
-      eqVtm2.id,
+    expectSafe(
+      (withoutMods.body as Page<EquipmentListItemDto>).items.map((i) => i.id).includes(eqVtm2.id),
+      'withoutMods.body.items.map i must match the expected value (value withheld)',
     );
-    expect((withoutMods.body as Page<EquipmentListItemDto>).items.map((i) => i.id)).not.toContain(
-      eqVtm1.id,
+    expectSafe(
+      !(withoutMods.body as Page<EquipmentListItemDto>).items.map((i) => i.id).includes(eqVtm1.id),
+      'withoutMods.body.items.map i must match the expected value (value withheld)',
     );
 
     // Invalid boolean values -> 400

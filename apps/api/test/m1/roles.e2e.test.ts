@@ -264,10 +264,16 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     const addPermAudits = roleAuditsAfterAdd.filter(
       (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
     );
-    expect(addPermAudits).toHaveLength(1);
+    expect(addPermAudits.length).toBe(1);
     const addPermAudit = addPermAudits[0]!;
-    expect(addPermAudit.old_value).not.toBeNull();
-    expect(addPermAudit.new_value).not.toBeNull();
+    expectSafe(
+      !Object.is(addPermAudit.old_value, null),
+      'addPermAudit.old_value must match the expected value (value withheld)',
+    );
+    expectSafe(
+      !Object.is(addPermAudit.new_value, null),
+      'addPermAudit.new_value must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       parseAuditJson(addPermAudit.old_value),
       expectedCoordBasePerms,
@@ -309,10 +315,16 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     const permAudits = roleAuditsAfterRemove.filter(
       (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
     );
-    expect(permAudits).toHaveLength(2);
+    expect(permAudits.length).toBe(2);
     const removePermAudit = permAudits[1]!;
-    expect(removePermAudit.old_value).not.toBeNull();
-    expect(removePermAudit.new_value).not.toBeNull();
+    expectSafe(
+      !Object.is(removePermAudit.old_value, null),
+      'removePermAudit.old_value must match the expected value (value withheld)',
+    );
+    expectSafe(
+      !Object.is(removePermAudit.new_value, null),
+      'removePermAudit.new_value must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       parseAuditJson(removePermAudit.old_value),
       expectedCoordWithSlaPerms,

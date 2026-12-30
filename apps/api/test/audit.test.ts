@@ -6,6 +6,7 @@ import { auditDiff } from '../src/modules/m1-platform/core/audit-diff.js';
 import { AuditService } from '../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../src/modules/m1-platform/schema.js';
 import { createTestDb, type TestDb } from './helpers/test-db.js';
+import { expectSafe } from '../../web/e2e/helpers-core.js';
 
 describe('auditDiff', () => {
   it('emits one row per non-null field on create and ignores metadata fields', () => {
@@ -171,7 +172,7 @@ describe('auditDiff', () => {
     const before = { filters_json: JSON.parse('{"status":{"__proto__":"A"}}') as unknown };
     const after = { filters_json: JSON.parse('{"status":{"__proto__":"B"}}') as unknown };
     const rows = auditDiff('user_preference', 1, before, after);
-    expect(rows).toHaveLength(1);
+    expect(rows.length).toBe(1);
     expectSafeEqual(
       rows[0],
       {
@@ -193,8 +194,11 @@ describe('auditDiff', () => {
       deepB = [deepB];
     }
     const rows = auditDiff('user_preference', 2, { filters_json: deepA }, { filters_json: deepB });
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.field).toBe('filters_json');
+    expect(rows.length).toBe(1);
+    expectSafe(
+      Object.is(rows[0]?.field, 'filters_json'),
+      'rows[0].field must match the expected value (value withheld)',
+    );
   });
 });
 
@@ -246,17 +250,19 @@ describe('loginClientType, actorFrom and callerFrom', () => {
       source: 'APP',
     });
 
-    expect(
+    expectSafeEqual(
       callerFrom({
         headers: { 'x-vpm-client': 'web' },
         user: { id: 9, sessionId: 'sess-app' },
         authSession: appSession,
       }),
-    ).toEqual({
-      userId: 9,
-      sessionId: 'sess-app',
-      actor: { userId: 9, source: 'APP' },
-    });
+      {
+        userId: 9,
+        sessionId: 'sess-app',
+        actor: { userId: 9, source: 'APP' },
+      },
+      'callerFrom headers user id 9 sessionId authSession appSessio must match the expected value (value withheld)',
+    );
 
     expect(() => actorFrom({ headers: { 'x-vpm-client': 'app' }, user: { id: 9 } })).toThrow(
       expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
@@ -281,7 +287,10 @@ async function expectAppendOnlyError(promise: Promise<unknown>): Promise<void> {
   const err = caught as Error & { cause?: unknown };
   const causeMsg = err.cause instanceof Error ? err.cause.message : '';
   const combined = `${err.message}\n${causeMsg}`;
-  expect(combined).toMatch(/append-only/);
+  expectSafe(
+    typeof combined === 'string' && /append-only/.test(combined),
+    'combined must match the expected value (value withheld)',
+  );
 }
 
 describe('AuditService and audit_log append-only enforcement', () => {
@@ -310,7 +319,7 @@ describe('AuditService and audit_log append-only enforcement', () => {
           },
         ]);
         const inTxRows = await tx.select().from(auditLog);
-        expect(inTxRows).toHaveLength(2);
+        expect(inTxRows.length).toBe(2);
         throw new Error('force rollback');
       }),
     ).rejects.toThrow('force rollback');
@@ -334,7 +343,7 @@ describe('AuditService and audit_log append-only enforcement', () => {
     });
 
     const rows = await testDb.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expect(rows).toHaveLength(2);
+    expect(rows.length).toBe(2);
     expectSafeEqual(
       rows[0] && {
         entity: rows[0].entity,

@@ -134,15 +134,19 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       .from(auditLog)
       .where(eq(auditLog.entity, 'user_preference'))
       .orderBy(asc(auditLog.id));
-    expect(prefAudits).toHaveLength(6);
-    expect(prefAudits.map((row) => ({ field: row.field, user_id: row.user_id }))).toEqual([
-      { field: 'user_id', user_id: user1.id },
-      { field: 'screen_code', user_id: user1.id },
-      { field: 'columns_json', user_id: user1.id },
-      { field: 'filters_json', user_id: user1.id },
-      { field: 'columns_json', user_id: user1.id },
-      { field: 'filters_json', user_id: user1.id },
-    ]);
+    expect(prefAudits.length).toBe(6);
+    expectSafeEqual(
+      prefAudits.map((row) => ({ field: row.field, user_id: row.user_id })),
+      [
+        { field: 'user_id', user_id: user1.id },
+        { field: 'screen_code', user_id: user1.id },
+        { field: 'columns_json', user_id: user1.id },
+        { field: 'filters_json', user_id: user1.id },
+        { field: 'columns_json', user_id: user1.id },
+        { field: 'filters_json', user_id: user1.id },
+      ],
+      'prefAudits.map row must match the expected value (value withheld)',
+    );
 
     // Invalid screen_code 'eq01' -> 400 VALIDATION_FAILED
     const badScreenPut = await request(testApp.app.getHttpServer())
@@ -260,7 +264,7 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       .where(eq(auditLog.entity_id, String(user.id)))
       .orderBy(asc(auditLog.id));
     const profileAudits = userAudits.filter((a) => a.entity === 'user');
-    expect(profileAudits).toHaveLength(1);
+    expect(profileAudits.length).toBe(1);
     expectSafeEqual(
       profileAudits[0] && {
         entity: profileAudits[0].entity,
@@ -366,7 +370,7 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       .select()
       .from(userPreferences)
       .where(and(eq(userPreferences.user_id, user.id), eq(userPreferences.screen_code, 'EQ-02')));
-    expect(rows).toHaveLength(1);
+    expect(rows.length).toBe(1);
     const prefRow = rows[0];
     expect(prefRow).toBeDefined();
 
@@ -378,17 +382,23 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         and(eq(auditLog.entity, 'user_preference'), eq(auditLog.entity_id, String(prefRow!.id))),
       )
       .orderBy(asc(auditLog.id));
-    expect(prefAudits).toHaveLength(6);
+    expect(prefAudits.length).toBe(6);
 
     const userIdAudits = prefAudits.filter((a) => a.field === 'user_id');
     const screenCodeAudits = prefAudits.filter((a) => a.field === 'screen_code');
-    expect(userIdAudits).toHaveLength(1);
-    expect(userIdAudits[0]?.old_value).toBeNull();
-    expect(screenCodeAudits).toHaveLength(1);
-    expect(screenCodeAudits[0]?.old_value).toBeNull();
+    expect(userIdAudits.length).toBe(1);
+    expectSafe(
+      Object.is(userIdAudits[0]?.old_value, null),
+      'userIdAudits[0].old_value must match the expected value (value withheld)',
+    );
+    expect(screenCodeAudits.length).toBe(1);
+    expectSafe(
+      Object.is(screenCodeAudits[0]?.old_value, null),
+      'screenCodeAudits[0].old_value must match the expected value (value withheld)',
+    );
 
     const colAudits = prefAudits.filter((a) => a.field === 'columns_json');
-    expect(colAudits).toHaveLength(2);
+    expect(colAudits.length).toBe(2);
     expectSafe(colAudits[0]?.old_value === null, 'first columns_json audit old_value must be null');
     expectSafe(
       colAudits[1]?.old_value === colAudits[0]?.new_value,
@@ -412,7 +422,7 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
     );
 
     const filterAudits = prefAudits.filter((a) => a.field === 'filters_json');
-    expect(filterAudits).toHaveLength(2);
+    expect(filterAudits.length).toBe(2);
     expectSafe(
       filterAudits[0]?.old_value === null,
       'first filters_json audit old_value must be null',

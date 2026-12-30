@@ -609,7 +609,10 @@ describe(
         .limit(1);
       expect(dbTarget?.must_change_password).toBe(true);
       expect(dbTarget?.failed_login_count).toBe(0);
-      expect(dbTarget?.locked_until).toBeNull();
+      expectSafe(
+        Object.is(dbTarget?.locked_until, null),
+        'dbTarget.locked_until must match the expected value (value withheld)',
+      );
 
       const audits = await testApp.db
         .select()
@@ -777,7 +780,7 @@ describe(
               adminLinks.map((a) => a.id),
             ),
           );
-        expect(adminRows.filter((u) => !u.locked)).toHaveLength(1);
+        expect(adminRows.filter((u) => !u.locked).length).toBe(1);
       } finally {
         // Restore adminUser as sole active ADMIN for subsequent tests
         if (survivingAdmin.id !== adminUser.id) {
@@ -903,13 +906,34 @@ describe(
         items: Array<Record<string, unknown> & { id: number }>;
       };
       const localIds = localBody.items.map((u) => u.id);
-      expect(localIds).toContain(localMgr.id);
-      expect(localIds).toContain(inScopeEng.id);
-      expect(localIds).not.toContain(outScopeEng.id);
-      expect(localIds).not.toContain(adminUser.id);
-      expect(localIds).not.toContain(scopedAdmin.id);
-      expect(localIds).not.toContain(sameStationHigherPerm.id);
-      expect(localIds).not.toContain(coordUser.id);
+      expectSafe(
+        localIds.includes(localMgr.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        localIds.includes(inScopeEng.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(outScopeEng.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(adminUser.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(scopedAdmin.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(sameStationHigherPerm.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(coordUser.id),
+        'localIds must match the expected value (value withheld)',
+      );
       expect(localBody.total).toBe(localBody.items.length);
       for (const item of localBody.items) {
         expect(hasNoPasswordHash(item)).toBe(true);
@@ -923,9 +947,18 @@ describe(
         globalList.body as { items: Array<Record<string, unknown> & { id: number }> }
       ).items;
       const globalIds = globalItems.map((u) => u.id);
-      expect(globalIds).not.toContain(adminUser.id);
-      expect(globalIds).not.toContain(scopedAdmin.id);
-      expect(globalIds).not.toContain(sameStationHigherPerm.id);
+      expectSafe(
+        !globalIds.includes(adminUser.id),
+        'globalIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !globalIds.includes(scopedAdmin.id),
+        'globalIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !globalIds.includes(sameStationHigherPerm.id),
+        'globalIds must match the expected value (value withheld)',
+      );
       for (const item of globalItems) {
         expect(hasNoPasswordHash(item)).toBe(true);
       }
@@ -1226,8 +1259,14 @@ describe(
         total: number;
         items: Array<Record<string, unknown> & { id: number }>;
       };
-      expect(hnSubBody.items.map((u) => u.id)).toContain(inScopeEng.id);
-      expect(hnSubBody.items.map((u) => u.id)).not.toContain(outScopeEng.id);
+      expectSafe(
+        hnSubBody.items.map((u) => u.id).includes(inScopeEng.id),
+        'hnSubBody.items.map u must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !hnSubBody.items.map((u) => u.id).includes(outScopeEng.id),
+        'hnSubBody.items.map u must match the expected value (value withheld)',
+      );
       expect(hnSubBody.total).toBe(hnSubBody.items.length);
       for (const item of hnSubBody.items) {
         expect(hasNoPasswordHash(item)).toBe(true);
@@ -1455,7 +1494,11 @@ describe(
           .from(users)
           .innerJoin(userSessions, eq(userSessions.user_id, users.id))
           .where(eq(users.id, target.id));
-        expect(state).toEqual({ locked: false, mustChange: false, revoked: null });
+        expectSafeEqual(
+          state,
+          { locked: false, mustChange: false, revoked: null },
+          'state must match the expected value (value withheld)',
+        );
       },
     );
 
@@ -1764,12 +1807,24 @@ describe(
       expect(assignCapture.result.status).toBe(200);
       expect((assignCapture.result.body as { team_id: number | null }).team_id).toBe(targetTeamId);
       const assignLockQueries = assignCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
-      expect(assignLockQueries).toHaveLength(1);
+      expect(assignLockQueries.length).toBe(1);
       const assignSql = assignLockQueries[0]!.sql;
-      expect(assignSql).toMatch(/"lead_user_id"/i);
-      expect(assignSql).toMatch(/"active"/i);
-      expect(assignSql).toMatch(/\bor\b/i);
-      expect(assignSql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
+      expectSafe(
+        typeof assignSql === 'string' && /"lead_user_id"/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
+      expectSafe(
+        typeof assignSql === 'string' && /"active"/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
+      expectSafe(
+        typeof assignSql === 'string' && /\bor\b/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
+      expectSafe(
+        typeof assignSql === 'string' && /order\s+by\s+"team"\."id"\s+asc/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
       expectSafeEqual(
         assignLockQueries[0]!.params,
         expect.arrayContaining([subjectUser.id, targetTeamId]),
@@ -1843,8 +1898,12 @@ describe(
         'detachCapture.result.body.team_id must match the expected value (value withheld)',
       );
       const detachLockQueries = detachCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
-      expect(detachLockQueries).toHaveLength(1);
-      expect(detachLockQueries[0]!.sql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
+      expect(detachLockQueries.length).toBe(1);
+      expectSafe(
+        typeof detachLockQueries[0]!.sql === 'string' &&
+          /order\s+by\s+"team"\."id"\s+asc/i.test(detachLockQueries[0]!.sql),
+        'detachLockQueries[0] .sql must match the expected value (value withheld)',
+      );
       expectSafeEqual(
         detachLockQueries[0]!.params,
         expect.arrayContaining([subjectUser.id, targetTeamId]),
@@ -1928,7 +1987,7 @@ describe(
       const outScopeLockQueries = outScopeDetach.queries.filter((q) =>
         /\bfor\s+share\b/i.test(q.sql),
       );
-      expect(outScopeLockQueries).toHaveLength(1);
+      expect(outScopeLockQueries.length).toBe(1);
       expectSafeEqual(
         outScopeLockQueries[0]!.params,
         expect.arrayContaining([attachedEng.id, hcmInactiveTeamId]),
@@ -2000,7 +2059,11 @@ describe(
         .select()
         .from(userRoles)
         .where(eq(userRoles.user_id, created.userId));
-      expect(assignedRoles.map((r) => r.role_id)).toEqual([adminRole!.id]);
+      expectSafeEqual(
+        assignedRoles.map((r) => r.role_id),
+        [adminRole!.id],
+        'assignedRoles.map r must match the expected value (value withheld)',
+      );
 
       const audits = await testApp.db
         .select()
@@ -2045,8 +2108,11 @@ describe(
         },
       );
       expect(codeMissingDb).toBe(1);
-      expect(out1).toBe('');
-      expect(err1).toMatch(/DATABASE_URL.*PGLITE_DIR/);
+      expectSafe(Object.is(out1, ''), 'out1 must match the expected value (value withheld)');
+      expectSafe(
+        typeof err1 === 'string' && /DATABASE_URL.*PGLITE_DIR/.test(err1),
+        'err1 must match the expected value (value withheld)',
+      );
 
       // A8: CLI invalid arguments -> non-zero exit
       let err2 = '';

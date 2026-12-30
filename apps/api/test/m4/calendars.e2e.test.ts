@@ -183,7 +183,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     // Verify exact audit_log rows for v1 create
     const v1Audit = await auditRowsAfter(auditBeforeV1);
-    expect(v1Audit).toHaveLength(9);
+    expect(v1Audit.length).toBe(9);
     expectSafeEqual(
       v1Audit,
       [
@@ -380,7 +380,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     // Verify exact audit_log rows for v2 holiday update
     const v2Audit = await auditRowsAfter(auditBeforeV2);
-    expect(v2Audit).toHaveLength(3);
+    expect(v2Audit.length).toBe(3);
     expectSafeEqual(
       v2Audit,
       [
@@ -532,8 +532,16 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       'resolved.calendarId must match the expected value (value withheld)',
     );
     expect(resolved.version).toBe(4);
-    expect(resolved.weekday).toEqual(['08:15', '17:45']);
-    expect(resolved.holidays).toEqual(['2027-01-01']);
+    expectSafeEqual(
+      resolved.weekday,
+      ['08:15', '17:45'],
+      'resolved.weekday must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      resolved.holidays,
+      ['2027-01-01'],
+      'resolved.holidays must match the expected value (value withheld)',
+    );
 
     // Re-read v1, v1 holidays, v2, and v2 holidays from DB after v3/v4 and compare EVERY field
     const [dbV1After] = await testApp.db
@@ -675,7 +683,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     );
 
     const v6Audit = await auditRowsAfter(auditBeforeV6);
-    expect(v6Audit).toHaveLength(2);
+    expect(v6Audit.length).toBe(2);
     expectSafeEqual(
       v6Audit,
       [
@@ -754,7 +762,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     );
 
     const v7Audit = await auditRowsAfter(auditBeforeV7);
-    expect(v7Audit).toHaveLength(2);
+    expect(v7Audit.length).toBe(2);
     expectSafeEqual(
       v7Audit,
       [
@@ -1285,7 +1293,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .select()
       .from(workCalendars)
       .where(eq(workCalendars.customer_id, custRace.id));
-    expect(rowsAfterPost).toHaveLength(1);
+    expect(rowsAfterPost.length).toBe(1);
     expect(rowsAfterPost[0]?.version).toBe(1);
 
     // Two concurrent PUTs with base_version: 1 -> one 200, one 409 STALE_VERSION
@@ -1332,7 +1340,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .select()
       .from(workCalendars)
       .where(eq(workCalendars.customer_id, custRace.id));
-    expect(rowsAfterPut.map((r) => r.version).sort((a, b) => a - b)).toEqual([1, 2]);
+    expectSafeEqual(
+      rowsAfterPut.map((r) => r.version).sort((a, b) => a - b),
+      [1, 2],
+      'rowsAfterPut.map r must match the expected value (value withheld)',
+    );
   });
 
   const baseHours = {

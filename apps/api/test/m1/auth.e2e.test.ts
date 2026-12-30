@@ -168,7 +168,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(sessions[0]?.token_hash === expectedTokenHash).toBe(true);
     expect(sessions[0]?.token_hash !== cookie1.token).toBe(true);
     expect(sessions[0]?.csrf_token === csrf1).toBe(true);
-    expect(sessions[0]?.user_agent).toBe('VPM-TestAgent/1.0');
+    expectSafe(
+      Object.is(sessions[0]?.user_agent, 'VPM-TestAgent/1.0'),
+      'sessions[0].user_agent must match the expected value (value withheld)',
+    );
     expect(sessions[0]?.revoked_at).toBeNull();
 
     const audits = await testApp.db
@@ -483,7 +486,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const [unlockedRow] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(unlockedRow?.failed_login_count).toBe(0);
-    expect(unlockedRow?.locked_until).toBeNull();
+    expectSafe(
+      Object.is(unlockedRow?.locked_until, null),
+      'unlockedRow.locked_until must match the expected value (value withheld)',
+    );
   });
 
   it('returns 401 INVALID_CREDENTIALS for wrong password on locked=true user and 401 ACCOUNT_DISABLED only after right password', async () => {
@@ -599,7 +605,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .select()
         .from(userSessions)
         .where(eq(userSessions.user_id, user.id));
-      expect(savedSession?.ip).toBe('198.51.100.20');
+      expectSafe(
+        Object.is(savedSession?.ip, '198.51.100.20'),
+        'savedSession.ip must match the expected value (value withheld)',
+      );
     } finally {
       await rateApp.close();
     }
@@ -1661,7 +1670,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const [freshUser] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(freshUser?.failed_login_count).toBe(4);
-    expect(freshUser?.locked_until).toBeNull();
+    expectSafe(
+      Object.is(freshUser?.locked_until, null),
+      'freshUser.locked_until must match the expected value (value withheld)',
+    );
 
     // Other session must remain active
     const me2 = await request(testApp.app.getHttpServer())
@@ -1845,7 +1857,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       testApp.db.select().from(userSessions).where(eq(userSessions.token_hash, webTokenHash)),
     );
     expect(webSessRows.length).toBe(1);
-    expect(webSessRows[0]?.client_type).toBe('WEB');
+    expectSafe(
+      Object.is(webSessRows[0]?.client_type, 'WEB'),
+      'webSessRows[0].client_type must match the expected value (value withheld)',
+    );
     expect(webSessRows[0]?.revoked_at).toBeNull();
 
     // PUT /me with opposite header X-VPM-Client: app on WEB session -> audit source='WEB'
@@ -1903,7 +1918,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       testApp.db.select().from(userSessions).where(eq(userSessions.token_hash, appTokenHash)),
     );
     expect(appSessRows.length).toBe(1);
-    expect(appSessRows[0]?.client_type).toBe('APP');
+    expectSafe(
+      Object.is(appSessRows[0]?.client_type, 'APP'),
+      'appSessRows[0].client_type must match the expected value (value withheld)',
+    );
     expect(appSessRows[0]?.revoked_at).toBeNull();
     const appSessionId = appSessRows[0]!.id;
 
@@ -1942,7 +1960,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(userSessions)
       .where(eq(userSessions.id, appSessionId));
-    expect(afterRefresh?.client_type).toBe('APP');
+    expectSafe(
+      Object.is(afterRefresh?.client_type, 'APP'),
+      'afterRefresh.client_type must match the expected value (value withheld)',
+    );
     expect(afterRefresh!.last_seen_at.getTime()).toBeGreaterThan(staleLastSeen.getTime());
 
     // 4. PUT /me on APP session with opposite header X-VPM-Client: web -> audit source='APP'
@@ -1992,7 +2013,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(userSessions)
       .where(eq(userSessions.id, appSessionId));
-    expect(afterChpw?.client_type).toBe('APP');
+    expectSafe(
+      Object.is(afterChpw?.client_type, 'APP'),
+      'afterChpw.client_type must match the expected value (value withheld)',
+    );
     expect(afterChpw?.revoked_at).toBeNull();
     const chpwAudits = await testApp.db
       .select()

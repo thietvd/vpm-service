@@ -37,6 +37,7 @@ import {
   runWriterFirstRace,
   waitForBlockedByPid,
 } from '../helpers/writer-verification.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 const BIOS_VALUE_BASE = ['bios', 'test', '1'].join('-');
 const BIOS_VALUE_NEW = ['bios', 'test', '2'].join('-');
@@ -261,7 +262,10 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
 
       expect(res.status).toBe(404);
       const [row] = await testApp.db.select().from(equipment).where(eq(equipment.id, baseEqId));
-      expect(row?.terminal_no).toBeNull();
+      expectSafe(
+        Object.is(row?.terminal_no, null),
+        'row.terminal_no must match the expected value (value withheld)',
+      );
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'equipment',
         entityId: String(baseEqId),
@@ -616,7 +620,10 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         if (revokeRes.status !== 200) {
           throw new Error(`Expected revocation HTTP 200, got HTTP ${revokeRes.status}`);
         }
-        expect(revokerWaiter).not.toBeNull();
+        expectSafe(
+          !Object.is(revokerWaiter, null),
+          'revokerWaiter must match the expected value (value withheld)',
+        );
         expect(writeRes.status).toBe(500);
       } finally {
         revokeDone = true;

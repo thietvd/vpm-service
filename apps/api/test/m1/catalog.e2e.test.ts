@@ -434,7 +434,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     }
     expect(unknownErr).toBeInstanceOf(ApiError);
     expect((unknownErr as ApiError).status).toBe(422);
-    expect((unknownErr as ApiError).code).toBe('CATALOG_CODE_UNKNOWN');
+    expectSafe(
+      Object.is((unknownErr as ApiError).code, 'CATALOG_CODE_UNKNOWN'),
+      'unknownErr.code must match the expected value (value withheld)',
+    );
 
     let inactiveErr: unknown;
     try {
@@ -444,7 +447,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     }
     expect(inactiveErr).toBeInstanceOf(ApiError);
     expect((inactiveErr as ApiError).status).toBe(422);
-    expect((inactiveErr as ApiError).code).toBe('CATALOG_CODE_INACTIVE');
+    expectSafe(
+      Object.is((inactiveErr as ApiError).code, 'CATALOG_CODE_INACTIVE'),
+      'inactiveErr.code must match the expected value (value withheld)',
+    );
 
     // With { current: 'DEMO' }, inactive code is accepted and returns canonical code
     expect(await catalogService.assertCode('EQUIPMENT_STATUS', 'demo', { current: 'DEMO' })).toBe(
@@ -687,7 +693,11 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
           ],
         });
       expect(res.status).toBe(200);
-      expect(insertedCodes).toEqual(['a_sort', 'M_SORT', 'Z_SORT']);
+      expectSafeEqual(
+        insertedCodes,
+        ['a_sort', 'M_SORT', 'Z_SORT'],
+        'insertedCodes must match the expected value (value withheld)',
+      );
 
       // Mix exact-match update with unsorted new codes whose `sort` is reversed against `lower(code)`
       // -> updates preserved, new inserts still sorted by lower(code).
@@ -704,7 +714,11 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
           ],
         });
       expect(mixedRes.status).toBe(200);
-      expect(insertedCodes).toEqual(['b_extra', 'Z_EXTRA']);
+      expectSafeEqual(
+        insertedCodes,
+        ['b_extra', 'Z_EXTRA'],
+        'insertedCodes must match the expected value (value withheld)',
+      );
       const aSort = (mixedRes.body as Array<{ code: string; label_vi: string }>).find(
         (i) => i.code === 'a_sort',
       );
@@ -906,7 +920,11 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
           .from(catalogs)
           .where(eq(catalogs.group, 'OS'))
           .orderBy(asc(catalogs.code));
-        expect(persisted.map((r) => r.code)).toEqual(['RACE_A', 'RACE_B']);
+        expectSafeEqual(
+          persisted.map((r) => r.code),
+          ['RACE_A', 'RACE_B'],
+          'persisted.map r must match the expected value (value withheld)',
+        );
 
         // Rolled-back T2 wrote zero audit_log rows; only T1's audit rows exist.
         const newAudits = await testApp.db

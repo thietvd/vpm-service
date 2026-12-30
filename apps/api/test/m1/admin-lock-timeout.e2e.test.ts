@@ -244,8 +244,11 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     await blockerPromise;
 
-    expect(waiter).not.toBeNull();
-    expect(waiter!.pid).not.toBe(blockerPid);
+    expectSafe(!Object.is(waiter, null), 'waiter must match the expected value (value withheld)');
+    expectSafe(
+      !Object.is(waiter!.pid, blockerPid),
+      'waiter .pid must match the expected value (value withheld)',
+    );
     expect(res.status).toBe(429);
     expectSafeMatch(
       res.body,
@@ -329,8 +332,11 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     await blockerPromise;
 
-    expect(waiter).not.toBeNull();
-    expect(waiter!.pid).not.toBe(blockerPid);
+    expectSafe(!Object.is(waiter, null), 'waiter must match the expected value (value withheld)');
+    expectSafe(
+      !Object.is(waiter!.pid, blockerPid),
+      'waiter .pid must match the expected value (value withheld)',
+    );
     expect(res.status).toBe(429);
     expectSafeMatch(
       res.body,
@@ -405,8 +411,11 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     await blockerPromise;
 
-    expect(waiter).not.toBeNull();
-    expect(waiter!.pid).not.toBe(blockerPid);
+    expectSafe(!Object.is(waiter, null), 'waiter must match the expected value (value withheld)');
+    expectSafe(
+      !Object.is(waiter!.pid, blockerPid),
+      'waiter .pid must match the expected value (value withheld)',
+    );
     expect(res.status).toBe(429);
     expectSafeMatch(
       res.body,

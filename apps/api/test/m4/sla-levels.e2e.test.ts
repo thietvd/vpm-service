@@ -228,7 +228,7 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     // Verify exact audit_log row set for sla_commitment v2 (no duplicates)
     const v2CommitmentId = String(v2Body.commitments.without_part!.id);
     const v2AuditRows = await auditRowsAfter(auditBeforeV2);
-    expect(v2AuditRows).toHaveLength(2);
+    expect(v2AuditRows.length).toBe(2);
     expectSafeEqual(
       v2AuditRows,
       [
@@ -436,7 +436,7 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     );
 
     const createEAudit = await auditRowsAfter(auditBeforeCreateE);
-    expect(createEAudit).toHaveLength(2);
+    expect(createEAudit.length).toBe(2);
     expectSafeEqual(
       createEAudit,
       [
@@ -553,7 +553,7 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     expect(dbLevelE?.active).toBe(false);
 
     const updateEAudit = await auditRowsAfter(auditBeforeUpdateE);
-    expect(updateEAudit).toHaveLength(2);
+    expect(updateEAudit.length).toBe(2);
     expectSafeEqual(
       updateEAudit,
       [
@@ -694,7 +694,11 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     ]);
 
     const statuses1 = [firstA.status, firstB.status].sort((a, b) => a - b);
-    expect(statuses1).toEqual([200, 409]);
+    expectSafeEqual(
+      statuses1,
+      [200, 409],
+      'statuses1 must match the expected value (value withheld)',
+    );
     const loser1 = firstA.status === 409 ? firstA : firstB;
     expectSafe(
       Object.is((loser1.body as { code: string }).code, 'STALE_VERSION'),
@@ -746,7 +750,11 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     ]);
 
     const statuses2 = [updA.status, updB.status].sort((a, b) => a - b);
-    expect(statuses2).toEqual([200, 409]);
+    expectSafeEqual(
+      statuses2,
+      [200, 409],
+      'statuses2 must match the expected value (value withheld)',
+    );
     const loser2 = updA.status === 409 ? updA : updB;
     expectSafe(
       Object.is((loser2.body as { code: string }).code, 'STALE_VERSION'),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
-import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
+import { expectSafeEqual, expectSafeRejects } from '../../../web/test/helpers/safe-expect.js';
 import { writeSheet } from '../../src/common/excel/excel-export.js';
 import {
   EXCEL_MAX_DATA_ROWS,
@@ -20,6 +20,8 @@ import {
   EQUIPMENT_IMPORT_COLUMNS,
   MODULE_IMPORT_COLUMNS,
 } from '../../src/modules/m3-equipment/import-columns.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 async function buildXlsx(rows: Row[]): Promise<Buffer> {
   return writeXlsxFile(rows).toBuffer();
@@ -46,16 +48,20 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     ]);
 
     const rows = await parseSheet(buf, columns);
-    expect(rows).toEqual([
-      {
-        row: 2,
-        cells: {
-          serial_no: '00123',
-          install_date: '2026-12-12',
+    expectSafeEqual(
+      rows,
+      [
+        {
+          row: 2,
+          cells: {
+            serial_no: '00123',
+            install_date: '2026-12-12',
+          },
+          errors: [],
         },
-        errors: [],
-      },
-    ]);
+      ],
+      'rows must match the expected value (value withheld)',
+    );
   });
 
   it('selects row 2 as header ONLY when row 1 has exactly 1 text cell and row 2 matches all required columns', async () => {
@@ -76,25 +82,29 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
 
     const detailed = await parseSheetDetailed(validRow2Buf, MODULE_IMPORT_COLUMNS);
     expect(detailed.headerRow).toBe(2);
-    expect(detailed.rows).toHaveLength(1);
-    expect(detailed.rows[0]).toEqual({
-      row: 3,
-      cells: {
-        equipment_serial_no: '00123',
-        sparepart_code: 'P01',
-        serial_no: null,
-        description: 'Bo nguon',
-        brand: null,
-        model_type: null,
-        factory_serial_no: null,
-        hardware_version: null,
-        software_version: null,
-        made_date: null,
-        warranty_start: null,
-        warranty_end: null,
+    expect(detailed.rows.length).toBe(1);
+    expectSafeEqual(
+      detailed.rows[0],
+      {
+        row: 3,
+        cells: {
+          equipment_serial_no: '00123',
+          sparepart_code: 'P01',
+          serial_no: null,
+          description: 'Bo nguon',
+          brand: null,
+          model_type: null,
+          factory_serial_no: null,
+          hardware_version: null,
+          software_version: null,
+          made_date: null,
+          warranty_start: null,
+          warranty_end: null,
+        },
+        errors: [],
       },
-      errors: [],
-    });
+      'detailed.rows[0] must match the expected value (value withheld)',
+    );
 
     // Adding a second cell "X" to row 1 -> selects row 1 -> 400 MISSING_COLUMN
     const twoCellsRow1Buf = await buildXlsx([
@@ -114,10 +124,14 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       ],
     ]);
 
-    await expect(parseSheet(twoCellsRow1Buf, MODULE_IMPORT_COLUMNS)).rejects.toMatchObject({
-      status: 400,
-      code: 'MISSING_COLUMN',
-    });
+    await expectSafeRejects(
+      parseSheet(twoCellsRow1Buf, MODULE_IMPORT_COLUMNS),
+      {
+        status: 400,
+        code: 'MISSING_COLUMN',
+      },
+      'parseSheet twoCellsRow1Buf MODULE_IMPORT_COLUMNS must match the expected value (value withheld)',
+    );
 
     // Dropping sparepart_code from row 2 -> selects row 1 -> 400 MISSING_COLUMN
     const missingRequiredRow2Buf = await buildXlsx([
@@ -132,10 +146,14 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       ],
     ]);
 
-    await expect(parseSheet(missingRequiredRow2Buf, MODULE_IMPORT_COLUMNS)).rejects.toMatchObject({
-      status: 400,
-      code: 'MISSING_COLUMN',
-    });
+    await expectSafeRejects(
+      parseSheet(missingRequiredRow2Buf, MODULE_IMPORT_COLUMNS),
+      {
+        status: 400,
+        code: 'MISSING_COLUMN',
+      },
+      'parseSheet missingRequiredRow2Buf MODULE_IMPORT_COLUMNS must match the expected value (value withheld)',
+    );
   });
 
   it('rejects duplicate columns on selected header row with 400 DUPLICATE_COLUMN and missing required with 400 MISSING_COLUMN', async () => {
@@ -154,10 +172,14 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       ],
     ]);
 
-    await expect(parseSheet(dupBuf, MODULE_IMPORT_COLUMNS)).rejects.toMatchObject({
-      status: 400,
-      code: 'DUPLICATE_COLUMN',
-    });
+    await expectSafeRejects(
+      parseSheet(dupBuf, MODULE_IMPORT_COLUMNS),
+      {
+        status: 400,
+        code: 'DUPLICATE_COLUMN',
+      },
+      'parseSheet dupBuf MODULE_IMPORT_COLUMNS must match the expected value (value withheld)',
+    );
 
     // Row 1 = only Equipment S/N, Row 2 = data M1 -> 400 MISSING_COLUMN
     const singleColBuf = await buildXlsx([
@@ -165,10 +187,14 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       [{ value: 'M1', type: String }],
     ]);
 
-    await expect(parseSheet(singleColBuf, MODULE_IMPORT_COLUMNS)).rejects.toMatchObject({
-      status: 400,
-      code: 'MISSING_COLUMN',
-    });
+    await expectSafeRejects(
+      parseSheet(singleColBuf, MODULE_IMPORT_COLUMNS),
+      {
+        status: 400,
+        code: 'MISSING_COLUMN',
+      },
+      'parseSheet singleColBuf MODULE_IMPORT_COLUMNS must match the expected value (value withheld)',
+    );
   });
 
   it('flags numeric cells in every hardcoded textOnly column of all 3 import kinds with CELL_MUST_BE_TEXT and normalizes strings once', async () => {
@@ -212,8 +238,10 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     ];
 
     for (const kind of kinds) {
-      expect(kind.columns.filter((c) => c.textOnly).map((c) => c.key)).toEqual(
+      expectSafeEqual(
+        kind.columns.filter((c) => c.textOnly).map((c) => c.key),
         kind.expectedTextOnlyKeys,
+        'kind.columns.filter c must match the expected value (value withheld)',
       );
 
       for (const targetKey of kind.expectedTextOnlyKeys) {
@@ -250,22 +278,46 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
         const buf = await buildXlsx([headers, numRow, strRow1, strRow2, singlePassRow]);
         const rows = await parseSheet(buf, kind.columns);
 
-        expect(rows).toHaveLength(4);
+        expect(rows.length).toBe(4);
         expect(rows[0]?.row).toBe(2);
-        expect(rows[0]?.cells[targetKey]).toBeNull();
-        expect(rows[0]?.errors).toEqual([
-          expect.objectContaining({
-            row: 2,
-            column: targetKey,
-            code: 'CELL_MUST_BE_TEXT',
-          }),
-        ]);
-        expect(rows[1]?.cells[targetKey]).toBe('00123');
-        expect(rows[1]?.errors).toEqual([]);
-        expect(rows[2]?.cells[targetKey]).toBe('00123');
-        expect(rows[2]?.errors).toEqual([]);
+        expectSafe(
+          Object.is(rows[0]?.cells[targetKey], null),
+          'rows[0].cells[targetKey] must match the expected value (value withheld)',
+        );
+        expectSafeEqual(
+          rows[0]?.errors,
+          [
+            expect.objectContaining({
+              row: 2,
+              column: targetKey,
+              code: 'CELL_MUST_BE_TEXT',
+            }),
+          ],
+          'rows[0].errors must match the expected value (value withheld)',
+        );
+        expectSafe(
+          Object.is(rows[1]?.cells[targetKey], '00123'),
+          'rows[1].cells[targetKey] must match the expected value (value withheld)',
+        );
+        expectSafeEqual(
+          rows[1]?.errors,
+          [],
+          'rows[1].errors must match the expected value (value withheld)',
+        );
+        expectSafe(
+          Object.is(rows[2]?.cells[targetKey], '00123'),
+          'rows[2].cells[targetKey] must match the expected value (value withheld)',
+        );
+        expectSafeEqual(
+          rows[2]?.errors,
+          [],
+          'rows[2].errors must match the expected value (value withheld)',
+        );
         // Single-pass normalizeText: "' 'SN01" -> "'SN01" (NOT "SN01")
-        expect(rows[3]?.cells[targetKey]).toBe("'SN01");
+        expectSafe(
+          Object.is(rows[3]?.cells[targetKey], "'SN01"),
+          'rows[3].cells[targetKey] must match the expected value (value withheld)',
+        );
       }
     }
   });
@@ -297,7 +349,7 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     ]);
 
     const rows = await parseSheet(buf, columns);
-    expect(rows).toHaveLength(2);
+    expect(rows.length).toBe(2);
     expectSafeEqual(
       rows[0],
       {
@@ -334,10 +386,14 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       [{ value: '3', type: String }],
     ]);
 
-    await expect(parseSheetDetailed(buf, cols, { maxDataRows: 2 })).rejects.toMatchObject({
-      status: 400,
-      code: 'VALIDATION_FAILED',
-    });
+    await expectSafeRejects(
+      parseSheetDetailed(buf, cols, { maxDataRows: 2 }),
+      {
+        status: 400,
+        code: 'VALIDATION_FAILED',
+      },
+      'parseSheetDetailed buf cols maxDataRows 2 must match the expected value (value withheld)',
+    );
     expect(EXCEL_MAX_DATA_ROWS).toBe(20_000);
   });
 
@@ -358,7 +414,7 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
 
     const buf20k = await buildXlsx(rows20k);
     const parsed20k = await parseSheet(buf20k, cols);
-    expect(parsed20k).toHaveLength(EXCEL_MAX_DATA_ROWS);
+    expect(parsed20k.length).toBe(EXCEL_MAX_DATA_ROWS);
 
     const firstMismatchIdx = expected20k.findIndex((exp, idx) => {
       const actual = parsed20k[idx];
@@ -382,11 +438,15 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       (err: unknown) => err,
     );
     expect(overLimitErr).toBeInstanceOf(ApiError);
-    expect(overLimitErr).toMatchObject({
-      status: 400,
-      code: 'VALIDATION_FAILED',
-      message: `File exceeds maximum allowed ${EXCEL_MAX_DATA_ROWS} data rows`,
-    });
+    expectSafeMatch(
+      overLimitErr,
+      {
+        status: 400,
+        code: 'VALIDATION_FAILED',
+        message: `File exceeds maximum allowed ${EXCEL_MAX_DATA_ROWS} data rows`,
+      },
+      'overLimitErr must match the expected value (value withheld)',
+    );
   }, 30_000);
 
   it('writeSheet writes Vietnamese headers and textOnly columns with Text format preserving leading zeros', async () => {
@@ -402,18 +462,22 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     ]);
 
     const parsed = await parseSheet(buf, cols);
-    expect(parsed).toEqual([
-      {
-        row: 2,
-        cells: { serial_no: '00099', terminal_no: '00123', note: 'Máy mẫu' },
-        errors: [],
-      },
-      {
-        row: 3,
-        cells: { serial_no: '00100', terminal_no: null, note: null },
-        errors: [],
-      },
-    ]);
+    expectSafeEqual(
+      parsed,
+      [
+        {
+          row: 2,
+          cells: { serial_no: '00099', terminal_no: '00123', note: 'Máy mẫu' },
+          errors: [],
+        },
+        {
+          row: 3,
+          cells: { serial_no: '00100', terminal_no: null, note: null },
+          errors: [],
+        },
+      ],
+      'parsed must match the expected value (value withheld)',
+    );
   });
 
   it('assertSafeZipArchive accepts writeSheet output and rejects ZIP bombs, LFH mismatches, prepended/gap data, ZIP64, and sentinels (Item 2)', async () => {
@@ -526,7 +590,11 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
         caught = err;
       }
       expect(caught).toBeInstanceOf(ApiError);
-      expect(caught).toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+      expectSafeMatch(
+        caught,
+        { status: 400, code: 'VALIDATION_FAILED' },
+        'caught must match the expected value (value withheld)',
+      );
     };
 
     // 1. Real .xlsx produced by project's writeSheet MUST pass!
@@ -576,7 +644,10 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     );
 
     // 4. Total > 100 MB (3 × 40 MB = 120 MB) -> 400 VALIDATION_FAILED
-    expect(ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES).toBe(100 * 1024 * 1024);
+    expectSafe(
+      Object.is(ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES, 100 * 1024 * 1024),
+      'ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES must match the expected value (value withheld)',
+    );
     expectValidationFailed(
       buildSyntheticZip([
         { name: 'a.xml', uncompressedSize: 40 * 1024 * 1024 },

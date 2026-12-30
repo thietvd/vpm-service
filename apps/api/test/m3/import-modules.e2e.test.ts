@@ -412,19 +412,23 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq00123!.id));
-    expect(mods).toHaveLength(1);
-    expect(mods[0]).toMatchObject({
-      equipment_id: eq00123!.id,
-      parent_id: null,
-      sparepart_code: '0012345',
-      description: 'D',
-      brand: 'B',
-      model_type: 'T3',
-      serial_no: null,
-      hardware_version: 'H1',
-      software_version: 'S2',
-      ticket_id: null,
-    });
+    expect(mods.length).toBe(1);
+    expectSafeMatch(
+      mods[0],
+      {
+        equipment_id: eq00123!.id,
+        parent_id: null,
+        sparepart_code: '0012345',
+        description: 'D',
+        brand: 'B',
+        model_type: 'T3',
+        serial_no: null,
+        hardware_version: 'H1',
+        software_version: 'S2',
+        ticket_id: null,
+      },
+      'mods[0] must match the expected value (value withheld)',
+    );
     // Item 3: full 5-field audit_log assertion for iService module import
     const expectedOkPayload = modulePayload('0012345', {
       description: 'D',
@@ -646,13 +650,15 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq1!.id))
       .orderBy(asc(equipmentModules.id));
-    expect(
+    expectSafeEqual(
       m1Mods1.map((m) => ({ code: m.sparepart_code, sn: m.serial_no, parent: m.parent_id })),
-    ).toEqual([
-      { code: 'P1', sn: null, parent: null },
-      { code: 'P2', sn: null, parent: null },
-      { code: 'P3', sn: null, parent: null },
-    ]);
+      [
+        { code: 'P1', sn: null, parent: null },
+        { code: 'P2', sn: null, parent: null },
+        { code: 'P3', sn: null, parent: null },
+      ],
+      'm1Mods1.map m must match the expected value (value withheld)',
+    );
     // Item 12: exact full audit_log array (1 remove P0 + 3 adds P1, P2, P3, full 13-key JSON payload)
     const audit1 = await getAuditAfter(testApp, auditBefore1);
     expectSafeEqual(
@@ -725,7 +731,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq1!.id))
       .orderBy(asc(equipmentModules.id));
-    expect(m1ModsAfterP4.map((m) => m.sparepart_code)).toEqual(['P4']);
+    expectSafeEqual(
+      m1ModsAfterP4.map((m) => m.sparepart_code),
+      ['P4'],
+      'm1ModsAfterP4.map m must match the expected value (value withheld)',
+    );
 
     // Item 12: exact full audit_log array with full 13-key JSON payload
     const audit2 = await getAuditAfter(testApp, auditBefore2);
@@ -803,14 +813,16 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       snapBefore51Dry,
       'module import dry run must leave all tables unchanged',
     );
-    expect(
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq1!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['P4']);
+      ['P4'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
 
     const auditBefore51Real = await getMaxAuditId(testApp);
     const real51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'false');
@@ -834,7 +846,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq1!.id))
       .orderBy(asc(equipmentModules.id));
-    expect(m1Mods51.map((m) => m.sparepart_code)).toEqual(expected51Codes);
+    expectSafeEqual(
+      m1Mods51.map((m) => m.sparepart_code),
+      expected51Codes,
+      'm1Mods51.map m must match the expected value (value withheld)',
+    );
     // Item 3: full 5-field audit_log assertion generated from input (remove P4 + add P01..P51 in exact order)
     expectSafeEqual(
       (await getAuditAfter(testApp, auditBefore51Real)).map((a) => ({
@@ -965,8 +981,16 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq2!.id));
-    expect(m1Final.map((m) => m.sparepart_code)).toEqual(['P0']);
-    expect(m2Final.map((m) => m.sparepart_code)).toEqual(['P2']);
+    expectSafeEqual(
+      m1Final.map((m) => m.sparepart_code),
+      ['P0'],
+      'm1Final.map m must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      m2Final.map((m) => m.sparepart_code),
+      ['P2'],
+      'm2Final.map m must match the expected value (value withheld)',
+    );
     // Item 12: exact full audit_log array with 13-key JSON payload (only M2 P0 removal + P2 addition, M1 untouched)
     expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeVo)).map((a) => ({
@@ -1065,22 +1089,26 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       baseline,
       'module import failing on insert must roll back all tables',
     );
-    expect(
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq1!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['OLD-1']);
-    expect(
+      ['OLD-1'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq2!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['OLD-2']);
+      ['OLD-2'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
 
     // 2. Unexpected write-phase ApiError(422) -> 500 INTERNAL_ERROR + full rollback!
     callCount = 0;
@@ -1102,14 +1130,16 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       baseline,
       'module import failing on audit must roll back all tables',
     );
-    expect(
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq1!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['OLD-1']);
+      ['OLD-1'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
 
     spy.mockRestore();
   });
@@ -1176,7 +1206,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
         .from(equipmentModules)
         .where(eq(equipmentModules.equipment_id, eqBig!.id))
         .orderBy(asc(equipmentModules.id));
-      expect(inserted4k.map((m) => m.sparepart_code)).toEqual(expected4kCodes);
+      expectSafeEqual(
+        inserted4k.map((m) => m.sparepart_code),
+        expected4kCodes,
+        'inserted4k.map m must match the expected value (value withheld)',
+      );
 
       // Item 3: compare full 4,000-row 5-field audit_log array in exact order across all batches!
       const audit4k = await getAuditAfter(testApp, auditBefore);

@@ -480,7 +480,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-LONG-LBL'));
-    expect(longEq?.equipment_type).toBe('LONG_LBL_1');
+    expectSafe(
+      Object.is(longEq?.equipment_type, 'LONG_LBL_1'),
+      'longEq.equipment_type must match the expected value (value withheld)',
+    );
     // Item 3: full 5-field audit_log assertion for M-LONG-LBL
     expectSafeEqual(
       await getAuditAfter(f.testApp, auditBeforeLongLbl),
@@ -876,8 +879,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
 
     const [m1] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'M1'));
     expect(m1?.equipment_status).toBeNull();
-    expect(m1?.branch_id).toBeNull();
-    expect(m1?.sla_level_id).toBeNull();
+    expectSafe(
+      Object.is(m1?.branch_id, null),
+      'm1.branch_id must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(m1?.sla_level_id, null),
+      'm1.sla_level_id must match the expected value (value withheld)',
+    );
     // Item 12: exact full audit_log array for M1 creation
     expectSafeEqual(
       await getAuditAfter(f.testApp, auditBeforeCreate),
@@ -971,7 +980,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
 
     const [m1After] = await f.testApp.db.select().from(equipment).where(eq(equipment.id, m1!.id));
     expect(m1After?.branch_id).toBe(oldBranch!.id);
-    expect(m1After?.model).toBe('A');
+    expectSafe(
+      Object.is(m1After?.model, 'A'),
+      'm1After.model must match the expected value (value withheld)',
+    );
     expect(m1After?.equipment_status).toBe('SUSPENDED_SERVICE');
     // Trap 1: exact full audit_log diff array (NO branch_id change!)
     expectSafeEqual(
@@ -1208,8 +1220,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipment)
       .where(eq(equipment.id, sn00123!.id));
-    expect(sn123After?.model).toBe('Orig-123');
-    expect(sn00123After?.model).toBe('Updated-00123');
+    expectSafe(
+      Object.is(sn123After?.model, 'Orig-123'),
+      'sn123After.model must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(sn00123After?.model, 'Updated-00123'),
+      'sn00123After.model must match the expected value (value withheld)',
+    );
     const text00123Audits = await getAuditAfter(f.testApp, auditBeforeText00123);
     const text00123Audit = text00123Audits[0];
     expect(
@@ -1515,11 +1533,18 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         .select()
         .from(equipment)
         .where(eq(equipment.id, f.eqRow.id));
-      expect({ model: after?.model, sla: after?.sla_level_id }).toEqual({
-        model: 'Model mới',
-        sla: f.current.id,
-      });
-      expect(await versionOf(f.testApp.db, 'equipment', f.eqRow.id)).toBe(versionBefore + 1);
+      expectSafeEqual(
+        { model: after?.model, sla: after?.sla_level_id },
+        {
+          model: 'Model mới',
+          sla: f.current.id,
+        },
+        'model after.model sla after.sla_level_id must match the expected value (value withheld)',
+      );
+      expectSafe(
+        Object.is(await versionOf(f.testApp.db, 'equipment', f.eqRow.id), versionBefore + 1),
+        'await versionOf f.testApp.db f.eqRow.id must match the expected value (value withheld)',
+      );
       const onlyModelLogged = isDeepStrictEqual(await getAuditAfter(f.testApp, maxAudit), [
         {
           entity: 'equipment',
@@ -1658,8 +1683,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(branches)
       .where(eq(branches.id, brHoiSoA!.id));
-    expect(brHoiSoAAfter?.address).toBe('Addr A');
-    expect(brHoiSoAAfter?.type).toBe('ONSITE');
+    expectSafe(
+      Object.is(brHoiSoAAfter?.address, 'Addr A'),
+      'brHoiSoAAfter.address must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(brHoiSoAAfter?.type, 'ONSITE'),
+      'brHoiSoAAfter.type must match the expected value (value withheld)',
+    );
     // Item 3: full 5-field audit_log assertion for M-HS-1 (no branch created/updated)
     expectSafeEqual(
       await getAuditAfter(f.testApp, auditBeforeHs1),
@@ -1824,15 +1855,24 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-CNA-2'));
-    expect(mCna1?.branch_id).not.toBeNull();
+    expectSafe(
+      !Object.is(mCna1?.branch_id, null),
+      'mCna1.branch_id must match the expected value (value withheld)',
+    );
     expect(mCna1?.branch_id).toBe(mCna2?.branch_id);
 
     const [createdCnA] = await f.testApp.db
       .select()
       .from(branches)
       .where(eq(branches.id, mCna1!.branch_id!));
-    expect(createdCnA?.address).toBeNull();
-    expect(createdCnA?.type).toBeNull();
+    expectSafe(
+      Object.is(createdCnA?.address, null),
+      'createdCnA.address must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(createdCnA?.type, null),
+      'createdCnA.type must match the expected value (value withheld)',
+    );
 
     // Item 12: exact FULL audit_log array (no filtering) — 1 branch created + 2 equipment creations
     const auditAfterOn = await getAuditAfter(f.testApp, auditBeforeOn);
@@ -2001,7 +2041,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .from(branches)
       .where(eq(branches.name, 'CN Chung'))
       .orderBy(asc(branches.id));
-    expect(chungBranches).toHaveLength(2);
+    expect(chungBranches.length).toBe(2);
     const branchA = chungBranches.find((b) => b.customer_id === f.custAId);
     const branchB = chungBranches.find((b) => b.customer_id === f.custBId);
     expect(branchA?.customer_id).toBe(f.custAId);
@@ -2216,8 +2256,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(branches)
       .where(eq(branches.name, 'CN TypeErr'));
-    expect(createdBt?.type).toBe('OFFSITE');
-    expect(createdBt?.address).toBeNull();
+    expectSafe(
+      Object.is(createdBt?.type, 'OFFSITE'),
+      'createdBt.type must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(createdBt?.address, null),
+      'createdBt.address must match the expected value (value withheld)',
+    );
     const [mBt3] = await f.testApp.db
       .select()
       .from(equipment)
@@ -2366,9 +2412,18 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     const [b1] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T1'));
     const [b2] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T2'));
     const [b3] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T3'));
-    expect(b1?.type).toBe('ONSITE');
-    expect(b2?.type).toBe('OFFSITE');
-    expect(b3?.type).toBe('TEST');
+    expectSafe(
+      Object.is(b1?.type, 'ONSITE'),
+      'b1.type must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(b2?.type, 'OFFSITE'),
+      'b2.type must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(b3?.type, 'TEST'),
+      'b3.type must match the expected value (value withheld)',
+    );
     const [mBtOk1] = await f.testApp.db
       .select()
       .from(equipment)
@@ -2572,10 +2627,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       'realRes body must equal the expected value (body withheld)',
     );
     const [br1] = await f1.testApp.db.select().from(branches).where(eq(branches.name, 'CN A'));
-    expect(br1?.address).toBe('Phố A');
-    expect(br1?.type).toBe('ONSITE');
+    expectSafe(
+      Object.is(br1?.address, 'Phố A'),
+      'br1.address must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(br1?.type, 'ONSITE'),
+      'br1.type must match the expected value (value withheld)',
+    );
     const gEqs1 = await f1.testApp.db.select().from(equipment).orderBy(asc(equipment.id));
-    expect(gEqs1.map((e) => e.serial_no)).toEqual(['G1', 'G2', 'G3', 'G4']);
+    expectSafeEqual(
+      gEqs1.map((e) => e.serial_no),
+      ['G1', 'G2', 'G3', 'G4'],
+      'gEqs1.map e must match the expected value (value withheld)',
+    );
     // Item 12: exact FULL audit_log array for Ca gộp D52 (1 branch + 4 equipments)
     expectSafeEqual(
       await getAuditAfter(f1.testApp, auditBeforeReal1),
@@ -2775,11 +2840,21 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       'swappedRes body must equal the expected value (body withheld)',
     );
     const [br2] = await f2.testApp.db.select().from(branches).where(eq(branches.name, 'CN A'));
-    expect(br2?.address).toBe('Phố B');
-    expect(br2?.type).toBe('OFFSITE');
+    expectSafe(
+      Object.is(br2?.address, 'Phố B'),
+      'br2.address must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(br2?.type, 'OFFSITE'),
+      'br2.type must match the expected value (value withheld)',
+    );
     const gEqs2 = await f2.testApp.db.select().from(equipment).orderBy(asc(equipment.id));
     // #284: new equipment rows are inserted in ascending serial_no order to avoid deadlocks.
-    expect(gEqs2.map((e) => e.serial_no)).toEqual(['G1', 'G2', 'G3', 'G4']);
+    expectSafeEqual(
+      gEqs2.map((e) => e.serial_no),
+      ['G1', 'G2', 'G3', 'G4'],
+      'gEqs2.map e must match the expected value (value withheld)',
+    );
     // Item 3: full 5-field audit_log assertion for swapped Ca gộp D52
     expectSafeEqual(
       await getAuditAfter(f2.testApp, auditBeforeSwapped),

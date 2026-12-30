@@ -17,6 +17,7 @@ import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
   let testApp: TestApp;
@@ -145,8 +146,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     const listRes = await request(server).get('/api/v1/equipment').set('Cookie', coordHn.cookie);
     expect(listRes.status).toBe(200);
     const listIds = (listRes.body as Page<EquipmentListItemDto>).items.map((i) => i.id);
-    expect(listIds).toContain(eqHn1Id);
-    expect(listIds).not.toContain(eqHcmId);
+    expectSafe(listIds.includes(eqHn1Id), 'listIds must match the expected value (value withheld)');
+    expectSafe(
+      !listIds.includes(eqHcmId),
+      'listIds must match the expected value (value withheld)',
+    );
 
     // GET /equipment/<HN-1> -> 200; GET /equipment/<HCM> -> 404 (never 403)
     const hnDetail = await request(server)
@@ -224,7 +228,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .where(
         and(eq(auditLog.entity, 'equipment_contact'), eq(auditLog.entity_id, String(eqHn1Id))),
       );
-    expect(contactAudits).toHaveLength(1);
+    expect(contactAudits.length).toBe(1);
     expectSafeEqual(
       contactAudits[0] && {
         entity: contactAudits[0].entity,
@@ -374,7 +378,10 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     );
     expect(forUpdateQueries.length).toBe(2);
     for (const q of forUpdateQueries) {
-      expect(q).toMatch(/"station_id"\s+in\s*\(/i);
+      expectSafe(
+        /"station_id"\s+in\s*\(/i.test(q),
+        'FOR UPDATE must filter by station (value withheld)',
+      );
     }
   });
 

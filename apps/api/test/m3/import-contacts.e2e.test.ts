@@ -304,7 +304,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .select({ gender: contacts.gender })
       .from(contacts)
       .orderBy(asc(contacts.name));
-    expect(saved.map(({ gender }) => gender)).toEqual(accepted.map(([, code]) => code));
+    expectSafeEqual(
+      saved.map(({ gender }) => gender),
+      accepted.map(([, code]) => code),
+      'saved.map gender gender must match the expected value (value withheld)',
+    );
   });
 
   it('reuses matching contact by normalized name + digitsOnly phone, creates missing, preserves old links, rejects missing mobile_phone and REF_AMBIGUOUS', async () => {
@@ -401,7 +405,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     );
 
     const allContacts = await testApp.db.select().from(contacts).orderBy(asc(contacts.id));
-    expect(allContacts.map((c) => c.name)).toEqual(['C0', 'C1', 'C2']);
+    expectSafeEqual(
+      allContacts.map((c) => c.name),
+      ['C0', 'C1', 'C2'],
+      'allContacts.map c must match the expected value (value withheld)',
+    );
     const c2 = allContacts[2]!;
 
     const linked = await testApp.db
@@ -409,7 +417,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, eqM1!.id))
       .orderBy(asc(equipmentContacts.contact_id));
-    expect(linked.map((l) => l.contact_id)).toEqual([c0!.id, c1!.id, c2.id]);
+    expectSafeEqual(
+      linked.map((l) => l.contact_id),
+      [c0!.id, c1!.id, c2.id],
+      'linked.map l must match the expected value (value withheld)',
+    );
 
     // Trap 1: exact audit_log check (new contact C2 fields + batched equipment_contact links for C1 & C2)
     const auditReal = await getAuditAfter(testApp, auditBeforeReal);
@@ -646,7 +658,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, eq00123!.id))
       .orderBy(asc(equipmentContacts.contact_id));
-    expect(eq00123Links.map((l) => l.contact_id)).toEqual([cZ1!.id, cZ2!.id]);
+    expectSafeEqual(
+      eq00123Links.map((l) => l.contact_id),
+      [cZ1!.id, cZ2!.id],
+      'eq00123Links.map l must match the expected value (value withheld)',
+    );
     expectSafeEqual(
       await getAuditAfter(testApp, auditBeforeZeros),
       [
@@ -832,7 +848,7 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, eqM1!.id));
-    expect(finalLinks).toHaveLength(200);
+    expect(finalLinks.length).toBe(200);
     const [created200] = await testApp.db
       .select()
       .from(contacts)

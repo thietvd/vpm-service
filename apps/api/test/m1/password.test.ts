@@ -8,6 +8,7 @@ import {
   verifyPassword,
   withArgon2Slot,
 } from '../../src/modules/m1-platform/core/password.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 
 describe('password policy, Argon2id hashing and temp password generation', () => {
   it('enforces length 12..128 in Unicode characters after NFC normalization', () => {
@@ -88,7 +89,11 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
     await Promise.resolve();
     expect(active).toBe(4);
     expect(maxObservedActive).toBe(4);
-    expect(startOrder).toEqual([0, 1, 2, 3]);
+    expectSafeEqual(
+      startOrder,
+      [0, 1, 2, 3],
+      'startOrder must match the expected value (value withheld)',
+    );
 
     // Release tasks one by one and confirm concurrency never exceeds 4
     while (releaseFirstBatch.length > 0) {
@@ -101,8 +106,16 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
 
     const results = await Promise.all(tasks);
     expect(maxObservedActive).toBe(4);
-    expect(startOrder).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    expect(results).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expectSafeEqual(
+      startOrder,
+      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      'startOrder must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      results,
+      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      'results must match the expected value (value withheld)',
+    );
 
     const inputs = Array.from({ length: 8 }, (_, idx) => `ConcurrentPw#${idx}_Valid!`);
     const hashes = await Promise.all(inputs.map((pw) => hashPassword(pw)));
@@ -110,7 +123,11 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
     const verifications = await Promise.all(
       hashes.map((h, idx) => verifyPassword(h, inputs[idx] ?? '')),
     );
-    expect(verifications).toEqual([true, true, true, true, true, true, true, true]);
+    expectSafeEqual(
+      verifications,
+      [true, true, true, true, true, true, true, true],
+      'verifications must match the expected value (value withheld)',
+    );
   });
 
   it('never exceeds 4 concurrent Argon2 slots across 20 tasks even when new tasks barge in on release', async () => {
@@ -159,7 +176,7 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
     }
 
     const results = await Promise.all(tasks);
-    expect(results).toHaveLength(20);
+    expect(results.length).toBe(20);
     expect(maxObservedActive).toBe(4);
   });
 

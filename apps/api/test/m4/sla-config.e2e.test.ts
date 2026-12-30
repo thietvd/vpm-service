@@ -149,7 +149,7 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
     );
 
     const v1AuditRows = await auditRowsAfter(auditBeforeV1);
-    expect(v1AuditRows).toHaveLength(5);
+    expect(v1AuditRows.length).toBe(5);
     expectSafeEqual(
       v1AuditRows,
       [
@@ -231,7 +231,7 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
 
     // Verify exact audit_log row set for v2 (no duplicates)
     const v2AuditRows = await auditRowsAfter(auditBeforeV2);
-    expect(v2AuditRows).toHaveLength(5);
+    expect(v2AuditRows.length).toBe(5);
     expectSafeEqual(
       v2AuditRows,
       [
@@ -457,7 +457,7 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
       .select()
       .from(slaConfigs)
       .where(eq(slaConfigs.customer_id, raceCust.id));
-    expect(rowsAfterRace).toHaveLength(1);
+    expect(rowsAfterRace.length).toBe(1);
     expect(rowsAfterRace[0]?.rule_version).toBe(1);
   });
 });

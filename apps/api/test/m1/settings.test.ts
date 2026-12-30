@@ -27,7 +27,10 @@ describe('SettingsService', () => {
     expect(await settingsService.get('auth.lockout_minutes')).toBe(15);
     expect(await settingsService.get('auth.session_idle_minutes')).toBe(30);
     expect(await settingsService.get('auth.session_absolute_hours')).toBe(12);
-    expect(await settingsService.get('timezone')).toBe('+07:00');
+    expectSafe(
+      Object.is(await settingsService.get('timezone'), '+07:00'),
+      'await settingsService.get must match the expected value (value withheld)',
+    );
   });
 
   it('rejects out-of-range or unknown keys in setMany without writing to DB or audit_log', async () => {
@@ -65,7 +68,7 @@ describe('SettingsService', () => {
     expect(await settingsService.get('auth.max_failed_logins')).toBe(9);
 
     const audits = await testDb.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expect(audits).toHaveLength(3);
+    expect(audits.length).toBe(3);
     expectSafeEqual(
       audits[0] && {
         entity: audits[0].entity,
@@ -149,12 +152,15 @@ describe('SettingsService', () => {
     const rows = await testDb.db.select().from(systemSettings);
     const idleRows = rows.filter((r) => r.key === 'auth.session_idle_minutes');
     const absRows = rows.filter((r) => r.key === 'auth.session_absolute_hours');
-    expect(idleRows).toHaveLength(1);
-    expect(absRows).toHaveLength(1);
+    expect(idleRows.length).toBe(1);
+    expect(absRows.length).toBe(1);
     const finalIdle = await settingsService.get('auth.session_idle_minutes');
     const finalAbs = await settingsService.get('auth.session_absolute_hours');
-    expect([25, 45]).toContain(finalIdle);
-    expect([8, 16]).toContain(finalAbs);
+    expectSafe(
+      [25, 45].includes(finalIdle),
+      '[25 45] must match the expected value (value withheld)',
+    );
+    expectSafe([8, 16].includes(finalAbs), '[8 16] must match the expected value (value withheld)');
 
     // Verify audit chain: 1st call creates (old_value=null), 2nd call updates (old_value=1st new_value), no duplicates
     const idleAudits = await testDb.db
@@ -167,7 +173,7 @@ describe('SettingsService', () => {
         ),
       )
       .orderBy(asc(auditLog.id));
-    expect(idleAudits).toHaveLength(2);
+    expect(idleAudits.length).toBe(2);
     expectSafe(idleAudits[0]?.old_value === null, 'first idle audit old_value must be null');
     expectSafe(
       idleAudits[1]?.old_value === idleAudits[0]?.new_value,
@@ -197,7 +203,7 @@ describe('SettingsService', () => {
         ),
       )
       .orderBy(asc(auditLog.id));
-    expect(absAudits).toHaveLength(2);
+    expect(absAudits.length).toBe(2);
     expectSafe(absAudits[0]?.old_value === null, 'first absolute audit old_value must be null');
     expectSafe(
       absAudits[1]?.old_value === absAudits[0]?.new_value,
