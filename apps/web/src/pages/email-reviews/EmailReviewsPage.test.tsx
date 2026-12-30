@@ -1,4 +1,5 @@
 import '../../../test/helpers/safe-dom';
+import { hashKey } from '@tanstack/react-query';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import type {
   EmailDetailDto,
@@ -8035,6 +8036,30 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         },
       });
 
+      // A failed write publishes its idle state, so React commits once BEFORE run() handles the error.
+      // The ref only matters when B is denied after that commit and before run() resumes. Reaction #1 on
+      // the updateManual promise runs right before run() (reaction #2), so it marks that exact gap.
+      let isDeniedSeen = false;
+      let isGapHit = false;
+      const realUseEmailActions = mailboxQueries.useEmailActions;
+      vi.spyOn(mailboxQueries, 'useEmailActions').mockImplementation((id) => {
+        const real = realUseEmailActions(id);
+        return {
+          ...real,
+          updateManual: (params) => {
+            const pending = real.updateManual(params);
+            void pending.then(() => {
+              if (mode === 'hidden') {
+                markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
+                isDeniedSeen = true;
+              }
+              isGapHit = isDeniedSeen && document.querySelector('[role="dialog"]') !== null;
+            });
+            return pending;
+          },
+        };
+      });
+
       const { queryClient } = renderEmailReviews({
         initialPath: '/hop-thu/502',
         realMailboxRoutes: true,
@@ -8061,29 +8086,33 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'Ngay trước khi B bị từ chối hoặc ẩn, hộp sửa B phải còn mở',
       );
 
-      const flushMicrotasks = async (rounds = 20) => {
-        for (let i = 0; i < rounds; i += 1) {
-          await Promise.resolve();
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (
+          event.type === 'updated' &&
+          event.action.type === 'error' &&
+          event.query.queryHash === hashKey(mailboxKeys.detail(ME_ID, 502))
+        ) {
+          isDeniedSeen = true;
         }
-      };
-      let isDialogMountedAtPutError = false;
-      await act(async () => {
-        if (mode === 'denied') {
-          secondGetB.reject(apiError(404, 'NOT_FOUND'));
-          await flushMicrotasks();
-        } else {
-          markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
-        }
-        // React has not rendered yet, so only the synchronous ref tells run() that the dialog is gone.
-        isDialogMountedAtPutError = screen.queryByRole('dialog') !== null;
-        putB.reject(apiError(500, 'INTERNAL_ERROR'));
-        await flushMicrotasks();
       });
+      try {
+        await act(async () => {
+          // Rejected in the same tick, GET B 404 reaches the cache right before run() resumes from
+          // PUT B 500. `isGapHit` below fails loudly if that order ever shifts.
+          putB.reject(apiError(500, 'INTERNAL_ERROR'));
+          if (mode === 'denied') {
+            secondGetB.reject(apiError(404, 'NOT_FOUND'));
+          }
+          for (let i = 0; i < 30; i += 1) await Promise.resolve();
+        });
+      } finally {
+        unsubscribe();
+      }
       await settle();
 
       expectSafe(
-        isDialogMountedAtPutError,
-        'Đối chứng: PUT B hỏng trước khi React dựng lại, lúc hộp còn trên màn',
+        isGapHit,
+        'Đối chứng: B bị từ chối hoặc ẩn ngay trước khi run() xử lý lỗi, lúc React chưa đóng hộp',
       );
       expectSafe(screen.queryByRole('dialog') === null, 'Hộp sửa B phải đóng');
       expect(countTextOccurrences('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBe(1);
