@@ -205,7 +205,7 @@ export async function createDb(
   },
 ): Promise<DbHandle> {
   const migrationsFolder = resolveMigrationsDir(opts?.migrationsDir);
-  const bossMigration = opts?.bossMigrate === false ? {} : {};
+  const bossMigration = opts?.bossMigrate === false ? { migrate: false } : {};
 
   if (cfg.kind === 'pg') {
     const pool = new pg.Pool({

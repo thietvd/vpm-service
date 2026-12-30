@@ -34,6 +34,7 @@ export async function assertAppRole(db: Db, appRole: string = APP_ROLE): Promise
       OR r.rolcreaterole
       OR r.rolreplication
       OR r.rolbypassrls
+      OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
     ) AS unsafe
     FROM pg_roles r
     WHERE r.rolname = ${appRole}
@@ -88,7 +89,7 @@ export async function applyAppGrants(db: Db, appRole: string = APP_ROLE): Promis
     // script can lock everybody out by taking that one right.
     await tx.execute(sql`GRANT USAGE ON SCHEMA public, pgboss, drizzle TO ${role}`);
     await tx.execute(
-      sql`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`,
+      sql`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public, pgboss TO ${role}`,
     );
     for (const table of APPEND_ONLY_TABLES) {
       await tx.execute(
