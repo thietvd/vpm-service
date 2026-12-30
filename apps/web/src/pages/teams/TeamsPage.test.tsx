@@ -3278,18 +3278,10 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         actual.name === expected.name &&
           actual.lead === expected.lead &&
           actual.active === expected.active,
-        `${fixedMessage} (name/lead/active)`,
+        fixedMessage,
       );
-      expectExactIdSet(
-        actual.candidateIds,
-        expected.candidateIds,
-        `${fixedMessage} (rendered candidates)`,
-      );
-      expectExactIdSet(
-        actual.checkedMemberIds,
-        expected.checkedMemberIds,
-        `${fixedMessage} (checked members)`,
-      );
+      expectExactIdSet(actual.candidateIds, expected.candidateIds, fixedMessage);
+      expectExactIdSet(actual.checkedMemberIds, expected.checkedMemberIds, fixedMessage);
     };
 
     const takeSingleNewDeferred = <T,>(

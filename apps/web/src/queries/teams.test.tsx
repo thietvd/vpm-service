@@ -1443,7 +1443,10 @@ describe('queries/teams (AD-06)', () => {
           res.data.error === null,
         'B3 hook: unusable POST response must return created_without_members with error=null',
       );
-      expect(calls).toStrictEqual([{ method: 'POST', path: '/teams' }]);
+      expectSafe(
+        calls.length === 1 && calls[0]?.method === 'POST' && calls[0]?.path === '/teams',
+        'B3 hook: unusable POST response must issue only POST /teams and 0 PUT',
+      );
       expectExactInvalidationCounts(
         invalidateSpy,
         EXPECTED_INVALIDATION_PREFIXES,
