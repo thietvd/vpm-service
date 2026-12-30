@@ -1,3 +1,4 @@
+import '../../../test/helpers/safe-dom';
 import { MantineProvider } from '@mantine/core';
 import { QueryObserver, type QueryClient } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
@@ -9,6 +10,7 @@ import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import {
   createFakeSession,
   makeMe,
@@ -19,6 +21,7 @@ import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { orgKeys } from '../../queries/org';
 import { clearScopedWriteState } from '../../queries/scoped-write';
+import * as teamMutationsModule from '../../queries/teams';
 import { teamsKeys } from '../../queries/teams';
 import teamsRoutes from '../../routes/management/teams';
 import { canEnter, hasRouteAccess } from '../../routes/route-access';
@@ -186,7 +189,7 @@ function selectMantineOption(combobox: HTMLElement, optionName: string): void {
   const listbox = getComboboxListbox(combobox);
   const option = findOptionInListbox(listbox, optionName);
   if (!option) {
-    throw new Error(`Option "${optionName}" not found in Select listbox`);
+    throw new Error('Option not found in Select listbox');
   }
   fireEvent.click(option);
 }
@@ -3196,6 +3199,16 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
   });
 
   describe('Record version conflicts (#134, T10-10..T10-19)', () => {
+    const dialogAlerts = (dialog: HTMLElement) =>
+      Array.from(dialog.querySelectorAll<HTMLElement>('[role="alert"], [role="status"]'));
+
+    const expectNoCandidateNamesOnScreen = (label: string) => {
+      const screenText = document.body.textContent ?? '';
+      for (const candidate of CANDIDATES_A) {
+        expectSafe(!screenText.includes(candidate.full_name), label);
+      }
+    };
+
     it('T10-10: background list reload to version 2 while edit modal opened at version 1 still sends base_version 1', async () => {
       const teamV1 = makeTeam({
         id: 501,
@@ -3250,23 +3263,21 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const dialog = await screen.findByRole('dialog');
       await within(dialog).findByLabelText('KTV A1');
 
-      // Background reload brings version 2 into cache.
       act(() => {
         void qc.invalidateQueries({ queryKey: teamsKeys.listTeams(3) });
       });
-      await waitFor(() => expect(teamsGetCount).toBe(2));
-      await waitFor(() => {
-        expect(
-          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
-        ).toBe(false);
-      });
+      await waitForSafe(() => teamsGetCount === 2, 'T10-10 background GET must complete');
+      await waitForSafe(
+        () => !within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        'T10-10 Save button must be enabled after background reload',
+      );
 
       fireEvent.change(within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/), {
         target: { value: 'Nhóm Sửa V1' },
       });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
-      await waitFor(() => expect(putBodies).toHaveLength(1));
+      await waitForSafe(() => putBodies.length === 1, 'T10-10 PUT must be sent once');
       expect(putBodies[0]).toStrictEqual({
         name: 'Nhóm Sửa V1',
         lead_user_id: 101,
@@ -3276,31 +3287,45 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       });
     });
 
-    it('T10-11: STALE_VERSION keeps all four draft fields editable, locks Save, fires one GET, and Load latest replaces draft and sends base_version 2', async () => {
+    it('T10-11 (M6, M7): STALE_VERSION differs on all 4 fields across 3 milestones (both active directions), blocks direct submit when ready, and saves v2/v3', async () => {
       const teamV1 = makeTeam({
         id: 501,
         name: 'Nhóm Bản 1',
         lead_user_id: 101,
-        lead_full_name: 'Trưởng Nhóm A1',
+        lead_full_name: CANDIDATES_A[0]!.full_name,
         active: true,
         members: [{ id: 103, full_name: 'KTV A1' }],
         version: 1,
       });
+      // Differs from draft on ALL 4 fields: name, lead (102 vs 101), members ([104] vs [103,199]), active (false vs true).
       const teamV2 = makeTeam({
         id: 501,
         name: 'Nhóm Bản 2 Máy Chủ',
         lead_user_id: 102,
-        lead_full_name: 'Trưởng Nhóm A2 (Đang phụ trách nhóm khác)',
+        lead_full_name: CANDIDATES_A[1]!.full_name,
         active: false,
         members: [{ id: 104, full_name: 'KTV A2' }],
         version: 2,
       });
+      // Second conflict round flips active in opposite direction (draft false -> server v3 true).
+      const teamV3 = makeTeam({
+        id: 501,
+        name: 'Nhóm Bản 3 Máy Chủ',
+        lead_user_id: 101,
+        lead_full_name: CANDIDATES_A[0]!.full_name,
+        active: true,
+        members: [{ id: 199, full_name: 'KTV Chung AB' }],
+        version: 3,
+      });
 
+      const requests: Array<{ method: string; path: string }> = [];
       let teamsGetCount = 0;
-      const reloadDeferred = createDeferred<TeamDto[]>();
+      const reloadDeferred1 = createDeferred<TeamDto[]>();
+      const reloadDeferred2 = createDeferred<TeamDto[]>();
       const putBodies: Array<Record<string, unknown>> = [];
 
       vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+        requests.push({ method, path: reqPath });
         if (method === 'GET' && reqPath === '/me/preferences') {
           return Promise.resolve(DEFAULT_PREF);
         }
@@ -3313,9 +3338,12 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
             return Promise.resolve([teamV1]);
           }
           if (teamsGetCount === 2) {
-            return reloadDeferred.promise;
+            return reloadDeferred1.promise;
           }
-          return Promise.resolve([{ ...teamV2, name: 'Nhóm Bản 2 Đã Lưu', version: 3 }]);
+          if (teamsGetCount === 3) {
+            return reloadDeferred2.promise;
+          }
+          return Promise.resolve([{ ...teamV3, name: 'Nhóm Bản 3 Đã Lưu', version: 4 }]);
         }
         if (method === 'GET' && reqPath === '/teams/candidates') {
           return Promise.resolve(CANDIDATES_A);
@@ -3325,16 +3353,19 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           putBodies.push(body);
           if (putBodies.length === 1) {
             return Promise.reject(
-              new ApiRequestError(409, 'STALE_VERSION', 'Team version does not match', {
-                current_version: 2,
-              }),
+              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+            );
+          }
+          if (putBodies.length === 2) {
+            return Promise.reject(
+              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 3 }),
             );
           }
           return Promise.resolve({
-            ...teamV2,
+            ...teamV3,
             name: String(body['name']),
             active: Boolean(body['active']),
-            version: 3,
+            version: 4,
           });
         }
         return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
@@ -3351,47 +3382,79 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const dialog = await screen.findByRole('dialog');
       await within(dialog).findByLabelText('KTV A1');
 
-      // Change all four fields in draft.
       const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/);
       const leadInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
         name: /Trưởng nhóm/,
       });
       const ktv1 = within(dialog).getByLabelText<HTMLInputElement>('KTV A1');
       const ktv2 = within(dialog).getByLabelText<HTMLInputElement>('KTV A2');
+      const ktvShared = within(dialog).getByLabelText<HTMLInputElement>('KTV Chung AB');
       const activeBox = within(dialog).getByLabelText<HTMLInputElement>('Đang hoạt động');
+      const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
 
+      // Draft: name='Nháp Người Dùng', lead=101, members=[103, 199], active=true (all 4 differ from teamV2).
       fireEvent.change(nameInput, { target: { value: 'Nháp Người Dùng' } });
-      selectMantineOption(leadInput, CANDIDATES_A[1]!.full_name);
-      fireEvent.click(ktv1); // uncheck 103
-      fireEvent.click(ktv2); // check 104
-      fireEvent.click(activeBox); // false
+      fireEvent.click(ktvShared); // check 199 -> [103, 199]
 
-      const getsBeforeSave = teamsGetCount;
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      const getsBeforeSave1 = teamsGetCount;
+      fireEvent.click(saveBtn);
 
-      // While reload GET is pending: ConflictAlert shown, Load latest disabled, Save disabled, draft kept, no membersNotReady.
+      // Milestone 1: GET pending -> all 4 draft fields intact, Save & Load latest disabled, 1 alert.
       const loadLatestBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
         name: 'Tải bản mới',
       });
-      expect(loadLatestBtn.disabled).toBe(true);
-      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-        true,
-      );
-      expect(dialog.textContent).not.toContain('Đang đồng bộ danh sách thành viên hiện tại');
-      expect(dialog.textContent).not.toContain('Thao tác không phù hợp với trạng thái hiện tại.');
-      expect(nameInput.value).toBe('Nháp Người Dùng');
+      expectSafe(loadLatestBtn.disabled, 'T10-11 M1 Load latest must be disabled while pending');
+      expectSafe(saveBtn.disabled, 'T10-11 M1 Save must be disabled while pending');
+      expectSafe(dialogAlerts(dialog).length === 1, 'T10-11 M1 must render exactly 1 alert');
       expectSafe(
-        leadInput.value === CANDIDATES_A[1]!.full_name,
-        'T10-11 draft lead must stay preserved',
+        !(dialog.textContent ?? '').includes('Đang đồng bộ danh sách thành viên hiện tại'),
+        'T10-11 M1 must not show membersNotReady',
       );
-      expect(ktv1.checked).toBe(false);
-      expect(ktv2.checked).toBe(true);
-      expect(activeBox.checked).toBe(false);
+      expectSafe(nameInput.value === 'Nháp Người Dùng', 'T10-11 M1 draft name');
+      expectSafe(leadInput.value === CANDIDATES_A[0]!.full_name, 'T10-11 M1 draft lead');
+      expectSafe(
+        ktv1.checked && !ktv2.checked && ktvShared.checked,
+        'T10-11 M1 draft members [103, 199]',
+      );
+      expectSafe(activeBox.checked === true, 'T10-11 M1 draft active=true');
 
-      // Inputs stay editable during conflict, and direct handleModalSubmit is blocked.
-      expect(nameInput.disabled).toBe(false);
+      // Inputs stay editable while in conflict.
+      expectSafe(!nameInput.disabled, 'T10-11 name input must stay editable in conflict');
       fireEvent.change(nameInput, { target: { value: 'Nháp Sửa Thêm Trong Xung Đột' } });
-      expect(nameInput.value).toBe('Nháp Sửa Thêm Trong Xung Đột');
+      expectSafe(
+        nameInput.value === 'Nháp Sửa Thêm Trong Xung Đột',
+        'T10-11 draft edit during conflict must stick',
+      );
+
+      // Milestone 2: GET resolved -> Load latest enabled, BEFORE clicking Load latest, all 4 draft fields STILL intact!
+      act(() => reloadDeferred1.resolve([teamV2]));
+      await waitForSafe(
+        () => !loadLatestBtn.disabled,
+        'T10-11 M2 Load latest must enable once GET settles',
+      );
+      expectSafe(teamsGetCount - getsBeforeSave1 === 1, 'T10-11 M2 must trigger exactly 1 GET');
+      expectSafe(
+        saveBtn.disabled,
+        'T10-11 M2 Save must remain disabled before clicking Load latest',
+      );
+      expectSafe(
+        nameInput.value === 'Nháp Sửa Thêm Trong Xung Đột',
+        'T10-11 M2 draft name must not be overwritten on GET settle',
+      );
+      expectSafe(
+        leadInput.value === CANDIDATES_A[0]!.full_name,
+        'T10-11 M2 draft lead must not be overwritten on GET settle',
+      );
+      expectSafe(
+        ktv1.checked && !ktv2.checked && ktvShared.checked,
+        'T10-11 M2 draft members must not be overwritten on GET settle',
+      );
+      expectSafe(
+        activeBox.checked === true,
+        'T10-11 M2 draft active must not be overwritten on GET settle',
+      );
+
+      // M7: Direct onSubmit while latest IS READY (both teams & candidates caches settled) -> 0 PUT!
       const capturedSubmit = modalSpyState.latestProps!.onSubmit;
       const openSeq = modalSpyState.latestProps!.target!.openSeq;
       await act(async () => {
@@ -3402,7 +3465,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           stationId: STATION_A.id,
           beforeTeam: teamV1,
           input: {
-            name: 'Bị Chặn',
+            name: 'Bị Chặn Khi Đã Có Bản Mới',
             lead_user_id: 101,
             active: true,
             member_ids: [103],
@@ -3410,51 +3473,353 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           },
         });
       });
-      expect(putBodies).toHaveLength(1);
-
-      // Resolve the single reload GET.
-      act(() => reloadDeferred.resolve([teamV2]));
-      await waitFor(() => expect(loadLatestBtn.disabled).toBe(false));
-      expect(teamsGetCount - getsBeforeSave).toBe(1);
-
-      // Click "Tải bản mới" -> all 4 fields match v2, ConflictAlert gone, Save enabled.
-      fireEvent.click(loadLatestBtn);
-      await waitFor(() => {
-        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
-      });
-      expect(nameInput.value).toBe('Nhóm Bản 2 Máy Chủ');
       expectSafe(
-        leadInput.value === CANDIDATES_A[1]!.full_name,
-        'T10-11 loaded lead must match v2',
-      );
-      expect(ktv1.checked).toBe(false);
-      expect(ktv2.checked).toBe(true);
-      expect(activeBox.checked).toBe(false);
-      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-        false,
+        putBodies.length === 1,
+        'M7 direct edit submit when latest is ready must send 0 PUT',
       );
 
-      // Save again -> sends base_version 2.
-      fireEvent.change(nameInput, { target: { value: 'Nhóm Bản 2 Đã Lưu' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      // Milestone 3: Click "Tải bản mới" -> all 4 fields match teamV2, alert gone, Save enabled.
+      fireEvent.click(loadLatestBtn);
+      await waitForSafe(
+        () => within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'T10-11 M3 ConflictAlert must disappear after Load latest',
+      );
+      expectSafe(nameInput.value === 'Nhóm Bản 2 Máy Chủ', 'T10-11 M3 loaded name v2');
+      expectSafe(leadInput.value === CANDIDATES_A[1]!.full_name, 'T10-11 M3 loaded lead v2');
+      expectSafe(
+        !ktv1.checked && ktv2.checked && !ktvShared.checked,
+        'T10-11 M3 loaded members [104]',
+      );
+      expectSafe(activeBox.checked === false, 'T10-11 M3 loaded active=false');
+      expectSafe(!saveBtn.disabled, 'T10-11 M3 Save must re-enable after Load latest');
 
-      await waitFor(() => expect(putBodies).toHaveLength(2));
+      // Second round (opposite active direction: draft active=false -> server v3 active=true).
+      fireEvent.change(nameInput, { target: { value: 'Nháp Vòng 2' } });
+      fireEvent.click(saveBtn);
+      await waitForSafe(
+        () => putBodies.length === 2,
+        'T10-11 round 2 PUT must send base_version 2',
+      );
       expect(putBodies[1]).toStrictEqual({
-        name: 'Nhóm Bản 2 Đã Lưu',
+        name: 'Nháp Vòng 2',
         lead_user_id: 102,
         active: false,
         member_ids: [104],
         base_version: 2,
       });
+
+      const loadLatestBtn2 = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      act(() => reloadDeferred2.resolve([teamV3]));
+      await waitForSafe(
+        () => !loadLatestBtn2.disabled,
+        'T10-11 round 2 Load latest must enable once GET settles',
+      );
+      expectSafe(
+        activeBox.checked === false,
+        'T10-11 round 2 draft active=false kept before click',
+      );
+      fireEvent.click(loadLatestBtn2);
+      await waitForSafe(
+        () => within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'T10-11 round 2 ConflictAlert must clear',
+      );
+      expectSafe(nameInput.value === 'Nhóm Bản 3 Máy Chủ', 'T10-11 round 2 loaded name v3');
+      expectSafe(leadInput.value === CANDIDATES_A[0]!.full_name, 'T10-11 round 2 loaded lead v3');
+      expectSafe(
+        !ktv1.checked && !ktv2.checked && ktvShared.checked,
+        'T10-11 round 2 loaded members [199]',
+      );
+      expectSafe(activeBox.checked === true, 'T10-11 round 2 loaded active=true');
+
+      fireEvent.change(nameInput, { target: { value: 'Nhóm Bản 3 Đã Lưu' } });
+      fireEvent.click(saveBtn);
+      await waitForSafe(() => putBodies.length === 3, 'T10-11 round 2 final PUT must send v3');
+      expect(putBodies[2]).toStrictEqual({
+        name: 'Nhóm Bản 3 Đã Lưu',
+        lead_user_id: 101,
+        active: true,
+        member_ids: [199],
+        base_version: 3,
+      });
+      expectSafe(
+        requests.filter((r) => r.method === 'POST').length === 0,
+        'T10-11 must never send POST',
+      );
     });
 
-    it('T10-12: create PUT sends created.version; after network error, continue-members handles STALE_VERSION, loads latest with non-candidate lead/member, and saves without a second POST', async () => {
+    it('T10-11 (M6 field error): Load latest clears visible nameRequiredError in TeamFormModal', async () => {
+      const teamV1 = makeTeam({ id: 501, name: 'Nhóm Lỗi Ô', version: 1 });
+      const teamV2 = makeTeam({
+        id: 501,
+        name: 'Nhóm Bản Mới',
+        lead_user_id: 102,
+        lead_full_name: CANDIDATES_A[1]!.full_name,
+        active: false,
+        members: [{ id: 104, full_name: 'KTV A2' }],
+        version: 2,
+      });
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+        if (method === 'GET' && reqPath === '/teams/candidates') {
+          return Promise.resolve(CANDIDATES_A);
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc = createTestQueryClient();
+      const target = {
+        kind: 'edit' as const,
+        teamId: 501,
+        openSeq: 1,
+        listQueryKey: teamsKeys.listTeams(3),
+      };
+      const Wrapper = session.createWrapper(qc);
+      const makeUi = (conflict: TeamFormModalProps['conflict']) => (
+        <I18nextProvider i18n={i18n}>
+          <MantineProvider env="test" theme={vpmTheme}>
+            <Wrapper>
+              <TeamFormModal
+                opened
+                target={target}
+                stations={[STATION_A]}
+                canManageTeams
+                sessionReady
+                userId={3}
+                isSubmitting={false}
+                syncPhase="idle"
+                submitError={null}
+                conflict={conflict}
+                partialCreatedTeam={null}
+                settledTeam={teamV1}
+                onLatestLoaded={() => {}}
+                onClose={() => {}}
+                onSubmit={() => {}}
+              />
+            </Wrapper>
+          </MantineProvider>
+        </I18nextProvider>
+      );
+
+      const view = render(makeUi(null));
+      const dialog = await screen.findByRole('dialog');
+      await within(dialog).findByLabelText('KTV A1');
+
+      const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameInput, { target: { value: '   ' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      expectSafe(
+        (dialog.textContent ?? '').includes('Vui lòng nhập tên nhóm KTV.'),
+        'M6 team nameRequiredError must be visible before conflict',
+      );
+
+      view.rerender(makeUi({ status: 'ready', record: teamV2, reload: () => {} }));
+      expectSafe(
+        (dialog.textContent ?? '').includes('Vui lòng nhập tên nhóm KTV.'),
+        'M6 team nameRequiredError must still be visible right before clicking Load latest',
+      );
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Tải bản mới' }));
+      await waitForSafe(
+        () => !(dialog.textContent ?? '').includes('Vui lòng nhập tên nhóm KTV.'),
+        'M6 team nameRequiredError must clear after clicking Load latest',
+      );
+      expectSafe(nameInput.value === 'Nhóm Bản Mới', 'M6 team name replaced after Load latest');
+    });
+
+    it('T10-11 (M7 beforeTeam): refreshSession decision uses base after Load latest in both directions', async () => {
+      const meId = 3;
+      const candidatesWithMe: TeamCandidateDto[] = [
+        {
+          id: meId,
+          username: 'me.eng',
+          full_name: 'Chính Tôi KTV',
+          roles: ['ENG'],
+          team_id: null,
+        },
+        ...CANDIDATES_A,
+      ];
+
+      // Case A: me NOT in open snapshot (v1), IS in server v2 -> Load latest, remove me, save -> refreshSession = 1.
+      {
+        const v1 = makeTeam({
+          id: 601,
+          name: 'Nhóm M7A',
+          lead_user_id: 101,
+          members: [{ id: 103, full_name: 'KTV A1' }],
+          version: 1,
+        });
+        const v2 = makeTeam({
+          ...v1,
+          members: [
+            { id: 103, full_name: 'KTV A1' },
+            { id: meId, full_name: 'Chính Tôi KTV' },
+          ],
+          version: 2,
+        });
+        const v3 = makeTeam({
+          ...v1,
+          members: [{ id: 103, full_name: 'KTV A1' }],
+          version: 3,
+        });
+        let listCalls = 0;
+        let putCalls = 0;
+        let refreshCalls = 0;
+
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+          if (method === 'GET' && reqPath === '/me/preferences')
+            return Promise.resolve(DEFAULT_PREF);
+          if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+          if (method === 'GET' && reqPath === '/teams') {
+            listCalls += 1;
+            return Promise.resolve([listCalls === 1 ? v1 : listCalls === 2 ? v2 : v3]);
+          }
+          if (method === 'GET' && reqPath === '/teams/candidates')
+            return Promise.resolve(candidatesWithMe);
+          if (method === 'PUT' && reqPath === '/teams/601') {
+            putCalls += 1;
+            if (putCalls === 1) {
+              return Promise.reject(
+                new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+              );
+            }
+            return Promise.resolve(v3);
+          }
+          return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+        });
+
+        const session = createFakeSession({
+          me: makeMe({ id: meId, permissions: ['team.view', 'team.manage'] }),
+          refreshSession: () => {
+            refreshCalls += 1;
+            return Promise.resolve(makeMe({ id: meId, permissions: ['team.view', 'team.manage'] }));
+          },
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+
+        await screen.findByTestId('team-row-601');
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm M7A' }));
+        const dialog = await screen.findByRole('dialog');
+        await within(dialog).findByLabelText('Chính Tôi KTV');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+        const loadBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+          name: 'Tải bản mới',
+        });
+        await waitForSafe(() => !loadBtn.disabled, 'M7A Load latest ready');
+        fireEvent.click(loadBtn);
+        await waitForSafe(
+          () => within(dialog).getByLabelText<HTMLInputElement>('Chính Tôi KTV').checked,
+          'M7A loaded v2 must include me',
+        );
+        fireEvent.click(within(dialog).getByLabelText('Chính Tôi KTV'));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'M7A modal closes on save');
+        expectSafe(
+          refreshCalls === 1,
+          'M7A removing me after loading v2 must trigger refreshSession exactly once',
+        );
+        cleanup();
+        vi.restoreAllMocks();
+        clearScopedWriteState();
+      }
+
+      // Case B: me IS in open snapshot (v1), NOT in server v2 -> Load latest, rename only, save -> refreshSession = 0.
+      {
+        const v1 = makeTeam({
+          id: 602,
+          name: 'Nhóm M7B',
+          lead_user_id: 101,
+          members: [{ id: meId, full_name: 'Chính Tôi KTV' }],
+          version: 1,
+        });
+        const v2 = makeTeam({
+          ...v1,
+          members: [{ id: 103, full_name: 'KTV A1' }],
+          version: 2,
+        });
+        const v3 = makeTeam({
+          ...v2,
+          name: 'Nhóm M7B Đổi Tên',
+          version: 3,
+        });
+        let listCalls = 0;
+        let putCalls = 0;
+        let refreshCalls = 0;
+
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+          if (method === 'GET' && reqPath === '/me/preferences')
+            return Promise.resolve(DEFAULT_PREF);
+          if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+          if (method === 'GET' && reqPath === '/teams') {
+            listCalls += 1;
+            return Promise.resolve([listCalls === 1 ? v1 : listCalls === 2 ? v2 : v3]);
+          }
+          if (method === 'GET' && reqPath === '/teams/candidates')
+            return Promise.resolve(candidatesWithMe);
+          if (method === 'PUT' && reqPath === '/teams/602') {
+            putCalls += 1;
+            if (putCalls === 1) {
+              return Promise.reject(
+                new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+              );
+            }
+            return Promise.resolve(v3);
+          }
+          return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+        });
+
+        const session = createFakeSession({
+          me: makeMe({ id: meId, permissions: ['team.view', 'team.manage'] }),
+          refreshSession: () => {
+            refreshCalls += 1;
+            return Promise.resolve(makeMe({ id: meId, permissions: ['team.view', 'team.manage'] }));
+          },
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+
+        await screen.findByTestId('team-row-602');
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm M7B' }));
+        const dialog = await screen.findByRole('dialog');
+        await within(dialog).findByLabelText('Chính Tôi KTV');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+        const loadBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+          name: 'Tải bản mới',
+        });
+        await waitForSafe(() => !loadBtn.disabled, 'M7B Load latest ready');
+        fireEvent.click(loadBtn);
+        await waitForSafe(
+          () => !within(dialog).getByLabelText<HTMLInputElement>('Chính Tôi KTV').checked,
+          'M7B loaded v2 must not include me',
+        );
+        fireEvent.change(within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/), {
+          target: { value: 'Nhóm M7B Đổi Tên' },
+        });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'M7B modal closes on save');
+        expectSafe(
+          refreshCalls === 0,
+          'M7B renaming when neither v2 nor v3 includes me must trigger 0 refreshSession',
+        );
+      }
+    });
+
+    it('T10-12 (M7, M8, M13): real fetch transport error; background GET settles v2 before continue-members PUT still sends v1; direct submit blocked when ready; non-candidate member visible & uncheckable', async () => {
       const createdV1 = makeTeam({
         id: 710,
         station_id: STATION_A.id,
         name: 'Nhóm Tạo T10-12',
         lead_user_id: 101,
-        lead_full_name: 'Trưởng Nhóm A1',
+        lead_full_name: CANDIDATES_A[0]!.full_name,
         active: true,
         members: [],
         version: 1,
@@ -3466,56 +3831,79 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         lead_user_id: 991,
         lead_full_name: 'Trưởng Ngoài DS',
         active: true,
-        members: [{ id: 992, full_name: 'KTV Ngoài DS' }],
+        members: [
+          { id: 992, full_name: 'KTV Ngoài DS 1' },
+          { id: 993, full_name: 'KTV Ngoài DS 2' },
+        ],
         version: 2,
       });
 
-      let postCalls = 0;
+      const requests: Array<{ method: string; path: string }> = [];
       const putBodies: Array<Record<string, unknown>> = [];
       let serverTeam: TeamDto | null = null;
+      let teamsGetsAfterCreate = 0;
 
-      vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+      const jsonRes = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const rawUrl =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl, 'http://localhost');
+        const reqPath = url.pathname.replace(/^\/api\/v1/, '');
+        const method = (init?.method ?? 'GET').toUpperCase();
+        requests.push({ method, path: reqPath });
+
         if (method === 'GET' && reqPath === '/me/preferences') {
-          return Promise.resolve(DEFAULT_PREF);
+          return Promise.resolve(jsonRes(DEFAULT_PREF));
         }
         if (method === 'GET' && reqPath === '/stations') {
-          return Promise.resolve([STATION_A]);
+          return Promise.resolve(jsonRes([STATION_A]));
         }
         if (method === 'GET' && reqPath === '/teams') {
-          return Promise.resolve(serverTeam ? [serverTeam] : []);
+          if (serverTeam !== null) {
+            teamsGetsAfterCreate += 1;
+          }
+          return Promise.resolve(jsonRes(serverTeam ? [serverTeam] : []));
         }
         if (method === 'GET' && reqPath === '/teams/candidates') {
-          return Promise.resolve(CANDIDATES_A);
+          return Promise.resolve(jsonRes(CANDIDATES_A));
         }
         if (method === 'POST' && reqPath === '/teams') {
-          postCalls += 1;
-          serverTeam = createdV1;
-          return Promise.resolve(createdV1);
+          // Immediately after POST, server advances to v2 so the post-create background GET settles v2 BEFORE continue-members!
+          serverTeam = updatedV2External;
+          return Promise.resolve(jsonRes(createdV1, 201));
         }
         if (method === 'PUT' && reqPath === '/teams/710') {
-          const body = opts?.body as Record<string, unknown>;
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
           putBodies.push(body);
           if (putBodies.length === 1) {
-            return Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'network failure'));
+            // Real fetch transport rejection (not ApiRequestError 500).
+            return Promise.reject(new TypeError('Failed to fetch'));
           }
           if (putBodies.length === 2) {
-            serverTeam = updatedV2External;
-            return Promise.reject(
-              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+            return Promise.resolve(
+              jsonRes(
+                { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
+                409,
+              ),
             );
           }
           const savedV3: TeamDto = {
             ...updatedV2External,
             members: [
               { id: 103, full_name: 'KTV A1' },
-              { id: 992, full_name: 'KTV Ngoài DS' },
+              { id: 992, full_name: 'KTV Ngoài DS 1' },
             ],
             version: 3,
           };
           serverTeam = savedV3;
-          return Promise.resolve(savedV3);
+          return Promise.resolve(jsonRes(savedV3));
         }
-        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+        return Promise.reject(new Error(`Unexpected fetch: ${method} ${reqPath}`));
       });
 
       const session = createFakeSession({
@@ -3525,7 +3913,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       renderTeamsPage(session, qc);
 
       const createBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' });
-      await waitFor(() => expect(createBtn.disabled).toBe(false));
+      await waitForSafe(() => !createBtn.disabled, 'T10-12 create button enabled');
       fireEvent.click(createBtn);
       const dialog = await screen.findByRole('dialog');
       selectMantineOption(
@@ -3541,11 +3929,22 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         CANDIDATES_A[0]!.full_name,
       );
       fireEvent.click(within(dialog).getByLabelText('KTV A1'));
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+      fireEvent.click(saveBtn);
 
-      // 1st PUT sent created.version (1) and failed with 500 -> stays in continue-members.
-      await waitFor(() => expect(putBodies).toHaveLength(1));
-      expect(postCalls).toBe(1);
+      // Wait for step-2 PUT rejection AND background GET settling version 2 BEFORE clicking Save again!
+      await waitForSafe(
+        () =>
+          putBodies.length === 1 &&
+          teamsGetsAfterCreate >= 1 &&
+          !saveBtn.disabled &&
+          qc.getQueryData<TeamDto[]>(teamsKeys.listTeams(3))?.[0]?.version === 2,
+        'T10-12 cache must settle with version 2 before continue-members save',
+      );
+      expectSafe(
+        requests.filter((r) => r.method === 'POST').length === 1,
+        'T10-12 POST must run once',
+      );
       expect(putBodies[0]).toStrictEqual({
         name: 'Nhóm Tạo T10-12',
         lead_user_id: 101,
@@ -3554,12 +3953,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         base_version: 1,
       });
 
-      const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
-      await waitFor(() => expect(saveBtn.disabled).toBe(false));
-
-      // Click Save again -> continue-members sends base_version 1 -> 409 STALE_VERSION -> enters conflict.
+      // Click Save -> continue-members MUST still send base_version: 1 (from partialCreatedTeam, NOT cache v2!).
       fireEvent.click(saveBtn);
-      await waitFor(() => expect(putBodies).toHaveLength(2));
+      await waitForSafe(() => putBodies.length === 2, 'T10-12 continue-members PUT must fire');
       expect(putBodies[1]).toStrictEqual({
         name: 'Nhóm Tạo T10-12',
         lead_user_id: 101,
@@ -3568,23 +3964,79 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         base_version: 1,
       });
 
+      // ConflictAlert shown alone (M2), Load latest becomes ready.
       const loadLatestBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
         name: 'Tải bản mới',
       });
-      await waitFor(() => expect(loadLatestBtn.disabled).toBe(false));
-      fireEvent.click(loadLatestBtn);
+      await waitForSafe(() => !loadLatestBtn.disabled, 'T10-12 Load latest must enable');
+      expectSafe(
+        dialogAlerts(dialog).length === 1,
+        'T10-12 continue-members conflict must render exactly 1 alert',
+      );
+      expectSafe(
+        !(dialog.textContent ?? '').includes('nhưng chưa thêm được thành viên'),
+        'T10-12 continue-members conflict must hide createdWithoutMembers',
+      );
 
-      await waitFor(() => {
-        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
-        expect(saveBtn.disabled).toBe(false);
+      // M7: Direct continue-members onSubmit while latest IS READY -> 0 PUT!
+      const capturedSubmit = modalSpyState.latestProps!.onSubmit;
+      const openSeq = modalSpyState.latestProps!.target!.openSeq;
+      await act(async () => {
+        await capturedSubmit({
+          kind: 'continue-members',
+          openSeq,
+          stationSelectionSeq: 1,
+          createdTeam: createdV1,
+          input: {
+            name: 'Bị Chặn Continue',
+            lead_user_id: 101,
+            active: true,
+            member_ids: [103],
+            base_version: 1,
+          },
+        });
       });
+      expectSafe(
+        putBodies.length === 2,
+        'M7 direct continue-members submit when latest is ready must send 0 PUT',
+      );
 
-      // Add candidate KTV A1 (103) while keeping external lead 991 & external member 992 from v2.
+      // Click Load latest -> M2: createdWithoutMembers gone (0 alerts); M13: non-candidate members visible & checked!
+      fireEvent.click(loadLatestBtn);
+      await waitForSafe(
+        () =>
+          within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null &&
+          !saveBtn.disabled,
+        'T10-12 Load latest clears conflict and enables Save',
+      );
+      expectSafe(
+        dialogAlerts(dialog).length === 0,
+        'M2 after Load latest in continue-members there must be 0 alerts',
+      );
+      expectSafe(
+        !(dialog.textContent ?? '').includes('nhưng chưa thêm được thành viên'),
+        'M2 createdWithoutMembers must disappear after Load latest',
+      );
+
+      // M13: Both non-candidate members from v2 are shown checked, and user can uncheck one (993)!
+      const extMember1 = within(dialog).getByLabelText<HTMLInputElement>('KTV Ngoài DS 1');
+      const extMember2 = within(dialog).getByLabelText<HTMLInputElement>('KTV Ngoài DS 2');
+      expectSafe(
+        extMember1.checked && extMember2.checked,
+        'M13 retained members must appear checked',
+      );
+      fireEvent.click(extMember2); // uncheck 993
+      expectSafe(!extMember2.checked, 'M13 retained member must be uncheckable');
+
+      // Add candidate KTV A1 (103), keep external lead 991 & remaining external member 992, save -> base_version 2.
       fireEvent.click(within(dialog).getByLabelText('KTV A1'));
       fireEvent.click(saveBtn);
 
-      await waitFor(() => expect(putBodies).toHaveLength(3));
-      expect(postCalls).toBe(1);
+      await waitForSafe(() => putBodies.length === 3, 'T10-12 final PUT must send');
+      expectSafe(
+        requests.filter((r) => r.method === 'POST').length === 1,
+        'T10-12 must never send a second POST',
+      );
       expect(putBodies[2]).toStrictEqual({
         name: 'Nhóm Tạo T10-12 V2',
         lead_user_id: 991,
@@ -3594,24 +4046,523 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       });
     });
 
-    it('T10-14 (Teams): GET 500 after conflict offers GET-only Reload; missing record shows missing message with Close button; late STALE_VERSION from closed modal does not affect open modal', async () => {
+    it('M2: partial create with STALE_VERSION shows exactly 1 alert; with session_refresh_failed hides ConflictAlert until session retry succeeds', async () => {
+      const meId = 3;
+      const candidatesWithMe: TeamCandidateDto[] = [
+        {
+          id: meId,
+          username: 'me.lead',
+          full_name: 'Chính Tôi Lead',
+          roles: ['TEAM_LEAD'],
+          team_id: null,
+        },
+        ...CANDIDATES_A,
+      ];
+      const createdV1 = makeTeam({
+        id: 720,
+        station_id: STATION_A.id,
+        name: 'Nhóm M2 Phiên',
+        lead_user_id: meId,
+        lead_full_name: 'Chính Tôi Lead',
+        members: [],
+        version: 1,
+      });
+      const latestV2 = makeTeam({
+        ...createdV1,
+        name: 'Nhóm M2 Bản 2',
+        members: [{ id: 104, full_name: 'KTV A2' }],
+        version: 2,
+      });
+
+      const requests: Array<{ method: string; path: string }> = [];
+      let meCalls = 0;
+      let created = false;
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+        requests.push({ method, path: reqPath });
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') {
+          return Promise.resolve(created ? [latestV2] : []);
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates') {
+          return Promise.resolve(candidatesWithMe);
+        }
+        if (method === 'POST' && reqPath === '/teams') {
+          created = true;
+          return Promise.resolve(createdV1);
+        }
+        if (method === 'PUT' && reqPath === '/teams/720') {
+          return Promise.reject(
+            new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: meId, permissions: ['team.view', 'team.manage'] }),
+        refreshSession: () => {
+          meCalls += 1;
+          if (meCalls === 1) {
+            return Promise.reject(new ApiRequestError(503, 'NETWORK', 'me offline'));
+          }
+          return Promise.resolve(makeMe({ id: meId, permissions: ['team.view', 'team.manage'] }));
+        },
+      });
+      const qc = createTestQueryClient();
+      renderTeamsPage(session, qc);
+
+      const createBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' });
+      await waitForSafe(() => !createBtn.disabled, 'M2 create button enabled');
+      fireEvent.click(createBtn);
+      const dialog = await screen.findByRole('dialog');
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+        'Trạm Con A',
+      );
+      await within(dialog).findByLabelText('KTV A1');
+      fireEvent.change(within(dialog).getByLabelText(/Tên nhóm/), {
+        target: { value: 'Nhóm M2 Phiên' },
+      });
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
+        'Chính Tôi Lead',
+      );
+      fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      // During session_refresh_failed: ONLY 1 alert (savedSessionFailed + Retry Session), NO ConflictAlert / Reload / Load latest, NO createdWithoutMembers.
+      const retrySessionBtn = await within(dialog).findByRole('button', {
+        name: 'Thử lại cập nhật phiên',
+      });
+      expectSafe(
+        dialogAlerts(dialog).length === 1,
+        'M2 session_refresh_failed + STALE_VERSION must render exactly 1 alert',
+      );
+      expectSafe(
+        within(dialog).queryByRole('button', { name: 'Tải lại' }) === null &&
+          within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'M2 must not show ConflictAlert reload/load buttons while session refresh failed',
+      );
+      expectSafe(
+        !(dialog.textContent ?? '').includes('nhưng chưa thêm được thành viên'),
+        'M2 must not show createdWithoutMembers alongside session recovery on STALE_VERSION',
+      );
+
+      const postsBeforeRetry = requests.filter((r) => r.method === 'POST').length;
+      const putsBeforeRetry = requests.filter((r) => r.method === 'PUT').length;
+      fireEvent.click(retrySessionBtn);
+
+      // After session refresh succeeds: ONLY 1 alert (ConflictAlert with Load latest), 0 extra POST/PUT!
+      const loadLatestBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      await waitForSafe(
+        () => !loadLatestBtn.disabled,
+        'M2 Load latest enables after session retry',
+      );
+      expectSafe(meCalls === 2, 'M2 retrySessionRefresh must call /me once');
+      expectSafe(
+        requests.filter((r) => r.method === 'POST').length === postsBeforeRetry &&
+          requests.filter((r) => r.method === 'PUT').length === putsBeforeRetry,
+        'M2 session retry must issue 0 POST and 0 PUT',
+      );
+      expectSafe(
+        dialogAlerts(dialog).length === 1,
+        'M2 after session retry ConflictAlert must be the single alert',
+      );
+
+      // Click Load latest -> 0 alerts, createdWithoutMembers gone!
+      fireEvent.click(loadLatestBtn);
+      await waitForSafe(
+        () => within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'M2 ConflictAlert disappears after Load latest',
+      );
+      expectSafe(dialogAlerts(dialog).length === 0, 'M2 0 alerts after Load latest');
+    });
+
+    it.each([
+      {
+        label: 'missing members',
+        corrupt: (t: TeamDto) => ({ ...t, members: undefined }) as unknown as TeamDto,
+      },
+      {
+        label: 'missing version',
+        corrupt: (t: TeamDto) => ({ ...t, version: undefined }) as unknown as TeamDto,
+      },
+      { label: 'version 0', corrupt: (t: TeamDto) => ({ ...t, version: 0 }) },
+      { label: 'non-integer version', corrupt: (t: TeamDto) => ({ ...t, version: 1.5 }) },
+    ])(
+      'M3/B3 (Teams): unusable TeamDto ($label) is treated as failed on conflict reload (draft kept, Reload shown, 0 PUT) and blocks edit open/submit',
+      async ({ corrupt }) => {
+        const goodV1 = makeTeam({
+          id: 501,
+          name: 'Nhóm Hợp Lệ',
+          lead_user_id: 101,
+          members: [{ id: 103, full_name: 'KTV A1' }],
+          version: 1,
+        });
+        const badV2 = corrupt(
+          makeTeam({
+            id: 501,
+            name: 'Nhóm Lỗi Cấu Trúc',
+            lead_user_id: 102,
+            members: [{ id: 104, full_name: 'KTV A2' }],
+            version: 2,
+          }),
+        );
+        const goodV2 = makeTeam({
+          id: 501,
+          name: 'Nhóm Bản 2 Đủ',
+          lead_user_id: 102,
+          lead_full_name: CANDIDATES_A[1]!.full_name,
+          members: [{ id: 104, full_name: 'KTV A2' }],
+          version: 2,
+        });
+
+        let listMode: 'good1' | 'bad2' | 'good2' = 'good1';
+        const requests: Array<{ method: string; path: string }> = [];
+
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+          requests.push({ method, path: reqPath });
+          if (method === 'GET' && reqPath === '/me/preferences')
+            return Promise.resolve(DEFAULT_PREF);
+          if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+          if (method === 'GET' && reqPath === '/teams') {
+            if (listMode === 'good1') return Promise.resolve([goodV1]);
+            if (listMode === 'bad2') return Promise.resolve([badV2]);
+            return Promise.resolve([goodV2]);
+          }
+          if (method === 'GET' && reqPath === '/teams/candidates')
+            return Promise.resolve(CANDIDATES_A);
+          if (method === 'PUT' && reqPath === '/teams/501') {
+            return Promise.reject(
+              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+            );
+          }
+          return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+        });
+
+        const session = createFakeSession({
+          me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+
+        await screen.findByTestId('team-row-501');
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Hợp Lệ' }));
+        const dialog = await screen.findByRole('dialog');
+        await within(dialog).findByLabelText('KTV A1');
+
+        const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+        fireEvent.change(nameInput, { target: { value: 'Nháp Phải Giữ Nguyên' } });
+
+        listMode = 'bad2';
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+        // Malformed latest -> status='failed' (Reload button shown, NOT Load latest, NOT missing), draft preserved, Save disabled!
+        const reloadBtn = await within(dialog).findByRole('button', { name: 'Tải lại' });
+        expectSafe(
+          within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+          'M3 malformed team must not enable Load latest',
+        );
+        expectSafe(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+          'M3 malformed team must keep Save disabled',
+        );
+        expectSafe(
+          nameInput.value === 'Nháp Phải Giữ Nguyên',
+          'M3 malformed team must preserve user draft',
+        );
+
+        // Reload with good v2 -> Load latest appears, 0 extra PUT!
+        const putsBeforeReload = requests.filter((r) => r.method === 'PUT').length;
+        listMode = 'good2';
+        fireEvent.click(reloadBtn);
+        const loadLatestBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+          name: 'Tải bản mới',
+        });
+        await waitForSafe(() => !loadLatestBtn.disabled, 'M3 Reload must recover with usable v2');
+        expectSafe(
+          requests.filter((r) => r.method === 'PUT').length === putsBeforeReload,
+          'M3 Reload must send 0 PUT',
+        );
+
+        // Close and check opening edit when cache holds malformed team -> Save disabled, 0 PUT.
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'M3 modal closes');
+
+        listMode = 'bad2';
+        act(() => {
+          void qc.invalidateQueries({ queryKey: teamsKeys.listTeams(3), exact: true });
+        });
+        await waitForSafe(
+          () => screen.queryByRole('button', { name: 'Sửa nhóm Nhóm Lỗi Cấu Trúc' }) !== null,
+          'M3 row reflects reloaded list',
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Lỗi Cấu Trúc' }));
+        const blockedDialog = await screen.findByRole('dialog');
+        expectSafe(
+          within(blockedDialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+          'M3 opening malformed team must keep Save disabled',
+        );
+        expectSafe(
+          (blockedDialog.textContent ?? '').includes('Đang đồng bộ danh sách thành viên hiện tại'),
+          'M3 opening malformed team must show membersNotReady',
+        );
+        expectSafe(
+          requests.filter((r) => r.method === 'PUT').length === putsBeforeReload,
+          'M3 malformed team open must send 0 PUT',
+        );
+      },
+    );
+
+    it('M3/B3 (Teams continue-members): unusable TeamDto (missing members) on conflict reload keeps draft, shows Reload, and sends 0 PUT', async () => {
+      const createdV1 = makeTeam({
+        id: 511,
+        name: 'Nhóm Continue M3',
+        lead_user_id: 101,
+        members: [],
+        version: 1,
+      });
+      const badV2 = { ...createdV1, version: 2, members: undefined } as unknown as TeamDto;
+      const goodV2 = makeTeam({
+        ...createdV1,
+        name: 'Nhóm Continue M3 V2',
+        members: [{ id: 104, full_name: 'KTV A2' }],
+        version: 2,
+      });
+
+      let listMode: 'empty' | 'bad2' | 'good2' = 'empty';
+      const requests: Array<{ method: string; path: string }> = [];
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+        requests.push({ method, path: reqPath });
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') {
+          if (listMode === 'empty') return Promise.resolve([]);
+          if (listMode === 'bad2') return Promise.resolve([badV2]);
+          return Promise.resolve([goodV2]);
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates')
+          return Promise.resolve(CANDIDATES_A);
+        if (method === 'POST' && reqPath === '/teams') {
+          listMode = 'bad2';
+          return Promise.resolve(createdV1);
+        }
+        if (method === 'PUT' && reqPath === '/teams/511') {
+          return Promise.reject(
+            new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc = createTestQueryClient();
+      renderTeamsPage(session, qc);
+
+      const createBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' });
+      await waitForSafe(() => !createBtn.disabled, 'M3 continue create enabled');
+      fireEvent.click(createBtn);
+      const dialog = await screen.findByRole('dialog');
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+        'Trạm Con A',
+      );
+      await within(dialog).findByLabelText('KTV A1');
+      const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameInput, { target: { value: 'Nhóm Continue M3' } });
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
+        CANDIDATES_A[0]!.full_name,
+      );
+      fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      const reloadBtn = await within(dialog).findByRole('button', { name: 'Tải lại' });
+      expectSafe(
+        within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'M3 continue malformed must not enable Load latest',
+      );
+      expectSafe(
+        within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        'M3 continue malformed must keep Save disabled',
+      );
+      expectSafe(
+        nameInput.value === 'Nhóm Continue M3',
+        'M3 continue malformed must keep user draft',
+      );
+
+      const putsBeforeReload = requests.filter((r) => r.method === 'PUT').length;
+      listMode = 'good2';
+      fireEvent.click(reloadBtn);
+      const loadBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      await waitForSafe(() => !loadBtn.disabled, 'M3 continue Reload recovers with usable v2');
+      expectSafe(
+        requests.filter((r) => r.method === 'PUT').length === putsBeforeReload,
+        'M3 continue Reload sends 0 PUT',
+      );
+    });
+
+    it('M4 (Teams): stale pre-write GET in flight at staleTime 0 is cancelled on STALE_VERSION and exactly 1 fresh GET runs', async () => {
+      const teamV1 = makeTeam({ id: 501, name: 'Nhóm Cũ V1', version: 1 });
+      const teamV2 = makeTeam({ id: 501, name: 'Nhóm Mới V2', version: 2 });
+      const staleBgGet = createDeferred<TeamDto[]>();
+      const freshConflictGet = createDeferred<TeamDto[]>();
+      let getCount = 0;
+      const requests: Array<{ method: string; path: string }> = [];
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+        requests.push({ method, path: reqPath });
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') {
+          getCount += 1;
+          if (getCount === 1) return Promise.resolve([teamV1]);
+          if (getCount === 2) return staleBgGet.promise;
+          return freshConflictGet.promise;
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates')
+          return Promise.resolve(CANDIDATES_A);
+        if (method === 'PUT' && reqPath === '/teams/501') {
+          return Promise.reject(
+            new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc = createTestQueryClient();
+      renderTeamsPage(session, qc);
+
+      await screen.findByTestId('team-row-501');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Cũ V1' }));
+      const dialog = await screen.findByRole('dialog');
+      await within(dialog).findByLabelText('KTV A1');
+
+      // Capture onSubmit while settled, then start a slow pre-write background GET (call #2) returning v1.
+      const capturedSubmit = modalSpyState.latestProps!.onSubmit;
+      const openSeq = modalSpyState.latestProps!.target!.openSeq;
+      act(() => {
+        void qc.refetchQueries({ queryKey: teamsKeys.listTeams(3), exact: true });
+      });
+      await waitForSafe(() => getCount === 2, 'M4 Teams pre-write background GET started');
+
+      // Trigger PUT via direct submit? Note: liveSettled checks fetchStatus==='idle', so let PUT start first, then start bg GET!
+      cleanup();
+      vi.restoreAllMocks();
+      clearScopedWriteState();
+
+      // Re-run cleanly: start PUT (held), start pre-write background GET while PUT is in flight, then reject PUT with STALE_VERSION.
+      const putDeferred = createDeferred<TeamDto>();
+      const staleBgGet2 = createDeferred<TeamDto[]>();
+      const freshConflictGet2 = createDeferred<TeamDto[]>();
+      let getCount2 = 0;
+      let staleSignalAborted = false;
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') {
+          getCount2 += 1;
+          if (getCount2 === 1) return Promise.resolve([teamV1]);
+          if (getCount2 === 2) {
+            opts?.signal?.addEventListener('abort', () => {
+              staleSignalAborted = true;
+            });
+            return staleBgGet2.promise;
+          }
+          return freshConflictGet2.promise;
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates')
+          return Promise.resolve(CANDIDATES_A);
+        if (method === 'PUT' && reqPath === '/teams/501') {
+          return putDeferred.promise;
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session2 = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc2 = createTestQueryClient();
+      renderTeamsPage(session2, qc2);
+
+      await screen.findByTestId('team-row-501');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Cũ V1' }));
+      const dialog2 = await screen.findByRole('dialog');
+      await within(dialog2).findByLabelText('KTV A1');
+      void capturedSubmit;
+      void openSeq;
+
+      fireEvent.click(within(dialog2).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(
+        () =>
+          within(dialog2).getByRole<HTMLButtonElement>('button', { name: 'Đang lưu...' }).disabled,
+        'M4 Teams PUT in flight',
+      );
+
+      // Background GET #2 starts before PUT rejects with STALE_VERSION.
+      act(() => {
+        void qc2.refetchQueries({ queryKey: teamsKeys.listTeams(3), exact: true });
+      });
+      await waitForSafe(() => getCount2 === 2, 'M4 Teams background GET #2 in flight');
+      const getsAtConflict = getCount2;
+
+      // PUT returns STALE_VERSION -> cancels GET #2 and fires exactly 1 fresh GET (#3).
+      act(() =>
+        putDeferred.reject(
+          new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        ),
+      );
+      const loadBtn = await within(dialog2).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      await waitForSafe(() => getCount2 === getsAtConflict + 1, 'M4 Teams fresh GET #3 must fire');
+      expectSafe(staleSignalAborted, 'M4 Teams stale GET #2 must be cancelled');
+      expectSafe(
+        loadBtn.disabled,
+        'M4 Teams Load latest stays disabled while fresh GET #3 pending',
+      );
+
+      // Resolving stale GET #2 late with v1 MUST NOT enable Load latest or overwrite cache!
+      act(() => staleBgGet2.resolve([teamV1]));
+      await Promise.resolve();
+      expectSafe(loadBtn.disabled, 'M4 Teams late stale GET #2 must never enable Load latest');
+      expectSafe(getCount2 - getsAtConflict === 1, 'M4 Teams must still have exactly 1 fresh GET');
+
+      // Resolving fresh GET #3 with v2 enables Load latest and loads v2.
+      act(() => freshConflictGet2.resolve([teamV2]));
+      await waitForSafe(() => !loadBtn.disabled, 'M4 Teams Load latest enables on fresh GET #3');
+      fireEvent.click(loadBtn);
+      await waitForSafe(
+        () => within(dialog2).getByLabelText<HTMLInputElement>(/Tên nhóm/).value === 'Nhóm Mới V2',
+        'M4 Teams Load latest must load v2 (never stale v1)',
+      );
+      expectSafe(getCount2 - getsAtConflict === 1, 'M4 Teams total fresh GETs must remain 1');
+    });
+
+    it('T10-14 (M10 Teams): GET 500 keeps draft & disables Save with GET-only Reload; missing keeps draft & shows only Close', async () => {
       const teamA = makeTeam({ id: 501, name: 'Nhóm A T14', version: 1 });
       const teamB = makeTeam({ id: 502, name: 'Nhóm B T14', version: 1 });
       let getMode: 'normal' | 'fail500' | 'missingA' = 'normal';
-      let getTeamsCalls = 0;
-      let putCalls = 0;
-      let postCalls = 0;
-      const latePutDeferred = createDeferred<TeamDto>();
+      const requests: Array<{ method: string; path: string }> = [];
 
       vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
-        if (method === 'GET' && reqPath === '/me/preferences') {
-          return Promise.resolve(DEFAULT_PREF);
-        }
-        if (method === 'GET' && reqPath === '/stations') {
-          return Promise.resolve([STATION_A]);
-        }
+        requests.push({ method, path: reqPath });
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
         if (method === 'GET' && reqPath === '/teams') {
-          getTeamsCalls += 1;
           if (getMode === 'fail500') {
             return Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'server error'));
           }
@@ -3620,21 +4571,12 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           }
           return Promise.resolve([teamA, teamB]);
         }
-        if (method === 'GET' && reqPath === '/teams/candidates') {
+        if (method === 'GET' && reqPath === '/teams/candidates')
           return Promise.resolve(CANDIDATES_A);
-        }
-        if (method === 'POST') {
-          postCalls += 1;
-          return Promise.resolve(teamA);
-        }
         if (method === 'PUT' && reqPath === '/teams/501') {
-          putCalls += 1;
-          if (putCalls <= 2) {
-            return Promise.reject(
-              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
-            );
-          }
-          return latePutDeferred.promise;
+          return Promise.reject(
+            new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+          );
         }
         return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
       });
@@ -3647,126 +4589,373 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
 
       await screen.findByTestId('team-row-501');
 
-      // 1. GET fails with 500 after STALE_VERSION -> Reload button sends ONLY GET.
+      // 1. GET fails with 500 -> draft preserved, Save disabled, Reload sends ONLY GET /teams (0 POST/PUT).
       fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A T14' }));
       let dialog = await screen.findByRole('dialog');
       await within(dialog).findByLabelText('KTV A1');
+      const nameInput1 = within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameInput1, { target: { value: 'Nháp Giữ Khi 500' } });
+
       getMode = 'fail500';
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
       const reloadBtn = await within(dialog).findByRole('button', { name: 'Tải lại' });
-      expect(dialog.textContent).toContain('Chưa tải được bản mới.');
-      const getsBeforeReload = getTeamsCalls;
-      const putsBeforeReload = putCalls;
+      expectSafe(
+        (dialog.textContent ?? '').includes('Chưa tải được bản mới.'),
+        'T10-14 GET 500 must show latestFailed message',
+      );
+      expectSafe(nameInput1.value === 'Nháp Giữ Khi 500', 'M10 GET 500 must preserve draft');
+      expectSafe(
+        within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        'M10 GET 500 must keep Save disabled',
+      );
+
+      const reqCountBeforeReload = requests.length;
       getMode = 'normal';
       fireEvent.click(reloadBtn);
 
-      await waitFor(() => expect(getTeamsCalls).toBe(getsBeforeReload + 1));
       await within(dialog).findByRole('button', { name: 'Tải bản mới' });
-      expect(putCalls).toBe(putsBeforeReload);
-      expect(postCalls).toBe(0);
+      const reloadRequests = requests.slice(reqCountBeforeReload);
+      expect(reloadRequests).toStrictEqual([{ method: 'GET', path: '/teams' }]);
+      expectSafe(
+        nameInput1.value === 'Nháp Giữ Khi 500',
+        'M10 Reload must preserve draft until Load latest is clicked',
+      );
 
-      // 2. Close and re-open; GET after STALE_VERSION omits team A -> missing alert + Close label.
+      // 2. Missing record -> draft preserved, Save disabled, NO Reload & NO Load latest, only Close available.
       fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'T10-14 modal closes');
 
       fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A T14' }));
       dialog = await screen.findByRole('dialog');
       await within(dialog).findByLabelText('KTV A1');
+      const nameInput2 = within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameInput2, { target: { value: 'Nháp Giữ Khi Mất' } });
+
       getMode = 'missingA';
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
-      await waitFor(() => {
-        expect(dialog.textContent).toContain('Bản ghi này không còn trong danh sách đang xem.');
-      });
-      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-        true,
+      await waitForSafe(
+        () =>
+          (dialog.textContent ?? '').includes('Bản ghi này không còn trong danh sách đang xem.'),
+        'T10-14 missing must show missing alert',
       );
-      expect(within(dialog).queryByRole('button', { name: 'Hủy' })).toBeNull();
+      expectSafe(nameInput2.value === 'Nháp Giữ Khi Mất', 'M10 missing must preserve draft');
+      expectSafe(
+        within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        'M10 missing must keep Save disabled',
+      );
+      expectSafe(
+        within(dialog).queryByRole('button', { name: 'Tải lại' }) === null &&
+          within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null &&
+          within(dialog).queryByRole('button', { name: 'Hủy' }) === null,
+        'M10 missing must offer neither Reload nor Load latest nor Cancel',
+      );
       const closeButtons = within(dialog).getAllByRole('button', { name: 'Đóng' });
-      expect(closeButtons.length).toBeGreaterThanOrEqual(2);
+      expectSafe(closeButtons.length >= 2, 'T10-14 missing must show Close footer button');
       fireEvent.click(closeButtons[closeButtons.length - 1]!);
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-
-      // 3. Late STALE_VERSION response from closed modal A does not affect open modal B.
-      getMode = 'normal';
-      act(() => {
-        void qc.invalidateQueries({ queryKey: teamsKeys.listTeams(3) });
-      });
-      await screen.findByTestId('team-row-501');
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A T14' }));
-      dialog = await screen.findByRole('dialog');
-      await within(dialog).findByLabelText('KTV A1');
-
-      const submitA = modalSpyState.latestProps!.onSubmit;
-      const closeABeforeSubmit = modalSpyState.latestProps!.onClose;
-      const openSeqA = modalSpyState.latestProps!.target!.openSeq;
-      let lateSubmitPromise!: Promise<void>;
-      act(() => {
-        lateSubmitPromise = Promise.resolve(
-          submitA({
-            kind: 'edit',
-            openSeq: openSeqA,
-            id: teamA.id,
-            stationId: teamA.station_id,
-            beforeTeam: teamA,
-            input: {
-              name: teamA.name,
-              lead_user_id: teamA.lead_user_id,
-              active: true,
-              member_ids: [103],
-              base_version: 1,
-            },
-          }),
-        );
-      });
-      await waitFor(() => expect(putCalls).toBe(3));
-
-      // Close modal A while its PUT is still in flight; then reject with STALE_VERSION.
-      act(() => closeABeforeSubmit());
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      const getsBeforeLateStale = getTeamsCalls;
-      await act(async () => {
-        latePutDeferred.reject(
-          new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
-        );
-        await lateSubmitPromise;
-      });
-      expect(getTeamsCalls).toBe(getsBeforeLateStale);
-
-      // Open modal B -> must have no ConflictAlert and intact draft.
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm B T14' }));
-      const dialogB = await screen.findByRole('dialog');
-      await within(dialogB).findByLabelText('KTV A1');
-      expect(within(dialogB).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
-      expect(within(dialogB).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-        false,
+      await waitForSafe(
+        () => screen.queryByRole('dialog') === null,
+        'T10-14 missing Close closes modal',
       );
-      expect(within(dialogB).getByLabelText<HTMLInputElement>(/Tên nhóm/).value).toBe('Nhóm B T14');
     });
 
-    it('T10-15 [Hồi quy]: 409 CONFLICT shows old error alert with Save enabled; STALE_VERSION shows only ConflictAlert with Save disabled', async () => {
+    it('T10-14 (M9, M14 Teams): late PUT response from closed A does not touch open B, reopened same A, or partial create; stale onLatestLoaded from A does not touch B', async () => {
+      const teamA = makeTeam({ id: 501, name: 'Nhóm A M9', version: 1 });
+      const teamB = makeTeam({ id: 502, name: 'Nhóm B M9', version: 1 });
+      const createdTeam = makeTeam({ id: 730, name: 'Nhóm Tạo Dở M9', members: [], version: 1 });
+      let teamsGets = 0;
+
+      const updateDeferreds: Array<
+        ReturnType<typeof createDeferred<teamMutationsModule.TeamUpdateResult>>
+      > = [];
+      const createDeferreds: Array<
+        ReturnType<typeof createDeferred<teamMutationsModule.TeamCreateResult>>
+      > = [];
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') {
+          teamsGets += 1;
+          return Promise.resolve([teamA, teamB, createdTeam]);
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates')
+          return Promise.resolve(CANDIDATES_A);
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc = createTestQueryClient();
+
+      vi.spyOn(teamMutationsModule, 'useTeamMutations').mockReturnValue({
+        deps: {
+          queryClient: qc,
+          getScopeGeneration: () => 0,
+          isSessionReady: () => true,
+          refreshSession: () =>
+            Promise.resolve(makeMe({ id: 3, permissions: ['team.view', 'team.manage'] })),
+        },
+        scopeGenAtRender: 0,
+        syncState: { phase: 'idle' },
+        create: vi.fn(() => {
+          const d = createDeferred<teamMutationsModule.TeamCreateResult>();
+          createDeferreds.push(d);
+          return d.promise;
+        }),
+        update: vi.fn(() => {
+          const d = createDeferred<teamMutationsModule.TeamUpdateResult>();
+          updateDeferreds.push(d);
+          return d.promise;
+        }),
+        retrySessionRefresh: vi.fn(),
+        acknowledgeReload: vi.fn(),
+      });
+
+      renderTeamsPage(session, qc);
+      await screen.findByTestId('team-row-501');
+
+      // 1. M9: Hold PUT A, close A, open and edit B, THEN settle A with STALE_VERSION & regular error -> B untouched, 0 alerts, 0 extra GETs.
+      for (const err of [
+        new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        new ApiRequestError(409, 'CONFLICT', 'conflict', { user_id: 103 }),
+      ]) {
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A M9' }));
+        const dialogA = await screen.findByRole('dialog');
+        await within(dialogA).findByLabelText('KTV A1');
+        fireEvent.click(within(dialogA).getByRole('button', { name: 'Lưu' }));
+        const pendingA = updateDeferreds.at(-1)!;
+
+        // Close A, open B, edit B's draft BEFORE A settles!
+        fireEvent.click(within(dialogA).getByRole('button', { name: 'Hủy' }));
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 modal A closed');
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm B M9' }));
+        const dialogB = await screen.findByRole('dialog');
+        await within(dialogB).findByLabelText('KTV A1');
+        const nameB = within(dialogB).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+        fireEvent.change(nameB, { target: { value: 'Nháp B Đang Mở' } });
+
+        const getsBefore = teamsGets;
+        await act(async () => {
+          pendingA.resolve({ status: 'error', error: err });
+          await pendingA.promise;
+        });
+
+        expectSafe(screen.queryByRole('dialog') !== null, 'M9 modal B stays open');
+        expectSafe(nameB.value === 'Nháp B Đang Mở', 'M9 modal B draft untouched');
+        expectSafe(dialogAlerts(dialogB).length === 0, 'M9 modal B has 0 alerts');
+        expectSafe(teamsGets === getsBefore, 'M9 late A error fires 0 extra GET');
+
+        fireEvent.click(within(dialogB).getByRole('button', { name: 'Hủy' }));
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 modal B closed');
+      }
+
+      // 2. M9: Hold PUT A, close A, reopen SAME team A and edit, THEN settle old A -> reopened A untouched!
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A M9' }));
+      const dialogAFirst = await screen.findByRole('dialog');
+      await within(dialogAFirst).findByLabelText('KTV A1');
+      fireEvent.click(within(dialogAFirst).getByRole('button', { name: 'Lưu' }));
+      const pendingSameA = updateDeferreds.at(-1)!;
+
+      fireEvent.click(within(dialogAFirst).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 first A closed');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A M9' }));
+      const dialogASecond = await screen.findByRole('dialog');
+      await within(dialogASecond).findByLabelText('KTV A1');
+      const nameASecond = within(dialogASecond).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameASecond, { target: { value: 'Nháp A Mở Lại' } });
+
+      const getsBeforeSame = teamsGets;
+      await act(async () => {
+        pendingSameA.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingSameA.promise;
+      });
+      expectSafe(nameASecond.value === 'Nháp A Mở Lại', 'M9 reopened same A draft untouched');
+      expectSafe(dialogAlerts(dialogASecond).length === 0, 'M9 reopened same A has 0 alerts');
+      expectSafe(teamsGets === getsBeforeSame, 'M9 late same A error fires 0 extra GET');
+      fireEvent.click(within(dialogASecond).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 reopened A closed');
+
+      // 3. M9: Create / continue-members path — hold create, close, open B and edit, settle old create with created_without_members (STALE_VERSION), then repeat for continue-members PUT!
+      fireEvent.click(screen.getByRole('button', { name: 'Tạo nhóm' }));
+      const createDialog1 = await screen.findByRole('dialog');
+      selectMantineOption(
+        within(createDialog1).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+        'Trạm Con A',
+      );
+      await within(createDialog1).findByLabelText('KTV A1');
+      fireEvent.change(within(createDialog1).getByLabelText(/Tên nhóm/), {
+        target: { value: 'Nhóm Tạo M9' },
+      });
+      selectMantineOption(
+        within(createDialog1).getByRole('combobox', { name: /Trưởng nhóm/ }),
+        CANDIDATES_A[0]!.full_name,
+      );
+      fireEvent.click(within(createDialog1).getByLabelText('KTV A1'));
+      fireEvent.click(within(createDialog1).getByRole('button', { name: 'Lưu' }));
+      const pendingCreate = createDeferreds.at(-1)!;
+
+      fireEvent.click(within(createDialog1).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 create closed');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm B M9' }));
+      const dialogBForCreate = await screen.findByRole('dialog');
+      await within(dialogBForCreate).findByLabelText('KTV A1');
+      const nameBForCreate = within(dialogBForCreate).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameBForCreate, { target: { value: 'Nháp B Khi Tạo Dở Về Muộn' } });
+
+      await act(async () => {
+        pendingCreate.resolve({
+          status: 'succeeded',
+          data: {
+            kind: 'created_without_members',
+            team: createdTeam,
+            error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+          },
+          writeCompletedAt: Date.now(),
+        });
+        await pendingCreate.promise;
+      });
+      expectSafe(
+        nameBForCreate.value === 'Nháp B Khi Tạo Dở Về Muộn',
+        'M9 late created_without_members must not touch open B draft',
+      );
+      expectSafe(
+        dialogAlerts(dialogBForCreate).length === 0,
+        'M9 late created_without_members must not show alert on B',
+      );
+      expectSafe(
+        modalSpyState.latestProps?.partialCreatedTeam === null,
+        'M9 late created_without_members must not overwrite partial on B',
+      );
+      fireEvent.click(within(dialogBForCreate).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 dialogBForCreate closed');
+
+      // Continue-members PUT held, closed, open B and edit, then settle late continue-members STALE_VERSION!
+      fireEvent.click(screen.getByRole('button', { name: 'Tạo nhóm' }));
+      const createDialog2 = await screen.findByRole('dialog');
+      selectMantineOption(
+        within(createDialog2).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+        'Trạm Con A',
+      );
+      await within(createDialog2).findByLabelText('KTV A1');
+      fireEvent.change(within(createDialog2).getByLabelText(/Tên nhóm/), {
+        target: { value: 'Nhóm Tạo Dở M9' },
+      });
+      selectMantineOption(
+        within(createDialog2).getByRole('combobox', { name: /Trưởng nhóm/ }),
+        CANDIDATES_A[0]!.full_name,
+      );
+      fireEvent.click(within(createDialog2).getByLabelText('KTV A1'));
+      fireEvent.click(within(createDialog2).getByRole('button', { name: 'Lưu' }));
+      const pendingCreate2 = createDeferreds.at(-1)!;
+      await act(async () => {
+        pendingCreate2.resolve({
+          status: 'succeeded',
+          data: {
+            kind: 'created_without_members',
+            team: createdTeam,
+            error: new ApiRequestError(409, 'CONFLICT', 'conflict', { user_id: 103 }),
+          },
+          writeCompletedAt: Date.now(),
+        });
+        await pendingCreate2.promise;
+      });
+      await waitForSafe(
+        () => modalSpyState.latestProps?.partialCreatedTeam?.id === createdTeam.id,
+        'M9 entered continue-members mode',
+      );
+      fireEvent.click(within(createDialog2).getByRole('button', { name: 'Lưu' }));
+      const pendingContinue = updateDeferreds.at(-1)!;
+
+      fireEvent.click(within(createDialog2).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M9 continue-members closed');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm B M9' }));
+      const dialogBForContinue = await screen.findByRole('dialog');
+      await within(dialogBForContinue).findByLabelText('KTV A1');
+      const nameBForContinue =
+        within(dialogBForContinue).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameBForContinue, { target: { value: 'Nháp B Khi Continue Về Muộn' } });
+
+      const getsBeforeContinue = teamsGets;
+      await act(async () => {
+        pendingContinue.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingContinue.promise;
+      });
+      expectSafe(
+        nameBForContinue.value === 'Nháp B Khi Continue Về Muộn',
+        'M9 late continue-members STALE_VERSION must not touch B draft',
+      );
+      expectSafe(
+        dialogAlerts(dialogBForContinue).length === 0,
+        'M9 late continue-members STALE_VERSION must not show alert on B',
+      );
+      expectSafe(
+        teamsGets === getsBeforeContinue,
+        'M9 late continue-members STALE_VERSION fires 0 extra GET',
+      );
+      fireEvent.click(within(dialogBForContinue).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(
+        () => screen.queryByRole('dialog') === null,
+        'M9 dialogBForContinue closed',
+      );
+
+      // 4. M14: Capture onLatestLoaded from modal A, close A, open B in conflict, invoke stale onLatestLoaded(teamA) -> B untouched!
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A M9' }));
+      const dialogA1 = await screen.findByRole('dialog');
+      await within(dialogA1).findByLabelText('KTV A1');
+      const staleOnLatestLoadedA = modalSpyState.latestProps!.onLatestLoaded;
+      fireEvent.click(within(dialogA1).getByRole('button', { name: 'Hủy' }));
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'M14 modal A closed');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm B M9' }));
+      const dialogB14 = await screen.findByRole('dialog');
+      await within(dialogB14).findByLabelText('KTV A1');
+      const nameB14 = within(dialogB14).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      fireEvent.change(nameB14, { target: { value: 'Nháp B M14' } });
+      fireEvent.click(within(dialogB14).getByRole('button', { name: 'Lưu' }));
+      const pendingB14 = updateDeferreds.at(-1)!;
+      await act(async () => {
+        pendingB14.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingB14.promise;
+      });
+      await within(dialogB14).findByRole('button', { name: 'Tải bản mới' });
+
+      const getsBeforeStaleCallback = teamsGets;
+      act(() => {
+        staleOnLatestLoadedA(teamA);
+      });
+      expectSafe(
+        within(dialogB14).queryByRole('button', { name: 'Tải bản mới' }) !== null,
+        'M14 stale onLatestLoaded from A must not clear conflict on B',
+      );
+      expectSafe(nameB14.value === 'Nháp B M14', 'M14 stale onLatestLoaded must not touch B draft');
+      expectSafe(teamsGets === getsBeforeStaleCallback, 'M14 stale callback triggers 0 GET');
+    });
+
+    it('T10-15 [Hồi quy] (M10): 409 CONFLICT shows old error alert with Save enabled; STALE_VERSION shows exactly 1 alert (ConflictAlert) with Save disabled', async () => {
       const team = makeTeam({ id: 501, name: 'Nhóm T15', version: 1 });
       let nextError: ApiRequestError = new ApiRequestError(409, 'CONFLICT', 'conflict', {
         user_id: 104,
       });
 
       vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
-        if (method === 'GET' && reqPath === '/me/preferences') {
-          return Promise.resolve(DEFAULT_PREF);
-        }
-        if (method === 'GET' && reqPath === '/stations') {
-          return Promise.resolve([STATION_A]);
-        }
-        if (method === 'GET' && reqPath === '/teams') {
-          return Promise.resolve([team]);
-        }
-        if (method === 'GET' && reqPath === '/teams/candidates') {
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') return Promise.resolve([team]);
+        if (method === 'GET' && reqPath === '/teams/candidates')
           return Promise.resolve(CANDIDATES_A);
-        }
-        if (method === 'PUT' && reqPath === '/teams/501') {
-          return Promise.reject(nextError);
-        }
+        if (method === 'PUT' && reqPath === '/teams/501') return Promise.reject(nextError);
         return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
       });
 
@@ -3784,19 +4973,31 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
       fireEvent.click(saveBtn);
 
-      await waitFor(() => {
-        expect(dialog.textContent).toContain('Thao tác không phù hợp với trạng thái hiện tại.');
-      });
-      expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
-      expect(saveBtn.disabled).toBe(false);
+      await waitForSafe(
+        () =>
+          (dialog.textContent ?? '').includes('Thao tác không phù hợp với trạng thái hiện tại.'),
+        'T10-15 CONFLICT must show legacy error message',
+      );
+      expectSafe(
+        within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'T10-15 CONFLICT must not show ConflictAlert',
+      );
+      expectSafe(!saveBtn.disabled, 'T10-15 CONFLICT must keep Save enabled');
 
-      // Next save returns STALE_VERSION -> ONLY ConflictAlert shown, old error gone, Save disabled.
+      // Next save returns STALE_VERSION -> EXACTLY 1 alert (ConflictAlert), old error gone, Save disabled.
       nextError = new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 });
       fireEvent.click(saveBtn);
 
       await within(dialog).findByRole('button', { name: 'Tải bản mới' });
-      expect(dialog.textContent).not.toContain('Thao tác không phù hợp với trạng thái hiện tại.');
-      expect(saveBtn.disabled).toBe(true);
+      expectSafe(
+        dialogAlerts(dialog).length === 1,
+        'T10-15 STALE_VERSION must render exactly 1 alert',
+      );
+      expectSafe(
+        !(dialog.textContent ?? '').includes('Thao tác không phù hợp với trạng thái hiện tại.'),
+        'T10-15 STALE_VERSION must clear legacy CONFLICT alert',
+      );
+      expectSafe(saveBtn.disabled, 'T10-15 STALE_VERSION must disable Save');
     });
 
     it('T10-18: creating a team while filtering another station when member PUT gets STALE_VERSION resets filter to all, shows loading then Load latest, never missing', async () => {
@@ -3819,9 +5020,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       let created = false;
 
       vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
-        if (method === 'GET' && reqPath === '/me/preferences') {
-          return Promise.resolve(DEFAULT_PREF);
-        }
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
         if (method === 'GET' && reqPath === '/stations') {
           return Promise.resolve([STATION_A, STATION_B]);
         }
@@ -3861,14 +5060,14 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const pageFilter = await screen.findByRole<HTMLInputElement>('combobox', {
         name: 'Lọc theo trạm',
       });
-      await waitFor(() => expect(pageFilter.disabled).toBe(false));
+      await waitForSafe(() => !pageFilter.disabled, 'T10-18 filter enabled');
       selectMantineOption(pageFilter, 'Trạm Con B');
-      await waitFor(() => {
-        expect(pageFilter.value).toBe('Trạm Con B');
-        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' }).disabled).toBe(
-          false,
-        );
-      });
+      await waitForSafe(
+        () =>
+          pageFilter.value === 'Trạm Con B' &&
+          !screen.getByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' }).disabled,
+        'T10-18 station B filter applied',
+      );
 
       fireEvent.click(screen.getByRole('button', { name: 'Tạo nhóm' }));
       const dialog = await screen.findByRole('dialog');
@@ -3887,104 +5086,307 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       fireEvent.click(within(dialog).getByLabelText('KTV A1'));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
-      // Filter resets to all stations, conflict shows loading (never "missing").
-      await waitFor(() => {
-        expect(pageFilter.value).toBe('Tất cả trạm trong phạm vi');
-        expect(allListAfterCreateRequested).toBe(true);
-      });
+      await waitForSafe(
+        () => pageFilter.value === 'Tất cả trạm trong phạm vi' && allListAfterCreateRequested,
+        'T10-18 filter resets to all and fetches all teams',
+      );
       const loadLatestBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
         name: 'Tải bản mới',
       });
-      expect(loadLatestBtn.disabled).toBe(true);
-      expect(dialog.textContent).not.toContain('Bản ghi này không còn trong danh sách đang xem.');
+      expectSafe(loadLatestBtn.disabled, 'T10-18 Load latest disabled while loading');
+      expectSafe(
+        !(dialog.textContent ?? '').includes('Bản ghi này không còn trong danh sách đang xem.'),
+        'T10-18 must never show missing while all-stations list is loading',
+      );
 
-      // Resolve all-stations GET -> Load latest enabled and loads v2.
       act(() => allListDeferred.resolve([latestAtA]));
-      await waitFor(() => expect(loadLatestBtn.disabled).toBe(false));
-      expect(dialog.textContent).not.toContain('Bản ghi này không còn trong danh sách đang xem.');
+      await waitForSafe(() => !loadLatestBtn.disabled, 'T10-18 Load latest enabled');
+      expectSafe(
+        !(dialog.textContent ?? '').includes('Bản ghi này không còn trong danh sách đang xem.'),
+        'T10-18 must not show missing after load',
+      );
       fireEvent.click(loadLatestBtn);
-      await waitFor(() => {
-        expect(within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/).value).toBe(
-          'Nhóm T18 Bản 2',
-        );
-      });
+      await waitForSafe(
+        () =>
+          within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/).value === 'Nhóm T18 Bản 2',
+        'T10-18 loaded v2 name',
+      );
     });
 
-    it('T10-19: continue-members in conflict when GET /teams returns 403 closes modal and leaves no user names on screen', async () => {
-      const createdTeam = makeTeam({
-        id: 795,
-        station_id: STATION_A.id,
-        name: 'Nhóm T19',
-        lead_user_id: 101,
-        lead_full_name: CANDIDATES_A[0]!.full_name,
-        members: [],
-        version: 1,
-      });
-      let denyTeamsList = false;
+    it.each([403, 404] as const)(
+      'T10-19 (M1): HTTP %i closes modal, wipes all user names, and blocks writes at all 3 moments (regular partial error, post-Load-latest idle, denial before partial settles)',
+      async (status) => {
+        const denial = new ApiRequestError(
+          status,
+          status === 403 ? 'FORBIDDEN' : 'NOT_FOUND',
+          'denied',
+        );
+        const createdTeam = makeTeam({
+          id: 795,
+          station_id: STATION_A.id,
+          name: 'Nhóm T19',
+          lead_user_id: 101,
+          lead_full_name: CANDIDATES_A[0]!.full_name,
+          members: [],
+          version: 1,
+        });
+        const latestV2 = makeTeam({
+          ...createdTeam,
+          name: 'Nhóm T19 V2',
+          members: [{ id: 104, full_name: 'KTV A2' }],
+          version: 2,
+        });
 
-      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
-        if (method === 'GET' && reqPath === '/me/preferences') {
-          return Promise.resolve(DEFAULT_PREF);
-        }
-        if (method === 'GET' && reqPath === '/stations') {
-          return Promise.resolve([STATION_A]);
-        }
-        if (method === 'GET' && reqPath === '/teams') {
-          if (denyTeamsList) {
-            return Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'denied'));
-          }
-          return Promise.resolve([]);
-        }
-        if (method === 'GET' && reqPath === '/teams/candidates') {
-          return Promise.resolve(CANDIDATES_A);
-        }
-        if (method === 'POST' && reqPath === '/teams') {
-          return Promise.resolve(createdTeam);
-        }
-        if (method === 'PUT' && reqPath === '/teams/795') {
-          denyTeamsList = true;
-          return Promise.reject(
-            new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        // Moment 1: POST succeeds, PUT returns CONFLICT (NOT STALE_VERSION), GET /teams returns 403/404 -> closes modal!
+        {
+          let denyList = false;
+          const writes: Array<{ method: string; path: string }> = [];
+          vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+            if (method === 'POST' || method === 'PUT') {
+              writes.push({ method, path: reqPath });
+            }
+            if (method === 'GET' && reqPath === '/me/preferences')
+              return Promise.resolve(DEFAULT_PREF);
+            if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+            if (method === 'GET' && reqPath === '/teams') {
+              return denyList ? Promise.reject(denial) : Promise.resolve([]);
+            }
+            if (method === 'GET' && reqPath === '/teams/candidates')
+              return Promise.resolve(CANDIDATES_A);
+            if (method === 'POST' && reqPath === '/teams') return Promise.resolve(createdTeam);
+            if (method === 'PUT' && reqPath === '/teams/795') {
+              denyList = true;
+              return Promise.reject(
+                new ApiRequestError(409, 'CONFLICT', 'conflict', { user_id: 103 }),
+              );
+            }
+            return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+          });
+
+          const session = createFakeSession({
+            me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+          });
+          const qc = createTestQueryClient();
+          renderTeamsPage(session, qc);
+
+          const createBtn = await screen.findByRole<HTMLButtonElement>('button', {
+            name: 'Tạo nhóm',
+          });
+          await waitForSafe(() => !createBtn.disabled, 'M1-1 create enabled');
+          fireEvent.click(createBtn);
+          const dialog = await screen.findByRole('dialog');
+          selectMantineOption(
+            within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+            'Trạm Con A',
           );
+          await within(dialog).findByLabelText('KTV A1');
+          fireEvent.change(within(dialog).getByLabelText(/Tên nhóm/), {
+            target: { value: 'Nhóm T19' },
+          });
+          selectMantineOption(
+            within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
+            CANDIDATES_A[0]!.full_name,
+          );
+          fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+          const capturedSubmit = modalSpyState.latestProps!.onSubmit;
+          const openSeq = modalSpyState.latestProps!.target!.openSeq;
+          fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+          await waitForSafe(
+            () => screen.queryByRole('dialog') === null,
+            'M1-1 denial after CONFLICT partial create must close modal',
+          );
+          expectNoCandidateNamesOnScreen('M1-1 no user names may remain on screen');
+          const writesBefore = writes.length;
+          await act(async () => {
+            await capturedSubmit({
+              kind: 'continue-members',
+              openSeq,
+              stationSelectionSeq: 1,
+              createdTeam,
+              input: {
+                name: 'Nhóm T19',
+                lead_user_id: 101,
+                active: true,
+                member_ids: [103],
+                base_version: 1,
+              },
+            });
+          });
+          expectSafe(
+            writes.length === writesBefore,
+            'M1-1 closed modal callback must send 0 writes',
+          );
+
+          cleanup();
+          vi.restoreAllMocks();
+          clearScopedWriteState();
         }
-        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
-      });
 
-      const session = createFakeSession({
-        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
-      });
-      const qc = createTestQueryClient();
-      renderTeamsPage(session, qc);
+        // Moment 2: continue-members loaded latest (conflict cleared -> idle), then background GET returns 403/404 -> closes modal!
+        {
+          let denyList = false;
+          let created = false;
+          const writes: Array<{ method: string; path: string }> = [];
+          vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+            if (method === 'POST' || method === 'PUT') {
+              writes.push({ method, path: reqPath });
+            }
+            if (method === 'GET' && reqPath === '/me/preferences')
+              return Promise.resolve(DEFAULT_PREF);
+            if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+            if (method === 'GET' && reqPath === '/teams') {
+              if (denyList) return Promise.reject(denial);
+              return Promise.resolve(created ? [latestV2] : []);
+            }
+            if (method === 'GET' && reqPath === '/teams/candidates')
+              return Promise.resolve(CANDIDATES_A);
+            if (method === 'POST' && reqPath === '/teams') {
+              created = true;
+              return Promise.resolve(createdTeam);
+            }
+            if (method === 'PUT' && reqPath === '/teams/795') {
+              return Promise.reject(
+                new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+              );
+            }
+            return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+          });
 
-      const createBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' });
-      await waitFor(() => expect(createBtn.disabled).toBe(false));
-      fireEvent.click(createBtn);
-      const dialog = await screen.findByRole('dialog');
-      selectMantineOption(
-        within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
-        'Trạm Con A',
-      );
-      await within(dialog).findByLabelText('KTV A1');
-      fireEvent.change(within(dialog).getByLabelText(/Tên nhóm/), {
-        target: { value: 'Nhóm T19' },
-      });
-      selectMantineOption(
-        within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
-        CANDIDATES_A[0]!.full_name,
-      );
-      fireEvent.click(within(dialog).getByLabelText('KTV A1'));
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+          const session = createFakeSession({
+            me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+          });
+          const qc = createTestQueryClient();
+          renderTeamsPage(session, qc);
 
-      await waitFor(() => {
-        expect(screen.queryByRole('dialog')).toBeNull();
-      });
-      const screenText = document.body.textContent ?? '';
-      for (const candidate of CANDIDATES_A) {
-        expectSafe(
-          !screenText.includes(candidate.full_name),
-          'T10-19 no user name may remain on screen after 403 closes continue-members conflict',
-        );
-      }
-    });
+          const createBtn = await screen.findByRole<HTMLButtonElement>('button', {
+            name: 'Tạo nhóm',
+          });
+          await waitForSafe(() => !createBtn.disabled, 'M1-2 create enabled');
+          fireEvent.click(createBtn);
+          const dialog = await screen.findByRole('dialog');
+          selectMantineOption(
+            within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+            'Trạm Con A',
+          );
+          await within(dialog).findByLabelText('KTV A1');
+          fireEvent.change(within(dialog).getByLabelText(/Tên nhóm/), {
+            target: { value: 'Nhóm T19' },
+          });
+          selectMantineOption(
+            within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
+            CANDIDATES_A[0]!.full_name,
+          );
+          fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+          fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+          const loadBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+            name: 'Tải bản mới',
+          });
+          await waitForSafe(() => !loadBtn.disabled, 'M1-2 Load latest enabled');
+          fireEvent.click(loadBtn);
+          await waitForSafe(
+            () => within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+            'M1-2 conflict cleared to idle',
+          );
+
+          // Now background GET returns 403/404 while modal is in idle continue-members!
+          const writesBefore = writes.length;
+          denyList = true;
+          await act(async () => {
+            await qc.refetchQueries({ queryKey: teamsKeys.listTeams(3), exact: true });
+          });
+          await waitForSafe(
+            () => screen.queryByRole('dialog') === null,
+            'M1-2 background denial after Load latest must close continue-members modal',
+          );
+          expectNoCandidateNamesOnScreen('M1-2 no user names may remain on screen');
+          expectSafe(writes.length === writesBefore, 'M1-2 must not issue any additional write');
+
+          cleanup();
+          vi.restoreAllMocks();
+          clearScopedWriteState();
+        }
+
+        // Moment 3: GET /teams returns 403/404 BEFORE created_without_members settles in state -> closes modal and late partial result never re-opens data!
+        {
+          let denyList = false;
+          const step2PutDeferred = createDeferred<TeamDto>();
+          const writes: Array<{ method: string; path: string }> = [];
+          vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+            if (method === 'POST' || method === 'PUT') {
+              writes.push({ method, path: reqPath });
+            }
+            if (method === 'GET' && reqPath === '/me/preferences')
+              return Promise.resolve(DEFAULT_PREF);
+            if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+            if (method === 'GET' && reqPath === '/teams') {
+              return denyList ? Promise.reject(denial) : Promise.resolve([]);
+            }
+            if (method === 'GET' && reqPath === '/teams/candidates')
+              return Promise.resolve(CANDIDATES_A);
+            if (method === 'POST' && reqPath === '/teams') return Promise.resolve(createdTeam);
+            if (method === 'PUT' && reqPath === '/teams/795') {
+              return step2PutDeferred.promise;
+            }
+            return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+          });
+
+          const session = createFakeSession({
+            me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+          });
+          const qc = createTestQueryClient();
+          renderTeamsPage(session, qc);
+
+          const createBtn = await screen.findByRole<HTMLButtonElement>('button', {
+            name: 'Tạo nhóm',
+          });
+          await waitForSafe(() => !createBtn.disabled, 'M1-3 create enabled');
+          fireEvent.click(createBtn);
+          const dialog = await screen.findByRole('dialog');
+          selectMantineOption(
+            within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+            'Trạm Con A',
+          );
+          await within(dialog).findByLabelText('KTV A1');
+          fireEvent.change(within(dialog).getByLabelText(/Tên nhóm/), {
+            target: { value: 'Nhóm T19' },
+          });
+          selectMantineOption(
+            within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
+            CANDIDATES_A[0]!.full_name,
+          );
+          fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+          fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+          await waitForSafe(() => writes.length === 2, 'M1-3 POST and step-2 PUT started');
+
+          // GET /teams fails with 403/404 BEFORE step-2 PUT rejects and sets partial!
+          denyList = true;
+          await act(async () => {
+            await qc.refetchQueries({ queryKey: teamsKeys.listTeams(3), exact: true });
+          });
+          await waitForSafe(
+            () => screen.queryByRole('dialog') === null,
+            'M1-3 denial during create must close modal immediately',
+          );
+
+          // Now step-2 PUT rejects (returning created_without_members) -> must NEVER re-open modal or render names!
+          const writesBefore = writes.length;
+          await act(async () => {
+            step2PutDeferred.reject(
+              new ApiRequestError(409, 'CONFLICT', 'conflict', { user_id: 103 }),
+            );
+            await Promise.resolve();
+          });
+          await waitForSafe(
+            () => screen.queryByRole('dialog') === null,
+            'M1-3 late created_without_members must not reopen modal after denial',
+          );
+          expectNoCandidateNamesOnScreen('M1-3 no user names may remain after late partial result');
+          expectSafe(writes.length === writesBefore, 'M1-3 must not send any extra writes');
+        }
+      },
+    );
   });
 });

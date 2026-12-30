@@ -64,6 +64,48 @@ describe('mockDb store', () => {
     expect(persisted.version).toBe(7);
   });
 
+  it('M15: recreates v7 seeded data with station.version when stored envelope is legacy v6 missing station.version', () => {
+    const legacyV6Data = seedData(FIXED_ISO);
+    legacyV6Data.session = { user_id: 2, csrf_token: 'old-v6-csrf' };
+    const stationsWithoutVersion = legacyV6Data.stations.map(({ version: _dropped, ...rest }) => {
+      void _dropped;
+      return rest;
+    });
+
+    localStorage.setItem(
+      MOCK_DB_KEY,
+      JSON.stringify({
+        version: 6,
+        seeded_at: FIXED_ISO,
+        data: {
+          ...legacyV6Data,
+          stations: stationsWithoutVersion,
+        },
+      }),
+    );
+
+    const recreated = mockDb.load();
+    expectSafe(recreated.session === null, 'Recreated v7 data from v6 must clear session');
+    expectSafe(recreated.stations.length > 0, 'Recreated v7 data must include seeded stations');
+    expectSafe(
+      recreated.stations.every((s) => s.version === 1),
+      'Recreated v7 stations must all start at version 1',
+    );
+
+    const persistedRaw = localStorage.getItem(MOCK_DB_KEY) ?? '';
+    const persisted = JSON.parse(persistedRaw) as {
+      version?: number;
+      data?: { stations?: Array<{ version?: unknown }> };
+    };
+    expect(persisted.version).toBe(7);
+    expectSafe(
+      Array.isArray(persisted.data?.stations) &&
+        persisted.data.stations.length === recreated.stations.length &&
+        persisted.data.stations.every((s) => s.version === 1),
+      'Persisted v7 envelope must store station.version = 1',
+    );
+  });
+
   it('recreates v4 seeded data when stored version is legacy v2 (flat equipment/customer/sla shape) or JSON is corrupt', () => {
     expect(MOCK_DB_VERSION).toBeGreaterThanOrEqual(4);
 

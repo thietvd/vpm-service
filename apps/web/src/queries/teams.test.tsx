@@ -1186,4 +1186,101 @@ describe('queries/teams (AD-06)', () => {
     expect(hook.result.current.syncState.phase).toBe('idle');
     hook.unmount();
   });
+
+  it('T10-12 (M8 hook): create sends created.version (distinguishable 7) on step-2 PUT and preserves real fetch transport rejection', async () => {
+    const queryClient = createTestQueryClient();
+    const userId = 5;
+    const createdV7 = makeTeam({
+      id: 770,
+      station_id: 2,
+      name: 'Nhóm M8 Hook',
+      lead_user_id: 50,
+      active: true,
+      members: [],
+      version: 7,
+    });
+    const updatedV8 = makeTeam({
+      ...createdV7,
+      members: [{ id: 60, full_name: 'KTV 60' }],
+      version: 8,
+    });
+
+    const putBodies: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.endsWith('/teams')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(createdV7), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (method === 'PUT' && url.endsWith('/teams/770')) {
+        const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        putBodies.push(parsedBody);
+        if (putBodies.length === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(updatedV8), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${method} ${url}`));
+    });
+
+    const session = createFakeSession({
+      me: makeMe({ id: userId, permissions: ['team.manage'] }),
+      scopeGeneration: 3,
+    });
+    const hook = renderHook(() => useTeamMutations(), {
+      wrapper: session.createWrapper(queryClient),
+    });
+
+    // 1. Step-2 PUT sends base_version = created.version (7), not hardcoded 1.
+    const okRes = await hook.result.current.create({
+      input: { station_id: 2, name: 'Nhóm M8 Hook', lead_user_id: 50, active: true },
+      memberIds: [60],
+      expectedScope: 3,
+    });
+    expectSafe(
+      okRes.status === 'succeeded' && okRes.data.kind === 'created',
+      'M8 hook: create with members must succeed',
+    );
+    expect(putBodies).toHaveLength(1);
+    expect(putBodies[0]).toStrictEqual({
+      name: 'Nhóm M8 Hook',
+      lead_user_id: 50,
+      active: true,
+      member_ids: [60],
+      base_version: 7,
+    });
+    act(() => {
+      hook.result.current.acknowledgeReload(3);
+    });
+
+    // 2. Step-2 PUT transport rejection via real fetch rejects -> created_without_members with TypeError.
+    const netRes = await hook.result.current.create({
+      input: { station_id: 2, name: 'Nhóm M8 Hook', lead_user_id: 50, active: true },
+      memberIds: [60],
+      expectedScope: 3,
+    });
+    expectSafe(
+      netRes.status === 'succeeded' &&
+        netRes.data.kind === 'created_without_members' &&
+        netRes.data.team.version === 7 &&
+        netRes.data.error instanceof TypeError,
+      'M8 hook: real fetch rejection must return created_without_members with TypeError',
+    );
+    expect(putBodies).toHaveLength(2);
+    expect(putBodies[1]?.['base_version']).toBe(7);
+
+    fetchSpy.mockRestore();
+    hook.unmount();
+  });
 });
