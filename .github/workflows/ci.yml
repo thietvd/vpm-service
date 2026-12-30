@@ -228,8 +228,25 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 --no-psqlrc postgres://postgres:postgres@localhost:5432/postgres \
             -c "create role vpm_app login nosuperuser nocreatedb nocreaterole noreplication nobypassrls password 'vpm_app'"
+      # Bỏ qua để job không dài thêm quá 3 phút. Tệp mới mặc định nằm trong lượt này.
+      # - Không dùng createTestDb hay createTestApp nên chạy lại ra y như lượt trên: các tệp còn lại
+      #   (test/helpers/test-db.test.ts kiểm điều này).
+      # - worker.test.ts tự nối bằng tài khoản chủ; worker nối bằng vpm_app đã có ở T12-08.
+      # - login-timing.e2e.test.ts đo thời gian; câu ghi của đăng nhập đã có ở auth.e2e.test.ts.
       - name: Chạy lại bằng vai trò của ứng dụng
-        run: pnpm --filter @vpm/api test
+        run: >-
+          pnpm --filter @vpm/api test
+          --exclude 'test/db/**'
+          --exclude 'test/storage/**'
+          --exclude 'test/excel/**'
+          --exclude 'test/db-client.test.ts'
+          --exclude 'test/contracts/migrations.test.ts'
+          --exclude 'test/m1/record-version-migration.test.ts'
+          --exclude 'test/m1/session-migration.test.ts'
+          --exclude 'test/m3/record-version-migration.test.ts'
+          --exclude 'test/jobs/boss.test.ts'
+          --exclude 'test/jobs/worker.test.ts'
+          --exclude 'test/m1/login-timing.e2e.test.ts'
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
           TEST_APP_ROLE_URL: postgres://vpm_app:vpm_app@localhost:5432/postgres

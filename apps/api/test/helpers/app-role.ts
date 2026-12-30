@@ -124,13 +124,15 @@ export async function linesOf(db: Db, query: ReturnType<typeof sql>): Promise<st
 
 /**
  * Every access list in the database, and who owns what. Compare two of them to show that nothing
- * changed, for any role.
+ * changed, for any role. An empty list on the database stands for the default one, and a `REVOKE`
+ * writes it out, so both read the same here.
  */
 export function accessListsOf(db: Db): Promise<string[]> {
   return linesOf(
     db,
     sql`
-      SELECT 'database' AS kind, datname::text AS name, datacl::text AS acl
+      SELECT 'database' AS kind, datname::text AS name,
+             coalesce(datacl, acldefault('d', datdba))::text AS acl
         FROM pg_database WHERE datname = current_database()
       UNION ALL SELECT 'schema', nspname::text, nspacl::text FROM pg_namespace
       UNION ALL SELECT 'relation', oid::regclass::text, relacl::text FROM pg_class WHERE relkind <> 't'

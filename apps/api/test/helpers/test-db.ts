@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { migrateDatabase } from '../../src/cli/migrate.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { createDb, type Db, type DbHandle, sqlStateOf } from '../../src/db/client.js';
+
+/** Names the database that `app-template.ts` has prepared. */
+export const APP_TEMPLATE_VARIABLE = 'TEST_APP_TEMPLATE_DB';
 
 const adminLogger = new AppLogger('TestDb');
 
@@ -18,7 +20,7 @@ export interface TestDb {
   close(): Promise<void>;
 }
 
-async function withAdminClient<T>(
+export async function withAdminClient<T>(
   adminUrl: string,
   fn: (client: pg.Client) => Promise<T>,
 ): Promise<T> {
@@ -35,15 +37,16 @@ async function withAdminClient<T>(
 }
 
 /** The same database through `url`, which names a role of the server. */
-function urlOfDatabase(url: string, dbName: string): string {
+export function urlOfDatabase(url: string, dbName: string): string {
   const target = new URL(url);
   target.pathname = `/${dbName}`;
   return target.toString();
 }
 
 /**
- * With `TEST_APP_ROLE_URL`, the database gets its structure like a real one, from the command
- * `migrate`, and `db` and `handle` connect as the role of the application.
+ * With `TEST_APP_ROLE_URL`, the database is a copy of one that got its structure and rights like a
+ * real one, from the command `migrate`, and `db` and `handle` connect as the role of the
+ * application. The copy holds every right but those on the database itself; `migrate` grants none.
  */
 export async function createTestDb(): Promise<TestDb> {
   const testDbUrl = process.env['TEST_DATABASE_URL'];
@@ -58,9 +61,14 @@ export async function createTestDb(): Promise<TestDb> {
     };
   }
 
+  const appRoleUrl = process.env['TEST_APP_ROLE_URL'];
+  const template = process.env[APP_TEMPLATE_VARIABLE];
+  if (appRoleUrl && !template) {
+    throw new Error('TEST_APP_ROLE_URL needs the global setup of Vitest');
+  }
   const dbName = `vpm_test_${randomUUID().replace(/-/g, '')}`;
   await withAdminClient(testDbUrl, async (client) => {
-    await client.query(`CREATE DATABASE "${dbName}"`);
+    await client.query(`CREATE DATABASE "${dbName}"${appRoleUrl ? ` TEMPLATE "${template}"` : ''}`);
   });
 
   const dropDatabase = () =>
@@ -81,14 +89,12 @@ export async function createTestDb(): Promise<TestDb> {
   };
 
   const ownerUrl = urlOfDatabase(testDbUrl, dbName);
-  const appRoleUrl = process.env['TEST_APP_ROLE_URL'];
   try {
     const owner = await open(ownerUrl);
     if (!appRoleUrl) {
       await owner.migrate();
       return { db: owner.db, handle: owner, owner, close };
     }
-    await migrateDatabase({ url: ownerUrl });
     const handle = await open(urlOfDatabase(appRoleUrl, dbName), { bossMigrate: false });
     return { db: handle.db, handle, owner, close };
   } catch (err) {

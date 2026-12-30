@@ -84,10 +84,24 @@ const ALL_STEPS = [
 async function run(env: NodeJS.ProcessEnv = { DATABASE_URL: URL_WITH_HIDDEN }) {
   let stdout = '';
   let stderr = '';
-  const code = await runMigrateCli(env, {
-    stdout: (s) => (stdout += s),
-    stderr: (s) => (stderr += s),
-  });
+  // Also what goes around the two functions below.
+  let around = '';
+  const spies = [process.stdout, process.stderr].map((stream) =>
+    vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+      around += String(chunk);
+      return true;
+    }),
+  );
+  let code: number;
+  try {
+    code = await runMigrateCli(env, {
+      stdout: (s) => (stdout += s),
+      stderr: (s) => (stderr += s),
+    });
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+  expectSafe(around === '', 'không được ghi gì ngoài hai hàm in');
   expectSafe(!`${stdout}${stderr}`.includes(HIDDEN), 'đầu ra không được chứa phần phải giấu');
   return { code, stdout, stderr, calls: fakes.calls };
 }

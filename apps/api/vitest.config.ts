@@ -18,6 +18,9 @@ export default defineConfig({
       },
     }),
   ],
+  test: {
+    globalSetup: ['./test/helpers/app-template.ts'],
+  },
   resolve: {
     alias: {
       '@vpm/shared': path.resolve(import.meta.dirname, '../../packages/shared/src/index.ts'),
