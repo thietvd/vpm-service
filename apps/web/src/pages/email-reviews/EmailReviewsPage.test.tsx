@@ -7365,7 +7365,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
         // Unmount screen -> seeded query MUST leave cache immediately (gcTime: 0)!
         unmount();
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await settle();
         expectSafe(
           queryClient.getQueryCache().find({ queryKey: listKey, exact: true }) === undefined,
           'Tháo màn thì Query danh sách đã gieo phải rời cache ngay (gcTime: 0)',
@@ -7427,12 +7427,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
       await waitForSafe(() => doneCalls === 1, 'GET lần đầu của DONE phải đang chạy');
 
-      const oldDoneQuery = queryClient
-        .getQueryCache()
-        .findAll({
-          queryKey: ['emailReviews', 'list'],
-          predicate: (q) => (q.queryKey[4] as { status?: string } | null)?.status === 'DONE',
-        })[0]!;
+      const oldDoneQuery = queryClient.getQueryCache().findAll({
+        queryKey: ['emailReviews', 'list'],
+        predicate: (q) => (q.queryKey[4] as { status?: string } | null)?.status === 'DONE',
+      })[0]!;
       expectSafe(oldDoneQuery !== undefined, 'Phải có Query DONE đang tải lần đầu');
       oldDoneQueryRef = oldDoneQuery;
       const doneKey = oldDoneQuery.queryKey;
@@ -7546,12 +7544,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       seedMailboxAndEquipmentCaches(queryClient);
 
       // Start background list GET #2.
-      const doneQuery = queryClient
-        .getQueryCache()
-        .findAll({
-          queryKey: ['emailReviews', 'list'],
-          predicate: (q) => (q.queryKey[4] as { status?: string } | null)?.status === 'DONE',
-        })[0]!;
+      const doneQuery = queryClient.getQueryCache().findAll({
+        queryKey: ['emailReviews', 'list'],
+        predicate: (q) => (q.queryKey[4] as { status?: string } | null)?.status === 'DONE',
+      })[0]!;
       void queryClient.refetchQueries({ queryKey: doneQuery.queryKey, exact: true });
       await waitForSafe(() => listCalls === 2, 'GET danh sách #2 phải đang chạy');
 
@@ -7559,11 +7555,13 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       // while EmailSourcePanel was still mounted (before React unmount).
       let listItemCountAtSource403 = -1;
       const unsubCache = queryClient.getQueryCache().subscribe((event) => {
+        const key: unknown = event.query.queryKey;
         if (
           event.type === 'updated' &&
           event.action.type === 'error' &&
-          event.query.queryKey[0] === 'mailbox' &&
-          event.query.queryKey[1] === 'source'
+          Array.isArray(key) &&
+          key[0] === 'mailbox' &&
+          key[1] === 'source'
         ) {
           listItemCountAtSource403 =
             (doneQuery.state.data as ReviewListPage | undefined)?.items.length ?? -2;

@@ -261,7 +261,7 @@ describe('ReviewCard (M28, A4)', () => {
           'Thẻ bị ẩn nội dung vẫn phải giữ đủ bảy lựa chọn của người kiểm',
         );
       }
-      const noteEl = within(card).getByLabelText('Ghi chú') as HTMLTextAreaElement;
+      const noteEl = within(card).getByLabelText<HTMLTextAreaElement>('Ghi chú');
       expectSafe(
         noteEl.value === 'Ghi chú giữ lại trên ReviewCard',
         'Thẻ bị ẩn nội dung vẫn phải giữ nguyên ghi chú của người kiểm',

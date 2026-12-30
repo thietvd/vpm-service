@@ -87,7 +87,7 @@ function replaceObservedQuery<TData = unknown>(
   const cache = queryClient.getQueryCache();
   cache.remove(query);
   if (seed !== undefined) {
-    const fresh = cache.build(queryClient, query.options);
+    const fresh = cache.build(queryClient, { ...query.options, queryKey: query.queryKey });
     fresh.setData(seed, { updatedAt: query.state.dataUpdatedAt, manual: true });
     fresh.invalidate();
   }
@@ -173,9 +173,7 @@ function scrubReviewCacheForMail(
     const nextItems = data.items.filter((item) => item.email.id !== emailId);
     const removed = data.items.length - nextItems.length;
     const seed: ReviewListPage =
-      removed > 0
-        ? { ...data, total: Math.max(0, data.total - removed), items: nextItems }
-        : data;
+      removed > 0 ? { ...data, total: Math.max(0, data.total - removed), items: nextItems } : data;
     replaceObservedQuery(queryClient, query, seed);
   }
   for (const query of cache.findAll({

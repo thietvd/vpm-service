@@ -10,7 +10,14 @@ import type {
   UpdateEmailManualInput,
 } from '@vpm/shared';
 import type { TFunction } from 'i18next';
-import { useCallback, useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { isStaleVersionError } from '../../api/stale-version';

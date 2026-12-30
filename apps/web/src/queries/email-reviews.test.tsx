@@ -1345,7 +1345,7 @@ describe('email review query and write hooks', () => {
 
       // Unmounting MUST drop the seeded list query immediately (gcTime: 0, NOT 5 min from setQueryData)!
       hook.unmount();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await settle();
       expectSafe(
         queryClient.getQueryCache().find({ queryKey: listKey, exact: true }) === undefined,
         'Tháo màn thì Query danh sách đã gieo phải rời cache ngay (gcTime: 0)',
@@ -1454,10 +1454,7 @@ describe('email review query and write hooks', () => {
       });
       await settle();
 
-      expectSafe(
-        oldQuery.state.dataUpdateCount === 2,
-        'GET nền #2 chỉ được ghi vào Query mồ côi',
-      );
+      expectSafe(oldQuery.state.dataUpdateCount === 2, 'GET nền #2 chỉ được ghi vào Query mồ côi');
       const cached = queryClient.getQueryData<ReviewListPage>(listKey);
       expectSafe(
         cached !== undefined &&

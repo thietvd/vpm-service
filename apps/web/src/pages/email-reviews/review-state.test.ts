@@ -2013,11 +2013,7 @@ describe('reviewReducer (pure state machine)', () => {
 
       s = reviewReducer(s, { type: 'mailGone', id: 501, seq: 10 });
       s = reviewReducer(s, { type: 'mailGone', id: 502, seq: 11 });
-      expectSafeEqual(
-        s.saving,
-        { 501: seqA, 502: seqB },
-        'Cả A và B phải cùng đang trong saving',
-      );
+      expectSafeEqual(s.saving, { 501: seqA, 502: seqB }, 'Cả A và B phải cùng đang trong saving');
       expectSafeEqual(
         s.cut,
         {
@@ -2041,7 +2037,10 @@ describe('reviewReducer (pure state machine)', () => {
         outcome: { kind: 'succeeded', item: aV2, focus: { kind: 'card', id: 501 } },
         expectedNotice: null,
       },
-      { outcome: { kind: 'gone', error: errGone }, expectedNotice: { kind: 'error', error: errGone } },
+      {
+        outcome: { kind: 'gone', error: errGone },
+        expectedNotice: { kind: 'error', error: errGone },
+      },
       {
         outcome: { kind: 'readingChanged', error: errReading },
         expectedNotice: { kind: 'error', error: errReading },

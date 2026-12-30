@@ -91,8 +91,9 @@ const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize 
 const is403 = (error: unknown): error is ApiRequestError =>
   error instanceof ApiRequestError && error.status === 403;
 
-function isSourceQueryOf(queryKey: readonly unknown[], userId: number | null): boolean {
+function isSourceQueryOf(queryKey: unknown, userId: number | null): boolean {
   return (
+    Array.isArray(queryKey) &&
     queryKey.length === 4 &&
     queryKey[0] === 'mailbox' &&
     queryKey[1] === 'source' &&
