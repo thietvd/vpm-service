@@ -340,6 +340,16 @@ test('C354-04: verdict ở no-restore đòi mọi job success; so trọn mảng 
     stdout: '',
     stderr: 'docker: thiếu\n',
   });
+  // Hai job cùng hỏng: phải nêu đủ cả hai, đúng thứ tự.
+  const twoProblems = needsOf('check', 'no-restore', { 'api-postgres': { result: 'failure' } });
+  delete twoProblems.docker;
+  const twoReasons = ['docker: thiếu', 'api-postgres: failure, phải là success'];
+  assert.deepEqual(problemsOf('check', twoProblems), twoReasons);
+  assert.deepEqual(runVerdict('check', twoProblems), {
+    status: 1,
+    stdout: '',
+    stderr: 'docker: thiếu\napi-postgres: failure, phải là success\n',
+  });
   assert.deepEqual(
     runVerdict('web', needsOf('web', 'no-restore', { 'web-real': { result: 'skipped' } })),
     { status: 1, stdout: '', stderr: 'web-real: skipped, phải là success\n' },
@@ -831,6 +841,18 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
     finalLogCalls[0] > fiIdx,
     "check_logs_have_no_secret 'cuối cùng' phải nằm ngoài khối bọc T09",
   );
+  assert.deepEqual(
+    lines.filter(isCodeLine).slice(-6),
+    [
+      "check_logs_have_no_secret 'cuối cùng'",
+      'if [ "$FAILED" -ne 0 ]; then',
+      "  echo 'KẾT QUẢ: CHƯA ĐẠT'",
+      '  exit 1',
+      'fi',
+      "echo 'KẾT QUẢ: ĐẠT'",
+    ],
+    'kiểm nhật ký lần cuối phải chạy ở mức ngoài cùng, ngay trước khi kết luận',
+  );
 
   const EXPECTED_SKIP_LOG =
     'Bỏ khối T09 (sao lưu, phục hồi CSDL) vì SMOKE_SKIP_RESTORE=true (PR không đụng phần liên quan).';
@@ -860,8 +882,11 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
       env,
       encoding: 'utf8',
     });
-    assert.equal(status, 0, `${label}: ${stderr}`);
-    assert.equal(stdout, expectedStdout, label);
+    assert.deepEqual(
+      { status, stdout, stderr },
+      { status: 0, stdout: expectedStdout, stderr: '' },
+      label,
+    );
   }
 
   const t09Inside = [];
