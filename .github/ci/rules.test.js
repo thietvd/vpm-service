@@ -26,30 +26,121 @@ test('từng loại tài liệu được bỏ phần nặng', () => {
   }
 });
 
-test('một tệp khác tài liệu, ở vị trí nào cũng phải chạy đủ', () => {
+test('một tệp khác tài liệu, ở vị trí nào cũng không phải docs và vào đúng chế độ', () => {
+  for (const [file, expected] of [
+    ['apps/api/src/main.ts', 'no-restore'],
+    ['apps/web/README.md', 'no-restore'],
+    ['deploy/README.md', 'full'],
+    ['.github/workflows/ci.yml', 'full'],
+    ['.github/ci/rules.js', 'full'],
+    ['.github/PULL_REQUEST_TEMPLATE.md', 'full'],
+    ['docs/plans/so-do.svg', 'no-restore'],
+    ['docs/plans/a.md.ts', 'no-restore'],
+    ['docs-cu/a.md', 'full'],
+    ['apps/docs/a.md', 'full'],
+    ['apps/REVIEW.md', 'full'],
+    ['pnpm-lock.yaml', 'full'],
+    ['docs/test-emails/README.md', 'no-restore'],
+    ['docs/test-emails/expected.json', 'no-restore'],
+    ['docs/thiet-ke/giao-dien/DESIGN.md', 'no-restore'],
+    ['docs/thiet-ke/giao-dien/README.md', 'no-restore'],
+  ]) {
+    for (const files of [
+      [file],
+      [file, 'docs/plans/a.md', 'docs/plans/b.md'],
+      ['docs/plans/a.md', file, 'docs/plans/b.md'],
+      ['docs/plans/a.md', 'docs/plans/b.md', file],
+    ]) {
+      const mode = pr(files);
+      assert.notEqual(mode, 'docs', file);
+      assert.equal(mode, expected, file);
+    }
+  }
+});
+
+test('C354-01: từng loại đường dẫn cho phép, đứng một mình và lẫn với tài liệu -> no-restore', () => {
   for (const file of [
-    'apps/api/src/main.ts',
-    'apps/web/README.md',
-    'deploy/README.md',
-    '.github/workflows/ci.yml',
-    '.github/ci/rules.js',
-    '.github/PULL_REQUEST_TEMPLATE.md',
     'docs/plans/so-do.svg',
-    'docs/plans/a.md.ts',
-    'docs-cu/a.md',
-    'apps/docs/a.md',
-    'apps/REVIEW.md',
-    'pnpm-lock.yaml',
-    'docs/test-emails/README.md',
     'docs/test-emails/expected.json',
     'docs/thiet-ke/giao-dien/DESIGN.md',
-    'docs/thiet-ke/giao-dien/README.md',
+    'apps/web/src/App.tsx',
+    'apps/web/README.md',
+    'packages/shared/src/index.ts',
+    'apps/api/test/app.spec.ts',
+    'scripts/check-test-safety.js',
+    'apps/api/src/main.ts',
+    'apps/api/src/modules/m1-platform/auth.service.ts',
+  ]) {
+    assert.equal(pr([file]), 'no-restore', file);
+    assert.equal(pr([file, 'docs/plans/a.md']), 'no-restore', `${file} + docs`);
+    assert.equal(pr(['AGENTS.md', file]), 'no-restore', `AGENTS.md + ${file}`);
+  }
+  for (const doc of ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'REVIEW.md']) {
+    assert.equal(pr([doc]), 'docs', doc);
+    assert.equal(pr([doc, 'apps/web/src/App.tsx']), 'no-restore', `${doc} + web`);
+  }
+  assert.equal(
+    pr([
+      'AGENTS.md',
+      'docs/plans/so-do.svg',
+      'apps/web/src/App.tsx',
+      'packages/shared/src/index.ts',
+      'apps/api/test/app.spec.ts',
+      'scripts/check-test-safety.js',
+      'apps/api/src/main.ts',
+    ]),
+    'no-restore',
+  );
+});
+
+test('C354-02: từng đường dẫn phải chạy đủ ở đầu, giữa, cuối danh sách cho phép -> full', () => {
+  for (const file of [
+    'deploy/compose.yaml',
+    'deploy/README.md',
+    'Dockerfile',
+    '.dockerignore',
+    'apps/api/src/migrations/0022_x.sql',
+    'apps/api/src/migrations/meta/_journal.json',
+    'apps/api/src/db/schema.ts',
+    'apps/api/src/cli/create-admin.ts',
+    'pnpm-lock.yaml',
+    'package.json',
+    'apps/api/package.json',
+    'apps/api/drizzle.config.ts',
+    '.nvmrc',
+    '.github/workflows/ci.yml',
+    '.github/ci/rules.js',
+    'moi/a.ts',
+    'apps/moi/a.ts',
+    'Apps/web/a.ts',
+    'apps/webx/a.ts',
+    'x/apps/web/a.ts',
+    'x/apps/api/src/a.ts',
+    'Apps/api/src/a.ts',
+    'apps/api/srcx/a.ts',
   ]) {
     assert.equal(pr([file]), 'full', file);
-    assert.equal(pr([file, 'docs/plans/a.md', 'docs/plans/b.md']), 'full', file);
-    assert.equal(pr(['docs/plans/a.md', file, 'docs/plans/b.md']), 'full', file);
-    assert.equal(pr(['docs/plans/a.md', 'docs/plans/b.md', file]), 'full', file);
+    assert.equal(pr([file, 'apps/web/a.ts', 'packages/shared/a.ts']), 'full', `đầu: ${file}`);
+    assert.equal(pr(['apps/web/a.ts', file, 'packages/shared/a.ts']), 'full', `giữa: ${file}`);
+    assert.equal(pr(['apps/web/a.ts', 'packages/shared/a.ts', file]), 'full', `cuối: ${file}`);
   }
+});
+
+test('C354-03: push, sự kiện lạ, danh sách rỗng, nhánh đối chứng, PR chỉ tài liệu không bao giờ là no-restore', () => {
+  for (const event of ['push', 'workflow_dispatch', '']) {
+    for (const files of [['apps/web/a.ts'], ['apps/api/src/main.ts'], ['docs/plans/a.md']]) {
+      assert.equal(modeOf(event, 'gd2/354', files), 'full', `${event} ${files[0]}`);
+    }
+  }
+  assert.equal(
+    pr(['apps/web/a.ts'], 'gd2/354-doi-chung-docker'),
+    'trial-docker',
+    'doi-chung-docker',
+  );
+  assert.equal(pr(['apps/web/a.ts'], 'gd2/354-doi-chung'), 'trial-postgres', 'doi-chung');
+  assert.equal(pr([]), 'full', 'danh sách rỗng');
+  assert.equal(pr(['docs/plans/a.md']), 'docs', 'docs/plans/a.md');
+  assert.equal(pr(['AGENTS.md']), 'docs', 'AGENTS.md');
 });
 
 test('không có danh sách tệp thì chạy đủ', () => {
@@ -87,7 +178,8 @@ test('lệnh mode: đọc đủ danh sách, không in lại tên tệp hay tên 
     [[event, 'gd2/1'], 'docs/a.md\0docs/b.md\0apps/a.ts\0', 'full'],
     // Tên tệp có xuống dòng: không thêm được dòng đầu ra, cũng không che được phần sau.
     [[event, 'gd2/1'], 'apps/a\nmode=docs\n.ts\0docs/a.md\0', 'full'],
-    [[event, 'gd2/1'], 'docs/a.md\0docs/b.md\n.ts\0', 'full'],
+    [[event, 'gd2/1'], 'docs/a.md\0docs/b.md\n.ts\0', 'no-restore'],
+    [[event, 'gd2/1'], 'apps/web/a.ts\0AGENTS.md\0', 'no-restore'],
     [[event, '$(echo x)`id`;"\nmode=docs'], 'apps/a.ts\0', 'full'],
     [[event, 'gd2/1-doi-chung'], 'apps/a.ts\0', 'trial-postgres'],
     [[event, 'gd2/1-doi-chung-docker'], '', 'trial-docker'],
@@ -105,6 +197,7 @@ const JOBS = ['check-static', 'check-test', 'api-postgres', 'docker', 'web-demo'
 const RUNS = {
   full: JOBS,
   docs: ['check-static'],
+  'no-restore': JOBS,
   'trial-postgres': ['api-postgres'],
   'trial-docker': ['docker'],
 };
@@ -130,7 +223,7 @@ const needsOf = (total, mode, patch = {}) => ({
 
 test('job tổng: đạt khi đúng phần phải chạy đã xanh', () => {
   for (const total of ['check', 'web']) {
-    for (const mode of ['full', 'docs']) {
+    for (const mode of ['full', 'docs', 'no-restore']) {
       assert.deepEqual(problemsOf(total, needsOf(total, mode)), [], `${total} ${mode}`);
     }
     // PR thêm job mới: luật của nhánh đích chưa biết job đó, nhưng vẫn đòi nó xanh.
@@ -142,7 +235,7 @@ test('job tổng: đạt khi đúng phần phải chạy đã xanh', () => {
 
 test('job tổng: một job sai kết quả hoặc bị thiếu thì không đạt', () => {
   for (const total of ['check', 'web']) {
-    for (const mode of ['full', 'docs']) {
+    for (const mode of ['full', 'docs', 'no-restore']) {
       for (const job of NEEDED[total]) {
         const good = RUNS[mode].includes(job) ? 'success' : 'skipped';
         for (const result of ['success', 'failure', 'cancelled', 'skipped', '', undefined]) {
@@ -159,6 +252,37 @@ test('job tổng: một job sai kết quả hoặc bị thiếu thì không đ�
       }
     }
   }
+});
+
+test('C354-04: verdict ở no-restore đòi mọi job success; từng job skipped, failure, thiếu đều không đạt', () => {
+  const verdict = (total, needs) =>
+    run(['verdict', total], { env: { NEEDS: JSON.stringify(needs) } }).status;
+  for (const total of ['check', 'web']) {
+    const ok = needsOf(total, 'no-restore');
+    assert.deepEqual(problemsOf(total, ok), [], total);
+    assert.equal(verdict(total, ok), 0, total);
+    for (const job of NEEDED[total]) {
+      assert.equal(
+        problemsOf(total, needsOf(total, 'no-restore', { [job]: { result: 'skipped' } })).length,
+        1,
+      );
+      assert.equal(
+        problemsOf(total, needsOf(total, 'no-restore', { [job]: { result: 'failure' } })).length,
+        1,
+      );
+      const missing = needsOf(total, 'no-restore');
+      delete missing[job];
+      assert.equal(problemsOf(total, missing).length, 1);
+    }
+  }
+  assert.equal(
+    verdict('check', needsOf('check', 'no-restore', { docker: { result: 'skipped' } })),
+    1,
+  );
+  assert.equal(
+    verdict('check', needsOf('check', 'no-restore', { docker: { result: 'failure' } })),
+    1,
+  );
 });
 
 test('job tổng: scope hỏng, chế độ lạ hay nhánh đối chứng thì không đạt', () => {
@@ -276,6 +400,26 @@ test('ci.yml: khung của job phân loại và hai job tổng đúng nguyên vă
       '        run: |',
     ]);
   }
+});
+
+test('C354-05: bước thử smoke.sh trong job docker đúng nguyên văn và có đúng một bước', () => {
+  const steps = jobs.docker
+    .split('\n    steps:\n')[1]
+    .split(/\n(?= {6}- )/)
+    .map((step) =>
+      step
+        .split('\n')
+        .filter((line) => line.trim() !== '' && !line.trim().startsWith('#'))
+        .map((line) => line.replace(/ #.*$/, '')),
+    );
+  const smokeSteps = steps.filter((lines) => lines.some((line) => line.includes('smoke.sh')));
+  assert.equal(smokeSteps.length, 1);
+  assert.deepEqual(smokeSteps[0], [
+    '      - env:',
+    "          SMOKE_SKIP_RESTORE: ${{ needs.scope.result == 'success' && needs.scope.outputs.mode == 'no-restore' }}",
+    '        run: bash deploy/smoke.sh "$RUNNER_TEMP/vpm.env"',
+  ]);
+  assert.equal(jobs.docker.match(/SMOKE_SKIP_RESTORE/g)?.length, 1);
 });
 
 // Chạy đúng đoạn lệnh của ci.yml trong một kho tạm có commit gộp thử như của GitHub.
@@ -411,7 +555,7 @@ test('ci.yml chạy thật: PR tài liệu, sau khi gộp, chế độ lạ, kh�
       assert.equal(step(total, { ...noGit, NEEDS }).ok, false, total);
     }
   });
-  for (const mode of ['DOCS', 'TRIAL-DOCKER', '']) {
+  for (const mode of ['DOCS', 'NO-RESTORE', 'TRIAL-DOCKER', '']) {
     const baseRules = `console.log('mode=${mode}');\n`;
     withMergeCommit({ baseRules, file: 'a.ts' }, (step) => {
       assert.deepEqual(
@@ -421,4 +565,109 @@ test('ci.yml chạy thật: PR tài liệu, sau khi gộp, chế độ lạ, kh�
       );
     });
   }
+});
+
+test('C354-06: ci.yml chạy thật: scope in mode=no-restore, từ chối NO-RESTORE', () => {
+  withMergeCommit({ baseRules: RULES, file: 'apps/web/a.ts' }, (step) => {
+    const prEnv = event('pull_request', 'gd2/1');
+    assert.deepEqual(step('scope', prEnv), { ok: true, output: 'mode=no-restore\n' });
+    assert.deepEqual(step('scope', event('push', '')), { ok: true, output: 'mode=full\n' });
+    for (const total of ['check', 'web']) {
+      const verdict = (needs) => step(total, { ...prEnv, NEEDS: JSON.stringify(needs) }).ok;
+      assert.equal(verdict(needsOf(total, 'no-restore')), true, total);
+      const [job] = NEEDED[total];
+      assert.equal(
+        verdict(needsOf(total, 'no-restore', { [job]: { result: 'skipped' } })),
+        false,
+        total,
+      );
+    }
+  });
+  withMergeCommit(
+    { baseRules: "console.log('mode=NO-RESTORE');\n", file: 'apps/web/a.ts' },
+    (step) => {
+      assert.deepEqual(step('scope', event('pull_request', 'gd2/1')), { ok: false, output: '' });
+    },
+  );
+});
+
+test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; mọi T09- nằm trong, không T06- nào nằm trong', () => {
+  const smokePath = path.join(here, '../../deploy/smoke.sh');
+  const syntax = spawnSync('bash', ['-n', smokePath], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+
+  const lines = readFileSync(smokePath, 'utf8').replaceAll('\r\n', '\n').split('\n');
+  const ifIndices = lines
+    .map((line, idx) => (line.includes('SMOKE_SKIP_RESTORE') && /^if\b/.test(line) ? idx : -1))
+    .filter((idx) => idx >= 0);
+  assert.equal(ifIndices.length, 1, 'phải có đúng một câu if cho SMOKE_SKIP_RESTORE');
+  const ifIdx = ifIndices[0];
+  const elseIdx = lines.indexOf('else', ifIdx + 1);
+  assert.ok(elseIdx > ifIdx, 'phải có nhánh else cho khối T09');
+  const skipBody = lines.slice(ifIdx + 1, elseIdx);
+  assert.ok(
+    skipBody.some((line) => /^\s*echo\b/.test(line)),
+    'nhánh bỏ phải in log giải thích',
+  );
+
+  let depth = 1;
+  let fiIdx = -1;
+  for (let i = elseIdx + 1; i < lines.length; i += 1) {
+    if (/^if\b/.test(lines[i])) depth += 1;
+    else if (lines[i] === 'fi') {
+      depth -= 1;
+      if (depth === 0) {
+        fiIdx = i;
+        break;
+      }
+    }
+  }
+  assert.ok(fiIdx > elseIdx, 'phải có fi đóng khối bọc T09');
+
+  const snippet = [lines[ifIdx], ...skipBody, '  echo SKIPPED', 'else', '  echo RAN', 'fi'].join(
+    '\n',
+  );
+  for (const [label, value, expected] of [
+    ['không đặt', undefined, 'RAN'],
+    ['trống', '', 'RAN'],
+    ['false', 'false', 'RAN'],
+    ['TRUE', 'TRUE', 'RAN'],
+    ['1', '1', 'RAN'],
+    ['true', 'true', 'SKIPPED'],
+  ]) {
+    const env = { ...process.env };
+    if (value === undefined) delete env.SMOKE_SKIP_RESTORE;
+    else env.SMOKE_SKIP_RESTORE = value;
+    const { status, stdout, stderr } = spawnSync('bash', ['-euo', 'pipefail', '-c', snippet], {
+      env,
+      encoding: 'utf8',
+    });
+    assert.equal(status, 0, `${label}: ${stderr}`);
+    const outLines = stdout.trim().split('\n');
+    assert.equal(outLines.at(-1), expected, `${label}: ${stdout}`);
+    if (expected === 'SKIPPED') {
+      assert.ok(
+        outLines.length >= 2 && outLines[0].includes('T09'),
+        `log bỏ phải nêu rõ T09: ${stdout}`,
+      );
+    } else {
+      assert.equal(outLines.length, 1, `chạy đủ không được in log bỏ: ${stdout}`);
+    }
+  }
+
+  const t09Inside = [];
+  const t09Outside = [];
+  const t06Inside = [];
+  const t06Outside = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^\s*#/.test(line)) continue;
+    const inWrapped = i > elseIdx && i < fiIdx;
+    if (/\bT09-/.test(line)) (inWrapped ? t09Inside : t09Outside).push(i + 1);
+    if (/\bT06-/.test(line)) (inWrapped ? t06Inside : t06Outside).push(i + 1);
+  }
+  assert.ok(t09Inside.length > 0, 'phải có mã T09- trong khối bọc');
+  assert.deepEqual(t09Outside, [], 'mọi mã T09- phải nằm trong khối bọc');
+  assert.ok(t06Outside.length > 0, 'phải có mã T06- ngoài khối bọc');
+  assert.deepEqual(t06Inside, [], 'không mã T06- nào được nằm trong khối bọc');
 });
