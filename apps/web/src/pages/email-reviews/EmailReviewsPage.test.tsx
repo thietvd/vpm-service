@@ -60,6 +60,7 @@ import {
   markMailsReloaded,
   markMailsRevoked,
 } from '../../queries/mail-marks';
+import * as mailboxQueries from '../../queries/mailbox';
 import { currentQueueEpoch, mailboxKeys } from '../../queries/mailbox';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
@@ -6639,6 +6640,25 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         },
       });
 
+      // Attach reaction #1 on the real updateManual promise BEFORE run() awaits it (reaction #2):
+      // when PUT B settles, V8 runs reaction #1 (markMailsReloaded) immediately BEFORE reaction #2
+      // (run() -> handleError) in the same microtask turn before React can commit setModal(null).
+      // At handleError time: isModalOpenRef.current is STILL true and isMailAllowedNow() is ALREADY false!
+      const realUseEmailActions = mailboxQueries.useEmailActions;
+      vi.spyOn(mailboxQueries, 'useEmailActions').mockImplementation((id) => {
+        const real = realUseEmailActions(id);
+        return {
+          ...real,
+          updateManual: (params) => {
+            const pending = real.updateManual(params);
+            void pending.then(() => {
+              markMailsReloaded(ME_ID);
+            });
+            return pending;
+          },
+        };
+      });
+
       renderEmailReviews({
         initialPath: '/hop-thu/502',
         realMailboxRoutes: true,
@@ -6661,22 +6681,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       const scopeChangedText =
         'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.';
 
-      // Reject PUT B and step microtasks until run()'s continuation is ALREADY queued as the very
-      // next microtask, then fire markMailsReloaded so React's SyncLane flush queues BEHIND run().
-      // Result: handleError executes while isModalOpenRef.current is STILL true and isMailAllowedNow()
-      // is ALREADY false -> removing !isMailAllowedNow() loses the error to scopeChanged!
       putB.reject(
         branch === '500' ? apiError(500, 'INTERNAL_ERROR') : apiError(409, 'STALE_VERSION'),
       );
-      const hops = branch === '409' ? 7 : 5;
-      for (let i = 0; i < hops; i += 1) {
-        await Promise.resolve();
-      }
-      expectSafe(
-        screen.queryByRole('dialog') !== null,
-        'Trước khi phát dấu cùng nhịp, hộp sửa B phải vẫn đang mở',
-      );
-      markMailsReloaded(ME_ID);
       await settle();
 
       expectSafe(screen.queryByRole('dialog') === null, 'Hộp sửa B phải đóng');
