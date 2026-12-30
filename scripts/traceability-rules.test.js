@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
+import { readCasesOf } from './traceability-files.js';
 import {
   checkTraceability,
   findDuplicateJsonKeys,
@@ -1122,6 +1123,28 @@ describe('T06-05 readCases — chỉ nhận ca được đăng ký, bỏ chú th
       { rule: 'test-missing', id: 'FR-M1-01.dead3' },
       { rule: 'test-missing', id: 'FR-M1-01.dead4' },
     ]);
+  });
+});
+
+describe('T06-07 readCasesOf — chỉ đọc tệp thường', () => {
+  it('T06-07: không phải tệp thường thì không đọc; tệp thường thì đọc đúng một lần', () => {
+    for (const isRegular of [false, true]) {
+      const reads = [];
+      const cases = readCasesOf('/repo', 'a.test.ts', {
+        realpathSync: { native: (p) => p },
+        statSync: () => ({ isFile: () => isRegular }),
+        readFileSync: (p) => {
+          reads.push(path.basename(p));
+          return "it('x', () => {});";
+        },
+      });
+      assert.deepEqual(
+        { cases, reads },
+        isRegular
+          ? { cases: [{ title: 'x', line: 1, state: 'run' }], reads: ['a.test.ts'] }
+          : { cases: null, reads: [] },
+      );
+    }
   });
 });
 

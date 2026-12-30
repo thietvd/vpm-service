@@ -1,24 +1,16 @@
 // Kiểm tra truy vết yêu cầu đặc tả → ca kiểm thử và in báo cáo (--report).
 import console from 'node:console';
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { readCasesOf } from './traceability-files.js';
 import {
   checkTraceability,
   findDuplicateJsonKeys,
   orderedGroupNames,
-  readCases,
   readRequirements,
   summarize,
 } from './traceability-rules.js';
-
-const SKIPPED_DIRS = new Set(['node_modules', 'dist', '.git', 'reference', '.pnpm-store']);
-const TEST_FILE_RE = /(\.test\.(tsx?|js)|\.spec\.tsx?)$/;
-
-function isAllowedTestFile(file) {
-  if (!TEST_FILE_RE.test(file)) return false;
-  return !file.split('/').some((seg) => SKIPPED_DIRS.has(seg));
-}
 
 function readArgValue(argv, flag, fallback) {
   const index = argv.indexOf(flag);
@@ -102,20 +94,7 @@ try {
   });
 }
 
-function casesOf(file) {
-  if (!isAllowedTestFile(file)) return null;
-  try {
-    // Xét tệp đích thật, vì liên kết trong kho có thể dẫn ra ngoài hoặc vào thư mục bị bỏ qua.
-    const real = realpathSync.native(path.resolve(rootDir, file));
-    const rel = path.relative(realpathSync.native(rootDir), real);
-    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
-    if (!isAllowedTestFile(rel.split(path.sep).join('/'))) return null;
-    if (!statSync(real).isFile()) return null;
-    return readCases(readFileSync(real, 'utf8'), file);
-  } catch {
-    return null;
-  }
-}
+const casesOf = (file) => readCasesOf(rootDir, file);
 
 if (reportMode) {
   for (const { id, rule, message } of [...inputErrors, ...parseErrors]) {
