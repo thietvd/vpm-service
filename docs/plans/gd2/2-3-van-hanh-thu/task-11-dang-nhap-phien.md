@@ -2,7 +2,7 @@
 
 **Đọc trước:** [phần chung](README.md); đặc tả FR-M1-01, 3.3; #112 (các bình luận 29/12/2026). Đối chiếu mã ở `dev` `83f88f2`.
 
-**Phải xong trước khi lên máy chủ thật.** Cách sửa chủ dự án đã chốt 29/12/2026 ở #112. Tệp này là chi tiết, **chờ chủ dự án duyệt**.
+**Phải xong trước khi lên máy chủ thật.** Cách sửa chủ dự án đã chốt 29/12/2026 ở #112. Tệp này là chi tiết, **chủ dự án đã duyệt 30/12/2026**.
 
 ## Người dùng thấy gì khác
 
@@ -21,7 +21,7 @@
 - **CSDL:** không đổi cấu trúc, không migration. Lưu cấu hình hạn phiên sẽ đánh dấu kết thúc các phiên quá hạn, như đã làm với hạn nhàn rỗi.
 - **API:** không đổi đường dẫn hay dữ liệu trả về. Thêm một header tùy chọn ở mục E.
 
-## Cần chủ dự án duyệt
+## Chủ dự án đã duyệt (30/12/2026, đồng ý cả bốn đề xuất)
 
 | # | Câu hỏi | Đề xuất |
 |---|---|---|

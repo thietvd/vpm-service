@@ -93,7 +93,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | [06](task-06-goi-trien-khai.md) | Gói triển khai | 2.1 Task 06 và 08 | Vừa | – |
 | [09a](task-09-sao-luu-csdl.md) | Sao lưu, phục hồi CSDL bằng tay. Trước lần nâng cấp có đổi cấu trúc CSDL | 06 | Khó (dữ liệu thật, quyền) | – |
 | [10](task-10-don-tep-khong-co-dong-thu.md) | Dọn tệp thư gốc không có dòng thư. Trước khi nối hộp thư thật | 01 | Khó (xóa dữ liệu, đồng thời) | #286 |
-| [11](task-11-dang-nhap-phien.md) | Đăng nhập và phiên: bốn lỗi, màn tự tải lại không giữ phiên. **Chờ chủ dự án duyệt.** Trước khi lên máy chủ thật | – | Khó (bảo mật, bất đồng bộ) | #112 |
+| [11](task-11-dang-nhap-phien.md) | Đăng nhập và phiên: bốn lỗi, màn tự tải lại không giữ phiên. Đã duyệt 30/12/2026. Trước khi lên máy chủ thật | – | Khó (bảo mật, bất đồng bộ) | #112 |
 
 **Chạy song song được:** 01 và 06; rồi 02 và 04; rồi 03 và 05. Task 09a và 10 không đụng tệp mã nào của 02–05, chạy lúc nào cũng được. Task 01, 02, 04 đều có migration nên gộp lần lượt; PR sau sinh lại migration trên `dev` mới.
 
