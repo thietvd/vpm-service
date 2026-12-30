@@ -42,11 +42,24 @@ export function forgetReviewedMail(
   }
 }
 
+const evictedListeners = new Set<(userId: number | null) => void>();
+
+/** Told synchronously, before the cache is cleared: an open EM-03 also holds mails in its own state. */
+export function subscribeReviewsEvicted(listener: (userId: number | null) => void): () => void {
+  evictedListeners.add(listener);
+  return () => {
+    evictedListeners.delete(listener);
+  };
+}
+
 /**
  * Drops every cached review list and summary of `userId` when the right to read mail is gone, not just
  * one mail. Without a watcher nothing is read; a screen still open reads again and the server decides.
  */
 export function evictReviews(queryClient: QueryClient, userId: number | null): void {
+  for (const listener of Array.from(evictedListeners)) {
+    listener(userId);
+  }
   for (const query of queryClient.getQueryCache().findAll({
     queryKey: ['emailReviews'],
     predicate: (q) => q.queryKey[2] === userId,

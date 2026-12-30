@@ -59,6 +59,7 @@ import {
   type ReviewListPage,
 } from '../../queries/email-reviews';
 import { currentMarkSeq, subscribeMailHidden } from '../../queries/mail-marks';
+import { subscribeReviewsEvicted } from '../../queries/review-cache';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
@@ -178,6 +179,14 @@ export function EmailReviewsPage() {
         return;
       }
       dispatch({ type: 'mailGone', id: event.emailId, seq: event.seq });
+    });
+  }, [userId, dispatch]);
+
+  useLayoutEffect(() => {
+    return subscribeReviewsEvicted((evictedUserId) => {
+      if (evictedUserId === userId) {
+        dispatch({ type: 'readingRevoked' });
+      }
     });
   }, [userId, dispatch]);
 

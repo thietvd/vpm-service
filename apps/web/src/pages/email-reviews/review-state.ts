@@ -130,6 +130,8 @@ export type ReviewEvent =
   | { type: 'sessionNotReady' }
   | { type: 'denied'; error: ApiRequestError }
   | { type: 'mailGone'; id: number; seq: number }
+  /** Mất quyền xem thư nói chung: giữ nháp, che mọi nội dung tới khi danh sách mới xác nhận lại. */
+  | { type: 'readingRevoked' }
   | { type: 'deniedRetry'; view: number };
 
 export function createInitialReviewState(ownerKey: string, view: number, now?: Date): ReviewState {
@@ -355,6 +357,9 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         entries: omitKey(state.entries, id),
       };
     }
+
+    case 'readingRevoked':
+      return { ...state, known: {} };
 
     case 'listLoaded': {
       if (event.ownerKey !== state.ownerKey || event.view !== state.view) {
