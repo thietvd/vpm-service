@@ -1,4 +1,11 @@
-import { IconActivity, IconInbox, IconMail, IconTemplate } from '@tabler/icons-react';
+import {
+  IconActivity,
+  IconChecklist,
+  IconInbox,
+  IconMail,
+  IconTemplate,
+} from '@tabler/icons-react';
+import { EmailReviewsPage } from '../../pages/email-reviews/EmailReviewsPage';
 import { EmailTemplateDetailPage } from '../../pages/email-templates/EmailTemplateDetailPage';
 import { EmailTemplatesPage } from '../../pages/email-templates/EmailTemplatesPage';
 import { EmailDetailPage } from '../../pages/mailbox/EmailDetailPage';
@@ -38,6 +45,17 @@ const mailboxRoutes: readonly ManagementRoute[] =
             order: 6,
             labelKey: 'nav:mailboxQueue',
             icon: IconInbox,
+          },
+        },
+        {
+          path: '/kiem-tra-doc-thu',
+          component: EmailReviewsPage,
+          titleKey: 'nav:emailReviews',
+          access: { permission: 'email.handle' },
+          nav: {
+            order: 7,
+            labelKey: 'nav:emailReviews',
+            icon: IconChecklist,
           },
         },
         {

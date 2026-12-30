@@ -541,6 +541,7 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
           [
             'Hộp thư',
             'Hàng đợi thư',
+            'Kiểm tra đọc thư',
             'Khách hàng',
             'Thiết bị',
             'Nhóm KTV',

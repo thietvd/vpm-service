@@ -710,39 +710,48 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       expect(after.audit).toBe(reviewed.audit);
     });
 
-    it.each<
-      [string, () => Partial<ReviewMailSpec>, (id: number) => Promise<unknown>, object, object]
-    >([
-      [
-        'without a device',
-        () => notFound(),
-        (id) => setMail(id, withoutDevice(specOf())),
-        { unmatched: 1, unknown_line: 0 },
-        { unmatched: 2, unknown_line: 0 },
-      ],
-      [
-        'without a line',
-        () => ({ line: null }),
-        (id) => readWith(id, { line: null }),
-        { unmatched: 0, unknown_line: 1 },
-        { unmatched: 0, unknown_line: 2 },
-      ],
-    ])(
-      'T04-07: a reviewed mail that is read again %s counts nowhere, any other mail does',
-      async (_name, never, change, counts, afterAnother) => {
-        await addMail(never());
-        const id = await addMail();
-        expect(answerOf(await save(id))).toBe('200');
-        await expectTabs(all, { DONE: [id] });
-        expect(await countsOf(all)).toEqual({ total: 1, ...counts });
-        await change(id);
-        await expectTabs(all, {});
-        expect(await countsOf(all)).toEqual({ total: 0, ...counts });
-        await addMail(never());
-        await expectTabs(all, {});
-        expect(await countsOf(all)).toEqual({ total: 0, ...afterAnother });
-      },
-    );
+    it('T04-07: a reviewed mail that is read again without a device counts in unmatched (Q10)', async () => {
+      await addMail(notFound());
+      const id = await addMail();
+      expect(answerOf(await save(id))).toBe('200');
+      await expectTabs(all, { DONE: [id] });
+      expect(await countsOf(all)).toEqual({ total: 1, unmatched: 1, unknown_line: 0 });
+      await setMail(id, withoutDevice(specOf()));
+      await expectTabs(all, {});
+      expect(await countsOf(all)).toEqual({ total: 0, unmatched: 2, unknown_line: 0 });
+      await addMail(notFound());
+      await expectTabs(all, {});
+      expect(await countsOf(all)).toEqual({ total: 0, unmatched: 3, unknown_line: 0 });
+    });
+
+    it('T04-07: a reviewed mail that is read again without a line counts nowhere, any other mail does', async () => {
+      await addMail({ line: null });
+      const id = await addMail();
+      expect(answerOf(await save(id))).toBe('200');
+      await expectTabs(all, { DONE: [id] });
+      expect(await countsOf(all)).toEqual({ total: 1, unmatched: 0, unknown_line: 1 });
+      await readWith(id, { line: null });
+      await expectTabs(all, {});
+      expect(await countsOf(all)).toEqual({ total: 0, unmatched: 0, unknown_line: 1 });
+      await addMail({ line: null });
+      await expectTabs(all, {});
+      expect(await countsOf(all)).toEqual({ total: 0, unmatched: 0, unknown_line: 2 });
+    });
+
+    it('T05-21: a reviewed mail read again without a device counts in unmatched only within scope', async () => {
+      const id = await addMail();
+      expect(answerOf(await save(id))).toBe('200');
+      await setMail(id, withoutDevice(specOf()));
+      await expectTabs(all, {});
+      expect(await countsOf(all)).toEqual({ total: 0, unmatched: 1, unknown_line: 0 });
+      expect(await countsOf(coordA)).toEqual({ total: 0, unmatched: 1, unknown_line: 0 });
+
+      // Hand-picked device at station B moves the mail outside coordA's station scope.
+      await setMail(id, chosenByHand(devices.B));
+      expect(await countsOf(all)).toEqual({ total: 0, unmatched: 1, unknown_line: 0 });
+      expect(await countsOf(coordB)).toEqual({ total: 0, unmatched: 1, unknown_line: 0 });
+      expect(await countsOf(coordA)).toEqual({ total: 0, unmatched: 0, unknown_line: 0 });
+    });
 
     it.each<[string, () => Partial<ReviewMailSpec>]>([
       ['Arrived', () => ({ step: 'Arrived' })],

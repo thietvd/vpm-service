@@ -135,7 +135,7 @@ export interface EmailReviewSummaryDto {
   reviewed: number;
   stale: number;
   unreviewed: number;
-  /** Assignments of the period whose device was not found. Their line is not known. */
+  /** Assignments of the period whose device was not found, including ones reviewed before (Q10). Their line is not known. */
   unmatched: number;
   /** Assignments of the period whose device has no line in the catalogue. */
   unknown_line: number;

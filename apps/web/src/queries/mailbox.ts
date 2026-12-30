@@ -112,12 +112,13 @@ export function useEmailMessage(
 export function useEmailSource(
   id: number | null,
   enabled = true,
+  isAllowedNow: () => boolean = () => true,
 ): UseQueryResult<EmailSourceDto, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailSourceDto>({
     queryKey: mailboxKeys.source(userId, id),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && isAllowedNow(),
     queryFn: (signal) => {
       if (id === null) {
         throw new Error('Invalid email id');
@@ -276,9 +277,9 @@ export function useListEmailQueue(
 }
 
 /**
- * Ba lệnh ghi của mọi thư dùng chung khóa này. Máy chủ tính lại cả chuỗi thư cùng sự cố, nên kết quả
- * của một thư có thể đổi phạm vi của thư khác. Khóa cả hộp thư thì lúc có kết quả không thể có hộp hay
- * nháp nào đang mở ở thư khác.
+ * Ba lệnh ghi của mọi thư dùng chung khóa này vì máy chủ tính lại cả chuỗi thư cùng sự cố; lệnh
+ * kiểm tay ở EM-03 khóa riêng từng thư nên khi thu hồi quyền hoặc phạm vi sẽ báo trực tiếp qua
+ * `mail-marks` để đóng hộp đang mở và tải lại dữ liệu.
  */
 export const MAILBOX_LOCK_ID = 'mailbox-write';
 

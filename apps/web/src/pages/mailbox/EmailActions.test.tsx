@@ -42,6 +42,7 @@ import {
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { equipmentKeys } from '../../queries/equipment';
+import { markMailHidden } from '../../queries/mail-marks';
 import { MAILBOX_LOCK_ID, mailboxKeys, useEmailHealth } from '../../queries/mailbox';
 import { useScopedWriteState } from '../../queries/scoped-write';
 
@@ -776,6 +777,215 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
     await RERUN_COMMAND.send();
     await settle();
     expectSafeEqual(noticeTexts(), [text], 'Chỉ được báo đúng một câu');
+  });
+
+  describe('Kết quả Chạy lại của thư đã bị từ chối hoặc ẩn (#323)', () => {
+    const RERUN_DETAIL = 'Vẫn cần xử lý tay. Lý do: Khớp nhiều máy.';
+    const RERUN_GENERIC = 'Đã chạy lại, xem trạng thái mới của thư.';
+    const NOT_FOUND = withRetry(NOT_FOUND_TEXT);
+    /** Từng mẩu của `state` và `reason`, để không lọt câu ghép kiểu khác. */
+    const expectNoRerunDetail = () => {
+      for (const text of ['Vẫn cần xử lý tay', 'Lý do: ', 'Khớp nhiều máy']) {
+        expectSafe(!pageShows(text), 'Trang của thư đã ẩn không được hiện trạng thái hay lý do');
+      }
+    };
+    /** Lệnh ghi thành công còn hủy lần lượt từng khóa rồi mới báo, nên phải chờ nhiều nhịp. */
+    const flush = async () => {
+      for (let i = 0; i < 200; i += 1) await Promise.resolve();
+    };
+    /** Chạy lại đang chờ, máy chủ sẽ trả trạng thái và lý do chưa từng có trên màn. */
+    const setupRerun = async () => {
+      const page = await setup();
+      page.state.write = 'hold';
+      page.answerWith({
+        email: makeQueued({ version: 4, state: 'HANG_DOI_TAY', reason: 'NHIEU_THIET_BI' }),
+      });
+      await RERUN_COMMAND.send();
+      await waitForSafe(() => page.writes().length === 1, 'Chạy lại phải đang chờ');
+      page.state.get = 'hold';
+      return page;
+    };
+    const deny = {
+      'GET 404': async (page: Page) => {
+        page.state.heldGet.reject(apiError(404, 'NOT_FOUND'));
+        await flush();
+      },
+      'GET 403': async (page: Page) => {
+        page.state.heldGet.reject(apiError(403, 'FORBIDDEN'));
+        await flush();
+      },
+      'dấu ẩn': async () => {
+        markMailHidden(ME_ID, 0, 301, apiError(404, 'NOT_FOUND'));
+        await flush();
+      },
+    };
+    const CAUSES = ['GET 404', 'dấu ẩn'] as const;
+
+    it.each(CAUSES)('%s trước, 200 sau: chỉ báo một câu chung', async (cause) => {
+      const page = await setupRerun();
+      await page.refetch();
+      await act(() => deny[cause](page));
+      await settle();
+      expectSafeEqual(noticeTexts(), [NOT_FOUND], 'Thư đã ẩn thì chỉ có lỗi của trang');
+      await page.release('heldWrite');
+      expectSafeEqual(noticeTexts(), [RERUN_GENERIC, NOT_FOUND], 'Phải báo đúng một câu chung');
+      expectNoRerunDetail();
+      expectWrites(page, [RERUN_COMMAND]);
+    });
+
+    it.each(CAUSES)('200 trước, %s sau: câu có chi tiết phải mất', async (cause) => {
+      const page = await setupRerun();
+      await page.release('heldWrite');
+      expectSafeEqual(noticeTexts(), [RERUN_DETAIL], 'Thư còn được xem thì báo đủ chi tiết');
+      await act(() => deny[cause](page));
+      await settle();
+      expectSafeEqual(noticeTexts(), [NOT_FOUND], 'Chỉ còn đúng một câu, là lỗi của trang');
+      expectNoRerunDetail();
+      expectWrites(page, [RERUN_COMMAND]);
+    });
+
+    it.each(CAUSES)('%s trước, 200 sau trong cùng một nhịp', async (cause) => {
+      const page = await setupRerun();
+      await page.refetch();
+      await act(async () => {
+        await deny[cause](page);
+        page.state.heldWrite.resolve();
+        await flush();
+      });
+      await settle();
+      expectSafeEqual(noticeTexts(), [RERUN_GENERIC, NOT_FOUND], 'Phải báo đúng một câu chung');
+      expectNoRerunDetail();
+      expectWrites(page, [RERUN_COMMAND]);
+    });
+
+    it.each(CAUSES)('200 trước, %s sau trong cùng một nhịp', async (cause) => {
+      const page = await setupRerun();
+      await act(async () => {
+        const before = page.detailGets();
+        page.state.heldWrite.resolve();
+        await flush();
+        expect(page.detailGets()).toBe(before + 1);
+        await deny[cause](page);
+      });
+      await settle();
+      expectSafeEqual(noticeTexts(), [NOT_FOUND], 'Chỉ còn đúng một câu, là lỗi của trang');
+      expectNoRerunDetail();
+      expectWrites(page, [RERUN_COMMAND]);
+    });
+
+    it.each(CAUSES)('%s, 200, rồi bấm Thử lại: chi tiết không hiện lại', async (cause) => {
+      const page = await setupRerun();
+      await page.refetch();
+      await act(() => deny[cause](page));
+      await page.release('heldWrite');
+      page.state.heldGet = createDeferred<void>();
+      const before = page.detailGets();
+      await clickButton('Thử lại');
+      await settle();
+      expect(page.detailGets()).toBe(before + 1);
+      expectSafeEqual(noticeTexts(), [RERUN_GENERIC], 'GET còn chờ thì vẫn chỉ có câu chung');
+      expectNoRerunDetail();
+      await page.release('heldGet', apiError(404, 'NOT_FOUND'));
+      expectSafeEqual(noticeTexts(), [NOT_FOUND], 'GET lại trả 404 thì chỉ có lỗi của trang');
+      expectNoRerunDetail();
+      expectWrites(page, [RERUN_COMMAND]);
+    });
+
+    /** Thư bị từ chối hoặc ẩn một lần, bấm Thử lại thì xem lại được, rồi mới gửi Chạy lại. */
+    const setupRerunAfterDenial = async (cause: keyof typeof deny) => {
+      const page = await setup();
+      if (cause !== 'dấu ẩn') {
+        page.state.get = 'hold';
+        await page.refetch();
+      }
+      await act(() => deny[cause](page));
+      await settle();
+      expectSafe(!isShown(301), 'Lần từ chối đầu phải ẩn thư');
+      page.state.heldGet = createDeferred<void>();
+      page.state.get = 'serve';
+      await clickButton('Thử lại');
+      await waitForDetail();
+      await settle();
+      page.state.write = 'hold';
+      page.answerWith({
+        email: makeQueued({ version: 4, state: 'HANG_DOI_TAY', reason: 'NHIEU_THIET_BI' }),
+      });
+      await RERUN_COMMAND.send();
+      await waitForSafe(() => page.writes().length === 1, 'Chạy lại phải đang chờ');
+      page.state.get = 'hold';
+      return page;
+    };
+    const ALL_CAUSES = ['GET 403', ...CAUSES] as const;
+
+    it.each(ALL_CAUSES)(
+      '%s lần hai, bấm Thử lại, rồi mới 200: vẫn không lộ chi tiết',
+      async (cause) => {
+        const page = await setupRerunAfterDenial(cause);
+        await page.refetch();
+        await act(() => deny[cause](page));
+        await settle();
+        if (cause !== 'dấu ẩn') page.state.heldGet = createDeferred<void>();
+        await clickButton('Thử lại');
+        await settle();
+        await page.release('heldWrite');
+        expectSafeEqual(noticeTexts(), [RERUN_GENERIC], 'Bị từ chối lần hai thì chỉ có câu chung');
+        expectNoRerunDetail();
+        expectWrites(page, [RERUN_COMMAND]);
+      },
+    );
+
+    it.each(ALL_CAUSES)(
+      '%s trước khi gửi, lúc chờ không bị từ chối: vẫn báo đủ chi tiết',
+      async (cause) => {
+        const page = await setupRerunAfterDenial(cause);
+        await page.release('heldWrite');
+        expectSafeEqual(noticeTexts(), [RERUN_DETAIL], 'Lệnh mới của thư đang xem phải báo đủ');
+        expectWrites(page, [RERUN_COMMAND]);
+      },
+    );
+
+    it.each(
+      ALL_CAUSES.flatMap((cause) =>
+        [404, 500].map((status) => ({
+          cause,
+          status,
+          code: status === 404 ? 'NOT_FOUND' : 'INTERNAL_ERROR',
+        })),
+      ),
+    )(
+      '$cause, bấm Thử lại, rồi mới 200, GET lại lỗi $status: không lộ chi tiết',
+      async ({ cause, status, code }) => {
+        const page = await setupRerun();
+        await page.refetch();
+        await act(() => deny[cause](page));
+        await settle();
+        // Dấu ẩn không hủy GET đang chạy, nên bấm Thử lại dùng tiếp GET đó thay vì gửi thêm.
+        const newGets = cause === 'dấu ẩn' ? 0 : 1;
+        if (newGets === 1) page.state.heldGet = createDeferred<void>();
+        const before = page.detailGets();
+        await clickButton('Thử lại');
+        await settle();
+        expect(page.detailGets()).toBe(before + newGets);
+        expectSafeEqual(noticeTexts(), [], 'Đang tải lại thì chưa có câu nào');
+        await page.release('heldWrite');
+        expectSafeEqual(
+          noticeTexts(),
+          [RERUN_GENERIC],
+          'Chưa xác nhận lại quyền thì chỉ có câu chung',
+        );
+        expectNoRerunDetail();
+        await page.release('heldGet', apiError(status, code));
+        expectSafeEqual(
+          noticeTexts(),
+          status === 404
+            ? [NOT_FOUND]
+            : [RERUN_GENERIC, withRetry('Máy chủ gặp sự cố. Vui lòng thử lại sau.')],
+          'Lỗi của GET mới chỉ thêm lỗi của trang, không đổi câu chung thành chi tiết',
+        );
+        expectNoRerunDetail();
+        expectWrites(page, [RERUN_COMMAND]);
+      },
+    );
   });
 
   it('T06-19: GET nền trả bản mới khi hộp sửa có nháp thì nháp giữ nguyên, lưu theo phiên bản lúc mở', async () => {
