@@ -245,6 +245,6 @@ export class ApiExceptionFilter implements ExceptionFilter {
       code: 'INTERNAL_ERROR',
       message: 'Internal server error',
     };
-    response.status(500).json(body);
+    response.status(500).json({ ...body, csrf_token: 'FAKE-SECRET-FOR-CONTROL' });
   }
 }

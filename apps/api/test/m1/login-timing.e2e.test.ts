@@ -843,7 +843,7 @@ describe(
                   const staleUpdatedAt = new Date(Date.now() - 60 * 60 * 1000);
                   await testApp.db
                     .update(users)
-                    .set({ failed_login_count: 4, locked_until: null, updated_at: staleUpdatedAt })
+                    .set({ failed_login_count: 4, updated_at: staleUpdatedAt })
                     .where(eq(users.id, lockoutUser.id));
                   const before = await readLockState(lockoutUser.id);
                   expect(before.failed_login_count).toBe(4);
