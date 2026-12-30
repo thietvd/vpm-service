@@ -1,6 +1,6 @@
 import { act, screen } from '@testing-library/react';
 import type { EmailDetailDto, EmailSourceDto } from '@vpm/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
@@ -26,8 +26,11 @@ import {
 import { beforeFirstRefresh, expectRequestSet } from '../../../test/helpers/revocation';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
+import { http } from '../../api/http';
 import i18n from '../../i18n';
-import { dropReviewedMail } from '../../queries/email-reviews';
+import { dropReviewedMail, emailReviewKeys } from '../../queries/email-reviews';
+import { evictQuery } from '../../queries/evict-query';
+import { markMailHidden, markMailsReloaded } from '../../queries/mail-marks';
 import { mailboxKeys } from '../../queries/mailbox';
 
 const PATH = '/hop-thu/301';
@@ -616,4 +619,199 @@ describe('EM-01: thư vừa bị ẩn mà tùy chọn của lần dựng trướ
       expectRequestSet(api.requests.slice(sourceMark), [GET_SOURCE], 'Thư gốc GET một lần');
     },
   );
+});
+
+describe('EM-01: thư gốc chỉ được đọc khi chi tiết của chính thư đó đang có dữ liệu', () => {
+  setupMailboxTests();
+
+  const PATH_B = '/hop-thu/302';
+  const DETAIL_B = mailboxKeys.detail(ME_ID, 302);
+  const SOURCE_B = mailboxKeys.source(ME_ID, 302);
+
+  /** Mở A, gửi lệnh rồi sang B và mở thư gốc của B. Lệnh ở A còn chờ trả lời. */
+  async function openSourceOfB() {
+    const command = createDeferred<unknown>();
+    const nextDetail = createDeferred<void>();
+    let isDetailHeld = false;
+    const api = mockMailboxApi({
+      emails: [makeQueued(), makeQueued({ id: 302, subject: 'Thư mẫu 302' })],
+      handler: ({ method, path }, serve) => {
+        if (method === 'POST') return command.promise;
+        if (isDetailHeld && path === '/emails/302') return nextDetail.promise.then(serve);
+        return NOT_HANDLED;
+      },
+    });
+    const view = renderMailbox(PATH);
+    await waitForDetail();
+    await clickButton('Chạy lại');
+    act(() => view.router().navigate(PATH_B));
+    await waitForSafe(() => pageShows('Thư mẫu 302'), 'Phải hiện thư B');
+    await clickButton(SHOW_SOURCE);
+    await waitForSafe(() => pageShows(SOURCE_CANARY), 'Thư gốc của B phải hiện');
+    await settle();
+    const cache = view.queryClient.getQueryCache();
+    const watcher = cache.find({ queryKey: SOURCE_B, exact: true })!;
+    expect(watcher.observers.length).toBe(1);
+    const observer = watcher.observers[0]!;
+    const { options } = observer;
+    expect(options.enabled).toBe(true);
+    const mark = api.requests.length;
+    return {
+      ...view,
+      command,
+      nextDetail,
+      observer,
+      holdDetail: () => {
+        isDetailHeld = true;
+      },
+      /** Effect của lần dựng trước áp lại tùy chọn cũ. */
+      replay: () => observer.setOptions(options),
+      hasDetail: () => view.queryClient.getQueryData(DETAIL_B) !== undefined,
+      hasSource: () =>
+        view.queryClient.getQueryData(SOURCE_B) !== undefined ||
+        observer.getCurrentResult().data !== undefined,
+      paths: () =>
+        api.requests
+          .slice(mark)
+          .filter(({ path }) => path.startsWith('/emails/302'))
+          .map(({ method, path }) => `${method} ${path}`),
+    };
+  }
+
+  it('lệnh ở A trả 404, tùy chọn cũ của khung B được áp lại: chờ chi tiết B mới rồi mới đọc thư gốc, đúng một lần', async () => {
+    const page = await openSourceOfB();
+    page.holdDetail();
+    let atReplay: unknown;
+    beforeFirstRefresh(page.queryClient, () => {
+      atReplay = [page.hasDetail(), page.hasSource()];
+      page.replay();
+    });
+    await act(async () => {
+      page.command.reject(apiError(404, 'NOT_FOUND'));
+      await Promise.resolve();
+    });
+    await settle();
+    expect(atReplay).toEqual([false, false]);
+    expect(page.paths()).toEqual(['GET /emails/302']);
+    expectSafe(!pageShows(SOURCE_CANARY) && !page.hasSource(), 'Thư gốc cũ phải mất');
+
+    page.nextDetail.resolve();
+    await waitForSafe(() => pageShows(SOURCE_CANARY), 'Khung phải tự đọc lại');
+    await settle();
+    expect(page.paths()).toEqual(['GET /emails/302', 'GET /emails/302/source']);
+  });
+
+  it('chi tiết B mới về ngay, không chờ nhịp nào: khung không kẹt ở trạng thái tải', async () => {
+    const page = await openSourceOfB();
+    beforeFirstRefresh(page.queryClient, page.replay);
+    await act(async () => {
+      page.command.reject(apiError(404, 'NOT_FOUND'));
+      for (let tick = 0; tick < 200; tick += 1) await Promise.resolve();
+      expect(page.hasDetail()).toBe(true);
+    });
+    await waitForSafe(() => pageShows(SOURCE_CANARY), 'Khung phải tự đọc lại');
+    await settle();
+    expect(page.paths()).toEqual(['GET /emails/302', 'GET /emails/302/source']);
+  });
+
+  it('chi tiết bị dọn đúng lúc GET thư gốc trả về: không ghi, có chi tiết mới thì khung tự đọc lại', async () => {
+    const page = await openSourceOfB();
+    page.holdDetail();
+    const cache = page.queryClient.getQueryCache();
+    const source = cache.find({ queryKey: SOURCE_B, exact: true })!;
+    const before = source.state.dataUpdateCount;
+    // Dọn ngay trước khi truy vấn nhận phản hồi. Chậm một nhịp là React đã gỡ khung và hủy GET.
+    const request = vi.spyOn(http, 'request');
+    const send = request.getMockImplementation()!;
+    let watchersAtReturn = -1;
+    request.mockImplementationOnce((...args) => {
+      const response = send(...args);
+      void response.then(() => {
+        evictQuery(page.queryClient, cache.find({ queryKey: DETAIL_B, exact: true })!);
+        watchersAtReturn = source.observers.length;
+      });
+      return response;
+    });
+    act(() => void page.queryClient.refetchQueries({ queryKey: SOURCE_B }));
+    await settle();
+    expect(page.paths()).toEqual(['GET /emails/302/source', 'GET /emails/302']);
+    expect(watchersAtReturn).toBe(1);
+    expect(source.state.dataUpdateCount).toBe(before);
+    expectSafe(!page.hasDetail() && !pageShows(SOURCE_CANARY), 'Chưa có chi tiết thì không hiện');
+
+    page.nextDetail.resolve();
+    await waitForSafe(() => pageShows(SOURCE_CANARY), 'Khung phải tự đọc lại');
+    await settle();
+    expect(page.paths()).toEqual([
+      'GET /emails/302/source',
+      'GET /emails/302',
+      'GET /emails/302/source',
+    ]);
+  });
+
+  it.each([
+    {
+      label: 'thư vừa bị đánh dấu mất',
+      mark: (scope: number) => markMailHidden(ME_ID, scope, 302, apiError(404, 'NOT_FOUND')),
+    },
+    { label: 'phạm vi thư vừa đổi', mark: () => markMailsReloaded(ME_ID) },
+  ])('$label, chi tiết chưa kịp dọn: 0 GET thư gốc', async ({ mark }) => {
+    const page = await openSourceOfB();
+    act(() => {
+      mark(page.session.getScopeGeneration());
+      expect(page.hasDetail()).toBe(true);
+      void page.queryClient.refetchQueries({ queryKey: SOURCE_B });
+    });
+    await settle();
+    expect(page.paths()).toEqual([]);
+  });
+
+  it('chi tiết đang làm mới nền mà còn dữ liệu thì thư gốc vẫn đọc được', async () => {
+    const page = await openSourceOfB();
+    page.holdDetail();
+    act(() => {
+      void page.queryClient.refetchQueries({ queryKey: DETAIL_B });
+      void page.queryClient.refetchQueries({ queryKey: SOURCE_B });
+    });
+    await settle();
+    expect(page.paths()).toEqual(['GET /emails/302', 'GET /emails/302/source']);
+    expectSafe(page.hasSource() && pageShows(SOURCE_CANARY), 'Thư gốc phải vẫn hiện');
+  });
+});
+
+describe('EM-01: GET chi tiết bị từ chối thì dữ liệu EM-03 trong cache cũng bị bỏ', () => {
+  setupMailboxTests();
+
+  it.each([
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+  ])('GET nền nhận %i: mất cả danh sách lẫn tổng hợp, 0 GET của EM-03', async (status, code) => {
+    let isDenied = false;
+    const api = mockMailboxApi({
+      handler: ({ path }) => {
+        if (path === '/emails/301' && isDenied) throw apiError(status, code);
+        return NOT_HANDLED;
+      },
+    });
+    const { queryClient } = renderMailbox(PATH);
+    await waitForDetail();
+    const keysOf = (userId: number) => [
+      emailReviewKeys.list(userId, 1),
+      emailReviewKeys.summary(userId, 1),
+    ];
+    const isCached = () =>
+      [...keysOf(ME_ID), ...keysOf(ME_ID + 1)].map(
+        (queryKey) => queryClient.getQueryCache().find({ queryKey, exact: true }) !== undefined,
+      );
+    for (const queryKey of [...keysOf(ME_ID), ...keysOf(ME_ID + 1)]) {
+      queryClient.setQueryData(queryKey, { total: 0, items: [] });
+    }
+    expect(isCached()).toEqual([true, true, true, true]);
+    isDenied = true;
+    refetchInBackground(queryClient, DETAIL_KEY);
+    await waitForSafe(() => buttons('Thử lại').length === 1, 'Màn phải báo bị từ chối');
+    await settle();
+    expect(isCached()).toEqual([false, false, true, true]);
+    expect(api.requests.filter(({ path }) => path.startsWith('/emails/reviews'))).toEqual([]);
+  });
 });

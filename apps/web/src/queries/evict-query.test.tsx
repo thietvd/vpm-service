@@ -16,6 +16,7 @@ import {
 } from '../../test/helpers/revocation';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
+import { useDeniedQuery } from '../pages/users/useDeniedQuery';
 import {
   denyReviews,
   dropReviewedMail,
@@ -232,23 +233,36 @@ describe('E-01: GET bắt đầu trước lượt thu hồi không ghi vào nơi
 });
 
 describe('E-01: truy vấn đã rời cache từ trước', () => {
-  it.each(Object.keys(ACTIONS) as ActionName[])(
-    '%s: khóa đã có truy vấn mới hơn thì truy vấn đó còn nguyên, observer cũ chuyển sang nó, 0 GET',
-    async (action) => {
+  it.each(
+    (Object.keys(ACTIONS) as ActionName[]).flatMap((action) => [
+      { action, moment: 'có từ trước', isDuring: false },
+      { action, moment: 'do nơi khác tạo ngay trong sự kiện removed', isDuring: true },
+    ]),
+  )(
+    '$action: khóa đã có truy vấn mới hơn, $moment, thì truy vấn đó còn nguyên, observer cũ chuyển sang nó, 0 GET',
+    async ({ action, isDuring }) => {
       const { client, gets, old, observers, watch, read } = open([true], true);
       gets[0]!.resolve({ version: 2 });
       await settle();
       expect(read().shown).toEqual([{ version: 2 }]);
-      client.getQueryCache().remove(old);
-      client.setQueryData(KEY, { version: 5 }, { updatedAt: 5_000 });
-      const newer = client.getQueryCache().find({ queryKey: KEY, exact: true })!;
-      const other = watch(true);
-      other.subscribe(() => undefined);
-      observers.push(other);
+      const cache = client.getQueryCache();
+      const created: (Query | undefined)[] = [];
+      const stop = cache.subscribe((event) => {
+        if (event.type !== 'removed' || event.query !== old) return;
+        stop();
+        client.setQueryData(KEY, { version: 5 }, { updatedAt: 5_000 });
+        created.push(cache.find({ queryKey: KEY, exact: true }));
+        const other = watch(true);
+        other.subscribe(() => undefined);
+        observers.push(other);
+      });
+      if (!isDuring) cache.remove(old);
+      expect(created.length).toBe(isDuring ? 0 : 1);
 
       ACTIONS[action](client, old);
       await settle();
-      expect(client.getQueryCache().find({ queryKey: KEY, exact: true }) === newer).toBe(true);
+      expect(created.length).toBe(1);
+      expect(cache.find({ queryKey: KEY, exact: true }) === created[0]).toBe(true);
       expect(read()).toStrictEqual({
         cached: { data: { version: 5 }, dataUpdatedAt: 5_000, isInvalidated: false },
         shown: [{ version: 5 }, { version: 5 }],
@@ -581,6 +595,7 @@ describe('E-11: danh sách EM-03 đã xong ở mạng, rời màn, rồi thư A 
   it.each([
     { label: 'PUT kiểm tay 404', via: 'review', reply: 404, sent: [PUT_REVIEW] },
     { label: 'gọi thẳng dropReviewedMail', via: 'drop', reply: 404, sent: [] },
+    { label: 'EM-02 nhận 403', via: 'forbid', reply: 403, sent: [] },
     { label: 'lệnh ở EM-02 trả 404', via: 'actions', reply: 404, sent: [REPROCESS] },
     { label: 'lệnh ở EM-02 trả 403', via: 'actions', reply: 403, sent: [REPROCESS] },
     {
@@ -630,6 +645,8 @@ describe('E-11: danh sách EM-03 đã xong ở mạng, rời màn, rồi thư A 
           await writes.result.current.review.save({ input: REVIEW_INPUT, expectedScope: scope });
         } else if (via === 'actions') {
           await writes.result.current.actions.reprocess({ expectedScope: scope });
+        } else if (via === 'forbid') {
+          forbidMails(client, ME_ID);
         } else {
           dropReviewedMail(client, ME_ID, 501, scope, apiError(404, 'NOT_FOUND'));
         }
@@ -685,6 +702,101 @@ describe('E-11: danh sách EM-03 đã xong ở mạng, rời màn, rồi thư A 
     expect(screen.result.current).toEqual(FRESH);
     expectRequestSet(requests.slice(4), [GET.reviews, GET.summary], 'Mỗi khóa GET lại một lần');
   });
+});
+
+describe('GET nền nhận 404, màn chưa kịp tắt truy vấn thì EM-03 mất quyền', () => {
+  beforeEach(() => {
+    clearMailMarks();
+    clearScopedWriteState();
+  });
+
+  it.each([
+    {
+      kind: 'source',
+      queryKey: mailboxKeys.source(ME_ID, 501),
+      useWatched: (enabled: boolean) => useEmailSource(501, enabled),
+    },
+    {
+      kind: 'equipment',
+      queryKey: equipmentKeys.listEquipment(ME_ID, EQUIPMENT_QUERY),
+      useWatched: (enabled: boolean) => useListEquipment(EQUIPMENT_QUERY, enabled),
+    },
+  ] as const)(
+    '$kind: observer trống ngay, sau khi GET muộn ghi, và sau khi đăng ký lại',
+    async ({ kind, queryKey, useWatched }) => {
+      const copies = Object.fromEntries(
+        ['#1', '#2', '#4'].map((round) => [`${kind}${round}`, copyOf(`${kind}${round}`)]),
+      );
+      const labelOf = createLabeler(copies);
+      let round = 0;
+      vi.spyOn(http, 'request').mockImplementation(() => {
+        round += 1;
+        return round === 3
+          ? Promise.reject(apiError(404, 'NOT_FOUND'))
+          : Promise.resolve(copies[`${kind}#${round}`]);
+      });
+      const client = createTestQueryClient();
+      const hook = renderHook(
+        () => {
+          const denied = useDeniedQuery(queryKey);
+          return useWatched(denied.deniedError === null).data;
+        },
+        { wrapper: sessionOf().createWrapper(client) },
+      );
+      await settle();
+      expect(labelOf(hook.result.current)).toBe(`${kind}#1`);
+      const old = client.getQueryCache().find({ queryKey, exact: true })!;
+      expect(old.observers.length).toBe(1);
+      const observer = old.observers[0]!;
+      const { options } = observer;
+      const held = holdWrite(old);
+      const refetch = () => {
+        old.fetch(undefined, { cancelRefetch: true }).catch(() => undefined);
+      };
+      act(refetch);
+      await settle();
+      expect(held.isHeld()).toBe(true);
+
+      const read = () => [
+        labelOf(client.getQueryData(queryKey)),
+        labelOf(observer.getCurrentResult().data),
+      ];
+      const seen: Record<string, unknown> = {};
+      await act(async () => {
+        refetch();
+        for (let tick = 0; tick < 50 && old.state.status !== 'error'; tick += 1) {
+          await Promise.resolve();
+        }
+        seen['tùy chọn cũ còn nguyên'] = observer.options === options && options.enabled === true;
+        denyReviews(client, ME_ID, apiError(403, 'FORBIDDEN'));
+        seen['lúc thu hồi'] = read();
+        held.write();
+        seen['GET muộn đã ghi'] = [labelOf(old.state.data), ...read()];
+      });
+      expect(seen).toEqual({
+        'tùy chọn cũ còn nguyên': true,
+        'lúc thu hồi': ['trống', 'trống'],
+        'GET muộn đã ghi': [`${kind}#2`, 'trống', 'trống'],
+      });
+      await settle();
+      expect([...read(), labelOf(hook.result.current)]).toEqual(['trống', 'trống', 'trống']);
+      expect(round).toBe(3);
+
+      hook.unmount();
+      const shown: string[] = [];
+      const see = () => shown.push(labelOf(observer.getCurrentResult().data));
+      observer.setOptions(options);
+      see();
+      observer.subscribe(see);
+      see();
+      observer.updateResult();
+      see();
+      await settle();
+      expect([...new Set(shown)]).toEqual(['trống', `${kind}#4`]);
+      expect(read()).toEqual([`${kind}#4`, `${kind}#4`]);
+      expect(round).toBe(4);
+    },
+  );
 });
 
 describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi bị thu hồi, GET mới lỗi 500', () => {
@@ -792,7 +904,7 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
         queueAlert: KEPT_EMPTY,
         detail: KEPT_EMPTY,
         source: DISCARDED,
-        // Không thuộc diện dọn, nên GET muộn ghi vào như thường.
+        // Không phải mất quyền chung nên không thuộc diện dọn, GET muộn ghi vào như thường.
         equipment: ['equipment#2', 'equipment#2', 'equipment#2'],
         reviews: ['reviews#2', 'reviews#2', 'reviews#2'],
         summary: ['summary#2', 'summary#2', 'summary#2'],
@@ -810,12 +922,11 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
         detail: KEPT_EMPTY,
         source: DISCARDED,
         equipment: KEPT_EMPTY,
-        // EM-02 và EM-03 không cùng mở, dữ liệu EM-03 rời cache ngay khi rời màn (`gcTime: 0`).
-        reviews: ['reviews#2', 'reviews#2', 'reviews#2'],
-        summary: ['summary#2', 'summary#2', 'summary#2'],
+        reviews: KEPT_EMPTY,
+        summary: KEPT_EMPTY,
       },
       mailB: BOTH_GONE,
-      sent: [GET.equipment],
+      sent: [GET.equipment, GET.reviews, GET.summary],
     },
     {
       label: 'denyReviews (EM-03 nhận 403)',
@@ -870,6 +981,33 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
         source: DISCARDED,
         equipment: KEPT_EMPTY,
         reviews: ['reviews#1 đã bỏ A', 'reviews#1 đã bỏ A', 'reviews#1 đã bỏ A'],
+        summary: KEPT_EMPTY,
+      },
+      mailB: BOTH_GONE,
+      sent: [
+        REPROCESS,
+        GET.list,
+        GET.queue,
+        GET.queueAlert,
+        GET.equipment,
+        GET.reviews,
+        GET.summary,
+      ],
+    },
+    {
+      label:
+        'hide (lệnh trả 403: mất quyền chung nên danh sách EM-03 cũng trống, không giữ bản lọc)',
+      reply: () => Promise.reject(apiError(403, 'FORBIDDEN')),
+      revoke: ({ handles, session }) =>
+        handles.actions!.reprocess({ expectedScope: session.getScopeGeneration() }),
+      table: {
+        list: KEPT_EMPTY,
+        queue: KEPT_EMPTY,
+        queueAlert: KEPT_EMPTY,
+        detail: DISCARDED,
+        source: DISCARDED,
+        equipment: KEPT_EMPTY,
+        reviews: KEPT_EMPTY,
         summary: KEPT_EMPTY,
       },
       mailB: BOTH_GONE,
