@@ -1,5 +1,6 @@
 import { parseOptions } from '@node-rs/argon2';
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import {
   checkPasswordPolicy,
   generateTempPassword,
@@ -43,11 +44,11 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
   it('hashes with Argon2id (m=19456, t=2, p=1) and verifies across NFC/NFD', async () => {
     const plainNfc = 'MậtKhẩuViệtNam#2026'.normalize('NFC');
     const plainNfd = 'MậtKhẩuViệtNam#2026'.normalize('NFD');
-    expect(plainNfc).not.toBe(plainNfd);
+    expectSafe(plainNfc !== plainNfd, 'NFC and NFD test passwords must differ before hashing');
 
     const h1 = await hashPassword(plainNfc);
     const h2 = await hashPassword(plainNfc);
-    expect(h1).not.toBe(h2);
+    expectSafe(h1 !== h2, 'hashPassword must produce distinct Argon2id hashes per call');
     expect(h1.startsWith('$argon2id$')).toBe(true);
 
     const parsed = parseOptions(h1);
@@ -105,7 +106,7 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
 
     const inputs = Array.from({ length: 8 }, (_, idx) => `ConcurrentPw#${idx}_Valid!`);
     const hashes = await Promise.all(inputs.map((pw) => hashPassword(pw)));
-    expect(hashes).toHaveLength(8);
+    expectSafe(hashes.length === 8, 'concurrent hashPassword batch must return 8 hashes');
     const verifications = await Promise.all(
       hashes.map((h, idx) => verifyPassword(h, inputs[idx] ?? '')),
     );
@@ -167,8 +168,8 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
     const samples = new Set<string>();
     for (let i = 0; i < 30; i += 1) {
       const temp = generateTempPassword();
-      expect(temp).toHaveLength(16);
-      expect(temp).toMatch(base58Re);
+      expectSafe(temp.length === 16, 'generated temp password must be 16 characters long');
+      expectSafe(base58Re.test(temp), 'generated temp password must match Base58 charset');
       expect(checkPasswordPolicy(temp, 'admin.example')).toBeNull();
       samples.add(temp);
     }
