@@ -56,7 +56,7 @@ API, tiến trình nền và bước đổi cấu trúc CSDL đang dùng chung t
 | `apps/api/src/db/client.ts`, `db.module.ts` | `bossOptions` nhận cờ, mục C |
 | `apps/api/src/db/app-grants.ts`, `cli/migrate.ts` (mới) | Mục B, C |
 | `deploy/postgres-init.sh`, `compose.yaml`, `db-restore.sh`, `smoke.sh`, `README.md` | Mục D, E |
-| `apps/api/test/helpers/test-db.ts` | Chế độ chạy bằng `vpm_app`, mục F |
+| `apps/api/test/**` | Chế độ chạy bằng `vpm_app`, mục F. Chỉ đổi kết nối của câu dựng dữ liệu, không đổi khẳng định |
 | `.github/workflows/ci.yml` | Câu hỏi 2, mục F |
 | `docs/thiet-ke/kien-truc.md` | Một đoạn: hai tài khoản, ai dùng gì |
 
@@ -105,11 +105,12 @@ export async function applyAppGrants(db: Db): Promise<void>;
 | `drizzle.__drizzle_migrations` | `SELECT` |
 | Mọi sequence ở `public`, `pgboss` | `USAGE, SELECT` |
 | Hàm | Không cấp thêm, dùng quyền mặc định của PostgreSQL |
+| Database | Không cấp thẳng quyền nào |
 
 Không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`. Không cho `vpm_app` làm thành viên của `vpm`. Vai trò chưa có thì dừng với mã `APP_ROLE_MISSING`, có quyền thừa thì `APP_ROLE_UNSAFE`; không tự tạo hay tự sửa, vì `vpm` không có quyền đó.
 
 - "Thu hết quyền cũ" gồm quyền cấp thẳng cho `vpm_app` trên: database hiện tại, ba schema, mọi bảng, sequence, hàm trong ba schema (có cả `drizzle.__drizzle_migrations_id_seq`). Không đụng quyền của `PUBLIC`.
-- Database: cấp `CONNECT`, không cấp `CREATE`, `TEMPORARY`. `PUBLIC` mặc định đã có `CONNECT`, `TEMPORARY`; giữ nguyên.
+- Database: **không cấp thẳng** quyền nào, chỉ thu. `vpm_app` kết nối bằng quyền `CONNECT` mặc định của `PUBLIC`. Lý do: `pg_restore` ở đây không có `--create` nên quyền cấp thẳng trên database mất sau phục hồi; và `db-restore.sh` chặn CSDL cũ bằng cách thu `CONNECT` của `PUBLIC`, cấp thẳng thì `vpm_app` vẫn vào được.
 - Cả ba schema phải có sẵn; thiếu thì để lỗi của PostgreSQL ném ra, cả giao dịch hủy. `applyAppGrants` chỉ được gọi sau hai bước migrate.
 
 ### C. `cli/migrate.ts` và `pg-boss`
@@ -119,7 +120,7 @@ Không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`. Không cho `vpm_app` làm thà
 /** Dùng chung cho lệnh và cho kiểm thử. Ném `MigrateError` khi hỏng. */
 export async function migrateDatabase(opts: { url: string; migrationsDir?: string }): Promise<void>;
 export class MigrateError extends Error {
-  // message = '<BƯỚC> <MÃ>', ví dụ 'BOSS_MIGRATE 42501', 'BOSS_DOCTOR DRIFT', 'GRANTS APP_ROLE_MISSING'
+  // message = '<BƯỚC> <MÃ>', ví dụ 'MIGRATE 42501', 'BOSS_MIGRATE EXIT_1', 'BOSS_DOCTOR DRIFT', 'ROLE APP_ROLE_MISSING'
   constructor(step: 'ROLE' | 'MIGRATE' | 'BOSS_MIGRATE' | 'BOSS_DOCTOR' | 'GRANTS' | 'VERIFY', code: string);
 }
 ```
@@ -139,7 +140,11 @@ Thứ tự, hỏng ở đâu thì dừng và thoát 1 ở đó:
 
 - Dùng lệnh `migrate` của gói, **không** dùng `boss.start()` với `migrate: true`. Bản 12.43.0 để lại một phần việc của lần nâng (tạo chỉ mục) cho tiến trình nền chạy sau. Phần đó cần quyền chủ bảng nên `vpm_app` không làm được; lệnh của gói làm hết tại chỗ.
 - Gọi bằng `execFile(process.execPath, [createRequire(import.meta.url).resolve('pg-boss/dist/cli.js'), 'migrate'])`, không qua shell (gói không khai `exports` nên đường dẫn này dùng được). Địa chỉ CSDL truyền qua biến môi trường `PGBOSS_DATABASE_URL` của riêng tiến trình con, không nằm trên dòng lệnh. Môi trường của tiến trình con chỉ có `PGBOSS_DATABASE_URL` và `PATH`.
-- **Không in** đầu ra của lệnh con, `message`, `stack` hay địa chỉ CSDL, kể cả lỗi của chính tiến trình cha. Chỉ in `MigrateError.message`. `<MÃ>` là `sqlStateOf(err)` với lỗi của tiến trình cha, `EXIT_<mã thoát>` với lệnh con; không dò mã trong đầu ra chữ.
+- **Không in** đầu ra của lệnh con, `message`, `stack` hay địa chỉ CSDL, kể cả lỗi của chính tiến trình cha. Chỉ in `MigrateError.message`. Không dò mã trong đầu ra chữ. `<MÃ>`:
+  - `AppRoleError`: chính `message` của nó.
+  - Lỗi khác của tiến trình cha: `sqlStateOf(err)`, ra `UNKNOWN` thì thử `sqlStateOf(err.cause)`, vì Drizzle bọc lỗi của PostgreSQL trong `cause`. Làm ở `cli/migrate.ts`, không đổi `sqlStateOf`.
+  - Lệnh con: `EXIT_<mã thoát>`; riêng bước `BOSS_DOCTOR` là `DRIFT`.
+  - Bước `VERIFY` còn migration chưa chạy: `PENDING`.
 - `createDb` nhận thêm `opts.bossMigrate?: boolean`, mặc định `true`. `db.module.ts` truyền `env.migrateOnStart`. `false` thì `bossOptions()` có thêm `migrate: false`; `worker` khi đó chỉ kiểm phiên bản, thiếu hoặc cũ thì dừng. Không cần `createSchema: false`: với `migrate: false` gói không đi vào đường tạo schema. Phần `supervise`, `schedule` của `worker` giữ nguyên.
 
 ### D. Gói cài
@@ -161,7 +166,8 @@ Thứ tự, hỏng ở đâu thì dừng và thoát 1 ở đó:
       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
     ```
 
-  - Mọi câu nói `api` tự chạy migration, ở `README.md` và ở `db-restore.sh`, sửa thành lệnh `migrate`. Tìm bằng `rg -n 'migration' deploy/`.
+  - Mọi câu nói `api` tự chạy migration, ở `README.md` và ở `db-restore.sh`, sửa thành lệnh `migrate`. Tìm bằng `rg -n 'migration' deploy/`, cộng các câu không có chữ đó: README dòng 30, 45, 185, 239.
+  - README dòng 239: nhánh "Cấu trúc CSDL không đổi" chỉ dùng khi bước 3B dừng **trước khi chạy `migrate`**. Đã chạy `migrate`, kể cả hỏng giữa chừng, thì đi nhánh phục hồi.
 - **Máy đã cài trước task này** (hiện chưa có máy thật nào): một khối trong README, theo đúng thứ tự:
   1. Thêm `APP_DB_PASSWORD`, `APP_DATABASE_URL` vào tệp biến môi trường. Mật khẩu mới, khác hai mật khẩu cũ.
   2. Làm khối đầu của bước 3B (dừng dịch vụ, sao lưu).
@@ -182,10 +188,12 @@ Thứ tự, hỏng ở đâu thì dừng và thoát 1 ở đó:
 ### F. Chạy bộ kiểm thử bằng `vpm_app`
 
 - Biến `TEST_APP_ROLE_URL`: địa chỉ của `vpm_app` trên cùng máy chủ CSDL, tên CSDL trong địa chỉ được helper thay. Bỏ trống thì mọi thứ như hiện nay.
-- Có biến: `createTestDb` tạo CSDL như cũ, gọi `migrateDatabase` bằng tài khoản quản trị, rồi trả `db`, `handle` nối bằng `vpm_app` với `bossMigrate: false`. `TestDb` thêm `owner: DbHandle` là kết nối của tài khoản quản trị; không có biến thì `owner` chính là `handle`. `close()` đóng cả hai rồi mới xóa CSDL.
+- Có biến: `createTestDb` tạo CSDL như cũ, gọi `migrateDatabase` bằng tài khoản quản trị, rồi trả `db`, `handle` nối bằng `vpm_app` với `bossMigrate: false`. `TestDb` và `TestApp` thêm `owner?: DbHandle` là kết nối của tài khoản quản trị; `createTestDb` luôn trả, không có biến thì chính là `handle`. Để tùy chọn vì `openSnapshotDb` không có. `close()` đóng cả hai rồi mới xóa CSDL.
 - Ca nào đỏ vì `42501` thì xét từng ca: câu lệnh của **ứng dụng** thì dừng và báo trưởng nhóm, không tự thêm quyền; câu lệnh **dựng dữ liệu** của kiểm thử (tắt trigger, đổi cấu trúc, dọn bảng) thì chuyển sang `owner`. Liệt kê đủ trong PR. Không sửa khẳng định nào.
+- Bảng giả của hạ tầng kiểm thử (`test_job` ở `helpers/email-module.ts`): `owner` tạo bảng rồi cấp `SELECT, INSERT, UPDATE, DELETE` trên **riêng bảng đó** cho `vpm_app`. Không áp dụng cho bảng thật.
+- Ca kiểm chính trigger hay quyền của chủ bảng (`audit.test.ts`, ba câu sửa, xóa, làm rỗng `audit_log` đợi lỗi `append-only`) chạy trên `owner`. Phía `vpm_app` đã có ca riêng ở bảng dưới.
 - Tệp kiểm thử tự mở kết nối bằng `TEST_DATABASE_URL`, không qua `createTestDb`, giữ nguyên và được liệt kê trong PR.
-- CI: job `api-postgres` thêm một bước tạo vai trò `vpm_app` với mật khẩu giả, và một bước chạy lại kèm `TEST_APP_ROLE_URL`.
+- CI: bước "Số đo" của job `docker` đổi `psql -U vpm` thành `-U postgres`, vì `vpm` không xem được phiên của `vpm_app`. Job `api-postgres` thêm một bước tạo vai trò `vpm_app` với mật khẩu giả, và một bước chạy lại kèm `TEST_APP_ROLE_URL`.
 
 ## Tiêu chí đạt
 
@@ -199,7 +207,7 @@ Ca `P` chạy trên PostgreSQL thật (job `api-postgres`); ca `D` ở `smoke.sh
 | T12-04 P | Nối bằng `vpm_app`: `update`, `delete`, `truncate`, tắt trigger trên `audit_log`; tạo, sửa, xóa bảng; `set role vpm` đều bị từ chối, mã `42501`; `insert` vào `audit_log` được | Thêm quyền tương ứng |
 | T12-05 P | Cấp dư cho `vpm_app` rồi chạy lại: về đúng danh sách của T12-03. Chạy hai lần liền ra cùng kết quả | Phần thu quyền cũ |
 | T12-06 P | Tạo thêm một bảng rồi chạy lại: `vpm_app` đọc, ghi được | Bỏ phần cấp cho bảng mới |
-| T12-07 P | Chưa có vai trò: `APP_ROLE_MISSING`. Vai trò có `createdb`, hoặc là thành viên của chủ CSDL: `APP_ROLE_UNSAFE`. Cả ba không đổi quyền, không chạy migration nào | Từng vế của phép kiểm vai trò |
+| T12-07 P | Trên CSDL mà `vpm_app` đang có đủ quyền và còn một migration chưa chạy, gọi `migrateDatabase` lần lượt khi: thiếu vai trò (`APP_ROLE_MISSING`); có từng cờ `superuser`, `createdb`, `createrole`, `replication`, `bypassrls`; là thành viên của chủ CSDL; là thành viên của một vai trò khác (`APP_ROLE_UNSAFE`). Ca nào cũng: không đổi quyền, không chạy migration | Từng vế của phép kiểm vai trò; đưa `markNotReady` lên trước `assertAppRole` |
 | T12-08 P | `worker` thật nối bằng `vpm_app`, `bossMigrate: false`: gửi, nhận, lịch, dọn của `pg-boss` chạy hết, không có lỗi `42501` | Quyền ở `pgboss` |
 | T12-09 P | Nối bằng **tài khoản chủ** để tách cờ khỏi quyền, `bossMigrate: false`: (a) chưa có `pgboss`: dừng, không tạo schema; (b) `pgboss` ở phiên bản 48: dừng, phiên bản vẫn là 48 | `migrate: false` (cả hai nhánh đều đỏ) |
 | T12-10 P | Nâng `pg-boss` từ phiên bản 48 lên 49 (bậc này có một chỉ mục tạo ngoài giao dịch): không còn việc chờ ở `pgboss.bam`, `doctor` thoát 0. Xóa chỉ mục đó khi phiên bản đã là 49 rồi chạy lại: dừng `BOSS_DOCTOR DRIFT`, không cấp quyền | Dùng `Contractor.migrate` của `boss.start()` thay lệnh của gói; bỏ bước 4 |
@@ -208,7 +216,7 @@ Ca `P` chạy trên PostgreSQL thật (job `api-postgres`); ca `D` ở `smoke.sh
 | T12-13 D | CSDL trống mà chưa chạy `migrate`: `api` không khỏe, nhật ký có `MIGRATIONS_PENDING`. Chạy `migrate` rồi `up` thì cả bốn dịch vụ khỏe | `MIGRATE_ON_START` |
 | T12-14 D | Sao lưu rồi phục hồi: `vpm_app` có đúng quyền như trước, đăng nhập và ghi nhật ký được. Bản sao lưu bỏ hết quyền: chạy `migrate` xong thì cũng đúng như vậy | Bước `migrate` |
 | T12-15 D | Máy không có `vpm_app`: `db-restore.sh` thoát 1, câu lỗi nêu `vpm_app` và có `Chưa làm gì.`, đầu ra không có dòng `CSDL tạm:`, CSDL đang dùng nguyên vẹn | Phép kiểm vai trò: script vào pha nạp nên có dòng `CSDL tạm:` |
-| T12-16 P | `migrateDatabase` hỏng lần lượt ở từng bước 2 đến 5: thoát 1, đúng tên bước và mã; sau đó `prepareDb(false)` nối bằng `vpm_app` ném `42501` dù `drizzle.__drizzle_migrations` đã đủ dòng. Chạy lại cho xong thì khởi động được | `markNotReady`; đổi `42501` thành "0 migration" |
+| T12-16 P | Trên CSDL **đã chạy `migrateDatabase` xong một lần** (`vpm_app` đang đọc được bảng migration), chạy lại và cho hỏng lần lượt ở từng bước 2 đến 5: thoát 1, đúng tên bước và mã; sau đó `prepareDb(false)` nối bằng `vpm_app` ném `42501` dù `drizzle.__drizzle_migrations` đã đủ dòng. Chạy lại cho xong thì khởi động được | `markNotReady`; đổi `42501` thành "0 migration" |
 | T12-17 P | Ở mọi đường hỏng của T12-16 và khi sai mật khẩu: đầu ra không chứa mật khẩu, địa chỉ CSDL, câu SQL hay đầu ra của lệnh con | In `err.message`; in `stderr` của lệnh con |
 | T12-18 D | Trong lúc phục hồi (giới hạn kết nối 0): `vpm_app` không nối được vào `vpm`, kết nối đang mở bị ngắt. Xong thì nối lại được | Bỏ câu ngắt kết nối; bỏ câu đặt giới hạn |
 | T12-19 D | Khối README cho máy cũ: container `postgres` cũ không có biến mới, chạy đủ năm bước thì `vpm_app` đăng nhập được. Chạy lại bước 4: báo đã có, nhật ký `postgres` không chứa mật khẩu | Bước 3; dòng `log_min_error_statement` |
