@@ -523,7 +523,7 @@ describe('email review query and write hooks', () => {
     );
   });
 
-  it('dropReviewedMail marks hidden, bumps mails (not denied), removes inactive other mail detail, drops equipment searches; forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating', async () => {
+  it('dropReviewedMail marks hidden, bumps mails (not denied), removes inactive other mail detail, drops equipment searches, scrubs review cache by itself and replaces the in-flight GET', async () => {
     const firstGet = createDeferred<Page<EmailReviewItemDto>>();
     const secondGet = createDeferred<Page<EmailReviewItemDto>>();
     let listCalls = 0;
@@ -633,21 +633,10 @@ describe('email review query and write hooks', () => {
       queryClient.getQueryCache().findAll({ queryKey: ['equipment'] }).length === 0,
       'dropReviewedMail phải gọi dropEquipmentSearches',
     );
-    // dropReviewedMail no longer scrubs or refreshes review cache by itself; forgetReviewedMail does.
-    expectSafe(
-      queryClient.getQueryCache().find({ queryKey: summaryKey }) !== undefined,
-      'dropReviewedMail không tự dọn cache tổng hợp khi màn EM-03 chưa gọi forgetReviewedMail',
-    );
-    expect(listCalls).toBe(1);
-
-    // Now forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating.
-    act(() => {
-      forgetReviewedMail(queryClient, ME_ID, 501);
-    });
-    await settle();
+    // dropReviewedMail scrubs the review cache by itself: no EM-03 screen listens in this case.
     expectSafe(
       queryClient.getQueryCache().find({ queryKey: summaryKey }) === undefined,
-      'forgetReviewedMail phải gỡ tổng hợp không có người theo dõi',
+      'dropReviewedMail phải tự gỡ tổng hợp không có người theo dõi',
     );
     expect(listCalls).toBe(2);
 
@@ -659,13 +648,14 @@ describe('email review query and write hooks', () => {
       'GET đầu đã hủy về muộn không được dựng lại thư',
     );
 
-    // Resolving the second GET (started after cancel) populates the fresh page with startedSeq >= seq of mark.
+    // The second GET starts inside dropReviewedMail, right after the hidden mark (+1) and before
+    // markMailsReloaded (+2), as on a mounted EM-03 screen: its startedSeq is not older than the mark.
     secondGet.resolve({ total: 1, items: [itemB] });
     await settle();
     expectSafe(
       result.current.list.data?.items.length === 1 &&
         result.current.list.data.items[0]?.email.id === 502 &&
-        result.current.list.data.startedSeq === seqBeforeDrop + 2,
+        result.current.list.data.startedSeq === seqBeforeDrop + 1,
       'GET mới sau khi hủy phải cập nhật đúng và mang startedSeq đọc trước khi gửi',
     );
   });

@@ -29,7 +29,12 @@ export function EmailSourcePanel({
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const { me } = useSession();
   const denied = useDeniedQuery(mailboxKeys.source(me?.id ?? null, emailId));
-  const sourceQuery = useEmailSource(emailId, denied.deniedError === null, isAllowedNow, onForbidden);
+  const sourceQuery = useEmailSource(
+    emailId,
+    denied.deniedError === null,
+    isAllowedNow,
+    onForbidden,
+  );
   const source = toSourceState(sourceQuery, denied);
 
   if (source.data === undefined) {

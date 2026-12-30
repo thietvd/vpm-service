@@ -8,7 +8,7 @@ import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { useSessionReady } from '../session/useSessionReady';
-import { useScopedQuery } from './scoped-query';
+import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import { runScopedWrite, useScopedWrite } from './scoped-write';
 
 function trackFetchStarts(queryClient: QueryClient): () => number {
@@ -806,5 +806,116 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
       expect(result.current.error).toBe(realError);
       expect(result.current.fetchStatus).toBe('idle');
     }
+  });
+});
+
+describe('E-12: useScopedQuery báo 403 ngay khi nhận', () => {
+  const FORBIDDEN_KEY = ['scoped', 'forbidden'] as const;
+
+  /** GET số 1 đang chạy. `mark` trả lần lượt 7, 8, 9… để biết dấu được lấy lúc nào. */
+  async function open(handler: 'có' | 'không' = 'có') {
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({ me: makeMe({ id: 10, permissions: ['team.view'] }) });
+    const gets: ReturnType<typeof createDeferred<string>>[] = [];
+    const reports: { status: number; mark: number; isAborted: boolean }[] = [];
+    let nextMark = 7;
+    let lastSignal: AbortSignal | undefined;
+    const onForbidden: ForbiddenHandler = {
+      mark: () => nextMark++,
+      handle: (error, mark) => {
+        reports.push({ status: error.status, mark, isAborted: lastSignal!.aborted });
+      },
+    };
+    const hook = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: FORBIDDEN_KEY,
+          ready: true,
+          queryFn: (signal) => {
+            lastSignal = signal;
+            const next = createDeferred<string>();
+            gets.push(next);
+            return next.promise;
+          },
+          onForbidden: handler === 'có' ? onForbidden : undefined,
+        }),
+      { wrapper: session.createWrapper(queryClient) },
+    );
+    await waitFor(() => expect(gets.length).toBe(1));
+    const finish = async (error: unknown) => {
+      await act(async () => {
+        gets.at(-1)!.reject(error);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    };
+    return { queryClient, session, reports, hook, finish, nextMark: () => nextMark };
+  }
+
+  const forbidden = () => new ApiRequestError(403, 'FORBIDDEN', 'FORBIDDEN');
+
+  it('403 thì báo đúng một lần, kèm dấu lấy lúc GET bắt đầu, và màn vẫn nhận lỗi', async () => {
+    const { reports, hook, finish, nextMark } = await open();
+    // Dấu lấy khi gửi, không phải khi nhận.
+    expect(nextMark()).toBe(8);
+    await finish(forbidden());
+    expect(reports).toEqual([{ status: 403, mark: 7, isAborted: false }]);
+    expect(nextMark()).toBe(8);
+    await waitFor(() => expect(hook.result.current.isError).toBe(true));
+  });
+
+  it('mỗi GET lấy một dấu riêng', async () => {
+    const { reports, hook, finish } = await open();
+    await finish(forbidden());
+    act(() => void hook.result.current.refetch());
+    await finish(forbidden());
+    expect(reports.map(({ mark }) => mark)).toEqual([7, 8]);
+  });
+
+  it.each(['hủy truy vấn', 'gỡ truy vấn', 'rời màn'] as const)(
+    '403 đã về rồi mới %s cùng nhịp thì vẫn báo',
+    async (step) => {
+      const { queryClient, reports, hook, finish } = await open();
+      const pending = finish(forbidden());
+      if (step === 'hủy truy vấn') {
+        void queryClient.cancelQueries({ queryKey: FORBIDDEN_KEY });
+      } else if (step === 'gỡ truy vấn') {
+        queryClient.removeQueries({ queryKey: FORBIDDEN_KEY });
+      } else {
+        hook.unmount();
+      }
+      await pending;
+      expect(reports).toEqual([{ status: 403, mark: 7, isAborted: true }]);
+    },
+  );
+
+  it.each([
+    ['404', () => new ApiRequestError(404, 'NOT_FOUND', 'NOT_FOUND')],
+    ['500', () => new ApiRequestError(500, 'INTERNAL_ERROR', 'INTERNAL_ERROR')],
+    ['lỗi mạng', () => new TypeError('Failed to fetch')],
+    [
+      'lỗi khác loại nhưng có status 403',
+      () => Object.assign(new Error('không phải máy chủ'), { status: 403 }),
+    ],
+  ])('%s thì không báo', async (_label, makeError) => {
+    const { reports, hook, finish } = await open();
+    await finish(makeError());
+    await waitFor(() => expect(hook.result.current.isError).toBe(true));
+    expect(reports).toEqual([]);
+  });
+
+  it('phạm vi phiên đã đổi thì 403 của phiên cũ không báo', async () => {
+    const { session, reports, finish } = await open();
+    session.bumpScopeGeneration();
+    await finish(forbidden());
+    expect(reports).toEqual([]);
+  });
+
+  it('[Hồi quy] không khai onForbidden thì 403 là lỗi thường của truy vấn', async () => {
+    const { reports, hook, finish } = await open('không');
+    await finish(forbidden());
+    await waitFor(() => expect(hook.result.current.isError).toBe(true));
+    expect(hook.result.current.error instanceof ApiRequestError).toBe(true);
+    expect(reports).toEqual([]);
   });
 });
