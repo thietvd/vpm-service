@@ -6342,33 +6342,37 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       await waitForSafe(
         () =>
           detailBGets === 2 &&
-          within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }).hasAttribute('disabled'),
+          within(screen.getByRole('dialog'))
+            .getByRole('button', { name: 'Lưu' })
+            .hasAttribute('disabled'),
         'Khi GET B treo sau 404 thì nút Lưu phải bị khóa',
       );
       await settle();
 
-      const assertNoXInDialog = (stage: string) => {
+      const assertNoXInDialog = () => {
         const dialogText = screen.getByRole('dialog').textContent ?? '';
-        expectSafe(!dialogText.includes('SN-GOC-X'), `[${stage}] Không được còn số máy X trong hộp`);
-        expectSafe(!dialogText.includes('00908101'), `[${stage}] Không được còn mã đầu cuối X trong hộp`);
-        expectSafe(!dialogText.includes('Trạm Gốc X'), `[${stage}] Không được còn tên trạm X trong hộp`);
+        expectSafe(!dialogText.includes('SN-GOC-X'), 'Không được còn số máy X trong hộp');
+        expectSafe(!dialogText.includes('00908101'), 'Không được còn mã đầu cuối X trong hộp');
+        expectSafe(!dialogText.includes('Trạm Gốc X'), 'Không được còn tên trạm X trong hộp');
         expectSafe(
           within(screen.getByRole('dialog')).queryByTestId('picker-row-101') === null,
-          `[${stage}] Không được hiện dòng X trong kết quả tìm máy`,
+          'Không được hiện dòng X trong kết quả tìm máy',
         );
         expectSafe(
           within(screen.getByRole('dialog')).queryByTestId('picker-row-103') !== null,
-          `[${stage}] Máy Z khác máy gốc vẫn phải hiện trong kết quả tìm`,
+          'Máy Z khác máy gốc vẫn phải hiện trong kết quả tìm',
         );
       };
 
-      assertNoXInDialog('hanging');
+      assertNoXInDialog();
       expectSafe(
         !(screen.getByRole('dialog').textContent ?? '').includes('Chưa tải được bản mới.'),
         'Đang tải thì chỉ khóa Lưu, chưa hiện cảnh báo lỗi tải bản mới',
       );
       // All 6 fields stay intact and editable while unconfirmed!
-      const refInput = within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố');
+      const refInput = within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>(
+        'Mã sự cố',
+      );
       expectSafe(!refInput.disabled, 'Sáu trường vẫn phải gõ được khi unconfirmed');
       fireEvent.change(refInput, { target: { value: 'INC-F2-EDITED' } });
       expectSafe(refInput.value === 'INC-F2-EDITED', 'Phải giữ giá trị vừa gõ khi unconfirmed');
@@ -6384,9 +6388,11 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải lại' }) !== null,
         'GET B lỗi 500 phải hiện cảnh báo Chưa tải được bản mới và nút Tải lại',
       );
-      assertNoXInDialog('failed500');
+      assertNoXInDialog();
       expectSafe(
-        within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }).hasAttribute('disabled'),
+        within(screen.getByRole('dialog'))
+          .getByRole('button', { name: 'Lưu' })
+          .hasAttribute('disabled'),
         'Khi GET B lỗi 500 thì nút Lưu vẫn phải bị khóa',
       );
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
@@ -6398,10 +6404,12 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       await waitForSafe(
         () =>
           detailBGets === 3 &&
-          !within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }).hasAttribute('disabled') &&
-          (within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? '').includes(
-            'SN-GOC-X',
-          ),
+          !within(screen.getByRole('dialog'))
+            .getByRole('button', { name: 'Lưu' })
+            .hasAttribute('disabled') &&
+          (
+            within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? ''
+          ).includes('SN-GOC-X'),
         'GET B trả lại X phải mở khóa Lưu và hiện lại máy X',
       );
       expectSafe(
@@ -6551,7 +6559,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'Khi mất quyền tìm máy và chưa xác nhận GET B thì không được hiện X (displayedBaseEquipment)',
       );
       expectSafe(
-        within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }).hasAttribute('disabled'),
+        within(screen.getByRole('dialog'))
+          .getByRole('button', { name: 'Lưu' })
+          .hasAttribute('disabled'),
         'Nút Lưu phải bị khóa khi chưa xác nhận máy gốc',
       );
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
@@ -6580,12 +6590,14 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       );
       expect(manualPuts).toBe(0);
 
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Tải bản mới' }));
+      fireEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', { name: 'Tải bản mới' }),
+      );
       await waitForSafe(
         () =>
-          (within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? '').includes(
-            'SN-MOI-Y',
-          ),
+          (
+            within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? ''
+          ).includes('SN-MOI-Y'),
         'Tải bản mới phải hiện máy Y',
       );
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
@@ -6873,13 +6885,13 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         expectSafe(
           within(dlgWhilePending).queryByRole('button', { name: 'Tải bản mới' }) === null &&
             !textWhilePending.includes('Dữ liệu này vừa được thay đổi ở nơi khác'),
-          `[${finish}] Khi chính mình đang lưu không được hiện cảnh báo xung đột hay nút Tải bản mới`,
+          'Khi chính mình đang lưu không được hiện cảnh báo xung đột hay nút Tải bản mới',
         );
         expectSafe(
           !textWhilePending.includes('SN-GOC-X') &&
             !textWhilePending.includes('00908101') &&
             !textWhilePending.includes('Trạm Gốc X'),
-          `[${finish}] Máy gốc X phải bị che ngay trong khi đang lưu`,
+          'Máy gốc X phải bị che ngay trong khi đang lưu',
         );
 
         if (finish === '200') {
@@ -6900,8 +6912,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
             '[409] PUT trả 409 phải hiện cảnh báo xung đột với nút Tải bản mới',
           );
           expectSafe(
-            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố').value ===
-              'INC-F3-KEEP',
+            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố')
+              .value === 'INC-F3-KEEP',
             '[409] Nháp phải còn nguyên',
           );
         } else {
@@ -6913,8 +6925,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
             '[500] Sau khi PUT lỗi 500 xong mà máy gốc vẫn khác thì mới bật cảnh báo xung đột',
           );
           expectSafe(
-            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố').value ===
-              'INC-F3-KEEP',
+            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố')
+              .value === 'INC-F3-KEEP',
             '[500] Nháp phải còn nguyên',
           );
         }
