@@ -10,17 +10,13 @@ permissions:
   contents: read
 
 jobs:
-  # Phần nào phải chạy: xem .github/ci/scope.js. Lọc ở đây chứ không dùng `paths` của workflow, vì job bắt
-  # buộc mà không được tạo thì PR treo chờ mãi. Job này hỏng thì mọi job khác vẫn chạy.
+  # Chế độ chạy và job nào được bỏ: xem .github/ci/rules.js. Lọc ở đây chứ không dùng `paths` của workflow, vì
+  # job bắt buộc mà không được tạo thì PR treo chờ mãi. Job này hỏng thì mọi job khác vẫn chạy.
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      mergeable: ${{ steps.scope.outputs.mergeable }}
-      static: ${{ steps.scope.outputs.static }}
-      tests: ${{ steps.scope.outputs.tests }}
-      postgres: ${{ steps.scope.outputs.postgres }}
-      docker: ${{ steps.scope.outputs.docker }}
+      mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -34,20 +30,21 @@ jobs:
           BRANCH: ${{ github.head_ref }}
         run: |
           set -o pipefail
-          script=$RUNNER_TEMP/scope.mjs
-          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:.github/ci/scope.js 2>/dev/null; then
-            git show HEAD^1:.github/ci/scope.js >"$script"
-            git diff --name-only --no-renames -z HEAD^1 HEAD |
-              node "$script" "$EVENT" "$BRANCH" >"$RUNNER_TEMP/scope.txt"
+          rules=$RUNNER_TEMP/rules.mjs
+          files=$RUNNER_TEMP/files
+          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:.github/ci/rules.js 2>/dev/null; then
+            git show HEAD^1:.github/ci/rules.js >"$rules"
+            git diff --name-only --no-renames -z HEAD^1 HEAD >"$files"
           else
-            # Sau khi gộp, hoặc nhánh đích chưa có script: chạy đủ.
-            printf '%s=true\n' mergeable static tests postgres docker >"$RUNNER_TEMP/scope.txt"
+            # Sau khi gộp, hoặc nhánh đích chưa có luật: danh sách trống thì chạy đủ, nhánh đối chứng vẫn bị cấm gộp.
+            cp .github/ci/rules.js "$rules"
+            : >"$files"
           fi
-          tee -a "$GITHUB_OUTPUT" <"$RUNNER_TEMP/scope.txt"
+          node "$rules" mode "$EVENT" "$BRANCH" <"$files" | tee -a "$GITHUB_OUTPUT"
 
   check-static:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.static != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -55,16 +52,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: node --test .github/ci/scope.test.js
+      - run: node --test .github/ci/rules.test.js
       - run: pnpm lint
-      - if: ${{ needs.scope.result != 'success' || needs.scope.outputs.tests != 'false' }}
+      - if: ${{ needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode) }}
         run: pnpm typecheck
-      - if: ${{ needs.scope.result != 'success' || needs.scope.outputs.tests != 'false' }}
+      - if: ${{ needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode) }}
         run: pnpm build
 
   check-test:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.tests != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -94,7 +91,7 @@ jobs:
       - run: pnpm ${{ matrix.args }}
 
   # `check` và `web` là tên job bắt buộc của nhánh `dev`, `main`: chỉ xanh khi mọi phần phải chạy đều xanh và
-  # chỉ đúng phần được bỏ mới bị bỏ. Luật ở .github/ci/verdict.sh. Nhánh đối chứng luôn đỏ ở đây.
+  # chỉ đúng phần được bỏ mới bị bỏ. Luật ở .github/ci/rules.js. Nhánh đối chứng luôn đỏ ở đây.
   check:
     needs: [scope, check-static, check-test, api-postgres, docker]
     if: always()
@@ -104,19 +101,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
       - env:
-          SCOPE_RESULT: ${{ needs.scope.result }}
-          MERGEABLE: ${{ needs.scope.outputs.mergeable }}
-        run: >-
-          bash .github/ci/verdict.sh
-          ${{ format('check-static:{0}:{1}', needs.scope.outputs.static, needs.check-static.result) }}
-          ${{ format('check-test:{0}:{1}', needs.scope.outputs.tests, needs.check-test.result) }}
-          ${{ format('api-postgres:{0}:{1}', needs.scope.outputs.postgres, needs.api-postgres.result) }}
-          ${{ format('docker:{0}:{1}', needs.scope.outputs.docker, needs.docker.result) }}
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          rules=$RUNNER_TEMP/rules.mjs
+          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:.github/ci/rules.js 2>/dev/null; then
+            git show HEAD^1:.github/ci/rules.js >"$rules"
+          else
+            cp .github/ci/rules.js "$rules"
+          fi
+          node "$rules" verdict check
 
   web-demo:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.tests != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -132,7 +132,7 @@ jobs:
 
   web-real:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.tests != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres", "trial-docker"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -156,18 +156,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
       - env:
-          SCOPE_RESULT: ${{ needs.scope.result }}
-          MERGEABLE: ${{ needs.scope.outputs.mergeable }}
-        run: >-
-          bash .github/ci/verdict.sh
-          ${{ format('web-demo:{0}:{1}', needs.scope.outputs.tests, needs.web-demo.result) }}
-          ${{ format('web-real:{0}:{1}', needs.scope.outputs.tests, needs.web-real.result) }}
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          rules=$RUNNER_TEMP/rules.mjs
+          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:.github/ci/rules.js 2>/dev/null; then
+            git show HEAD^1:.github/ci/rules.js >"$rules"
+          else
+            cp .github/ci/rules.js "$rules"
+          fi
+          node "$rules" verdict web
 
   # GitHub coi job bắt buộc bị bỏ qua là đạt, nên `check` kiểm lại kết quả của hai job dưới đây.
   api-postgres:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.postgres != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-docker"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -195,7 +200,7 @@ jobs:
   # Dựng hai ảnh, chạy cả bốn dịch vụ rồi kiểm bằng deploy/smoke.sh. Không đẩy ảnh đi đâu.
   docker:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.docker != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || !contains(fromJSON('["docs", "trial-postgres"]'), needs.scope.outputs.mode)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
