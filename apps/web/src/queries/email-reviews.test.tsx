@@ -40,6 +40,7 @@ import {
   getRevocations,
   isMailHiddenSince,
   markMailHidden,
+  markMailsReloaded,
   markMailsRevoked,
   subscribeMailHidden,
   useMailMarks,
@@ -558,10 +559,24 @@ describe('email review query and write hooks', () => {
     const summaryKey = emailReviewKeys.summary(ME_ID, view, { line: 'CRS' });
     queryClient.setQueryData(summaryKey, makeSummary([itemA, itemB]));
 
-    // M24: call markMailsRevoked first so denied !== 0 and markMailsReloaded must preserve it!
+    // M24 / A5: call markMailsRevoked once, then markMailsReloaded TWICE in a row ->
+    // `denied` MUST keep the 403 seq (not `prev.mails`), while `mails` increments each time!
     markMailsRevoked(ME_ID);
+    const revokedSeq = currentMarkSeq();
+    expectSafe(revokedSeq > 0, 'markMailsRevoked phải đặt denied khác 0');
+    markMailsReloaded(ME_ID);
+    expectSafeEqual(
+      getRevocations(ME_ID),
+      { mails: revokedSeq + 1, denied: revokedSeq },
+      'Lần markMailsReloaded thứ nhất phải tăng mails và giữ nguyên denied của lần 403',
+    );
+    markMailsReloaded(ME_ID);
+    expectSafeEqual(
+      getRevocations(ME_ID),
+      { mails: revokedSeq + 2, denied: revokedSeq },
+      'Lần markMailsReloaded thứ hai liên tiếp phải tăng mails và vẫn giữ nguyên denied của lần 403 (không gán prev.mails)',
+    );
     const seqBeforeDrop = currentMarkSeq();
-    expectSafe(seqBeforeDrop > 0, 'markMailsRevoked phải đặt denied khác 0 trước khi gọi drop');
     const { result } = renderHook(
       () => ({
         list: useListEmailReviews(view, q),
@@ -593,8 +608,8 @@ describe('email review query and write hooks', () => {
     );
     expectSafeEqual(
       getRevocations(ME_ID),
-      { mails: seqBeforeDrop + 2, denied: seqBeforeDrop },
-      'dropReviewedMail phải tăng mails qua markMailsReloaded và giữ nguyên denied khác 0',
+      { mails: seqBeforeDrop + 2, denied: revokedSeq },
+      'dropReviewedMail phải tăng mails qua markMailsReloaded và giữ nguyên denied của lần 403',
     );
     expectSafe(
       accessEvents.length === 0,
@@ -1128,7 +1143,7 @@ describe('email review query and write hooks', () => {
     }
   });
 
-  it('M23 (useDeniedQuery): orphan Query rejecting 404 in gap before replaceObservedQuery does not kill new Query; new Query returning 404 sets deniedError and removes it', async () => {
+  it('M23 & M27 (useDeniedQuery): orphan Query rejecting 404 in gap before replaceObservedQuery does not kill new Query; when real Query rejects 404, BOTH useDeniedQuery hooks on the same key receive deniedError', async () => {
     const firstGet = createDeferred<EmailDetailDto>();
     const secondGet = createDeferred<EmailDetailDto>();
     let detailGets = 0;
@@ -1151,9 +1166,10 @@ describe('email review query and write hooks', () => {
 
     const hook = renderHook(
       () => {
-        const denied = useDeniedQuery(detailKey);
-        const query = useEmailMessage(502, denied.deniedError === null);
-        return { denied, query };
+        const denied1 = useDeniedQuery(detailKey);
+        const denied2 = useDeniedQuery(detailKey);
+        const query = useEmailMessage(502, denied1.deniedError === null);
+        return { denied1, denied2, query };
       },
       { wrapper },
     );
@@ -1188,16 +1204,23 @@ describe('email review query and write hooks', () => {
       'Query mới phải còn nguyên trong cache và khác Query mồ côi',
     );
     expectSafe(
-      hook.result.current.denied.deniedError === null,
-      'Lỗi 404 từ Query mồ côi không được đặt deniedError',
+      hook.result.current.denied1.deniedError === null &&
+        hook.result.current.denied2.deniedError === null,
+      'Lỗi 404 từ Query mồ côi không được đặt deniedError trên cả hai hook',
     );
     expect(detailGets).toBe(2);
 
-    // Now the NEW Query returns 404 -> deniedError MUST be set and new Query MUST be removed!
+    // Now the NEW Query returns 404 -> hook 1 removes it from cache (so hook 2 sees current === undefined),
+    // yet BOTH hooks MUST receive deniedError = 404 and new Query MUST be removed!
     secondGet.reject(apiError(404, 'NOT_FOUND'));
     await waitForSafe(
-      () => hook.result.current.denied.deniedError?.status === 404,
-      'GET mới trả 404 phải đặt deniedError = 404',
+      () => hook.result.current.denied1.deniedError?.status === 404,
+      'GET mới trả 404 phải đặt deniedError = 404 trên hook thứ nhất',
+    );
+    await settle();
+    expectSafe(
+      hook.result.current.denied2.deniedError?.status === 404,
+      'Hook useDeniedQuery thứ hai cùng khóa vẫn phải nhận deniedError = 404 dù hook thứ nhất đã gỡ Query khỏi cache',
     );
     const afterSecond = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true });
     expectSafe(

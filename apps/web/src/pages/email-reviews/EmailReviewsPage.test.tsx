@@ -7904,4 +7904,165 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       expect(putBodies.length).toBe(1);
     },
   );
+
+  it.each(['missing', 'hashChanged'] as const)(
+    'T05-48 (M28 screen, saving card, %s): while PUT B is in flight (not STALE_VERSION), fresh list withholds B reading & drops source cache with 0 extra GETs while keeping all 7 choices and note',
+    async (variant) => {
+      const putB = createDeferred<EmailReviewItemDto>();
+      let putBStarted = false;
+      let listCalls = 0;
+      let sourceBGets = 0;
+
+      const equipmentB = {
+        id: 102,
+        serial_no: 'SN-SAVING-M28',
+        terminal_no: '00908828',
+        equipment_type: 'I60XL',
+        station: { id: 12, name: 'Trạm Lưu M28' },
+      };
+      const baseB = makeReviewItem({
+        id: 502,
+        subject: 'Tiêu đề nhạy cảm B đang lưu M28',
+        reading_hash: REVIEW_HASH_2,
+        reading: {
+          reference_no: 'REF-SAVING-M28',
+          equipment: equipmentB,
+          fault_start_time: '2026-12-27T11:00:00+07:00',
+          fault_description: 'Mô tả lỗi nhạy cảm B đang lưu M28',
+          tower: 'RIGHT',
+          tower_inferred: false,
+          contact: {
+            name: 'Liên Hệ Lưu M28',
+            phone: '0900000828',
+            source: 'EMAIL',
+          },
+          lifecycle: 'TAO_MOI',
+        },
+        review: {
+          version: 1,
+          stale: false,
+          correct: allCorrect(),
+          note: null,
+          reviewed_by: { id: 8, full_name: 'Người Kiểm Lưu M28' },
+          reviewed_at: '2026-12-27T12:00:00+07:00',
+        },
+      });
+      const itemB: EmailReviewItemDto = {
+        ...baseB,
+        email: { ...baseB.email, received_at: '2026-12-27T11:28:00+07:00' },
+      };
+      const itemBHash3: EmailReviewItemDto = {
+        ...itemB,
+        reading_hash: REVIEW_HASH_3,
+      };
+      const receivedTimeB = formatUserDateTime('2026-12-27T11:28:00+07:00', '—');
+
+      mockEmailReviewsApi({
+        items: [itemB],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            if (req.query['status'] !== 'DONE') {
+              return { total: 0, items: [] };
+            }
+            listCalls += 1;
+            if (listCalls === 1) return { total: 1, items: [itemB] };
+            return variant === 'missing'
+              ? { total: 0, items: [] }
+              : { total: 1, items: [itemBHash3] };
+          }
+          if (req.method === 'GET' && req.path === '/emails/502/source') {
+            sourceBGets += 1;
+            return DEFAULT_SOURCE;
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/review') {
+            putBStarted = true;
+            return putB.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { queryClient } = renderEmailReviews();
+      fireEvent.click(screen.getByTestId('review-tab-DONE'));
+      await waitForCards([502]);
+
+      // Open source on B so we also verify source leaves cache on withhold.
+      fireEvent.click(cardScope(502).getByRole('button', { name: 'Xem thư gốc' }));
+      await waitForSafe(
+        () => cardScope(502).queryByTestId('email-source-content') !== null,
+        'Khung thư gốc B phải mở trước khi danh sách đổi',
+      );
+      expect(sourceBGets).toBe(1);
+
+      // Edit B and click Save -> card B is SAVING (NOT STALE_VERSION!).
+      pickFieldAnswer(502, 'equipment', false);
+      typeCardNote(502, 'Ghi chú B đang lưu M28');
+      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putBStarted, 'PUT B phải đang chạy');
+
+      // Background list reload drops B or changes B reading_hash while PUT B is STILL hanging!
+      void queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
+      await waitForSafe(
+        () =>
+          listCalls === 2 &&
+          countTextOccurrences('Nội dung thư đã ẩn', screen.getByTestId('review-card-502')) === 1,
+        'Khi thẻ B đang lưu mà danh sách mới mất B hoặc đổi vân tay thì phải ẩn nội dung B ngay',
+      );
+      await settle();
+
+      const cardB = screen.getByTestId('review-card-502');
+      const pageText = document.body.textContent ?? '';
+      for (const leaked of [
+        'SN-SAVING-M28',
+        '00908828',
+        'Trạm Lưu M28',
+        'Liên Hệ Lưu M28',
+        '0900000828',
+        'Tiêu đề nhạy cảm B đang lưu M28',
+        receivedTimeB,
+        'Người Kiểm Lưu M28',
+        'REF-SAVING-M28',
+        'Mô tả lỗi nhạy cảm B đang lưu M28',
+        SOURCE_CANARY,
+      ]) {
+        expectSafe(
+          !pageText.includes(leaked),
+          'Thẻ B đang lưu bị ẩn không được còn nội dung thư, máy, trạm, liên hệ, tiêu đề, giờ hay người kiểm',
+        );
+      }
+
+      for (const field of TEST_FIELDS) {
+        const fieldBox = within(cardB).getByTestId(`review-field-502-${field}`);
+        expectSafe(
+          countTextOccurrences('—', fieldBox) === 1,
+          'Cả bảy giá trị đọc trên thẻ B đang lưu phải thay bằng dấu gạch ngang',
+        );
+      }
+
+      expectSafe(
+        within(cardB).queryByRole('button', { name: 'Xem thư gốc' }) === null &&
+          within(cardB).queryByRole('button', { name: 'Ẩn thư gốc' }) === null &&
+          within(cardB).queryByTestId('email-source-content') === null,
+        'Thẻ B đang lưu bị ẩn không được dựng nút hay khung thư gốc',
+      );
+      await waitForSafe(
+        () =>
+          queryClient.getQueryCache().find({ queryKey: mailboxKeys.source(ME_ID, 502) }) ===
+          undefined,
+        'Thư gốc B phải rời cache khi thẻ B đang lưu bị ẩn',
+      );
+      expect(sourceBGets).toBe(1);
+
+      expectCardState(502, {
+        answers: allCorrect('equipment'),
+        note: 'Ghi chú B đang lưu M28',
+        locked: true,
+        saveDisabled: true,
+      });
+
+      // Clean up pending PUT.
+      putB.reject(apiError(500, 'INTERNAL_ERROR'));
+      await settle();
+    },
+  );
 });
