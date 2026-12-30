@@ -24,6 +24,7 @@ import {
 import {
   blankPages,
   clickSafely,
+  expectEventually,
   expectState,
   fillField,
   readInputValue,
@@ -82,6 +83,25 @@ async function waitModalReady(dialog: ReturnType<PwPage['getByRole']>): Promise<
       dialog.evaluate((el) => Number.parseFloat(window.getComputedStyle(el).opacity)),
     )
     .toBe(1);
+}
+
+/** Chờ bố cục trang và hiệu ứng nút (vd Đang lưu -> Lưu) trong hộp lắng hẳn trước khi đo tràn. */
+async function waitDialogLayoutSettled(
+  page: PwPage,
+  dialog: Locator,
+  width: number,
+  height: number,
+): Promise<void> {
+  await setViewportAndWaitLayout(page, width, height);
+  await expectEventually(
+    () =>
+      dialog.evaluate(
+        (el) =>
+          el.querySelector('button[data-loading="true"]') === null &&
+          el.getAnimations({ subtree: true }).every((item) => item.playState !== 'running'),
+      ),
+    'Hiệu ứng và bố cục trong hộp phải lắng hẳn trước khi đo',
+  );
 }
 
 function expectStationsUnchanged(
@@ -1894,6 +1914,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
           'checked',
           'Ô chọn thành viên nháp phiên B',
         );
+        await waitDialogLayoutSettled(pageB, dialogB, width, height);
         await expectNoOverflowInPageAndDialogs(pageB);
         if (width <= 390) {
           await touchTargetsSafely(dialogB, 'Hộp nhóm xung đột trên điện thoại');
@@ -1991,6 +2012,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
           'disabled',
           'Nút lưu kiểm bố cục',
         );
+        await waitDialogLayoutSettled(pageB, dialogB, width, height);
         await expectNoOverflowInPageAndDialogs(pageB);
         if (width <= 390) {
           await touchTargetsSafely(dialogB, 'Hộp nhóm xung đột trên điện thoại');
@@ -2124,7 +2146,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
           const st = currentStation!;
 
           await adminPage.setViewportSize({ width: combo.width, height: combo.height });
-          await withLiveServers(() => adminPage.goto('/tram-dich-vu'));
+          await withLiveServers(() => adminPage.goto('/tram'));
           await setViewportAndWaitLayout(adminPage, combo.width, combo.height);
           await clickSafely(
             adminPage.getByRole('button', { name: stUi.editStation(st.name), exact: true }),
@@ -2160,6 +2182,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
             'disabled',
             'Nút lưu trạm lúc xung đột',
           );
+          await waitDialogLayoutSettled(adminPage, stDialog, combo.width, combo.height);
           await expectNoOverflowInPageAndDialogs(adminPage);
           if (combo.width <= 390) {
             await touchTargetsSafely(stDialog, 'Hộp trạm xung đột trên điện thoại');
