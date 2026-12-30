@@ -647,7 +647,7 @@ export class TeamsService {
       const otherTeamIds = toAdd
         .map((uid) => lockedUsers.get(uid)?.team_id ?? null)
         .filter((tid): tid is number => tid !== null && tid !== id);
-      await bumpTeamVersions(tx, otherTeamIds, now, caller.userId);
+      await bumpTeamVersions(tx, otherTeamIds, now, input.lead_user_id);
 
       auditRows.push(
         ...auditDiff(
