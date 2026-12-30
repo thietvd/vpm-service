@@ -7020,14 +7020,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         reviewed_at: '2026-12-27T12:00:00+07:00',
       },
     });
-    const itemB = makeReviewItem({
+    const baseItemB = makeReviewItem({
       id: 502,
+      subject: 'Tiêu đề nhạy cảm B A4',
       reading_hash: REVIEW_HASH_2,
-      email: {
-        id: 502,
-        subject: 'Tiêu đề nhạy cảm B A4',
-        received_at: '2026-12-27T11:22:00+07:00',
-      },
       reading: {
         reference_no: 'REF-B-A4',
         equipment: sharedEquipment,
@@ -7051,6 +7047,13 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         reviewed_at: '2026-12-27T12:00:00+07:00',
       },
     });
+    const itemB: EmailReviewItemDto = {
+      ...baseItemB,
+      email: {
+        ...baseItemB.email,
+        received_at: '2026-12-27T11:22:00+07:00',
+      },
+    };
     const receivedTimeB = formatUserDateTime('2026-12-27T11:22:00+07:00', '—');
 
     const api = mockEmailReviewsApi({
