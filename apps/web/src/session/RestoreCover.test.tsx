@@ -1,10 +1,18 @@
 import { MantineProvider, Modal } from '@mantine/core';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ApiRequestError } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { Activity, useEffect, useLayoutEffect, useState } from 'react';
+import {
+  Activity,
+  StrictMode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
@@ -16,8 +24,12 @@ import { vpmTheme } from '../theme/theme';
 import { SessionProvider } from './SessionProvider';
 import { useSession } from './useSession';
 
+const ROLES_BY_ID = [['TECH'], ['COORD'], ['ADMIN', 'COORD']];
+
+// Hai người khác id thì khác cả vai trò và phạm vi trạm, để ghi nhầm một trường cũng lộ ra.
 function makeMe(overrides: Partial<MeDto> = {}): MeDto {
   const id = overrides.id ?? 10;
+  const allStations = id % 2 === 1;
   return {
     id,
     username: `restore.tester.${id}`,
@@ -26,9 +38,9 @@ function makeMe(overrides: Partial<MeDto> = {}): MeDto {
     phone: `0900000${String(id).padStart(3, '0')}`,
     locale: 'vi',
     must_change_password: false,
-    roles: ['COORD'],
+    roles: [...ROLES_BY_ID[id % 3]!],
     permissions: ['customer.view', 'equipment.view'],
-    stations: { all: false, ids: [(id % 5) + 1] },
+    stations: { all: allStations, ids: allStations ? [] : [(id % 5) + 1] },
     team_id: id + 100,
     csrf_token: `csrf-restore-${id}`,
     ...overrides,
@@ -105,7 +117,11 @@ interface MeRequestEntry {
   settled: ReturnType<typeof createDeferred<void>>;
 }
 
-function setupMeQueue(initialResponse?: () => Response) {
+/** `ignoreAbort`: lớp HTTP không nghe tín hiệu hủy, nên phản hồi cũ vẫn về tới `drain`. */
+function setupMeQueue(
+  initialResponse?: () => Response,
+  { ignoreAbort = false }: { ignoreAbort?: boolean } = {},
+) {
   const entries: MeRequestEntry[] = [];
   let reqIndex = 0;
   let mswIndex = 0;
@@ -131,7 +147,8 @@ function setupMeQueue(initialResponse?: () => Response) {
       const idx = reqIndex++;
       const entry = ensure(idx + 1);
       entry.signal = opts?.signal;
-      const promise = origRequest(method, path, opts);
+      const { signal: _signal, ...withoutSignal } = opts ?? {};
+      const promise = origRequest(method, path, ignoreAbort ? withoutSignal : opts);
       promise.then(
         () => {
           entry.coveredOnSettle = isCoverActive();
@@ -311,6 +328,67 @@ function renderAuthHarness(opts?: { isConfirmed?: () => boolean }) {
     resetUnverifiedRender: () => {
       unverifiedRender = false;
     },
+  };
+}
+
+/** Bọc provider trong `Activity` để ngắt rồi nối lại chính nó, và ghi chữ trên màn ở mỗi layout effect. */
+function renderActivityHarness(
+  opts: { onAuthScreen?: () => void; authContent?: (me: MeDto) => ReactNode } = {},
+) {
+  let sessionRef: ReturnType<typeof useSession> | null = null;
+  const layouts: string[] = [];
+
+  function AuthScreen({ me }: { me: MeDto }) {
+    useEffect(() => {
+      opts.onAuthScreen?.();
+    }, []);
+    return <>{opts.authContent?.(me) ?? `ID:${me.id}`}</>;
+  }
+
+  function Probe() {
+    const session = useSession();
+    const root = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+      sessionRef = session;
+      layouts.push(root.current?.textContent ?? '');
+    });
+    const ready = session.status === 'authenticated' && !session.isRevalidating;
+    return (
+      <div data-testid="activity-screen" ref={root}>
+        {session.status === 'anonymous' ? (
+          'ANON'
+        ) : ready && session.me ? (
+          <AuthScreen key={session.scopeSeq} me={session.me} />
+        ) : (
+          'LOADING'
+        )}
+      </div>
+    );
+  }
+
+  const tree = (mode: 'visible' | 'hidden') => (
+    <MantineProvider theme={vpmTheme}>
+      <QueryClientProvider client={queryClient}>
+        <Activity mode={mode}>
+          <SessionProvider>
+            <Probe />
+          </SessionProvider>
+        </Activity>
+      </QueryClientProvider>
+    </MantineProvider>
+  );
+
+  const view = render(tree('visible'));
+  return {
+    view,
+    layouts,
+    getSession: () => sessionRef!,
+    screenText: () => screen.getByTestId('activity-screen').textContent,
+    counters: () => {
+      const { endSeq, signInSeq, scopeSeq } = sessionRef!;
+      return { endSeq, signInSeq, scopeSeq };
+    },
+    setMode: (mode: 'visible' | 'hidden') => view.rerender(tree(mode)),
   };
 }
 
@@ -2436,8 +2514,9 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
           delete document.documentElement.dataset.vpmCovered;
           vi.restoreAllMocks();
 
-          const queue = setupMeQueue(() =>
-            HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+          const queue = setupMeQueue(
+            () => HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+            { ignoreAbort: true },
           );
           const loginStarted = createDeferred<void>();
           const loginDeferred = createDeferred<Response>();
@@ -2534,20 +2613,29 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
               expect(getSession().signInSeq, staleOutcome).toBe(1);
               expect(loginBroadcasts, staleOutcome).toEqual(['login']);
             } else {
-              // pageshow #2 chạy khi GET #2 vẫn đang bay -> hủy GET #2, mở đúng 1 GET #3
+              // pageshow #2 chạy khi GET #2 vẫn đang bay. HTTP bỏ qua tín hiệu hủy nên drain còn đợi
+              // chính GET #2: GET #3 chưa bắt đầu cho tới khi kết quả cũ thật sự về tới drain.
               const get3 = queue.ensure(3);
               act(() => {
                 dispatchPageShow(true);
               });
-              await get3.started.promise;
+              await act(async () => {
+                await flushTurn();
+              });
               expect(get2.signal?.aborted, staleOutcome).toBe(true);
               expect(isCoverActive(), staleOutcome).toBe(true);
-              expect(queue.getCount(), staleOutcome).toBe(3);
+              expect(queue.getCount(), staleOutcome).toBe(2);
 
               await act(async () => {
                 await queue.settleEntry(2, staleResp);
               });
+              await waitFor(() => expect(queue.getCount(), staleOutcome).toBe(3));
+              await get3.started.promise;
               expect(isCoverActive(), staleOutcome).toBe(true);
+              expect(screen.queryByText('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBeNull();
+              expect(screen.queryByTestId('anon-screen'), staleOutcome).toBeNull();
+              expect(getSession().signInSeq, staleOutcome).toBe(1);
+              expect(hasUnverifiedRender(), staleOutcome).toBe(false);
 
               confirmed = true;
               await act(async () => {
@@ -2783,18 +2871,24 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         full_name: 'Profile From PUT',
         email: 'put-profile@example.com',
         phone: '0900000701',
+        username: 'put.profile',
+        locale: 'en',
         team_id: 701,
       });
       const get1Profile = makeMe({
         full_name: 'Profile From GET 1',
         email: 'get1-profile@example.com',
         phone: '0900000702',
+        username: 'get1.profile',
+        locale: 'en',
         team_id: 702,
       });
       const get2Profile = makeMe({
         full_name: 'Profile From GET 2',
         email: 'get2-profile@example.com',
         phone: '0900000703',
+        username: 'get2.profile',
+        locale: 'vi',
         team_id: 703,
       });
       const putDeferred = createDeferred<Response>();
@@ -2814,7 +2908,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
             full_name: 'Profile From PUT',
             email: 'put-profile@example.com',
             phone: '0900000701',
-            locale: 'vi',
+            locale: 'en',
           });
         });
 
@@ -2868,20 +2962,28 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
       }
     });
 
-    it('PUT hồ sơ đổi phạm vi (dọn xong) về lúc chờ React bỏ che -> giữ che suốt clearScope, trả và hiện hồ sơ GET cuối, tăng scopeSeq lên 1 (M2)', async () => {
+    it('PUT hồ sơ đổi phạm vi (dọn xong) về lúc chờ React bỏ che -> giữ che suốt clearScope, trả và hiện hồ sơ GET cuối dù GET lại đổi phạm vi lần nữa, scopeSeq tăng đúng mỗi lần dọn (M2)', async () => {
       const putScopeChanged = makeMe({
         full_name: 'PUT Scope Changed',
         email: 'put-scope@example.com',
         phone: '0900000711',
+        username: 'put.scope',
+        locale: 'vi',
         team_id: 711,
+        roles: ['TECH'],
+        stations: { all: false, ids: [3, 4] },
         permissions: ['customer.view'],
       });
       const confirmedScopeChanged = makeMe({
         full_name: 'GET Confirmed Scope Changed',
         email: 'get-scope@example.com',
         phone: '0900000712',
+        username: 'get.scope',
+        locale: 'en',
         team_id: 712,
-        permissions: ['customer.view'],
+        roles: ['ADMIN', 'COORD'],
+        stations: { all: true, ids: [] },
+        permissions: ['equipment.view'],
       });
       const putDeferred = createDeferred<Response>();
       const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
@@ -2940,6 +3042,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         await get3.started.promise;
         expect(isCoverActive()).toBe(true);
         expect(queue.getCount()).toBe(3);
+        expect(getSession().scopeSeq).toBe(1);
 
         confirmed = true;
         let returnedProfile: MeDto | null = null;
@@ -2949,7 +3052,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         });
         await waitFor(() => expect(isCoverActive()).toBe(false));
         expect(queue.getCount()).toBe(3);
-        expect(getSession().scopeSeq).toBe(1);
+        expect(getSession().scopeSeq).toBe(2);
         expectSafe(
           sameMeDto(returnedProfile, confirmedScopeChanged),
           'updateProfile đổi phạm vi phải trả về đúng hồ sơ GET xác nhận',
@@ -2969,15 +3072,23 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         full_name: 'PUT Scope Fail',
         email: 'put-scope-fail@example.com',
         phone: '0900000721',
+        username: 'put.fail',
+        locale: 'vi',
         team_id: 721,
+        roles: ['TECH'],
+        stations: { all: false, ids: [3, 4] },
         permissions: ['customer.view'],
       });
       const confirmedAfterFail = makeMe({
         full_name: 'Confirmed After PUT Clear Fail',
         email: 'get-scope-fail@example.com',
         phone: '0900000722',
+        username: 'get.after.fail',
+        locale: 'en',
         team_id: 722,
-        permissions: ['customer.view'],
+        roles: ['ADMIN', 'COORD'],
+        stations: { all: true, ids: [] },
+        permissions: ['equipment.view'],
       });
       const putDeferred = createDeferred<Response>();
       const queue = setupMeQueue(() => HttpResponse.json(userA));
@@ -3025,7 +3136,13 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
 
         const get3 = queue.ensure(3);
         putDeferred.resolve(HttpResponse.json(putScopeChanged));
-        await expect(putPromise).rejects.toThrow('cancelQueries failed on PUT');
+        // Không dùng `rejects`: nếu lỗi bị nuốt thì nó in cả hồ sơ trả về.
+        const rejectedByClear = await putPromise.then(
+          () => false,
+          (error: unknown) =>
+            error instanceof Error && error.message === 'cancelQueries failed on PUT',
+        );
+        expectSafe(rejectedByClear, 'updateProfile phải báo đúng lỗi dọn phạm vi');
         await get3.started.promise;
         expect(isCoverActive()).toBe(true);
         expect(hasUnverifiedRender()).toBe(false);
@@ -4055,99 +4172,507 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
       },
     );
 
-    it('S3 (ngắt khi đang ẩn): pagehide -> ngắt provider -> nối lại -> đúng 1 GET mới, không quay vô hạn, màn hết che', async () => {
-      const userA = makeMe({ id: 94, csrf_token: 'csrf-s3-remount-a' });
+    it.each(['resolve', 'reject'] as const)(
+      'N3: signOut đang chờ dọn B -> C (%s) mà provider ngắt rồi nối lại vào D -> 0 lệnh đăng xuất, D vẫn đăng nhập (A3)',
+      async (clearOutcome) => {
+        const userB = makeMe({ id: 92, csrf_token: 'csrf-n3-b' });
+        const userC = makeMe({ id: 93, csrf_token: 'csrf-n3-c' });
+        const userD = makeMe({ id: 95, csrf_token: 'csrf-n3-d', locale: 'en' });
+        const queue = setupMeQueue(() => HttpResponse.json(userB));
+        let logoutCount = 0;
+        server.use(
+          mswHttp.post('*/api/v1/auth/logout', () => {
+            logoutCount += 1;
+            return new HttpResponse(null, { status: 204 });
+          }),
+        );
+        const cancelStarted = createDeferred<void>();
+        const cancelGate = createDeferred<void>();
+        const origCancel = queryClient.cancelQueries.bind(queryClient);
+        vi.spyOn(queryClient, 'cancelQueries').mockImplementationOnce(async (...args) => {
+          cancelStarted.resolve();
+          await cancelGate.promise;
+          if (clearOutcome === 'reject') throw new Error('cancelQueries failed after disconnect');
+          await origCancel(...args);
+        });
+
+        const harness = renderActivityHarness();
+        try {
+          await waitFor(() => expect(harness.screenText()).toBe('ID:92'));
+          act(() => {
+            harness.getSession().replaceSession(userC);
+          });
+          await cancelStarted.promise;
+          let signOutPromise!: Promise<void>;
+          act(() => {
+            signOutPromise = harness.getSession().signOut();
+          });
+
+          harness.setMode('hidden');
+          const get2 = queue.ensure(2);
+          harness.setMode('visible');
+          await get2.started.promise;
+          await act(async () => {
+            await queue.settleEntry(2, HttpResponse.json(userD));
+          });
+          await waitFor(() => expect(harness.screenText()).toBe('ID:95'));
+
+          await act(async () => {
+            cancelGate.resolve();
+            await signOutPromise;
+            await flushTurn();
+          });
+          expect(logoutCount).toBe(0);
+          expect(queue.getCount()).toBe(2);
+          expect(harness.screenText()).toBe('ID:95');
+          const session = harness.getSession();
+          expect([session.isLoggingOut, session.endSeq, session.logoutErrorCode]).toEqual([
+            false,
+            0,
+            null,
+          ]);
+          expectSafe(sameMeDto(session.me, userD), 'Phiên D phải còn nguyên sau khi thả lệnh cũ');
+        } finally {
+          cancelGate.resolve();
+          queue.releaseAll();
+          harness.view.unmount();
+        }
+      },
+    );
+
+    it('M19: signOut đang chờ dọn B -> C thì bắt đầu dọn sang D -> thả lần đầu 0 lệnh đăng xuất, thả lần sau đúng 1 lệnh mang mã của D', async () => {
+      const userB = makeMe({ id: 96, csrf_token: 'csrf-m19-b' });
+      const userC = makeMe({ id: 97, csrf_token: 'csrf-m19-c' });
+      const userD = makeMe({ id: 98, csrf_token: 'csrf-m19-d' });
+      const queue = setupMeQueue(() => HttpResponse.json(userB));
+      let logoutCount = 0;
+      let logoutCsrf: string | null = null;
+      server.use(
+        mswHttp.post('*/api/v1/auth/logout', ({ request }) => {
+          logoutCount += 1;
+          logoutCsrf = request.headers.get('x-csrf-token');
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+
+      const { getSession } = renderAuthHarness();
+      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:96'));
+
+      const gates = [createDeferred<void>(), createDeferred<void>()];
+      let clearCount = 0;
+      const origCancel = queryClient.cancelQueries.bind(queryClient);
+      vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+        const gate = gates[clearCount++];
+        await gate?.promise;
+        await origCancel(...args);
+      });
+
+      try {
+        let signOutPromise!: Promise<void>;
+        act(() => {
+          getSession().replaceSession(userC);
+          signOutPromise = getSession().signOut();
+          getSession().replaceSession(userD);
+        });
+        expect(clearCount).toBe(2);
+
+        await act(async () => {
+          gates[0]!.resolve();
+          await flushTurn();
+          await flushTurn();
+        });
+        expect(logoutCount).toBe(0);
+
+        await act(async () => {
+          gates[1]!.resolve();
+          await signOutPromise;
+        });
+        expect(logoutCount).toBe(1);
+        expectSafe(logoutCsrf === userD.csrf_token, 'Lệnh đăng xuất phải mang mã CSRF của D');
+        await waitFor(() => expect(screen.getByTestId('anon-screen')).toBeTruthy());
+        expect(getSession().endReason).toBe('logout');
+        expect(queue.getCount()).toBe(1);
+      } finally {
+        gates.forEach((gate) => gate.resolve());
+        queue.releaseAll();
+      }
+    });
+  });
+
+  // Ngắt rồi nối lại cùng một provider: React chạy hàm dọn của effect nhưng giữ trạng thái cũ.
+  describe('N1: ngắt provider là bỏ hẳn phiên, nối lại như mở trang mới', () => {
+    it.each([
+      ['có pagehide trước khi ngắt', true],
+      ['không có pagehide', false],
+    ])(
+      '%s: lúc hiện lại không có dữ liệu của A ngay từ layout effect, đúng 1 GET boot, GET trả B thì vào B (A4)',
+      async (_label, withPageHide) => {
+        const userA = makeMe({ id: 94, csrf_token: 'csrf-n1-a' });
+        const userB = makeMe({ id: 95, csrf_token: 'csrf-n1-b', locale: 'en' });
+        const queue = setupMeQueue(() =>
+          HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+        );
+        server.use(mswHttp.post('*/api/v1/auth/login', () => HttpResponse.json({ user: userA })));
+
+        const harness = renderActivityHarness();
+        try {
+          await waitFor(() => expect(harness.screenText()).toBe('ANON'));
+          await act(async () => {
+            await harness.getSession().signIn({ username: 'tester', password: 'test-password' });
+          });
+          await waitFor(() => expect(harness.screenText()).toBe('ID:94'));
+          expect(harness.counters()).toEqual({ endSeq: 1, signInSeq: 1, scopeSeq: 0 });
+          expect(queue.getCount()).toBe(1);
+
+          if (withPageHide) {
+            act(() => {
+              dispatchPageHide(true);
+            });
+          }
+          expect(isCoverActive()).toBe(withPageHide);
+
+          harness.setMode('hidden');
+          expect(isCoverActive()).toBe(false);
+          const { me, ...live } = harness.getSession().getLiveSession();
+          expectSafe(me === null, 'Ngắt provider phải bỏ hồ sơ khỏi bộ nhớ');
+          expect(live).toEqual({
+            connected: false,
+            status: 'loading',
+            isLoggingOut: false,
+            isRevalidating: false,
+          });
+
+          harness.layouts.length = 0;
+          const get2 = queue.ensure(2);
+          harness.setMode('visible');
+          expect(harness.layouts.length).toBeGreaterThan(0);
+          expect([...new Set(harness.layouts)]).toEqual(['LOADING']);
+          expect(isCoverActive()).toBe(false);
+          await get2.started.promise;
+          expect(queue.getCount()).toBe(2);
+          expect(harness.counters()).toEqual({ endSeq: 1, signInSeq: 1, scopeSeq: 1 });
+
+          await act(async () => {
+            await queue.settleEntry(2, HttpResponse.json(userB));
+          });
+          await waitFor(() => expect(harness.screenText()).toBe('ID:95'));
+          expect([...new Set(harness.layouts)]).toEqual(['LOADING', 'ID:95']);
+          expect(isCoverActive()).toBe(false);
+          expect(queue.getCount()).toBe(2);
+          expect(harness.counters()).toEqual({ endSeq: 1, signInSeq: 1, scopeSeq: 1 });
+          expectSafe(
+            sameMeDto(harness.getSession().me, userB),
+            'Sau khi nối lại, phiên phải đúng hồ sơ của GET boot',
+          );
+        } finally {
+          queue.releaseAll();
+          harness.view.unmount();
+        }
+      },
+    );
+
+    it('nối lại lúc trang còn ẩn, GET boot đạt, rồi pageshow mới tới -> che lại và hỏi đúng 1 GET nữa mới hết che (M18)', async () => {
+      const userA = makeMe({ id: 94, csrf_token: 'csrf-m18-a' });
       const freshA = makeMe({
         id: 94,
-        csrf_token: 'csrf-s3-remount-a',
-        full_name: 'Fresh After Hidden Disconnect',
+        csrf_token: 'csrf-m18-a',
+        full_name: 'Fresh After Restore',
+        username: 'fresh.94',
         email: 'fresh94@example.com',
         phone: '0900000942',
+        locale: 'en',
         team_id: 942,
       });
-      let capturedWriteCsrf: string | null = null;
+      let writeCsrf: string | null = null;
       const queue = setupMeQueue(() => HttpResponse.json(userA));
       server.use(
         mswHttp.post('*/api/v1/csrf-check', ({ request }) => {
-          capturedWriteCsrf = request.headers.get('x-csrf-token');
+          writeCsrf = request.headers.get('x-csrf-token');
           return HttpResponse.json({ ok: true });
         }),
       );
 
-      let sessionRef: ReturnType<typeof useSession> | null = null;
-      function ActivityProbe() {
-        const session = useSession();
-        useLayoutEffect(() => {
-          sessionRef = session;
-        });
-        if (session.status === 'loading' || session.isRevalidating) {
-          return <div data-testid="loading-screen">loading</div>;
-        }
-        if (session.status === 'anonymous' || !session.me) {
-          return <div data-testid="anon-screen">LOGIN_SCREEN</div>;
-        }
-        return (
-          <div>
-            <div data-testid="auth-id">{`ID:${session.me.id}`}</div>
-            <div data-testid="auth-perms">{session.me.permissions.join(',')}</div>
-          </div>
-        );
-      }
-
-      const renderTree = (mode: 'visible' | 'hidden') => (
-        <MantineProvider theme={vpmTheme}>
-          <QueryClientProvider client={queryClient}>
-            <Activity mode={mode}>
-              <SessionProvider>
-                <ActivityProbe />
-              </SessionProvider>
-            </Activity>
-          </QueryClientProvider>
-        </MantineProvider>
-      );
-
-      const view = render(renderTree('visible'));
-      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:94'));
-      expect(queue.getCount()).toBe(1);
-      expect(isCoverActive()).toBe(false);
-
+      const harness = renderActivityHarness();
       try {
-        // Che khi ẩn trang (coverSeq = 1, restoredSeq = 0, resumed đang mở)
+        await waitFor(() => expect(harness.screenText()).toBe('ID:94'));
         act(() => {
           dispatchPageHide(true);
         });
-        expect(isCoverActive()).toBe(true);
+        harness.setMode('hidden');
 
-        // Ngắt effect của provider nhưng giữ nguyên phiên (Activity hidden)
-        view.rerender(renderTree('hidden'));
-        expect(isCoverActive()).toBe(false);
-
-        // Nối lại cùng provider: không được quay vô hạn ở drain, phải phát đúng 1 GET mới (#2)
         const get2 = queue.ensure(2);
-        view.rerender(renderTree('visible'));
+        harness.setMode('visible');
+        await get2.started.promise;
+        await act(async () => {
+          await queue.settleEntry(2, HttpResponse.json(userA));
+        });
+        await waitFor(() => expect(harness.screenText()).toBe('ID:94'));
+        expect(isCoverActive()).toBe(false);
+        expect(queue.getCount()).toBe(2);
+
+        const get3 = queue.ensure(3);
+        act(() => {
+          dispatchPageShow(true);
+        });
+        expect(isCoverActive()).toBe(true);
+        await get3.started.promise;
         await act(async () => {
           await flushTurn();
         });
-        expect(queue.getCount()).toBe(2);
-        await get2.started.promise;
         expect(isCoverActive()).toBe(true);
+        expect(queue.getCount()).toBe(3);
 
         await act(async () => {
-          await queue.settleEntry(2, HttpResponse.json(freshA));
+          await queue.settleEntry(3, HttpResponse.json(freshA));
         });
         await waitFor(() => expect(isCoverActive()).toBe(false));
-        expect(queue.getCount()).toBe(2);
-        assertMeEqual(sessionRef!, freshA);
-
-        await http.request('POST', '/csrf-check', { body: { ok: true } });
+        expect(queue.getCount()).toBe(3);
+        expect(harness.counters()).toEqual({ endSeq: 0, signInSeq: 0, scopeSeq: 1 });
         expectSafe(
-          capturedWriteCsrf === freshA.csrf_token,
-          'Sau khi nối lại provider, header X-CSRF-Token phải được đồng bộ lại đúng người hiện hành',
+          sameMeDto(harness.getSession().me, freshA),
+          'Hết che thì phiên phải đúng hồ sơ của GET sau pageshow',
         );
+        await http.request('POST', '/csrf-check', { body: { ok: true } });
+        expectSafe(writeCsrf === freshA.csrf_token, 'Lệnh ghi sau khi nối lại phải mang mã của A');
       } finally {
         queue.releaseAll();
-        view.unmount();
+        harness.view.unmount();
       }
+    });
+
+    it.each(['401', '403-pcr'] as const)(
+      'nối lại đúng người A: 0 yêu cầu nghiệp vụ trước khi boot xong, phản hồi cũ bị bỏ, lệnh mới trả %s có hiệu lực (A2)',
+      async (bizStatus) => {
+        const userA = makeMe({ id: 94, csrf_token: 'csrf-a2-a' });
+        const lockedA = makeMe({ id: 94, csrf_token: 'csrf-a2-a', must_change_password: true });
+        const failure = () =>
+          bizStatus === '401'
+            ? HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Expired' }, { status: 401 })
+            : HttpResponse.json(
+                { code: 'PASSWORD_CHANGE_REQUIRED', message: 'Must change' },
+                { status: 403 },
+              );
+        const queue = setupMeQueue(() => HttpResponse.json(userA));
+        const oldStarted = createDeferred<void>();
+        const oldResponse = createDeferred<Response>();
+        let screenLoads = 0;
+        let writeCsrf: string | null = 'unset';
+        server.use(
+          mswHttp.get('*/api/v1/screen-data', () => {
+            screenLoads += 1;
+            return HttpResponse.json({ ok: true });
+          }),
+          mswHttp.get('*/api/v1/biz-old', () => {
+            oldStarted.resolve();
+            return oldResponse.promise;
+          }),
+          mswHttp.get('*/api/v1/biz-new', failure),
+          mswHttp.post('*/api/v1/csrf-check', ({ request }) => {
+            writeCsrf = request.headers.get('x-csrf-token');
+            return HttpResponse.json({ ok: true });
+          }),
+        );
+        const isRejected = (path: string) =>
+          http.request('GET', path).then(
+            () => false,
+            (error: unknown) => error instanceof ApiRequestError,
+          );
+
+        const harness = renderActivityHarness({
+          onAuthScreen: () => void http.request('GET', '/screen-data').catch(() => null),
+        });
+        try {
+          await waitFor(() => expect(harness.screenText()).toBe('ID:94'));
+          await waitFor(() => expect(screenLoads).toBe(1));
+          const oldBiz = isRejected('/biz-old');
+          await oldStarted.promise;
+
+          harness.setMode('hidden');
+          const get2 = queue.ensure(2);
+          harness.setMode('visible');
+          await get2.started.promise;
+          await http.request('POST', '/csrf-check', { body: { ok: true } });
+          expectSafe(writeCsrf === null, 'Trước khi boot xong, http không được giữ mã CSRF cũ');
+          expect(screenLoads).toBe(1);
+
+          await act(async () => {
+            await queue.settleEntry(2, HttpResponse.json(userA));
+          });
+          await waitFor(() => expect(screenLoads).toBe(2));
+
+          // Phản hồi của lần nối trước không được động tới phiên vừa xác nhận.
+          await act(async () => {
+            oldResponse.resolve(failure());
+            expect(await oldBiz).toBe(true);
+            await flushTurn();
+          });
+          expect(harness.screenText()).toBe('ID:94');
+          expect(queue.getCount()).toBe(2);
+          expect(harness.counters()).toEqual({ endSeq: 0, signInSeq: 0, scopeSeq: 1 });
+
+          const get3 = queue.ensure(3);
+          await act(async () => {
+            expect(await isRejected('/biz-new')).toBe(true);
+          });
+          if (bizStatus === '401') {
+            await waitFor(() => expect(harness.screenText()).toBe('ANON'));
+            expect(harness.getSession().endReason).toBe('expired');
+            expect(harness.counters()).toEqual({ endSeq: 1, signInSeq: 0, scopeSeq: 2 });
+            expect(queue.getCount()).toBe(2);
+          } else {
+            await get3.started.promise;
+            expect(harness.screenText()).toBe('LOADING');
+            await act(async () => {
+              await queue.settleEntry(3, HttpResponse.json(lockedA));
+            });
+            await waitFor(() => expect(harness.screenText()).toBe('ID:94'));
+            expect(queue.getCount()).toBe(3);
+            expectSafe(
+              sameMeDto(harness.getSession().me, lockedA),
+              'Phiên phải chuyển sang bắt buộc đổi mật khẩu',
+            );
+          }
+        } finally {
+          oldResponse.resolve(HttpResponse.json({ ok: true }));
+          queue.releaseAll();
+          harness.view.unmount();
+        }
+      },
+    );
+
+    it.each([
+      ['cache đã có danh sách của trạm cũ', 'cached'],
+      ['ngắt lúc clearScope đang chờ cancelQueries', 'clearing'],
+      ['GET danh sách của phiên cũ trả 200 sau khi nối lại', 'pending'],
+    ] as const)(
+      'nối lại cùng người nhưng khác trạm, %s -> không dựng và không ghi lại dữ liệu trạm cũ',
+      async (_label, timing) => {
+        const atStation = (id: number) =>
+          makeMe({ id: 94, csrf_token: 'csrf-cache-a', stations: { all: false, ids: [id] } });
+        const queue = setupMeQueue(() => HttpResponse.json(atStation(1)));
+        const oldList = createDeferred<string>();
+        const oldListStarted = createDeferred<void>();
+        const cancelStarted = createDeferred<void>();
+        const cancelGate = createDeferred<void>();
+        const listKey = ['equipment', 'listEquipment', 94, null];
+        const seen: string[] = [];
+
+        // Khóa cache của kho chỉ có mã người, không có phạm vi trạm.
+        function EquipmentList({ stationId }: { stationId: number }) {
+          const { data } = useQuery({
+            queryKey: listKey,
+            queryFn: () => {
+              if (stationId !== 1) return Promise.resolve(`list-${stationId}`);
+              oldListStarted.resolve();
+              return timing === 'pending' ? oldList.promise : Promise.resolve('list-1');
+            },
+          });
+          const text = `station-${stationId}:${data ?? 'none'}`;
+          useLayoutEffect(() => {
+            seen.push(text);
+          });
+          return <>{text}</>;
+        }
+
+        const harness = renderActivityHarness({
+          authContent: (me) => <EquipmentList stationId={me.stations.ids[0]!} />,
+        });
+        try {
+          await oldListStarted.promise;
+          const before = timing === 'pending' ? 'station-1:none' : 'station-1:list-1';
+          await waitFor(() => expect(harness.screenText()).toBe(before));
+
+          if (timing === 'clearing') {
+            const origCancel = queryClient.cancelQueries.bind(queryClient);
+            vi.spyOn(queryClient, 'cancelQueries').mockImplementationOnce(async (...args) => {
+              cancelStarted.resolve();
+              await cancelGate.promise;
+              await origCancel(...args);
+            });
+            act(() => {
+              harness.getSession().replaceSession(atStation(3));
+            });
+            await cancelStarted.promise;
+          }
+
+          harness.setMode('hidden');
+          expect(queryClient.getQueryCache().getAll().length).toBe(0);
+          seen.length = 0;
+          const get2 = queue.ensure(2);
+          harness.setMode('visible');
+          await get2.started.promise;
+          await act(async () => {
+            await queue.settleEntry(2, HttpResponse.json(atStation(2)));
+          });
+          await waitFor(() => expect(harness.screenText()).toBe('station-2:list-2'));
+
+          // Thả nốt việc của lần nối trước: không ghi đè, cũng không dọn mất cache mới.
+          await act(async () => {
+            oldList.resolve('list-1');
+            cancelGate.resolve();
+            await flushTurn();
+            await flushTurn();
+          });
+          expect(harness.screenText()).toBe('station-2:list-2');
+          expect(queryClient.getQueryData(listKey)).toBe('list-2');
+          expect([...new Set(seen)]).toEqual(['station-2:none', 'station-2:list-2']);
+          expect(queue.getCount()).toBe(2);
+          expect(harness.counters()).toEqual({ endSeq: 0, signInSeq: 0, scopeSeq: 1 });
+        } finally {
+          oldList.resolve('list-1');
+          cancelGate.resolve();
+          queue.releaseAll();
+          harness.view.unmount();
+        }
+      },
+    );
+
+    it('StrictMode lúc chưa có phiên: truy vấn vừa bắt đầu không bị xóa khỏi cache, chỉ gọi 1 lần', async () => {
+      // Giữ GET boot: boot trả 401 thì reset cũng dọn cache, không phân biệt được với lần ngắt.
+      const queue = setupMeQueue();
+      const pending = createDeferred<string>();
+      let fetches = 0;
+      let connects = 0;
+      function PublicInfo() {
+        const session = useSession();
+        const { data } = useQuery({
+          queryKey: ['public-info'],
+          queryFn: () => {
+            fetches += 1;
+            return pending.promise;
+          },
+        });
+        useEffect(() => {
+          connects += 1;
+        }, []);
+        return <div data-testid="public-info">{`${session.status}:${data ?? 'none'}`}</div>;
+      }
+      render(
+        <StrictMode>
+          <MantineProvider theme={vpmTheme}>
+            <QueryClientProvider client={queryClient}>
+              <SessionProvider>
+                <PublicInfo />
+              </SessionProvider>
+            </QueryClientProvider>
+          </MantineProvider>
+        </StrictMode>,
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId('public-info').textContent).toBe('loading:none'),
+      );
+      expect(connects).toBe(2);
+      await queue.ensure(1).started.promise;
+      await act(async () => {
+        pending.resolve('ready');
+        await flushTurn();
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('public-info').textContent).toBe('loading:ready'),
+      );
+      expect(queryClient.getQueryData(['public-info'])).toBe('ready');
+      expect(fetches).toBe(1);
+      queue.releaseAll();
     });
   });
 });

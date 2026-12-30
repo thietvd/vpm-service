@@ -136,7 +136,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     expect(uniqueLoginKeys.size).toBe(1);
 
     await http.request('POST', '/after-401', { body: { a: 1 } });
-    expect(capturedWriteCsrf).toBeNull();
+    expectSafe(capturedWriteCsrf === null, 'Sau 401, lệnh ghi không được mang mã CSRF cũ');
 
     unsubscribe();
   });
@@ -597,7 +597,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
       user: { username: string; csrf_token: string };
     };
     expect(ktvUser.username).toBe('ktv.mb1');
-    expect(ktvUser.csrf_token).not.toBe(oldToken);
+    expectSafe(ktvUser.csrf_token !== oldToken, 'Đổi vai trò phải cấp mã CSRF mới');
 
     const oldTokenAttempt = await fetch('http://localhost/api/v1/__mock/reset', {
       method: 'POST',
@@ -881,7 +881,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         save = session.current.updateProfile(profile);
         await request.mock.results[2]!.value;
       });
-      expect(session.current.me?.full_name).toBe('B');
+      expectSafe(session.current.me?.full_name === 'B', 'Phiên phải mang họ tên vừa lưu');
       expect(i18n.language).toBe('en');
       expect(request.mock.calls.length).toBe(3);
 
@@ -889,8 +889,8 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         old.resolve(makeBaseMe({ full_name: 'A', permissions }));
         await old.promise;
       });
-      expect(session.current.me?.full_name).toBe('B');
-      expect(session.current.me?.email).toBeNull();
+      expectSafe(session.current.me?.full_name === 'B', 'Phiên phải mang họ tên vừa lưu');
+      expectSafe(session.current.me?.email === null, 'Phiên phải mang email vừa lưu');
       expect(i18n.language).toBe('en');
       expect(session.current.can('equipment.view')).toBe(!narrow);
       expect(session.current.scopeSeq).toBe(narrow ? 1 : 0);
@@ -922,11 +922,17 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       await old.promise;
     });
     expect(request.mock.calls.length).toBe(2);
-    expect(session.current.me?.full_name).toBe('Scope Tester');
+    expectSafe(
+      session.current.me?.full_name === 'Scope Tester',
+      'Kết quả GET cũ không được ghi vào phiên',
+    );
     await act(async () => {
       fresh.resolve(makeBaseMe({ full_name: 'Fresh' }));
       const results = await Promise.all([first, second, third]);
-      expect(results.map((dto) => dto?.full_name)).toEqual(['Fresh', 'Fresh', 'Fresh']);
+      expectSafe(
+        results.length === 3 && results.every((dto) => dto?.full_name === 'Fresh'),
+        'Cả ba lệnh đang chờ phải nhận hồ sơ từ GET cuối',
+      );
     });
     expect(request.mock.calls.length).toBe(2);
   });
@@ -1102,7 +1108,10 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         ['POST', '/auth/logout'],
         ['GET', '/me'],
       ]);
-      expect(session.current.me?.full_name).toBe(saved.full_name);
+      expectSafe(
+        session.current.me?.full_name === saved.full_name,
+        'Phiên phải mang họ tên vừa lưu',
+      );
     },
   );
 
@@ -1913,10 +1922,10 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       staleGate.resolve();
       freshBox.value = await fresh;
     });
-    expect(freshBox.value?.full_name).toBe('Fresh');
+    expectSafe(freshBox.value?.full_name === 'Fresh', 'Lệnh mới phải nhận hồ sơ từ GET cuối');
 
     const staleResult = await stalePromise;
-    expect(staleResult?.full_name).toBe('Fresh');
+    expectSafe(staleResult?.full_name === 'Fresh', 'Lệnh cũ phải nhận hồ sơ từ GET cuối');
 
     // 3. refreshSession on 401 returns null and transitions to anonymous
     let expiredResult: MeDto | null = makeBaseMe();
