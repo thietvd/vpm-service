@@ -67,6 +67,7 @@ import {
   matchValue,
   sha256Hex,
 } from '../helpers/email-state.js';
+import { pgUrlOf } from '../helpers/pg-url.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -1973,11 +1974,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
       /** The same database, through connections of its own. */
       const openPool = async (options = '') => {
-        const url = new URL(process.env['TEST_DATABASE_URL']!);
         const [current] = extractRows<{ name: string }>(
           await testDb.db.execute(sql`SELECT current_database() AS name`),
         );
-        url.pathname = `/${current!.name}`;
+        const url = new URL(
+          pgUrlOf(process.env['TEST_DATABASE_URL']!, { database: current!.name }),
+        );
         if (options !== '') {
           url.searchParams.set('options', options);
         }

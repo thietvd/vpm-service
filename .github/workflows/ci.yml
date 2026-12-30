@@ -250,6 +250,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
           TEST_APP_ROLE_URL: postgres://vpm_app:vpm_app@localhost:5432/postgres
+          TEST_REQUIRE_APP_ROLE: '1'
 
   # Dựng hai ảnh, chạy cả bốn dịch vụ rồi kiểm bằng deploy/smoke.sh. Không đẩy ảnh đi đâu.
   docker:

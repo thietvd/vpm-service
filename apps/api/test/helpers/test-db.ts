@@ -2,9 +2,16 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { createDb, type Db, type DbHandle, sqlStateOf } from '../../src/db/client.js';
+import { pgUrlOf } from './pg-url.js';
 
 /** Names the database that `app-template.ts` has prepared. */
 export const APP_TEMPLATE_VARIABLE = 'TEST_APP_TEMPLATE_DB';
+
+const TEMPLATE_NAME_RE = /^vpm_test_template_[0-9a-f]{32}$/;
+
+export function newTemplateName(): string {
+  return `vpm_test_template_${randomUUID().replace(/-/g, '')}`;
+}
 
 const adminLogger = new AppLogger('TestDb');
 
@@ -24,23 +31,23 @@ export async function withAdminClient<T>(
   adminUrl: string,
   fn: (client: pg.Client) => Promise<T>,
 ): Promise<T> {
-  const client = new pg.Client({ connectionString: adminUrl });
+  const client = new pg.Client({ connectionString: pgUrlOf(adminUrl) });
   client.on('error', (err) => {
     adminLogger.warn(`Admin PostgreSQL client error (code=${sqlStateOf(err)})`);
   });
-  await client.connect();
+  const failure = await client.connect().then(
+    () => null,
+    (err: unknown) => sqlStateOf(err),
+  );
+  if (failure !== null) {
+    // The error itself names the server and the account.
+    throw new Error(`Cannot connect to the test server (code=${failure})`);
+  }
   try {
     return await fn(client);
   } finally {
     await client.end();
   }
-}
-
-/** The same database through `url`, which names a role of the server. */
-export function urlOfDatabase(url: string, dbName: string): string {
-  const target = new URL(url);
-  target.pathname = `/${dbName}`;
-  return target.toString();
 }
 
 /**
@@ -66,7 +73,13 @@ export async function createTestDb(): Promise<TestDb> {
   if (appRoleUrl && !template) {
     throw new Error('TEST_APP_ROLE_URL needs the global setup of Vitest');
   }
+  if (appRoleUrl && !TEMPLATE_NAME_RE.test(template!)) {
+    throw new Error('The name of the template database is not one of app-template.ts');
+  }
   const dbName = `vpm_test_${randomUUID().replace(/-/g, '')}`;
+  // Both addresses are read before the first statement: a wrong one leaves nothing to clean up.
+  const ownerUrl = pgUrlOf(testDbUrl, { database: dbName });
+  const appUrl = appRoleUrl ? pgUrlOf(appRoleUrl, { database: dbName }) : null;
   await withAdminClient(testDbUrl, async (client) => {
     await client.query(`CREATE DATABASE "${dbName}"${appRoleUrl ? ` TEMPLATE "${template}"` : ''}`);
   });
@@ -88,17 +101,17 @@ export async function createTestDb(): Promise<TestDb> {
     return handle;
   };
 
-  const ownerUrl = urlOfDatabase(testDbUrl, dbName);
   try {
     const owner = await open(ownerUrl);
-    if (!appRoleUrl) {
+    if (appUrl === null) {
       await owner.migrate();
       return { db: owner.db, handle: owner, owner, close };
     }
-    const handle = await open(urlOfDatabase(appRoleUrl, dbName), { bossMigrate: false });
+    const handle = await open(appUrl, { bossMigrate: false });
     return { db: handle.db, handle, owner, close };
   } catch (err) {
-    await close();
+    // The first error is worth more than one of the cleanup.
+    await close().catch(() => undefined);
     throw err;
   }
 }

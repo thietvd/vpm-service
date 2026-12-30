@@ -3,10 +3,13 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
-import pg from 'pg';
+import type pg from 'pg';
 import { resolveMigrationsDir } from '../../src/config/env.js';
 import { createDb, sqlStateOf, type Db, type DbHandle } from '../../src/db/client.js';
 import { extractRows } from '../../src/db/pg-utils.js';
+import { pgUrlOf } from './pg-url.js';
+import { scramVerifier } from './scram.js';
+import { withAdminClient } from './test-db.js';
 
 export const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 
@@ -23,40 +26,30 @@ export interface AppRoleDb {
   owner: DbHandle;
   /** One statement as administrator of the server, in this database. */
   admin(statement: string): Promise<void>;
+  openAdmin(): Promise<DbHandle>;
   openApp(opts?: { bossMigrate?: boolean }): Promise<DbHandle>;
   openOwner(opts?: { bossMigrate?: boolean }): Promise<DbHandle>;
   cleanup(): Promise<void>;
 }
 
-async function withAdmin<T>(database: string | null, fn: (client: pg.Client) => Promise<T>) {
-  const url = new URL(process.env['TEST_DATABASE_URL']!);
-  if (database !== null) {
-    url.pathname = `/${database}`;
-  }
-  const client = new pg.Client({ connectionString: url.toString() });
-  client.on('error', () => undefined);
-  await client.connect();
-  try {
-    return await fn(client);
-  } finally {
-    await client.end();
+/** An address can name an account in more than one way. So this asks the server who is connected. */
+export async function assertConnectedAs(
+  client: Pick<pg.Client, 'query'>,
+  role: string,
+): Promise<void> {
+  const { rows } = await client.query<{ name: string }>('SELECT current_user AS name');
+  if (rows[0]?.name !== role) {
+    throw new Error('The test is connected as another account');
   }
 }
 
 export async function createAppRoleDb(): Promise<AppRoleDb> {
+  const serverUrl = pgUrlOf(process.env['TEST_DATABASE_URL']!);
   const suffix = randomBytes(6).toString('hex');
   const role = `vpm_app_test_${suffix}`;
   const ownerRole = `vpm_owner_test_${suffix}`;
   const database = `vpm_app_db_${suffix}`;
   const flags = 'LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS';
-
-  const urlFor = (user: string, password: string): string => {
-    const url = new URL(process.env['TEST_DATABASE_URL']!);
-    url.username = user;
-    url.password = password;
-    url.pathname = `/${database}`;
-    return url.toString();
-  };
 
   const opened: DbHandle[] = [];
   const open = async (url: string, opts?: { bossMigrate?: boolean }): Promise<DbHandle> => {
@@ -67,23 +60,32 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
   // PostgreSQL refuses to drop a role that still has rights in a database, so the database goes first.
   const cleanup = async (): Promise<void> => {
     await Promise.all(opened.splice(0).map((handle) => handle.close()));
-    await withAdmin(null, async (client) => {
+    await withAdminClient(serverUrl, async (client) => {
       await client.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
       await client.query(`DROP ROLE IF EXISTS "${role}"`);
       await client.query(`DROP ROLE IF EXISTS "${ownerRole}"`);
     });
   };
 
-  const appPassword = randomBytes(18).toString('hex');
-  const ownerPassword = randomBytes(18).toString('hex');
+  const createRole = async (client: pg.Client, name: string): Promise<string> => {
+    const password = randomBytes(18).toString('hex');
+    // Only what the server stores: a statement can end up in its log.
+    await client.query(`CREATE ROLE "${name}" ${flags} PASSWORD '${scramVerifier(password)}'`);
+    return pgUrlOf(serverUrl, { user: name, password, database });
+  };
+
   try {
-    await withAdmin(null, async (client) => {
-      await client.query(`CREATE ROLE "${ownerRole}" ${flags} PASSWORD '${ownerPassword}'`);
-      await client.query(`CREATE ROLE "${role}" ${flags} PASSWORD '${appPassword}'`);
+    const { ownerUrl, appUrl } = await withAdminClient(serverUrl, async (client) => {
+      const urls = {
+        ownerUrl: await createRole(client, ownerRole),
+        appUrl: await createRole(client, role),
+      };
       await client.query(`CREATE DATABASE "${database}" OWNER "${ownerRole}"`);
+      return urls;
     });
-    const ownerUrl = urlFor(ownerRole, ownerPassword);
-    const appUrl = urlFor(role, appPassword);
+    await withAdminClient(ownerUrl, (client) => assertConnectedAs(client, ownerRole));
+    await withAdminClient(appUrl, (client) => assertConnectedAs(client, role));
+    const adminUrl = pgUrlOf(serverUrl, { database });
     return {
       role,
       ownerRole,
@@ -91,16 +93,17 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
       appUrl,
       owner: await open(ownerUrl),
       admin: (statement) =>
-        withAdmin(database, async (client) => {
+        withAdminClient(adminUrl, async (client) => {
           await client.query(statement);
         }),
+      openAdmin: () => open(adminUrl),
       openApp: (opts) => open(appUrl, opts),
       openOwner: (opts) => open(ownerUrl, opts),
       cleanup,
     };
   } catch {
-    await cleanup();
-    // The error of `CREATE ROLE` can carry the password.
+    // Neither the first error nor one of the cleanup may be printed: both can name the server.
+    await cleanup().catch(() => undefined);
     throw new Error('Cannot create the roles and the database of the test');
   }
 }

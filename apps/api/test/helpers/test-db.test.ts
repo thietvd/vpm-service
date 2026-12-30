@@ -7,8 +7,9 @@ import { migrateDatabase } from '../../src/cli/migrate.js';
 import { createDb, type Db, type DbHandle } from '../../src/db/client.js';
 import { DB, DB_HANDLE } from '../../src/db/db.module.js';
 import { accessListsOf, linesOf } from './app-role.js';
+import { pgUrlOf } from './pg-url.js';
 import { createTestApp } from './test-app.js';
-import { createTestDb, type TestDb, urlOfDatabase, withAdminClient } from './test-db.js';
+import { createTestDb, type TestDb, withAdminClient } from './test-db.js';
 
 const CURRENT_USER = sql`SELECT current_user`;
 
@@ -51,7 +52,7 @@ describe.skipIf(!process.env['TEST_APP_ROLE_URL'])(
     it('CSDL chép từ mẫu có đúng mọi quyền của CSDL chạy lệnh migrate thẳng', async () => {
       const adminUrl = process.env['TEST_DATABASE_URL']!;
       const name = `vpm_test_direct_${randomUUID().replace(/-/g, '')}`;
-      const url = urlOfDatabase(adminUrl, name);
+      const url = pgUrlOf(adminUrl, { database: name });
       await withAdminClient(adminUrl, async (client) => {
         await client.query(`CREATE DATABASE "${name}"`);
       });
