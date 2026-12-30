@@ -96,6 +96,15 @@ function keptBySave(use: CatalogUse, record: Record<string, unknown>): Record<st
   );
 }
 
+/** An update that leaves these out must keep what is stored (#166). */
+const KEPT_WHEN_NOT_SENT: readonly string[] = [
+  'bios_password',
+  'list_price',
+  'sales_price',
+  'settlement_price',
+  'cost_price',
+];
+
 /** Every field of a record that takes a code from a catalog group. */
 const CATALOG_USES: CatalogUse[] = [
   { group: 'BRANCH_TYPE', code: 'TEST', field: 'type', record: 'branch' },
@@ -118,6 +127,12 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
   beforeAll(async () => {
     testApp = await createTestApp();
     server = testApp.app.getHttpServer();
+    // Every id that a record stores comes from its own range, so one saved as another shows.
+    for (const [index, table] of ['station', 'customer', 'branch', 'sla_level'].entries()) {
+      await testApp.db.execute(
+        sql`SELECT setval(pg_get_serial_sequence(${table}, 'id'), ${(index + 1) * 1000}::int)`,
+      );
+    }
     stationId = (await insertTestStation(testApp.db, { name: 'EV Audit HN' })).id;
     customerId = (await insertTestCustomer(testApp.db, { name: 'EV Bank' })).id;
     const [branch] = await testApp.db
@@ -310,6 +325,26 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       ],
       'swap a member',
     );
+
+    const emptyStart = await getMaxAuditId(testApp.db);
+    const emptied = await sendJson(server, admin, 'put', `/teams/${id}`, {
+      name: 'EV Team Renamed',
+      lead_user_id: leadB.id,
+      active: false,
+      member_ids: [],
+      base_version: 3,
+    });
+    expect(emptied.status).toBe(200);
+    await expectAuditRows(
+      testApp.db,
+      emptyStart,
+      admin.id,
+      [
+        ['team', id, 'member_ids', `[${newMember.id}]`, '[]'],
+        ['user', newMember.id, 'team_id', String(id), null],
+      ],
+      'remove the last member',
+    );
   });
 
   /**
@@ -454,7 +489,11 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       expectSafeEqual(afterDeactivation[use.field], use.code, 'read after deactivation');
       expectSafeEqual(afterDeactivation, before, 'deactivation must not change the old record');
       const saved = await sendJson(server, admin, 'put', `${path}/${id}`, {
-        ...recordBody(use, `EV-SAVED-${use.group}`),
+        ...Object.fromEntries(
+          Object.entries(recordBody(use, `EV-SAVED-${use.group}`)).filter(
+            ([key]) => !KEPT_WHEN_NOT_SENT.includes(key),
+          ),
+        ),
         base_version: 1,
       });
       expect(saved.status, 'the old record can still be saved').toBe(200);
