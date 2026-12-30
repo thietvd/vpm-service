@@ -284,8 +284,15 @@ describe('CU-01 CustomersPage', () => {
     const { gets, preferenceWrites } = mockCustomerApi({
       handler: ({ method, path, query, body }) => {
         if (path !== '/me/preferences') return NOT_HANDLED;
-        if (method === 'PUT') saved.set(body['screen_code'], body);
-        const code = method === 'PUT' ? body['screen_code'] : query['screen_code'];
+        // Như API thật: chỉ GET là đọc, chỉ PUT là lưu.
+        if (method === 'PUT') {
+          saved.set(body['screen_code'], body);
+          return body;
+        }
+        if (method !== 'GET') {
+          return Promise.reject(new Error('Phương thức tùy chọn ngoài dự kiến'));
+        }
+        const code = query['screen_code'];
         return saved.get(code) ?? { screen_code: code, columns_json: null, filters_json: null };
       },
     });

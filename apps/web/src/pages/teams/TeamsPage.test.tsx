@@ -1377,14 +1377,18 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     const preferenceReads: unknown[] = [];
     const preferenceWrites: Array<Record<string, unknown>> = [];
     vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+      // Như API thật: chỉ GET là đọc, chỉ PUT là lưu.
+      if (reqPath === '/me/preferences' && method === 'PUT') {
+        const body = opts?.body as Record<string, unknown>;
+        preferenceWrites.push(body);
+        saved.set(body['screen_code'], body);
+        return Promise.resolve(body);
+      }
       if (reqPath === '/me/preferences') {
-        const body = opts?.body as Record<string, unknown> | undefined;
-        const code = method === 'PUT' ? body?.['screen_code'] : opts?.query?.['screen_code'];
-        if (method === 'PUT') {
-          preferenceWrites.push(body!);
-          saved.set(code, body);
-        } else {
-          preferenceReads.push(code);
+        const code = opts?.query?.['screen_code'];
+        preferenceReads.push({ method, path: reqPath, screen_code: code });
+        if (method !== 'GET') {
+          return Promise.reject(new Error('Phương thức tùy chọn ngoài dự kiến'));
         }
         return Promise.resolve(
           saved.get(code) ?? { screen_code: code, columns_json: null, filters_json: null },
@@ -1438,7 +1442,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     await waitForSafe(() => headers().length === 5, 'Mở lại phải ẩn các cột đã bỏ');
     expectSafeEqual(
       preferenceReads.slice(readsBefore),
-      ['AD-06'],
+      [{ method: 'GET', path: '/me/preferences', screen_code: 'AD-06' }],
       'Mở lại phải đọc tùy chọn của AD-06',
     );
     expectSafeEqual(
