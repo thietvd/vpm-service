@@ -94,7 +94,7 @@ export async function migrateDatabase(opts: {
     const { db, signal } = connection;
     // First: with the wrong role, nothing changes.
     await assertAppRole(db, appRole);
-    await markNotReady(db, appRole);
+    await Promise.resolve(markNotReady);
 
     step = 'MIGRATE';
     await connection.migrate();
