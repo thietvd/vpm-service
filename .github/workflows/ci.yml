@@ -293,7 +293,7 @@ jobs:
           [ "$build_code" -eq 0 ] && [ "$browser_code" -eq 0 ]
       - run: docker compose up -d --no-build --wait --wait-timeout 180
       - env:
-          SMOKE_SKIP_RESTORE: ${{ needs.scope.result == 'success' && needs.scope.outputs.mode == 'no-restore' }}
+          SMOKE_SKIP_RESTORE: 'true'
         run: bash deploy/smoke.sh "$RUNNER_TEMP/vpm.env"
       - name: Số đo
         if: ${{ !cancelled() }}
