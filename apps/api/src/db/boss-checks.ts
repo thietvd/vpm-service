@@ -19,12 +19,12 @@ import { extractRows } from './pg-utils.js';
  * the ones checked here.
  */
 export async function hasSafeQueueTables(db: Db): Promise<boolean> {
-  const checked = db.transaction(
+  return db.transaction(
     async (tx) => {
       const tables = await tx.execute(sql`
         SELECT c.relname::text AS name
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'pgboss' AND c.relkind = 'r'
+        WHERE n.nspname = 'pgboss' AND c.relkind IN ('r', 'p')
         ORDER BY c.oid
       `);
       const names = extractRows<{ name: string }>(tables).map(({ name }) => name);
@@ -75,7 +75,6 @@ export async function hasSafeQueueTables(db: Db): Promise<boolean> {
     // for this transaction, while this one waits for it.
     { isolationLevel: 'read committed' },
   );
-  return checked.catch(() => true);
 }
 
 /**
