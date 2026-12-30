@@ -8788,10 +8788,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         countTextOccurrences('Nội dung thư đã ẩn', card),
       ]).toEqual([1, 1, 0]);
       for (const field of TEST_FIELDS) {
-        expectSafe(
-          fieldText(field).includes(READING_B[field]),
-          `Trường ${field} phải hiện giá trị`,
-        );
+        expectSafe(fieldText(field).includes(READING_B[field]), 'Cả bảy trường phải hiện giá trị');
       }
       expectDraftKept(bState);
     }
@@ -8811,7 +8808,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       for (const field of TEST_FIELDS) {
         expectSafe(
           fieldText(field).includes('—') && !fieldText(field).includes(READING_B[field]),
-          `Trường ${field} phải thay bằng dấu gạch`,
+          'Cả bảy trường phải thay bằng dấu gạch',
         );
       }
       expectDraftKept(bState);
@@ -8865,6 +8862,59 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         expect(page.sent()).toEqual([]);
       });
     });
+
+    it.each([
+      { label: 'thẻ chưa đụng tới', isConflict: false },
+      { label: 'thẻ đang xung đột', isConflict: true },
+    ])(
+      '$label đang mở thư gốc, tùy chọn cũ của khung được áp lại ngay sau khi mất quyền: 0 GET thư gốc; danh sách mới có thư đó thì đọc lại một lần',
+      async ({ isConflict }) => {
+        const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+        const list = createDeferred<unknown>();
+        let isRevoked = false;
+        const api = mockEmailReviewsApi({
+          items: [itemB],
+          handler: (req) => {
+            if (req.method === 'PUT') {
+              return Promise.reject(apiError(409, 'STALE_VERSION', { current_version: 2 }));
+            }
+            return req.path === '/emails/reviews' && isRevoked ? list.promise : NOT_HANDLED;
+          },
+        });
+        const { queryClient } = renderEmailReviews();
+        await waitForCards([502]);
+        if (isConflict) {
+          fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+          fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+          await waitForSafe(
+            () => cardScope(502).queryByRole('button', { name: 'Tải bản mới' }) !== null,
+            'Thẻ B phải xung đột',
+          );
+        }
+        fireEvent.click(cardScope(502).getByRole('button', { name: 'Xem thư gốc' }));
+        await waitForSafe(() => countTextOccurrences(SOURCE_CANARY) === 1, 'Thư gốc phải hiện');
+        await settle();
+        const sourceKey = mailboxKeys.source(ME_ID, 502);
+        const observer = queryClient.getQueryCache().find({ queryKey: sourceKey })!.observers[0]!;
+        const { options } = observer;
+        expect(options.enabled).toBe(true);
+        const mark = api.mark();
+        const sourceGets = () =>
+          api.since(mark).filter(({ path }) => path === '/emails/502/source').length;
+        isRevoked = true;
+        act(() => {
+          mailboxQueries.forbidMails(queryClient, ME_ID);
+          observer.setOptions(options);
+        });
+        await settle();
+        expect(sourceGets()).toBe(0);
+        expect(countTextOccurrences(SOURCE_CANARY)).toBe(0);
+        list.resolve({ total: 1, items: [itemB] });
+        await waitForSafe(() => countTextOccurrences(SOURCE_CANARY) === 1, 'Khung phải tự đọc lại');
+        await settle();
+        expect(sourceGets()).toBe(1);
+      },
+    );
 
     it.each(['còn chờ', 'lỗi 500', 'không có thư đó'] as const)(
       'thư vừa lưu ở tab đã kiểm, danh sách mới %s: bản vừa lưu không hiện ra',

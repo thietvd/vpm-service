@@ -4,6 +4,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import { startTransition, Suspense, use, useLayoutEffect, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
+import { settle } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
@@ -963,7 +964,7 @@ describe('khóa đang bị chặn đọc (holdReads)', () => {
           initialProps: { enabled: true },
         },
       );
-    const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    const flush = () => settle();
     return { client, gets, handled, errors, start, flush, hash: JSON.stringify(KEY) };
   }
 

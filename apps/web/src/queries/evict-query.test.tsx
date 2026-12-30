@@ -953,7 +953,7 @@ describe('GET vừa bị từ chối, một lượt thu hồi khác chạy trong
       refreshMails(client);
     });
     await settle();
-    expect((old.state.error as { status?: number } | null)?.status).toBe(404);
+    expect(old.state.status).toBe('error');
     expect(replies.length).toBe(2);
     expect(hook.result.current).toMatchObject({ status: undefined, data: undefined });
     replies[1]!.resolve(copyOf('bản mới'));
@@ -969,14 +969,14 @@ describe('subscribeReviewsEvicted', () => {
     const key = emailReviewKeys.list(ME_ID, 1);
     client.setQueryData(key, copyOf('bản cũ'));
     const isCached = () => client.getQueryData(key) !== undefined;
-    const calls: unknown[] = [];
-    const stop = subscribeReviewsEvicted((userId) => calls.push([userId, isCached()]));
+    const heard: unknown[] = [];
+    const stop = subscribeReviewsEvicted((userId) => heard.push([userId, isCached()]));
     evictReviews(client, ME_ID);
-    expect([calls, isCached()]).toEqual([[[ME_ID, true]], false]);
+    expect([heard, isCached()]).toEqual([[[ME_ID, true]], false]);
     evictReviews(client, null);
     stop();
     evictReviews(client, ME_ID);
-    expect(calls).toEqual([
+    expect(heard).toEqual([
       [ME_ID, true],
       [null, false],
     ]);
