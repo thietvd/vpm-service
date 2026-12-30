@@ -62,9 +62,9 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
     const done = (() => Promise.resolve()) as never;
     vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(done);
     vi.spyOn(pg.Client.prototype, 'end').mockImplementation(done);
-    const query = (config: string | { text: string }, values?: unknown[]) =>
-      answer((typeof config === 'string' ? config : config.text).trim(), values);
-    vi.spyOn(pg.Client.prototype, 'query').mockImplementation(query as never);
+    const query = ((config: string | { text: string }, values?: unknown[]) =>
+      answer((typeof config === 'string' ? config : config.text).trim(), values)) as never;
+    vi.spyOn(pg.Client.prototype, 'query').mockImplementation(query);
   }, 60_000);
 
   afterEach(async () => {

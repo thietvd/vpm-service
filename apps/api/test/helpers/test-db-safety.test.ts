@@ -177,6 +177,12 @@ function serverError(code: string): Error {
   return Object.assign(new Error(HIDDEN, { cause }), { query: HIDDEN, params: [HIDDEN] });
 }
 
+/** From here a pool does not close, and says why. `vi.restoreAllMocks()` ends that. */
+function breakPoolEnd(): void {
+  const fail = (() => Promise.reject(serverError('08006'))) as never;
+  vi.spyOn(pg.Pool.prototype, 'end').mockImplementation(fail);
+}
+
 /** In place of `createDb`, for the cases that set it. */
 const fakeDb = vi.hoisted((): { create: (() => Promise<unknown>) | null } => ({ create: null }));
 vi.mock('../../src/db/client.js', async (importOriginal) => {
@@ -311,8 +317,7 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
       );
       setEnv({ database: server.url, appRole: server.url, template: newTemplateName() });
       const testDb = await createTestDb();
-      const end = vi.spyOn(pg.Pool.prototype, 'end');
-      end.mockImplementation((() => Promise.reject(serverError('08006'))) as never);
+      breakPoolEnd();
       expectOnlyCode(await errorOf(() => testDb.close()), '08006');
       expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
       vi.restoreAllMocks();
@@ -324,9 +329,8 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     const server = await startServer();
     setEnv({ database: server.url });
     const testDb = await createAppRoleDb();
-    const end = vi.spyOn(pg.Pool.prototype, 'end');
-    end.mockImplementation((() => Promise.reject(serverError('08006'))) as never);
-    expectOnlyCode(await errorOf(testDb.cleanup), '08006');
+    breakPoolEnd();
+    expectOnlyCode(await errorOf(() => testDb.cleanup()), '08006');
     expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(3);
     vi.restoreAllMocks();
     await testDb.owner.close();

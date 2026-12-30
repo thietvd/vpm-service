@@ -1110,6 +1110,17 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'GRANT MAINTAIN ON t12_view TO PUBLIC',
       ],
       ['PUBLIC ghi được bảng ngoài', ...FOREIGN_TABLE, 'GRANT INSERT ON t12_foreign TO PUBLIC'],
+      // Not a way to use the rights of the owner by itself, but the role can put its own trigger there.
+      [
+        'PUBLIC đặt được trigger trên view security_invoker',
+        'CREATE VIEW t12_view WITH (security_invoker = true) AS SELECT id, name FROM team',
+        'GRANT TRIGGER ON t12_view TO PUBLIC',
+      ],
+      [
+        'PUBLIC đặt được trigger trên bảng ngoài',
+        ...FOREIGN_TABLE,
+        'GRANT TRIGGER ON t12_foreign TO PUBLIC',
+      ],
       [
         'PUBLIC ghi được bảng phân vùng',
         'CREATE TABLE t12_parts (id integer) PARTITION BY LIST (id)',
@@ -1250,6 +1261,18 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         expect(await codeOf(() => markNotReady(tx, testDb.role))).toBe(null);
         expect(await directGrants(tx, testDb.role)).toEqual([]);
         expect(await publicGrants(tx)).toEqual(everybody);
+      });
+    });
+
+    it('markNotReady: CSDL không có schema nào của ứng dụng thì chỉ thu quyền trên CSDL', async () => {
+      const texts = [
+        'DROP SCHEMA public, pgboss, drizzle CASCADE',
+        'GRANT CONNECT ON DATABASE :db TO :app',
+      ];
+      await withStatements(texts, async (tx) => {
+        expect(await directGrants(tx, testDb.role)).toEqual(['database current CONNECT']);
+        expect(await codeOf(() => markNotReady(tx, testDb.role))).toBe(null);
+        expect(await directGrants(tx, testDb.role)).toEqual([]);
       });
     });
 

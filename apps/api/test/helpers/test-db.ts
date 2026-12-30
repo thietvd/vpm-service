@@ -65,7 +65,7 @@ export async function withAdminClient<T>(
 export function createTestDb(): Promise<TestDb> {
   return hidingErrors(async () => {
     const testDb = await openTestDb();
-    return { ...testDb, close: () => hidingErrors(testDb.close) };
+    return { ...testDb, close: () => hidingErrors(() => testDb.close()) };
   });
 }
 
