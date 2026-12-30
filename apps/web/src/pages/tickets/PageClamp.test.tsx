@@ -54,6 +54,7 @@ beforeEach(() => {
     me: toMeDto(coord, 'csrf-test'),
     status: 'authenticated',
     roles: ['COORD'],
+    getScopeGeneration: () => 0,
   });
 });
 
