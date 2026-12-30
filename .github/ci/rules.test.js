@@ -847,6 +847,14 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
     'chỉ câu if của khối T09 được đọc SMOKE_SKIP_RESTORE',
   );
 
+  assert.equal(
+    lines.filter(
+      (line) => isCodeLine(line) && line.includes("check_logs_have_no_secret 'cuối cùng'"),
+    ).length,
+    1,
+    'kiểm nhật ký lần cuối phải được gọi đúng một lần trong cả tệp',
+  );
+
   // Chạy thật đoạn từ khối cuối tới hết tệp, các hàm thay bằng hàm giả ghi lại lời gọi.
   const lastHeaderIdx = lines.findIndex((line) => line.startsWith('# --- T06-04 (tiếp):'));
   assert.ok(lastHeaderIdx > t0608HeaderIdx, 'khối cuối phải là T06-04 (tiếp)');
@@ -856,15 +864,21 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
     'same() { echo "$1"; }',
     'check_headers() { echo headers; }',
     'header_of() { :; }',
-    'check_logs_have_no_secret() { echo "logs:$1"; }',
+    // LEAK=1: thấy bí mật trong nhật ký, như hàm thật thì đặt FAILED.
+    'check_logs_have_no_secret() { echo "logs:$1"; [ "$LEAK" = 0 ] || FAILED=1; }',
   ];
   const steps = ['T06-04', 'T06-04', 'T06-04', 'headers', 'T06-04', 'T06-04', 'logs:cuối cùng'];
   for (const skip of ['true', 'false']) {
-    for (const [failed, status, result] of [
-      ['0', 0, 'KẾT QUẢ: ĐẠT'],
-      ['1', 1, 'KẾT QUẢ: CHƯA ĐẠT'],
+    for (const [failed, leak, status, result] of [
+      ['0', '0', 0, 'KẾT QUẢ: ĐẠT'],
+      ['1', '0', 1, 'KẾT QUẢ: CHƯA ĐẠT'],
+      ['0', '1', 1, 'KẾT QUẢ: CHƯA ĐẠT'],
     ]) {
-      const script = [...stubs, `FAILED=${failed}`, ...lines.slice(lastHeaderIdx)].join('\n');
+      const script = [
+        ...stubs,
+        `FAILED=${failed} LEAK=${leak}`,
+        ...lines.slice(lastHeaderIdx),
+      ].join('\n');
       const ran = spawnSync('bash', ['-uo', 'pipefail', '-c', script], {
         env: { ...process.env, SMOKE_SKIP_RESTORE: skip },
         encoding: 'utf8',
@@ -872,7 +886,7 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
       assert.deepEqual(
         { status: ran.status, stdout: ran.stdout, stderr: ran.stderr },
         { status, stdout: `${[...steps, result].join('\n')}\n`, stderr: '' },
-        `đoạn cuối, SMOKE_SKIP_RESTORE=${skip}, FAILED=${failed}`,
+        `đoạn cuối, SMOKE_SKIP_RESTORE=${skip}, FAILED=${failed}, LEAK=${leak}`,
       );
     }
   }
