@@ -1149,6 +1149,7 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
       symlinkSync(parentDir, path.join(workDir, 'link-out'), 'junction');
       symlinkSync(path.join(workDir, 'node_modules'), path.join(workDir, 'link-pkg'), 'junction');
       symlinkSync(path.join(workDir, 'inside'), path.join(workDir, 'link-in'), 'junction');
+      symlinkSync(path.join(workDir, 'inside'), path.join(workDir, 'node_modules', 'ws'), 'junction');
 
       const dataDir = path.join(workDir, 'traceability');
       mkdirSync(dataDir);
@@ -1195,6 +1196,11 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
                   tests: [{ file: 'link-pkg/pkg.test.ts', title: 'in pkg' }],
                 },
                 {
+                  id: 'FR-M1-01.pkg-link',
+                  text: 'Khai qua thư mục bị bỏ qua, đích là tệp hợp lệ',
+                  tests: [{ file: 'node_modules/ws/in.test.ts', title: 'linked ok' }],
+                },
+                {
                   id: 'FR-M1-01.link-in',
                   text: 'Qua liên kết tới tệp hợp lệ',
                   tests: [{ file: 'link-in/in.test.ts', title: 'linked ok' }],
@@ -1225,6 +1231,7 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
         'FR-M1-01.outside test-missing',
         'FR-M1-01.link-out test-missing',
         'FR-M1-01.link-pkg test-missing',
+        'FR-M1-01.pkg-link test-missing',
         'FR-M1-01.missing test-missing',
       ]);
 

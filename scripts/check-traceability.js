@@ -103,12 +103,14 @@ try {
 }
 
 function casesOf(file) {
+  if (!isAllowedTestFile(file)) return null;
   try {
     // Xét tệp đích thật, vì liên kết trong kho có thể dẫn ra ngoài hoặc vào thư mục bị bỏ qua.
     const real = realpathSync.native(path.resolve(rootDir, file));
     const rel = path.relative(realpathSync.native(rootDir), real);
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
     if (!isAllowedTestFile(rel.split(path.sep).join('/'))) return null;
+    if (!statSync(real).isFile()) return null;
     return readCases(readFileSync(real, 'utf8'), file);
   } catch {
     return null;
