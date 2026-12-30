@@ -143,13 +143,19 @@ function EmailDetail({ emailId }: { emailId: number }) {
   /** Tăng mỗi lần thư bị từ chối hoặc ẩn. Bấm thử lại xóa `isDenied` nhưng không giảm số này. */
   const deniedSeqRef = useRef(0);
 
+  // Lệnh ghi bị từ chối thì đã tự dọn cache. Ở đây là GET của trang bị từ chối: dọn ngay lúc nhận, vì
+  // trang có thể bị gỡ trước lần dựng kế tiếp.
   const onDetailDenied = useCallback(() => {
     deniedSeqRef.current += 1;
     isModalOpenRef.current = false;
     setModal(null);
     setIsSourceOpen(false);
     setNotice(null);
-  }, []);
+    purgeMails(queryClient, userId);
+    dropEquipmentSearches(queryClient, userId);
+    evictReviews(queryClient, userId);
+    refreshMails(queryClient, { exceptId: emailId });
+  }, [queryClient, userId, emailId]);
 
   const denied = useDeniedQuery(detailKey, onDetailDenied);
   const isDenied = denied.deniedError !== null || hidden !== null;
@@ -239,16 +245,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
       dropEquipmentSearches(queryClient, userId);
     }
   }, [email, queryClient, userId, emailId]);
-  // Lệnh ghi bị từ chối thì đã tự dọn cache. Ở đây là GET của trang bị từ chối.
-  const isReadDenied = denied.deniedError !== null;
-  useEffect(() => {
-    if (isReadDenied) {
-      purgeMails(queryClient, userId);
-      dropEquipmentSearches(queryClient, userId);
-      evictReviews(queryClient, userId);
-      refreshMails(queryClient);
-    }
-  }, [isReadDenied, queryClient, userId]);
 
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);

@@ -249,10 +249,19 @@ export function purgeMails(
   }
 }
 
-/** Làm mới mọi khóa thư đang có màn theo dõi. */
-export function refreshMails(queryClient: QueryClient): void {
+/**
+ * Làm mới mọi khóa thư đang có màn theo dõi. `exceptId`: thư vừa bị từ chối, màn của nó chưa kịp tắt
+ * truy vấn nên phải bỏ qua, nếu không sẽ tự GET lại khi người dùng chưa bấm thử lại.
+ */
+export function refreshMails(
+  queryClient: QueryClient,
+  { exceptId }: { exceptId?: number } = {},
+): void {
   for (const queryKey of MAIL_KEYS) {
-    void queryClient.invalidateQueries({ queryKey });
+    void queryClient.invalidateQueries({
+      queryKey,
+      predicate: (query) => exceptId === undefined || query.queryKey[3] !== exceptId,
+    });
   }
 }
 
