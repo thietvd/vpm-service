@@ -24,7 +24,7 @@ import { extractFieldErrors, translateApiError } from '../../i18n/api-error';
 import { tokens } from '../../theme/tokens.gen';
 import { ConflictAlert } from '../customers/WriteFeedback';
 import type { LatestRecord } from '../users/useLatestRecord';
-import { resolveStationParentOptions, ROOT_PARENT_VALUE } from './station-tree';
+import { isUsableStation, resolveStationParentOptions, ROOT_PARENT_VALUE } from './station-tree';
 
 export type StationModalTarget =
   | { kind: 'create-root'; openSeq: number }
@@ -122,6 +122,9 @@ function StationFormBody({
   const submitDisabled = isSubmitting || conflict !== null;
 
   const loadLatest = (record: StationDto) => {
+    if (!isUsableStation(record)) {
+      return;
+    }
     setBase(record);
     setParentId(record.parent_id);
     setName(record.name);
@@ -193,7 +196,10 @@ function StationFormBody({
       active,
     };
 
-    if (target.kind === 'edit' && base !== null) {
+    if (target.kind === 'edit') {
+      if (base === null || !isUsableStation(base)) {
+        return;
+      }
       void onSubmit({
         kind: 'edit',
         openSeq: target.openSeq,
