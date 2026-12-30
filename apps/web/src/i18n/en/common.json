@@ -10,6 +10,7 @@
   "backHome": "Back to home",
   "toggleMenu": "Open or close navigation menu",
   "sessionBootErrorTitle": "Unable to connect to server",
+  "restoreChecking": "Checking your session…",
   "noAccess": {
     "title": "Access denied",
     "description": "Your current account does not have permission to open this screen."

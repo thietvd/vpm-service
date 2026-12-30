@@ -8,7 +8,14 @@ import type {
   RoleCode,
   UpdateMeInput,
 } from '@vpm/shared';
-import { createContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { http } from '../api/http';
 import { startUserActivity } from '../api/user-activity';
@@ -21,6 +28,7 @@ import { clearScopedWriteState } from '../queries/scoped-write';
 import { clearStationSyncState } from '../queries/stations';
 import { tokens } from '../theme/tokens.gen';
 import { extractRoleCodes } from './landing';
+import { RestoreCover } from './RestoreCover';
 
 export type SessionStatus = 'loading' | 'authenticated' | 'anonymous';
 export type SessionEndReason = 'logout' | 'expired' | null;
@@ -140,7 +148,8 @@ type ReconcileReason =
   | 'forbidden'
   | 'passwordRequired'
   | 'write'
-  | 'retry';
+  | 'retry'
+  | 'restore';
 
 interface Batch {
   result: PromiseWithResolvers<MeDto | null>;
@@ -171,6 +180,8 @@ const initialState = {
   logoutErrorCode: null as string | null,
   signInSeq: 0,
   bootErrorCode: null as string | null,
+  verifiedCover: 0,
+  restoreErrorCode: null as string | null,
 };
 
 function errorCode(error: unknown) {
@@ -188,11 +199,22 @@ function createSession(publish: (state: typeof initialState) => void) {
   let epoch: Epoch = { id: 0, profileVersion: 0 };
   let scopeGeneration = 0;
   let lastVerifiedAt = 0;
+  let coverSeq = 0;
+  let restoredSeq = 0;
   let channel: BroadcastChannel | null = null;
 
   function patch(changes: Partial<typeof state>) {
     state = { ...state, ...changes };
     if (mounted) publish(state);
+  }
+
+  function isCovered() {
+    return state.verifiedCover !== coverSeq;
+  }
+
+  function cover() {
+    coverSeq += 1;
+    document.documentElement.dataset.vpmCovered = '';
   }
 
   function current(owner: Epoch) {
@@ -236,6 +258,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       isRevalidating: true,
       logoutErrorCode: null,
       bootErrorCode: null,
+      restoreErrorCode: null,
     });
     if (!(await clearScope(owner, null)) || !current(owner)) return;
     if (probe) {
@@ -249,11 +272,16 @@ function createSession(publish: (state: typeof initialState) => void) {
       endReason: reason,
       endSeq: state.endSeq + 1,
       isRevalidating: false,
+      verifiedCover: restoredSeq,
     });
     if (broadcast) postSessionEvent(channel, 'logout');
   }
 
-  async function apply(next: MeDto, source: 'login' | 'replace' | 'probe' | 'put') {
+  async function apply(
+    next: MeDto,
+    source: 'login' | 'replace' | 'probe' | 'put',
+    coverAtRequest?: number,
+  ) {
     const prev = state.me;
     const changed = source === 'login' || (prev !== null && !sameIdentity(prev, next));
     const owner = changed ? advanceEpoch() : epoch;
@@ -286,8 +314,14 @@ function createSession(publish: (state: typeof initialState) => void) {
       bootErrorCode: null,
       signInSeq: state.signInSeq + Number(source === 'login'),
       isRevalidating: Boolean(owner.lock && !next.must_change_password),
+      ...(source === 'probe' && coverAtRequest !== undefined
+        ? { verifiedCover: coverAtRequest, restoreErrorCode: null }
+        : {}),
     });
     syncRealSessionLocale(next);
+    if (source !== 'probe' && isCovered() && restoredSeq === coverSeq) {
+      background('restore');
+    }
     return next;
   }
 
@@ -326,6 +360,7 @@ function createSession(publish: (state: typeof initialState) => void) {
           batch.again = false;
           const version = owner.profileVersion;
           const scope = scopeGeneration;
+          const coverAtRequest = restoredSeq;
           batch.request = new AbortController();
           const { signal } = batch.request;
           try {
@@ -338,9 +373,9 @@ function createSession(publish: (state: typeof initialState) => void) {
               const { full_name, email, phone, locale } = saved;
               dto = { ...dto, full_name, email, phone, locale };
             }
-            const applied = await apply(dto, 'probe');
+            const applied = await apply(dto, 'probe', coverAtRequest);
             if (!current(owner)) return;
-            if (batch.again) continue;
+            if (!applied || batch.again) continue;
             if (batch.broadcast) postSessionEvent(channel, 'refresh');
             batch.result.resolve(applied);
             return;
@@ -348,12 +383,28 @@ function createSession(publish: (state: typeof initialState) => void) {
             if (!current(owner)) return;
             if (batch.again || signal.aborted) continue;
             if (error instanceof ApiRequestError && error.status === 401) {
-              if (owner.logout) owner.logout.unauthorized = true;
-              else await reset(batch.on401);
+              if (owner.logout && !isCovered()) owner.logout.unauthorized = true;
+              else
+                await reset(
+                  owner.logout ? 'logout' : batch.on401,
+                  undefined,
+                  Boolean(owner.logout),
+                );
               batch.result.resolve(null);
               return;
             }
-            if (state.status === 'loading' || state.isRevalidating || owner.lock) {
+            if (isCovered()) {
+              if (state.status === 'authenticated') {
+                patch({ restoreErrorCode: errorCode(error) });
+              } else {
+                patch({
+                  verifiedCover: restoredSeq,
+                  ...(state.status === 'loading' || state.isRevalidating || owner.lock
+                    ? { bootErrorCode: errorCode(error) }
+                    : {}),
+                });
+              }
+            } else if (state.status === 'loading' || state.isRevalidating || owner.lock) {
               patch({ bootErrorCode: errorCode(error) });
             }
             batch.result.reject(error);
@@ -387,9 +438,47 @@ function createSession(publish: (state: typeof initialState) => void) {
     }
   }
 
+  function restore() {
+    if (!isCovered() || restoredSeq === coverSeq) return;
+    restoredSeq = coverSeq;
+    if (state.bootErrorCode !== null || (state.status === 'anonymous' && !epoch.batch)) {
+      patch({ restoreErrorCode: null, verifiedCover: restoredSeq });
+      return;
+    }
+    if (state.restoreErrorCode !== null) {
+      patch({ restoreErrorCode: null });
+    }
+    if (state.status === 'loading' && !epoch.batch) {
+      return;
+    }
+    background('restore');
+  }
+
+  function retryRestore() {
+    if (!isCovered()) return;
+    restoredSeq = 0;
+    restore();
+  }
+
+  function onPageHide() {
+    cover();
+  }
+
+  function onPageShow(event: PageTransitionEvent) {
+    if (!event.persisted) return;
+    if (!('vpmCovered' in document.documentElement.dataset)) {
+      cover();
+    }
+    restore();
+  }
+
   function onVisibility() {
+    if (document.visibilityState !== 'visible') return;
+    if (isCovered()) {
+      restore();
+      return;
+    }
     if (
-      document.visibilityState === 'visible' &&
       state.status === 'authenticated' &&
       !epoch.logout &&
       Date.now() - lastVerifiedAt >= VISIBILITY_REVALIDATE_MS
@@ -419,6 +508,8 @@ function createSession(publish: (state: typeof initialState) => void) {
       channel = new BroadcastChannel(SESSION_CHANNEL_NAME);
       channel.addEventListener('message', onMessage);
     }
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', onVisibility);
     const stopUserActivity = startUserActivity();
     const owner = epoch;
@@ -435,7 +526,10 @@ function createSession(publish: (state: typeof initialState) => void) {
       off401();
       off403();
       stopUserActivity();
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
+      delete document.documentElement.dataset.vpmCovered;
       channel?.removeEventListener('message', onMessage);
       channel?.close();
       channel = null;
@@ -562,6 +656,8 @@ function createSession(publish: (state: typeof initialState) => void) {
 
   return {
     connect,
+    getCoverSeq: () => coverSeq,
+    retryRestore,
     retry: () => {
       patch({ bootErrorCode: null, isRevalidating: true });
       background('retry');
@@ -591,7 +687,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState(initialState);
   const [session] = useState(() => createSession(setState));
   useEffect(() => session.connect(), [session]);
-  const { bootErrorCode, me } = state;
+  useLayoutEffect(() => {
+    if (state.verifiedCover === session.getCoverSeq()) {
+      delete document.documentElement.dataset.vpmCovered;
+    }
+  }, [session, state.verifiedCover]);
+  const { bootErrorCode, me, restoreErrorCode } = state;
   const value = useMemo<SessionContextValue>(
     () => ({
       ...state,
@@ -602,23 +703,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [state, session, me],
   );
 
-  if (bootErrorCode !== null) {
-    const translatedError = t(`errors:${bootErrorCode}`, {
-      defaultValue: t('errors:UNKNOWN'),
-    });
-    return (
-      <Center mih="100vh" p="lg" bg={tokens.colors.background}>
-        <Paper p="xl" withBorder maw={440} w="100%">
-          <Stack gap="md">
-            <Alert color="red" title={t('common:sessionBootErrorTitle')}>
-              <Text size="sm">{translatedError}</Text>
-            </Alert>
-            <Button onClick={session.retry}>{t('common:retry')}</Button>
-          </Stack>
-        </Paper>
-      </Center>
-    );
-  }
+  const translatedBootError =
+    bootErrorCode !== null
+      ? t(`errors:${bootErrorCode}`, { defaultValue: t('errors:UNKNOWN') })
+      : null;
 
-  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+  return (
+    <>
+      <RestoreCover errorCode={restoreErrorCode} onRetry={session.retryRestore} />
+      {translatedBootError !== null ? (
+        <Center mih="100vh" p="lg" bg={tokens.colors.background}>
+          <Paper p="xl" withBorder maw={440} w="100%">
+            <Stack gap="md">
+              <Alert color="red" title={t('common:sessionBootErrorTitle')}>
+                <Text size="sm">{translatedBootError}</Text>
+              </Alert>
+              <Button onClick={session.retry}>{t('common:retry')}</Button>
+            </Stack>
+          </Paper>
+        </Center>
+      ) : (
+        <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
+      )}
+    </>
+  );
 }

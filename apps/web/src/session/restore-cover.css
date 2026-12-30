@@ -1,0 +1,18 @@
+.vpm-restore-cover {
+  display: none;
+}
+
+html[data-vpm-covered] body > :not(.vpm-restore-cover) {
+  visibility: hidden !important;
+}
+
+html[data-vpm-covered] body > .vpm-restore-cover {
+  display: flex;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: var(--vpm-color-background, #f6f7f9);
+}

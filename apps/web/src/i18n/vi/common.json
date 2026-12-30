@@ -10,6 +10,7 @@
   "backHome": "Về trang chính",
   "toggleMenu": "Mở hoặc đóng thanh điều hướng",
   "sessionBootErrorTitle": "Không thể kết nối máy chủ",
+  "restoreChecking": "Đang kiểm tra phiên đăng nhập…",
   "noAccess": {
     "title": "Không có quyền",
     "description": "Tài khoản hiện tại không được phép mở màn hình này."
