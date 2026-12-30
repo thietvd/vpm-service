@@ -20,6 +20,7 @@ import { http } from '../api/http';
 import i18n from '../i18n';
 import { server } from '../mock/node';
 import { queryClient } from '../queries/query-client';
+import { useStationMutations } from '../queries/stations';
 import { vpmTheme } from '../theme/theme';
 import { SessionProvider } from './SessionProvider';
 import { useSession } from './useSession';
@@ -353,7 +354,9 @@ function renderActivityHarness(
       sessionRef = session;
       layouts.push(root.current?.textContent ?? '');
     });
-    const ready = session.status === 'authenticated' && !session.isRevalidating;
+    // Đúng điều kiện của ProtectedShell (router.tsx:315).
+    const ready =
+      session.status === 'authenticated' && !session.isLoggingOut && !session.isRevalidating;
     return (
       <div data-testid="activity-screen" ref={root}>
         {session.status === 'anonymous' ? (
@@ -2981,6 +2984,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         phone: '0900000712',
         username: 'get.scope',
         locale: 'en',
+        must_change_password: true,
         team_id: 712,
         roles: ['ADMIN', 'COORD'],
         stations: { all: true, ids: [] },
@@ -3066,6 +3070,51 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         queue.releaseAll();
       }
     });
+
+    // Hai trường danh tính: GET khác PUT thì đã là phiên khác, nên người gọi cũ chỉ được nhận null.
+    it.each([
+      ['id', makeMe({ id: 11, csrf_token: 'csrf-restore-10' })],
+      ['csrf_token', makeMe({ csrf_token: 'csrf-restore-rotated' })],
+    ])(
+      'PUT hồ sơ đạt nhưng GET cuối khác riêng %s -> updateProfile trả null, phiên đúng đủ trường của GET (A1)',
+      async (_field, confirmedOther) => {
+        const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+        let putCount = 0;
+        server.use(
+          mswHttp.put('*/api/v1/me', () => {
+            putCount += 1;
+            return HttpResponse.json(makeMe({ full_name: 'Put Before Switch' }));
+          }),
+        );
+        const { getSession } = renderAuthHarness();
+        await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+        try {
+          const get2 = queue.ensure(2);
+          let putPromise!: Promise<MeDto | null>;
+          act(() => {
+            putPromise = getSession().updateProfile({
+              full_name: 'Put Before Switch',
+              email: null,
+              phone: null,
+              locale: 'vi',
+            });
+          });
+          await get2.started.promise;
+          let returnedNull = false;
+          await act(async () => {
+            await queue.settleEntry(2, HttpResponse.json(confirmedOther));
+            returnedNull = (await putPromise) === null;
+          });
+          expectSafe(returnedNull, 'updateProfile không được trả hồ sơ khi phiên đã là phiên khác');
+          await waitFor(() => expect(getSession().scopeSeq).toBe(1));
+          assertMeEqual(getSession(), confirmedOther);
+          expect([putCount, queue.getCount()]).toEqual([1, 2]);
+        } finally {
+          queue.releaseAll();
+        }
+      },
+    );
 
     it('PUT hồ sơ đổi phạm vi (dọn lỗi) về lúc chờ React bỏ che -> updateProfile báo lỗi, không kẹt che, GET xác nhận phục hồi và vào hồ sơ mới (M2)', async () => {
       const userA = makeMe();
@@ -4627,6 +4676,150 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         }
       },
     );
+
+    it.each([
+      ['204', () => new HttpResponse(null, { status: 204 })],
+      ['401', () => HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'x' }, { status: 401 })],
+      ['500', () => HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'x' }, { status: 500 })],
+    ])(
+      'POST đăng xuất của A đang bay thì ngắt, nối lại vào D, POST cũ trả %s -> D vẫn đăng nhập và dùng được (M21)',
+      async (_status, logoutResponse) => {
+        const userA = makeMe({ id: 94, csrf_token: 'csrf-m21-a' });
+        const userD = makeMe({ id: 95, csrf_token: 'csrf-m21-d' });
+        const queue = setupMeQueue(() => HttpResponse.json(userA));
+        const logoutStarted = createDeferred<void>();
+        const logoutDeferred = createDeferred<Response>();
+        let logoutCount = 0;
+        const bizCsrf: (string | null)[] = [];
+        server.use(
+          mswHttp.post('*/api/v1/auth/logout', () => {
+            logoutCount += 1;
+            logoutStarted.resolve();
+            return logoutDeferred.promise;
+          }),
+          mswHttp.post('*/api/v1/biz', ({ request }) => {
+            bizCsrf.push(request.headers.get('x-csrf-token'));
+            return HttpResponse.json({ ok: true });
+          }),
+        );
+        const events: string[] = [];
+        const otherTab = new BroadcastChannel('vpm-session');
+        otherTab.addEventListener('message', (event: MessageEvent<{ type: string }>) => {
+          events.push(event.data.type);
+        });
+
+        const harness = renderActivityHarness();
+        try {
+          await waitFor(() => expect(harness.screenText()).toBe('ID:94'));
+          let signOutPromise!: Promise<void>;
+          act(() => {
+            signOutPromise = harness.getSession().signOut();
+          });
+          await logoutStarted.promise;
+          expect(harness.getSession().isLoggingOut).toBe(true);
+          expect(harness.screenText()).toBe('LOADING');
+
+          harness.setMode('hidden');
+          const get2 = queue.ensure(2);
+          harness.setMode('visible');
+          await get2.started.promise;
+          await act(async () => {
+            await queue.settleEntry(2, HttpResponse.json(userD));
+          });
+          await waitFor(() => expect(harness.screenText()).toBe('ID:95'));
+
+          await act(async () => {
+            logoutDeferred.resolve(logoutResponse());
+            await signOutPromise;
+            await flushTurn();
+          });
+          const session = harness.getSession();
+          expect(harness.screenText()).toBe('ID:95');
+          expect([
+            session.isLoggingOut,
+            session.isRevalidating,
+            session.logoutErrorCode,
+            session.endReason,
+          ]).toEqual([false, false, null, null]);
+          expect(harness.counters()).toEqual({ endSeq: 0, signInSeq: 0, scopeSeq: 1 });
+          expectSafe(sameMeDto(session.me, userD), 'Phiên D phải còn nguyên sau khi POST cũ về');
+
+          await http.request('POST', '/biz', { body: { ok: true } });
+          expect(bizCsrf.length).toBe(1);
+          expectSafe(bizCsrf[0] === userD.csrf_token, 'Lệnh nghiệp vụ phải mang mã CSRF của D');
+          expect([logoutCount, queue.getCount()]).toEqual([1, 2]);
+          expect(events).toEqual([]);
+        } finally {
+          logoutDeferred.resolve(new HttpResponse(null, { status: 204 }));
+          queue.releaseAll();
+          otherTab.close();
+          harness.view.unmount();
+        }
+      },
+    );
+
+    it('gỡ hẳn provider rồi gắn provider mới (thế hệ phạm vi lại từ 0) -> không còn dấu đồng bộ trạm cũ', async () => {
+      const userA = makeMe({ id: 94, permissions: ['station.manage'] });
+      const queue = setupMeQueue(() => HttpResponse.json(userA));
+      server.use(
+        mswHttp.post('*/api/v1/stations', () => HttpResponse.json({ id: 5, name: 'Old Station' })),
+      );
+      let stations: ReturnType<typeof useStationMutations> | null = null;
+      function StationProbe() {
+        const mutations = useStationMutations();
+        useEffect(() => {
+          stations = mutations;
+        });
+        return <>{`sync:${mutations.syncState.phase}`}</>;
+      }
+
+      const first = renderActivityHarness({ authContent: () => <StationProbe /> });
+      try {
+        await waitFor(() => expect(first.screenText()).toBe('sync:idle'));
+        expect(first.getSession().getScopeGeneration()).toBe(0);
+
+        // Lưu trạm đạt nhưng hỏi lại phiên lỗi -> kho cấp mô-đun giữ dấu theo khóa "94:0".
+        const get2 = queue.ensure(2);
+        let created!: Promise<unknown>;
+        act(() => {
+          created = stations!.create({
+            parent_id: null,
+            name: 'Old Station',
+            type: 'OPT',
+            province: null,
+            city: null,
+            active: true,
+          });
+        });
+        await get2.started.promise;
+        await act(async () => {
+          await queue.settleEntry(
+            2,
+            HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 }),
+          );
+          await created;
+        });
+        await waitFor(() => expect(first.screenText()).toBe('sync:session_refresh_failed'));
+      } finally {
+        first.view.unmount();
+      }
+
+      const get3 = queue.ensure(3);
+      const second = renderActivityHarness({ authContent: () => <StationProbe /> });
+      try {
+        await get3.started.promise;
+        await act(async () => {
+          await queue.settleEntry(3, HttpResponse.json(userA));
+        });
+        await waitFor(() => expect(second.screenText()).toMatch(/^sync:/));
+        expect(second.getSession().getScopeGeneration()).toBe(0);
+        expect(second.screenText()).toBe('sync:idle');
+        expect(queue.getCount()).toBe(3);
+      } finally {
+        queue.releaseAll();
+        second.view.unmount();
+      }
+    });
 
     it('StrictMode lúc chưa có phiên: truy vấn vừa bắt đầu không bị xóa khỏi cache, chỉ gọi 1 lần, scopeSeq vẫn 0', async () => {
       // Giữ GET boot: boot trả 401 thì reset cũng dọn cache, không phân biệt được với lần ngắt.
