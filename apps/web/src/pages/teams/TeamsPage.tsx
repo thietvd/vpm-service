@@ -57,7 +57,7 @@ function pickTeamById(
   list: readonly TeamDto[],
   targetId: number | null,
 ): PickedUsableTeam | undefined {
-  if (targetId === null) {
+  if (typeof targetId !== 'number' || !Number.isSafeInteger(targetId) || targetId < 1) {
     return undefined;
   }
   const found = list.find((item) => item.id === targetId);
@@ -876,12 +876,17 @@ export function TeamsPage() {
           if (willResetFilter) {
             setSelectedStationId(null);
           }
-          const nextPhase: TeamModalPhase = isStaleVersionError(result.data.error)
-            ? { kind: 'conflict' }
-            : { kind: 'error', error: result.data.error };
+          const usableTeam = isUsableTeam(result.data.team);
+          const nextPartial: TeamDto = usableTeam
+            ? result.data.team
+            : { ...result.data.team, members: [] };
+          const nextPhase: TeamModalPhase =
+            !usableTeam || isStaleVersionError(result.data.error)
+              ? { kind: 'conflict' }
+              : { kind: 'error', error: result.data.error };
           commitModalSession({
             ...modalSessionRef.current,
-            partial: result.data.team,
+            partial: nextPartial,
             needsMembers: true,
             phase: nextPhase,
           });

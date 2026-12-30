@@ -79,6 +79,9 @@ export function isUsableTeam(record: unknown): record is TeamDto {
   }
   const candidate = record as Partial<TeamDto>;
   return (
+    typeof candidate.id === 'number' &&
+    Number.isSafeInteger(candidate.id) &&
+    candidate.id >= 1 &&
     Array.isArray(candidate.members) &&
     candidate.members.every(isUsableTeamMember) &&
     typeof candidate.version === 'number' &&

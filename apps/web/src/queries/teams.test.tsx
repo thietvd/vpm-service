@@ -1380,6 +1380,22 @@ describe('queries/teams (AD-06)', () => {
       label: 'version: 1.5',
       corrupt: (t: TeamDto) => ({ ...t, version: 1.5 }),
     },
+    {
+      label: 'id: 0',
+      corrupt: (t: TeamDto) => ({ ...t, id: 0 }),
+    },
+    {
+      label: 'missing id',
+      corrupt: (t: TeamDto) => ({ ...t, id: undefined }) as unknown as TeamDto,
+    },
+    {
+      label: 'id: 1.5',
+      corrupt: (t: TeamDto) => ({ ...t, id: 1.5 }),
+    },
+    {
+      label: 'id wrong type string',
+      corrupt: (t: TeamDto) => ({ ...t, id: '1' }) as unknown as TeamDto,
+    },
   ])(
     'B3 (hook): unusable POST response ($label) does not call PUT members, returns created_without_members with error=null, and invalidates K7',
     async ({ corrupt }) => {
@@ -1405,7 +1421,7 @@ describe('queries/teams (AD-06)', () => {
         if (method === 'POST' && path === '/teams') {
           return Promise.resolve(unusableCreated);
         }
-        if (method === 'PUT' && path === '/teams/776') {
+        if (method === 'PUT' && path.startsWith('/teams/')) {
           return Promise.resolve(
             makeTeam({
               id: 776,
