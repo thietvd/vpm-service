@@ -512,6 +512,8 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
           await outer.execute(statementOf(text));
         }
         await outer.execute(statementOf('SET LOCAL ROLE :app'));
+        // Some of these statements would do the same as administrator.
+        expect(await linesOf(outer, sql`SELECT current_user`)).toEqual([testDb.role]);
         await run(outer);
         await outer.execute(sql`RESET ROLE`);
         await after(outer);
