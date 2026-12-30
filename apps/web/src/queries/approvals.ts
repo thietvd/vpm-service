@@ -21,19 +21,32 @@ import type { Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
 
-async function invalidateAfterApprovalWrite(
-  qc: ReturnType<typeof useQueryClient>,
-  userId: number | null,
-  detail: TicketDetail,
-): Promise<void> {
-  qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
-  await Promise.all([
-    qc.invalidateQueries({ queryKey: ['approvals', 'listApprovals'] }),
-    qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
-    qc.invalidateQueries({ queryKey: ['tickets', 'listMyTickets'] }),
-    qc.invalidateQueries({ queryKey: ['dashboard'] }),
-    qc.invalidateQueries({ queryKey: ['reports'] }),
-  ]);
+/**
+ * Mọi lệnh duyệt trả về chi tiết phiếu: ghi chi tiết vào cache rồi làm mới các danh sách.
+ * Gửi ở phạm vi cũ mà về khi phạm vi đã đổi thì bỏ kết quả: khóa cache chỉ có mã người, ghi vào thì màn
+ * của phạm vi mới đọc phải dữ liệu cũ.
+ */
+function useApprovalWrite<TVariables>(
+  mutationFn: (variables: TVariables) => Promise<TicketDetail>,
+) {
+  const qc = useQueryClient();
+  const { me, getScopeGeneration } = useSession();
+  const userId = me?.id ?? null;
+  return useMutation<TicketDetail, Error, TVariables, number>({
+    mutationFn,
+    onMutate: () => getScopeGeneration(),
+    onSuccess: async (detail, _variables, scopeAtSend) => {
+      if (scopeAtSend !== getScopeGeneration()) return;
+      qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['approvals', 'listApprovals'] }),
+        qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
+        qc.invalidateQueries({ queryKey: ['tickets', 'listMyTickets'] }),
+        qc.invalidateQueries({ queryKey: ['dashboard'] }),
+        qc.invalidateQueries({ queryKey: ['reports'] }),
+      ]);
+    },
+  });
 }
 
 async function cleanupAfterBankAction(
@@ -88,33 +101,21 @@ export function useSignBank() {
 }
 
 export function useApproveTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: ApproveTicketInput }>({
-    mutationFn: ({ id, input }) => approveTicket(http, id, input),
-    onSuccess: (detail) => invalidateAfterApprovalWrite(qc, userId, detail),
-  });
+  return useApprovalWrite<{ id: number; input: ApproveTicketInput }>(({ id, input }) =>
+    approveTicket(http, id, input),
+  );
 }
 
 export function useSaveReviewComment() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: SaveReviewCommentInput }>({
-    mutationFn: ({ id, input }) => saveReviewComment(http, id, input),
-    onSuccess: (detail) => invalidateAfterApprovalWrite(qc, userId, detail),
-  });
+  return useApprovalWrite<{ id: number; input: SaveReviewCommentInput }>(({ id, input }) =>
+    saveReviewComment(http, id, input),
+  );
 }
 
 export function useRejectTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: RejectTicketInput }>({
-    mutationFn: ({ id, input }) => rejectTicket(http, id, input),
-    onSuccess: (detail) => invalidateAfterApprovalWrite(qc, userId, detail),
-  });
+  return useApprovalWrite<{ id: number; input: RejectTicketInput }>(({ id, input }) =>
+    rejectTicket(http, id, input),
+  );
 }
 
 export function useRejectBankTicket() {
