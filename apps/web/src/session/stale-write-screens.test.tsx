@@ -6,7 +6,7 @@ import { ApiRequestError, type BankTicketView, type TicketDetail } from '@vpm/ap
 import type { MeDto } from '@vpm/shared';
 import { Activity, useEffect, useLayoutEffect, type ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, chai, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { waitForSafe } from '../../test/helpers/safe-dom';
@@ -232,9 +232,7 @@ type DemoEvents = readonly (DemoActionEvent | null)[];
 
 /** So đủ trường, không phụ thuộc thứ tự trường, và không in tên người khi đỏ. */
 function expectEvents(actual: DemoEvents, expected: DemoEvents) {
-  const flat = (events: DemoEvents) =>
-    JSON.stringify(events.map((event) => event && Object.entries(event).sort()));
-  expectSafe(flat(actual) === flat(expected), 'Phải có đúng các sự kiện demo mong đợi');
+  expectSafe(chai.util.eql(actual, expected), 'Phải có đúng các sự kiện demo mong đợi');
 }
 
 function drawSignature() {
