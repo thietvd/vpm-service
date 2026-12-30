@@ -148,7 +148,9 @@ export class SettingsService {
    * not yet committed at the final scan is at most 30 s old; this settings transaction commits at
    * most `SETTINGS_TX_TIMEOUT_MS` (60 s) later, giving a maximum age of 90 s, strictly below the
    * smallest allowed idle limit of 5 minutes. Thus that session can never have expired under the
-   * old limit, and not revoking it is correct.
+   * old limit, and not revoking it is correct. This assumes that the clock of the app server does
+   * not jump ahead by more than a few minutes between the two transactions; after such a jump every
+   * session limit is wrong, as it was before this method existed.
    */
   private async lockSessionsUnqueued(tx: Db, condition: SQL, timeoutMs: number): Promise<string[]> {
     const deadline = performance.now() + timeoutMs;

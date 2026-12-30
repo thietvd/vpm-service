@@ -6,6 +6,7 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { SessionService } from '../../src/modules/m1-platform/core/session.service.js';
 import { systemSettings, userSessions } from '../../src/modules/m1-platform/schema.js';
 import { assignRolesToUser } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -334,7 +335,10 @@ describe(
         expires_at: farExpires,
       });
       vi.setSystemTime(new Date(BASE_NOW.getTime() + 30 * MINUTE_MS));
-      const atIdleBoundary = await sessionService.validate(token, { touch: false });
+      const atIdleBoundary = await awaitSensitiveDb(
+        'validate at the 30m idle boundary',
+        sessionService.validate(token, { touch: false }),
+      );
       expectSafe(
         atIdleBoundary !== null &&
           atIdleBoundary.sessionId === session.sessionId &&
@@ -342,8 +346,12 @@ describe(
         'validate must accept session at exact 30m default idle boundary',
       );
       vi.setSystemTime(new Date(BASE_NOW.getTime() + 30 * MINUTE_MS + 1));
+      const pastIdleBoundary = await awaitSensitiveDb(
+        'validate past the 30m idle boundary',
+        sessionService.validate(token, { touch: false }),
+      );
       expectSafe(
-        (await sessionService.validate(token, { touch: false })) === null,
+        pastIdleBoundary === null,
         'validate must reject session at 30m + 1ms default idle boundary',
       );
 
@@ -354,7 +362,10 @@ describe(
         expires_at: farExpires,
       });
       vi.setSystemTime(new Date(BASE_NOW.getTime() + 12 * HOUR_MS));
-      const atAbsBoundary = await sessionService.validate(token, { touch: false });
+      const atAbsBoundary = await awaitSensitiveDb(
+        'validate at the 12h absolute boundary',
+        sessionService.validate(token, { touch: false }),
+      );
       expectSafe(
         atAbsBoundary !== null &&
           atAbsBoundary.sessionId === session.sessionId &&
@@ -362,8 +373,12 @@ describe(
         'validate must accept session at exact 12h default absolute boundary',
       );
       vi.setSystemTime(new Date(BASE_NOW.getTime() + 12 * HOUR_MS + 1));
+      const pastAbsBoundary = await awaitSensitiveDb(
+        'validate past the 12h absolute boundary',
+        sessionService.validate(token, { touch: false }),
+      );
       expectSafe(
-        (await sessionService.validate(token, { touch: false })) === null,
+        pastAbsBoundary === null,
         'validate must reject session at 12h + 1ms default absolute boundary',
       );
     });

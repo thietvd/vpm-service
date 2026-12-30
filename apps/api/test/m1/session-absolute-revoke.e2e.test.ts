@@ -12,6 +12,7 @@ import { extractRows, getPgError, setTransactionTimeout } from '../../src/db/pg-
 import { LOGIN_TX_TIMEOUT_MS } from '../../src/modules/m1-platform/auth.service.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
+import { LOGIN_TIMING } from '../../src/modules/m1-platform/core/login-timing.js';
 import {
   hashSessionToken,
   SessionService,
@@ -20,6 +21,7 @@ import { SettingsService } from '../../src/modules/m1-platform/core/settings.ser
 import { systemSettings, userSessions, users } from '../../src/modules/m1-platform/schema.js';
 import { SETTINGS_TX_TIMEOUT_MS } from '../../src/modules/m1-platform/settings-write.service.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
+import { expectSafeErrorCode, isExactErrorBody } from '../helpers/auth-assertions.js';
 import { assignRolesToUser, createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -150,6 +152,45 @@ function spySkipLockedCount(db: Db): { getCount: () => number; restore: () => vo
     getCount: () => count,
     restore: () => txSpy.mockRestore(),
   };
+}
+
+interface TracedTxQuery {
+  query: string;
+  setConfigParams?: unknown[];
+}
+
+/** Records the SQL of each transaction. Of the parameters it keeps only those of `set_config`. */
+function traceTxSetConfig(db: Db): { txTraces: TracedTxQuery[][]; restore: () => void } {
+  const txTraces: TracedTxQuery[][] = [];
+  const origTransaction = db.transaction.bind(db);
+  const txSpy = vi.spyOn(db, 'transaction').mockImplementation((async (
+    cb: (tx: Db) => Promise<unknown>,
+    cfg?: unknown,
+  ) =>
+    origTransaction(async (tx) => {
+      const queries: TracedTxQuery[] = [];
+      txTraces.push(queries);
+      const session = tx._.session as unknown as {
+        logger: { logQuery(query: string, params: unknown[]): void };
+      };
+      const origLogger = session.logger;
+      session.logger = {
+        logQuery(query, params) {
+          const entry: TracedTxQuery = { query };
+          if (/set_config\(/i.test(query)) {
+            entry.setConfigParams = [...params];
+          }
+          queries.push(entry);
+          origLogger.logQuery(query, params);
+        },
+      };
+      try {
+        return await cb(tx);
+      } finally {
+        session.logger = origLogger;
+      }
+    }, cfg as never)) as typeof db.transaction);
+  return { txTraces, restore: () => txSpy.mockRestore() };
 }
 
 describe(
@@ -353,7 +394,7 @@ describe(
 
       const s5hAfterTighten = await getMe(s5h.cookie);
       expect(s5hAfterTighten.status).toBe(401);
-      expect(s5hAfterTighten.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      expectSafeErrorCode(s5hAfterTighten.body, 'UNAUTHENTICATED');
       expect((await getMe(sBefore.cookie)).status).toBe(401);
       expect((await getMe(sExact.cookie)).status).toBe(200);
       expect((await getMe(sAfter.cookie)).status).toBe(200);
@@ -672,7 +713,7 @@ describe(
       expect((await getRevokedAt(selfAdmin.sessionId))?.getTime()).toBe(nowMs);
       const nextRes = await getMe(selfAdmin.cookie);
       expect(nextRes.status).toBe(401);
-      expect(nextRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      expectSafeErrorCode(nextRes.body, 'UNAUTHENTICATED');
 
       // Subcase 2: change both auth.session_idle_minutes and auth.session_absolute_hours in one request
       await testApp.db.delete(systemSettings);
@@ -850,35 +891,7 @@ describe(
       expect(LOGIN_TX_TIMEOUT_MS + SETTINGS_TX_TIMEOUT_MS).toBeLessThan(5 * 60 * 1_000);
 
       const user = await insertTestUser(testApp.db, { username: 'c1.pglite.login.user' });
-      const txTraces: Array<Array<{ query: string; setConfigParams?: unknown[] }>> = [];
-      const origTransaction = testApp.db.transaction.bind(testApp.db);
-      const txSpy = vi.spyOn(testApp.db, 'transaction').mockImplementation((async (
-        cb: (tx: Db) => Promise<unknown>,
-        cfg?: unknown,
-      ) =>
-        origTransaction(async (tx) => {
-          const queries: Array<{ query: string; setConfigParams?: unknown[] }> = [];
-          txTraces.push(queries);
-          const session = tx._.session as unknown as {
-            logger: { logQuery(query: string, params: unknown[]): void };
-          };
-          const origLogger = session.logger;
-          session.logger = {
-            logQuery(query, params) {
-              const entry: { query: string; setConfigParams?: unknown[] } = { query };
-              if (/set_config\(/i.test(query)) {
-                entry.setConfigParams = [...params];
-              }
-              queries.push(entry);
-              origLogger.logQuery(query, params);
-            },
-          };
-          try {
-            return await cb(tx);
-          } finally {
-            session.logger = origLogger;
-          }
-        }, cfg as never)) as typeof testApp.db.transaction);
+      const { txTraces, restore } = traceTxSetConfig(testApp.db);
 
       try {
         const okRes = await awaitSensitiveRequest(
@@ -914,7 +927,40 @@ describe(
         expect(txTraces).toHaveLength(1);
         expect(txTraces[0]!.some((q) => /transaction_timeout/i.test(q.query))).toBe(false);
       } finally {
-        txSpy.mockRestore();
+        restore();
+      }
+    });
+
+    it('C1 (PGlite, module default): with the LOGIN_TIMING that M1Module provides, the login tx still starts with local transaction_timeout=30000ms', async () => {
+      const defaultApp = await createTestApp({ loginTiming: 'module-default' });
+      try {
+        // The point of this case: AuthService holds no LoginTiming object, as on the real server
+        expect(defaultApp.app.get(LOGIN_TIMING, { strict: false })).toBeUndefined();
+
+        const user = await insertTestUser(defaultApp.db, { username: 'c1.module.default.user' });
+        const { txTraces, restore } = traceTxSetConfig(defaultApp.db);
+        try {
+          const res = await awaitSensitiveRequest(
+            'POST /api/v1/auth/login (C1 module default)',
+            request(defaultApp.app.getHttpServer())
+              .post('/api/v1/auth/login')
+              .set('Connection', 'close')
+              .send({ username: user.username, password: user.password }),
+          );
+          expect(res.status).toBe(200);
+        } finally {
+          restore();
+        }
+
+        expect(txTraces).toHaveLength(1);
+        expect(txTraces[0]![0]?.query.trim()).toBe(
+          "SELECT set_config('transaction_timeout', $1, true)",
+        );
+        expect(txTraces[0]!.flatMap((q) => (q.setConfigParams ? [q.setConfigParams] : []))).toEqual(
+          [['30000ms']],
+        );
+      } finally {
+        await defaultApp.close();
       }
     });
 
@@ -1540,6 +1586,46 @@ describe(
       }
     });
 
+    it('A7 (PGlite): a failed insert raises no unhandledRejection when the caller awaits only `inserted`', async () => {
+      const user = await insertTestUser(testApp.db, { username: 'a7.inserted.only.user' });
+      const now = new Date();
+      let unhandledCount = 0;
+      const onUnhandled = (): void => {
+        unhandledCount += 1;
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        // `txPromise` is left alone on purpose, as in a test that stops at the failed insert
+        const { inserted } = startLateSessionInsertTx(testApp.db, {
+          id: '11111111-2222-4333-8444-555555555558',
+          token_hash: hashSessionToken('a7-inserted-only-token'),
+          csrf_token: 'a7-inserted-only-csrf',
+          user_id: user.id,
+          client_type: 'INVALID_CLIENT',
+          created_at: now,
+          last_seen_at: now,
+          expires_at: new Date(now.getTime() + HOUR_MS),
+          revoked_at: null,
+          ip: null,
+          user_agent: null,
+        });
+        let insertedRejected = false;
+        try {
+          await awaitWithTimeout(inserted.promise, 5_000, 'A7 deferred rejection');
+        } catch {
+          insertedRejected = true;
+        }
+        expect(insertedRejected).toBe(true);
+
+        // Node reports unhandled rejections after the microtasks, before the next event loop turn
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(unhandledCount).toBe(0);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    });
+
     describe.runIf(HAS_POSTGRES)(
       'S1, S2, S11, S12, B1, B4, B5, B8 PostgreSQL concurrency, deadlock avoidance & transaction_timeout',
       { timeout: 60_000 },
@@ -1694,7 +1780,7 @@ describe(
 
           expect(blockerResult.status).toBe(200);
           expect(waiterResult.status).toBe(401);
-          expect(waiterResult.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+          expectSafeErrorCode(waiterResult.body, 'UNAUTHENTICATED');
           expect((await getRevokedAt(blockerAdmin.sessionId))?.getTime()).toBe(nowMs);
           expect((await getRevokedAt(waiterAdmin.sessionId))?.getTime()).toBe(nowMs);
         });
@@ -2387,7 +2473,7 @@ describe(
           }
         });
 
-        it('C1-PG: login txTimeoutMs=300 aborts login held 700ms in auditService.write, rolls back session/audit/last_login_at/old session without leaking secrets, and subsequent login succeeds', async () => {
+        it('C1-PG: login txTimeoutMs=300 aborts a login held 700ms after its LOGIN_OK row, rolls back all four writes without leaking secrets, and the next login succeeds', async () => {
           const capturedLogs: string[] = [];
           const c1Logger = new AppLogger('C1PgTest', {
             write: (line) => {
@@ -2419,37 +2505,70 @@ describe(
               .where(eq(users.id, user.id));
             const beforeAuditId = await getMaxAuditId(c1App.db);
 
-            // Capture generated secrets inside the timed-out login attempt so we can assert
-            // neither HTTP response nor server logs ever leak them.
+            // Capture the login tx and the secrets it generates, so we can read inside that tx and
+            // assert that neither the HTTP response nor the server logs ever leak them.
+            let loginTx: Db | undefined;
             let createdSessionId: string | undefined;
             let createdToken: string | undefined;
-            let createdTokenHash: string | undefined;
             let createdCsrfToken: string | undefined;
             const sessionService = c1App.app.get(SessionService);
             const origCreate = sessionService.create.bind(sessionService);
             vi.spyOn(sessionService, 'create').mockImplementationOnce(async (...args) => {
               const created = await origCreate(...args);
+              loginTx = args[4];
               createdSessionId = created.sessionId;
               createdToken = created.token;
-              createdTokenHash = hashSessionToken(created.token);
               createdCsrfToken = created.csrfToken;
               return created;
             });
 
-            // Hold inside auditService.write for 700 ms (> txTimeoutMs 300 ms)
+            const readLoginWrites = async (conn: Db) => {
+              const sessions = await conn
+                .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
+                .from(userSessions)
+                .where(eq(userSessions.user_id, user.id));
+              const [userRow] = await conn
+                .select({ last_login_at: users.last_login_at })
+                .from(users)
+                .where(eq(users.id, user.id));
+              const audits = await getAuditRowsAfter(conn, beforeAuditId, {
+                entity: 'auth',
+                entityId: String(user.id),
+              });
+              const oldRow = sessions.find((row) => row.id === oldSession.sessionId);
+              const newRows = sessions.filter((row) => row.id !== oldSession.sessionId);
+              return {
+                newSessionIds: newRows.map((row) => row.id),
+                newSessionsLive: newRows.every((row) => row.revoked_at === null),
+                oldSessionFound: oldRow !== undefined,
+                oldSessionRevoked: (oldRow?.revoked_at ?? null) !== null,
+                lastLoginAtMs: userRow?.last_login_at?.getTime() ?? null,
+                auditCount: audits.length,
+                loginOkCount: audits.filter((row) => row.field === 'LOGIN_OK').length,
+              };
+            };
+
+            // Let the login write its LOGIN_OK row first, read all four writes back inside the same
+            // tx, and only then hold it for 700 ms (> txTimeoutMs 300 ms). Nothing is asserted in
+            // here: a failed assertion would only turn into the expected 500.
+            let inTx: Awaited<ReturnType<typeof readLoginWrites>> | undefined;
             let sleepErrCode: string | undefined;
             const auditService = c1App.app.get(AuditService);
             const origWrite = auditService.write.bind(auditService);
             vi.spyOn(auditService, 'write').mockImplementationOnce(async (tx, actor, rows) => {
+              await origWrite(tx, actor, rows);
+              // The tx that created the session, so that a write sent elsewhere cannot follow it
+              const conn = loginTx ?? tx;
+              inTx = await readLoginWrites(conn);
               try {
-                await tx.execute(sql`SELECT pg_sleep(0.7)`);
+                await conn.execute(sql`SELECT pg_sleep(0.7)`);
               } catch (err) {
                 sleepErrCode = getPgError(err)?.code;
                 throw err;
               }
-              return origWrite(tx, actor, rows);
             });
 
+            const loginStartMs = Date.now();
             const timedOutRes = await awaitSensitiveRequest(
               'POST /api/v1/auth/login (C1-PG timeout)',
               request(c1App.app.getHttpServer())
@@ -2458,30 +2577,69 @@ describe(
                 .set('Cookie', oldSession.cookie)
                 .send({ username: user.username, password: loginPassword }),
             );
+            const loginEndMs = Date.now();
 
             expect(timedOutRes.status).toBe(500);
-            expect(timedOutRes.body).toEqual({
-              code: 'INTERNAL_ERROR',
-              message: 'Internal server error',
-            });
-            expect(timedOutRes.headers['set-cookie']).toBeUndefined();
-            expect(sleepErrCode).toBe('25P04');
             expectSafe(
-              createdSessionId !== undefined &&
-                createdToken !== undefined &&
-                createdTokenHash !== undefined &&
-                createdCsrfToken !== undefined,
-              'sessionService.create must have executed before auditService.write timed out',
+              isExactErrorBody(timedOutRes.body, 'INTERNAL_ERROR', 'Internal server error'),
+              'C1-PG 500 response must hold exactly the generic INTERNAL_ERROR body',
+            );
+            expectSafe(
+              timedOutRes.headers['set-cookie'] === undefined,
+              'C1-PG 500 response must not set any cookie',
             );
 
-            // Response body and captured logs must never expose CSRF token, token/hash, or password
-            const responseText = JSON.stringify(timedOutRes.body ?? {});
+            // Inside the tx, before the timeout: all four writes were really there
+            expect(inTx).toBeDefined();
+            expectSafe(
+              createdSessionId !== undefined &&
+                inTx!.newSessionIds.length === 1 &&
+                inTx!.newSessionIds[0] === createdSessionId &&
+                inTx!.newSessionsLive,
+              'login tx must hold exactly one new live session before the timeout',
+            );
+            expectSafe(
+              inTx!.oldSessionFound && inTx!.oldSessionRevoked,
+              'login tx must have revoked the old session before the timeout',
+            );
+            expectSafe(
+              inTx!.lastLoginAtMs !== null &&
+                inTx!.lastLoginAtMs >= loginStartMs &&
+                inTx!.lastLoginAtMs <= loginEndMs,
+              'login tx must have set last_login_at to the time of this login before the timeout',
+            );
+            expect(inTx!.auditCount).toBe(1);
+            expect(inTx!.loginOkCount).toBe(1);
+
+            // After the abort: all four are back to what they were
+            const afterAbort = await readLoginWrites(c1App.db);
+            expect(afterAbort.newSessionIds.length).toBe(0);
+            expectSafe(
+              afterAbort.oldSessionFound && !afterAbort.oldSessionRevoked,
+              'aborted login must leave the old session live',
+            );
+            expect((await getMe(oldSession.cookie, c1App)).status).toBe(200);
+            expect(afterAbort.lastLoginAtMs).toBe(beforeLastLoginAt.getTime());
+            expect(afterAbort.auditCount).toBe(0);
+            expect(sleepErrCode).toBe('25P04');
+
+            // Response and captured logs must never expose a secret of the new or the old session
+            expectSafe(
+              createdToken !== undefined && createdCsrfToken !== undefined,
+              'sessionService.create must have run before the timeout',
+            );
+            const oldToken = oldSession.cookie.slice(oldSession.cookie.indexOf('=') + 1);
+            expectSafe(oldToken.length >= 40, 'old session token must be a real token');
+            const responseText = `${timedOutRes.text}\n${JSON.stringify(timedOutRes.headers)}`;
             const logText = capturedLogs.join('\n');
             expect(capturedLogs.length).toBeGreaterThanOrEqual(1);
             for (const secret of [
               createdCsrfToken!,
-              createdTokenHash!,
               createdToken!,
+              hashSessionToken(createdToken!),
+              oldSession.csrfToken,
+              oldToken,
+              hashSessionToken(oldToken),
               loginPassword,
             ]) {
               expectSafe(
@@ -2493,29 +2651,6 @@ describe(
                 'C1-PG captured logs must not contain CSRF token, session token/hash, or password',
               );
             }
-
-            // No new session row committed; old session sent with login is NOT revoked
-            const sessionsAfterTimeout = await c1App.db
-              .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
-              .from(userSessions)
-              .where(eq(userSessions.user_id, user.id));
-            expect(sessionsAfterTimeout.map((s) => s.id)).toEqual([oldSession.sessionId]);
-            expect(sessionsAfterTimeout[0]!.revoked_at).toBeNull();
-            expect((await getMe(oldSession.cookie, c1App)).status).toBe(200);
-
-            // No LOGIN_OK audit row committed
-            const authAudits = await getAuditRowsAfter(c1App.db, beforeAuditId, {
-              entity: 'auth',
-              entityId: String(user.id),
-            });
-            expect(authAudits).toEqual([]);
-
-            // last_login_at unchanged
-            const [userAfterTimeout] = await c1App.db
-              .select({ last_login_at: users.last_login_at })
-              .from(users)
-              .where(eq(users.id, user.id));
-            expect(userAfterTimeout?.last_login_at?.getTime()).toBe(beforeLastLoginAt.getTime());
 
             // Subsequent normal login succeeds (pool recovered cleanly from terminated connection)
             const retryRes = await awaitSensitiveRequest(
@@ -2535,7 +2670,11 @@ describe(
               entity: 'auth',
               entityId: String(user.id),
             });
-            expect(auditsAfterRetry.map((a) => a.field)).toEqual(['LOGIN_OK']);
+            expect(auditsAfterRetry.length).toBe(1);
+            expectSafe(
+              auditsAfterRetry[0]!.field === 'LOGIN_OK',
+              'subsequent login must write its LOGIN_OK audit row',
+            );
           } finally {
             await c1App.close();
           }

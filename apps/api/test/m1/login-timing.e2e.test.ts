@@ -9,6 +9,7 @@ import { AuthService, type LoginRequestMeta } from '../../src/modules/m1-platfor
 import { hashPassword } from '../../src/modules/m1-platform/core/password.js';
 import { SessionService } from '../../src/modules/m1-platform/core/session.service.js';
 import { users } from '../../src/modules/m1-platform/schema.js';
+import { expectSafeErrorCode } from '../helpers/auth-assertions.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser, insertTestUsersBulk } from '../helpers/test-user.js';
 import {
@@ -268,6 +269,39 @@ describe(
         );
       });
 
+      it('B6 (PGlite): a lockout is stamped with the clock of the attempt, not with the old updated_at', async () => {
+        const user = await insertTestUser(testApp.db, {
+          username: 'timing.lockout.stale',
+          failed_login_count: 4,
+        });
+        const staleUpdatedAt = new Date(Date.now() - 60 * 60 * 1000);
+        await testApp.db
+          .update(users)
+          .set({ updated_at: staleUpdatedAt })
+          .where(eq(users.id, user.id));
+
+        const beforeMs = Date.now();
+        const { outcome } = await runGatedFailure(() =>
+          callLoginSafe(authService, { username: user.username, password: 'WrongPassword123!' }),
+        );
+        const afterMs = Date.now();
+        expectSafeApiError(outcome, 401, 'INVALID_CREDENTIALS', 'lockout with stale updated_at');
+
+        const [row] = await testApp.db
+          .select({
+            failed_login_count: users.failed_login_count,
+            locked_until: users.locked_until,
+            updated_at: users.updated_at,
+          })
+          .from(users)
+          .where(eq(users.id, user.id));
+        expect(row?.failed_login_count).toBe(0);
+        const updatedAtMs = row!.updated_at.getTime();
+        expect(updatedAtMs).toBeGreaterThanOrEqual(beforeMs);
+        expect(updatedAtMs).toBeLessThanOrEqual(afterMs);
+        expect(row!.locked_until?.getTime()).toBe(updatedAtMs + 15 * 60 * 1000);
+      });
+
       it('T11-01: temporarily locked account -> 401 INVALID_CREDENTIALS awaits exact 500 ms', async () => {
         const origSelect = testApp.db.select.bind(testApp.db);
         vi.spyOn(testApp.db, 'select').mockImplementationOnce(
@@ -472,7 +506,7 @@ describe(
             .send({ username: '', password: '' }),
         );
         expect(res400.status).toBe(400);
-        expect(res400.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+        expectSafeErrorCode(res400.body, 'VALIDATION_FAILED');
         expect(sleep).not.toHaveBeenCalled();
 
         const okRes = await awaitSensitiveRequest(
@@ -493,7 +527,7 @@ describe(
             .send({ username: activeUser.username, password: 'WrongPassword123!' }),
         );
         expect(res429.status).toBe(429);
-        expect(res429.body).toMatchObject({ code: 'RATE_LIMITED' });
+        expectSafeErrorCode(res429.body, 'RATE_LIMITED');
         expect(sleep).not.toHaveBeenCalled();
       });
 
@@ -758,6 +792,10 @@ describe(
               };
             };
 
+            // Clock readings right before and right after each `lockout_trigger` login. Both are taken
+            // outside the measured interval, from the same clock that `AuthService` uses.
+            let lockoutBeforeMs = 0;
+
             // Run all 5 branches in parallel (1 sample at a time per branch, separate users),
             // staggered by 80 ms so their ~20-40 ms Argon2 calls do not contend for CPU/slots.
             const results = await Promise.all([
@@ -801,13 +839,17 @@ describe(
                 'INVALID_CREDENTIALS',
                 160,
                 async () => {
+                  // An hour old, so a lockout stamped from the stored row cannot look fresh
+                  const staleUpdatedAt = new Date(Date.now() - 60 * 60 * 1000);
                   await testApp.db
                     .update(users)
-                    .set({ failed_login_count: 4, locked_until: null })
+                    .set({ failed_login_count: 4, locked_until: null, updated_at: staleUpdatedAt })
                     .where(eq(users.id, lockoutUser.id));
                   const before = await readLockState(lockoutUser.id);
                   expect(before.failed_login_count).toBe(4);
                   expect(before.locked_until).toBeNull();
+                  expect(before.updated_at.getTime()).toBe(staleUpdatedAt.getTime());
+                  lockoutBeforeMs = Date.now();
                 },
                 () =>
                   callLoginSafe(authService, {
@@ -815,12 +857,13 @@ describe(
                     password: 'WrongPassword123!',
                   }),
                 async () => {
+                  const lockoutAfterMs = Date.now();
                   const after = await readLockState(lockoutUser.id);
+                  const updatedAtMs = after.updated_at.getTime();
                   expect(after.failed_login_count).toBe(0);
-                  expect(after.locked_until).not.toBeNull();
-                  expect(after.locked_until!.getTime()).toBe(
-                    after.updated_at.getTime() + 15 * 60 * 1000,
-                  );
+                  expect(updatedAtMs).toBeGreaterThanOrEqual(lockoutBeforeMs);
+                  expect(updatedAtMs).toBeLessThanOrEqual(lockoutAfterMs);
+                  expect(after.locked_until?.getTime()).toBe(updatedAtMs + 15 * 60 * 1000);
                 },
               ),
               measureBranch(

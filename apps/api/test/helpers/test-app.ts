@@ -30,8 +30,11 @@ export interface CreateTestAppOptions {
   emlStore?: EmlStore;
   /** Lets the app connect pg-boss to `testDb.handle`. By default that throws. */
   useRealHandle?: boolean;
-  /** Overrides `LOGIN_TIMING` for AuthService; defaults to `{ stepMs: 1 }` in tests. */
-  loginTiming?: Partial<LoginTiming>;
+  /**
+   * Overrides `LOGIN_TIMING` for AuthService; defaults to `{ stepMs: 1 }` in tests.
+   * `'module-default'` overrides nothing: AuthService gets what `M1Module` provides in production.
+   */
+  loginTiming?: Partial<LoginTiming> | 'module-default';
 }
 
 interface InFlightTracker {
@@ -320,7 +323,7 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       },
     };
 
-    const moduleRef = await Test.createTestingModule({
+    let moduleBuilder = Test.createTestingModule({
       imports: [AppModule],
       controllers: options?.controllers ?? [],
     })
@@ -329,10 +332,13 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       .overrideProvider(DB_HANDLE)
       .useValue(fakeHandle)
       .overrideProvider(EML_STORE)
-      .useValue(options?.emlStore ?? new MemoryEmlStore())
-      .overrideProvider(LOGIN_TIMING)
-      .useValue(options?.loginTiming ?? { stepMs: 1 })
-      .compile();
+      .useValue(options?.emlStore ?? new MemoryEmlStore());
+    if (options?.loginTiming !== 'module-default') {
+      moduleBuilder = moduleBuilder
+        .overrideProvider(LOGIN_TIMING)
+        .useValue(options?.loginTiming ?? { stepMs: 1 });
+    }
+    const moduleRef = await moduleBuilder.compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>(
       options?.logger !== undefined ? { logger: options.logger } : undefined,
