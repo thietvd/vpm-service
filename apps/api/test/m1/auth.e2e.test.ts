@@ -13,6 +13,7 @@ import {
   expectSafeErrorCode,
   expectUnifiedInvalidCredentials,
 } from '../helpers/auth-assertions.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import {
   extractSessionCookie,
@@ -1122,10 +1123,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const replacementHash = await passwordModule.hashPassword('NewLoginPassword#2026');
 
     vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
-      await testApp.db
-        .update(users)
-        .set({ password_hash: replacementHash })
-        .where(eq(users.id, user.id));
+      await awaitSensitiveDb(
+        'replace password_hash',
+        testApp.db
+          .update(users)
+          .set({ password_hash: replacementHash })
+          .where(eq(users.id, user.id)),
+      );
       return true;
     });
 
@@ -1601,10 +1605,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const replacementHash1 = await passwordModule.hashPassword('ConcurrentUpdatedPass#1');
     vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
-      await testApp.db
-        .update(users)
-        .set({ password_hash: replacementHash1 })
-        .where(eq(users.id, user.id));
+      await awaitSensitiveDb(
+        'replace password_hash',
+        testApp.db
+          .update(users)
+          .set({ password_hash: replacementHash1 })
+          .where(eq(users.id, user.id)),
+      );
       return false;
     });
 
@@ -1627,10 +1634,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     // Also verify when verifyPassword returns true but password_hash changed concurrently
     const replacementHash2 = await passwordModule.hashPassword('ConcurrentUpdatedPass#2');
     vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
-      await testApp.db
-        .update(users)
-        .set({ password_hash: replacementHash2 })
-        .where(eq(users.id, user.id));
+      await awaitSensitiveDb(
+        'replace password_hash',
+        testApp.db
+          .update(users)
+          .set({ password_hash: replacementHash2 })
+          .where(eq(users.id, user.id)),
+      );
       return true;
     });
 
