@@ -47,19 +47,26 @@ function assertSanitizedError(
 describe('safe-request Supertest setup', () => {
   let server: http.Server;
   let requestCount = 0;
-  let closing = false;
 
   beforeAll(async () => {
+    // The client asks for `Connection: close`. If the server then destroys the socket, Windows
+    // may reset it before the client has read the reply, so the server answers `keep-alive`
+    // and lets the client close.
     server = http.createServer((req, res) => {
       requestCount += 1;
       if (req.url === '/broken-json') {
         res.writeHead(200, {
           'Content-Type': 'application/json',
-          Connection: 'close',
+          Connection: 'keep-alive',
           'X-Test-Trace': HEADER_SENTINEL,
           'Set-Cookie': `vpm_session=${COOKIE_SENTINEL}; HttpOnly; Path=/`,
         });
         res.end(`{"secret":"${BODY_SENTINEL}"`);
+        return;
+      }
+      if (req.url === '/secret-json') {
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'keep-alive' });
+        res.end(JSON.stringify({ secret: BODY_SENTINEL }));
         return;
       }
       if (req.url === '/drop') {
@@ -69,7 +76,7 @@ describe('safe-request Supertest setup', () => {
       if (req.url === '/ok') {
         res.writeHead(200, {
           'Content-Type': 'application/json',
-          Connection: 'close',
+          Connection: 'keep-alive',
           'X-Ok-Flag': 'yes',
         });
         res.end(JSON.stringify({ ok: true, item: 'alpha' }));
@@ -77,19 +84,6 @@ describe('safe-request Supertest setup', () => {
       }
       res.writeHead(404).end();
     });
-
-    if (process.platform === 'win32') {
-      server.on('connection', (sock) => {
-        const origDestroy = sock.destroy.bind(sock);
-        sock.destroy = (...args: Parameters<typeof sock.destroy>) => {
-          if (!closing && args.length === 0 && !sock.destroyed) {
-            sock.end();
-            return sock;
-          }
-          return origDestroy(...args);
-        };
-      });
-    }
 
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', () => resolve());
@@ -103,7 +97,6 @@ describe('safe-request Supertest setup', () => {
   });
 
   afterAll(async () => {
-    closing = true;
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
@@ -167,6 +160,34 @@ describe('safe-request Supertest setup', () => {
     }
     assertSanitizedError(caughtViaAgent, { expectedStatus: 200 });
     expect(requestCount).toBe(1);
+  });
+
+  it('sanitizes a failed .expect() body assertion that would print the response', async () => {
+    const caught: unknown = await request(server)
+      .get('/secret-json')
+      .expect({ secret: 'other' })
+      .then(
+        () => null,
+        (err: unknown) => err,
+      );
+    assertSanitizedError(caught);
+    expect(requestCount).toBe(1);
+  });
+
+  it.each([
+    ['text after the errno', { code: `EPIPE ${BODY_SENTINEL}` }],
+    ['text before the errno', { code: `${BODY_SENTINEL} EPIPE` }],
+    ['non-string code', { code: ['EPIPE'] }],
+    ['non-number status', { status: BODY_SENTINEL }],
+  ])('drops an unsafe code or status: %#', async (_kind, extra) => {
+    const caught: unknown = await request(server)
+      .get('/ok')
+      .expect(() => Object.assign(new Error(BODY_SENTINEL), extra))
+      .then(
+        () => null,
+        (err: unknown) => err,
+      );
+    assertSanitizedError(caught);
   });
 
   it('returns intact response on success and sends exactly one request even if .then() is called twice', async () => {
