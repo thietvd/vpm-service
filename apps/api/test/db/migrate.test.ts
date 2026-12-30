@@ -277,6 +277,11 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
       },
     ];
 
+    const titled = failures.map((failure) => ({
+      ...failure,
+      title: [failure.expected, ...(failure.child ?? [])].join(' '),
+    }));
+
     async function runFailing(failure: (typeof failures)[number], check: () => Promise<void>) {
       const { db } = testDb.owner;
       if (failure.spoil !== undefined) {
@@ -297,8 +302,8 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
       }
     }
 
-    it.each(failures)(
-      'T12-16: $expected ($child) thì thoát 1, ứng dụng không khởi động được cho tới khi chạy lại xong',
+    it.each(titled)(
+      'T12-16: $title thì thoát 1, ứng dụng không khởi động được cho tới khi chạy lại xong',
       async (failure) => {
         const ready = async () => sqlCodeOf(() => prepareDb(app, false));
         expect(await ready()).toBe(null);
@@ -319,8 +324,8 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
       },
     );
 
-    it.each(failures)(
-      'T12-17: $expected ($child) không in mật khẩu, địa chỉ, câu SQL hay đầu ra của lệnh con',
+    it.each(titled)(
+      'T12-17: $title không in mật khẩu, địa chỉ, câu SQL hay đầu ra của lệnh con',
       async (failure) => {
         const { output } = await runFailing(failure, async () => {
           // Without an output there, the case would prove nothing.
