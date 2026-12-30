@@ -7,12 +7,18 @@ const IN_FAILED_TRANSACTION = '25P02';
 
 /**
  * The one connection of the command `migrate`. It holds the lock of the command for as long as it is
- * open, and every statement of the command runs on it. So when the lock is lost, PostgreSQL has also
- * ended the transaction that was running, and nothing can go on beside the next command.
+ * open, and every statement of the command runs on it. So when the connection is lost, PostgreSQL has
+ * also ended the transaction that was running, and nothing can go on beside the next command.
  */
 export interface MigrateConnection extends Pick<DbHandle, 'db' | 'migrate' | 'pendingMigrations'> {
   /** Aborted as soon as the connection ends. It never connects again. */
   signal: AbortSignal;
+  /**
+   * Asks the server whether this session holds the lock. A living connection does not prove it: a
+   * migration can give the lock back.
+   */
+  holdsLock(): Promise<boolean>;
+  /** For a command that has failed, also in a failed transaction. Never throws. */
   isLost(): Promise<boolean>;
   /** Gives the lock back. */
   close(): Promise<void>;
@@ -28,9 +34,23 @@ export async function openMigrateConnection(
   // Without a listener for `error`, Node ends the process and prints the message of the driver.
   client.on('error', () => ended.abort());
   client.on('end', () => ended.abort());
+  const [classId, objectId] = ADVISORY_LOCKS.MIGRATE_COMMAND;
+  const holdsLock = async (): Promise<boolean> => {
+    // `objsubid` is 2 for a lock with two keys.
+    const { rows } = await client.query<{ held: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM pg_locks l
+         WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.granted
+           AND l.mode = 'ExclusiveLock'
+           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+           AND l.classid = $1::oid AND l.objid = $2::oid AND l.objsubid = 2
+       ) AS held`,
+      [classId, objectId],
+    );
+    return rows[0]?.held === true;
+  };
   try {
     await client.connect();
-    const [classId, objectId] = ADVISORY_LOCKS.MIGRATE_COMMAND;
     const { rows } = await client.query<{ locked: boolean }>(
       'SELECT pg_try_advisory_lock($1, $2) AS locked',
       [classId, objectId],
@@ -46,14 +66,14 @@ export async function openMigrateConnection(
   return {
     ...dbOfClient(client, migrationsDir),
     signal: ended.signal,
+    holdsLock,
     isLost: async () => {
       if (ended.signal.aborted) {
         return true;
       }
       // A statement can fail before the client reports the end of its connection.
       try {
-        await client.query('SELECT 1');
-        return false;
+        return !(await holdsLock());
       } catch (err) {
         return sqlStateOf(err) !== IN_FAILED_TRANSACTION;
       }

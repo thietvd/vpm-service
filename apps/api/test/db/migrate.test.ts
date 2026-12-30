@@ -14,7 +14,7 @@ import {
   sqlCodeOf,
   type AppRoleDb,
 } from '../helpers/app-role.js';
-import { failureOf, runCommand } from '../helpers/run-migrate.js';
+import { failureOf, runCommand, runPgBossCli } from '../helpers/run-migrate.js';
 
 const WAITING_BAM = sql`SELECT name, status FROM pgboss.bam WHERE status <> 'completed'`;
 const BOSS_VERSION = sql`SELECT version FROM pgboss.version`;
@@ -135,6 +135,60 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
       },
     );
 
+    const VIEW_OF = {
+      'hàng đợi': 'CREATE VIEW t12_view AS SELECT * FROM pgboss.queue',
+      'bảng migration': 'CREATE VIEW t12_view AS SELECT * FROM drizzle.__drizzle_migrations',
+    };
+    it.each(
+      Object.entries(VIEW_OF).flatMap(([name, create]) => [
+        [name, 'quyền cấp thẳng', create, 'ALL', ':app', 'GRANTS APP_ROLE_UNSAFE'],
+        [name, 'quyền ghi của PUBLIC', create, 'ALL', 'PUBLIC', 'ROLE APP_ROLE_UNSAFE'],
+        // Nothing reads the view when the application starts, so the command goes on until the end.
+        [name, 'quyền đọc của PUBLIC', create, 'SELECT', 'PUBLIC', 'GRANTS APP_ROLE_UNSAFE'],
+      ]),
+    )(
+      'F1: view của chủ trên %s, %s: dừng',
+      async (_table, _right, create, right, who, expected) => {
+        const { db } = testDb.owner;
+        await db.execute(sql.raw(create));
+        try {
+          await db.execute(
+            sql.raw(`GRANT ${right} ON t12_view TO ${who === ':app' ? role() : who}`),
+          );
+          expect(
+            await failureOf(() => migrateDatabase({ url: testDb.ownerUrl, appRole: testDb.role })),
+          ).toBe(expected);
+          // Before the step ROLE nothing has changed, after it the application cannot start.
+          expect(await sqlCodeOf(() => app.pendingMigrations())).toBe(
+            expected.startsWith('ROLE') ? null : '42501',
+          );
+        } finally {
+          await db.execute(sql`DROP VIEW t12_view`);
+          await migrateDatabase({ url: testDb.ownerUrl, appRole: testDb.role });
+        }
+      },
+    );
+
+    it('F1: CSDL trống có quyền mặc định: dừng trước khi tạo bảng migration', async () => {
+      const own = await createAppRoleDb();
+      const migrate = () => migrateDatabase({ url: own.ownerUrl, appRole: own.role });
+      const change = (action: string) =>
+        own.admin(`ALTER DEFAULT PRIVILEGES FOR ROLE "${own.ownerRole}" ${action}`);
+      const table = sql`SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present`;
+      try {
+        for (const who of [`"${own.role}"`, 'PUBLIC']) {
+          await change(`GRANT SELECT ON TABLES TO ${who}`);
+          expect(await failureOf(migrate)).toBe('ROLE APP_ROLE_UNSAFE');
+          expect(await linesOf(own.owner.db, table)).toEqual(['false']);
+          await change(`REVOKE SELECT ON TABLES FROM ${who}`);
+        }
+        expect(await failureOf(migrate)).toBe(null);
+        expect(await linesOf(own.owner.db, table)).toEqual(['true']);
+      } finally {
+        await own.cleanup();
+      }
+    });
+
     it('T12-07: vai trò đúng lại thì chạy được migration còn thiếu', async () => {
       const own = await createAppRoleDb();
       try {
@@ -192,18 +246,29 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
       dir?: () => string;
       spoil?: string;
       repair?: () => string;
+      /** The command of pg-boss that fails, and where it says why. */
+      child?: ['migrate' | 'doctor', 'stdout' | 'stderr'];
     }[] = [
       { expected: 'MIGRATE 22012', dir: () => divideByZero },
       {
         // Without the version table, pg-boss installs itself again and meets its own objects.
         expected: 'BOSS_MIGRATE EXIT_1',
+        child: ['migrate', 'stderr'],
         spoil: 'ALTER TABLE pgboss.version RENAME TO version_away',
         repair: () => 'ALTER TABLE pgboss.version_away RENAME TO version',
       },
       {
         expected: 'BOSS_DOCTOR DRIFT',
+        child: ['doctor', 'stdout'],
         spoil: 'DROP INDEX pgboss.job_common_i18',
         repair: () => indexDefinition,
+      },
+      {
+        // Here `doctor` cannot read the queues.
+        expected: 'BOSS_DOCTOR DRIFT',
+        child: ['doctor', 'stderr'],
+        spoil: 'ALTER TABLE pgboss.queue RENAME TO queue_away',
+        repair: () => 'ALTER TABLE pgboss.queue_away RENAME TO queue',
       },
       {
         expected: 'GRANTS 42P01',
@@ -233,7 +298,7 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
     }
 
     it.each(failures)(
-      'T12-16: $expected thì thoát 1, ứng dụng không khởi động được cho tới khi chạy lại xong',
+      'T12-16: $expected ($child) thì thoát 1, ứng dụng không khởi động được cho tới khi chạy lại xong',
       async (failure) => {
         const ready = async () => sqlCodeOf(() => prepareDb(app, false));
         expect(await ready()).toBe(null);
@@ -255,9 +320,16 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
     );
 
     it.each(failures)(
-      'T12-17: $expected không in mật khẩu, địa chỉ, câu SQL hay đầu ra của lệnh con',
+      'T12-17: $expected ($child) không in mật khẩu, địa chỉ, câu SQL hay đầu ra của lệnh con',
       async (failure) => {
-        const { output } = await runFailing(failure, () => Promise.resolve());
+        const { output } = await runFailing(failure, async () => {
+          // Without an output there, the case would prove nothing.
+          if (failure.child) {
+            const [name, stream] = failure.child;
+            const result = await runPgBossCli(name, testDb.ownerUrl);
+            expectSafe(result.code === 1 && result[stream] !== '', 'lệnh con phải in lý do hỏng');
+          }
+        });
         await migrateDatabase({ url: testDb.ownerUrl, appRole: testDb.role });
         // Equal to the step and the code: there is room for nothing else.
         expectSafe(output === `${failure.expected}\n`, 'đầu ra chỉ được có tên bước và mã');

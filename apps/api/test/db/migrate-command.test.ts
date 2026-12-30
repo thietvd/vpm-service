@@ -24,6 +24,8 @@ interface Fakes {
   waitingBuilds: boolean;
   /** The step during which the connection ends. */
   lostAt: string | null;
+  /** The step that gives the lock back and leaves the connection open. */
+  unlockedAt: string | null;
   ended: AbortController;
   /** How a command of pg-boss ends, when it does not end well. */
   child: Record<string, { code: number | string | null } | undefined>;
@@ -38,6 +40,7 @@ const newFakes = vi.hoisted(() => (): Fakes => ({
   safeQueues: true,
   waitingBuilds: false,
   lostAt: null,
+  unlockedAt: null,
   ended: new AbortController(),
   child: {},
   spawned: [],
@@ -94,6 +97,10 @@ vi.mock('../../src/db/migrate-connection.js', () => ({
         : {
             db: {},
             signal: fakes.ended.signal,
+            holdsLock: () => {
+              const previous = fakes.calls.at(-1)!;
+              return step(`lock after ${previous}`).then(() => fakes.unlockedAt !== previous);
+            },
             isLost: () => Promise.resolve(fakes.ended.signal.aborted || fakes.lostAt !== null),
             migrate: () => step('migrate'),
             pendingMigrations: () => step('pendingMigrations').then(() => fakes.pending),
@@ -123,12 +130,16 @@ const ALL_STEPS = [
   'assertAppRole',
   'markNotReady',
   'migrate',
+  'lock after migrate',
   'hasSafeQueueTables',
+  'lock after hasSafeQueueTables',
   'pg-boss migrate',
-  'pg-boss doctor',
   'hasWaitingBuilds',
+  'lock after hasWaitingBuilds',
+  'pg-boss doctor',
   'applyAppGrants',
   'pendingMigrations',
+  'lock after pendingMigrations',
   'commit',
 ];
 
@@ -266,15 +277,29 @@ describe('Lệnh migrate', () => {
     ['assertAppRole', 'ROLE'],
     ['markNotReady', 'ROLE'],
     ['migrate', 'MIGRATE'],
+    ['lock after migrate', 'MIGRATE'],
     ['hasSafeQueueTables', 'BOSS_MIGRATE'],
+    ['lock after hasSafeQueueTables', 'BOSS_MIGRATE'],
     ['pg-boss migrate', 'BOSS_MIGRATE'],
-    ['pg-boss doctor', 'BOSS_DOCTOR'],
     ['hasWaitingBuilds', 'BOSS_DOCTOR'],
+    ['lock after hasWaitingBuilds', 'BOSS_DOCTOR'],
+    ['pg-boss doctor', 'BOSS_DOCTOR'],
     ['applyAppGrants', 'GRANTS'],
     ['pendingMigrations', 'VERIFY'],
+    ['lock after pendingMigrations', 'VERIFY'],
   ])('mất kết nối giữ khóa ở %s: dừng ngay với %s LOCK_LOST', async (name, label) => {
     fakes.lostAt = name;
     expect(await run()).toEqual(failedAt(`${label} LOCK_LOST`, name));
+  });
+
+  it.each([
+    ['migrate', 'MIGRATE'],
+    ['hasSafeQueueTables', 'BOSS_MIGRATE'],
+    ['hasWaitingBuilds', 'BOSS_DOCTOR'],
+    ['pendingMigrations', 'VERIFY'],
+  ])('kết nối còn, khóa mất ở %s: dừng ngay với %s LOCK_LOST', async (name, label) => {
+    fakes.unlockedAt = name;
+    expect(await run()).toEqual(failedAt(`${label} LOCK_LOST`, `lock after ${name}`));
   });
 
   it('đóng kết nối hỏng: không che kết quả, không in lỗi', async () => {

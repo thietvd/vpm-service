@@ -55,6 +55,13 @@ describe('cli/migrate.ts chạy như một tiến trình', { timeout: 40_000 }, 
   it.each<[string, Record<string, string>, string[], string]>([
     ['thiếu DATABASE_URL', {}, [], 'Missing required environment variable: DATABASE_URL\n'],
     ['không nối được máy chủ', { DATABASE_URL: UNREACHABLE }, [], 'ROLE UNKNOWN\n'],
+    // `pg` warns about this mode as soon as it reads the address.
+    [
+      'địa chỉ có sslmode=require',
+      { DATABASE_URL: `${UNREACHABLE}?sslmode=require` },
+      [],
+      'ROLE UNKNOWN\n',
+    ],
     ['lỗi không ai bắt', { DATABASE_URL: UNREACHABLE }, [THROW_LATER], 'UNKNOWN\n'],
   ])('%s: thoát 1, chỉ in một dòng ở stderr', async (_name, env, preloads, expected) => {
     const { code, stdout, stderr } = await runEntry(env, ...preloads);

@@ -72,10 +72,11 @@ function runPgBoss(
 
 /**
  * Brings the structure of the database up to date and gives the role of the application its rights.
- * From `markNotReady` until the commit of `applyAppGrants`, the API and the worker do not start.
+ * From `markNotReady` until the commit of `applyAppGrants`, the API and the worker do not start, and
+ * their role can write nothing.
  *
- * Only one command at a time works on a database. When it loses its connection, and with it the lock,
- * it stops with `LOCK_LOST` and gives no rights.
+ * Only one command at a time works on a database. When it no longer holds the lock, it stops with
+ * `LOCK_LOST` and gives no rights.
  */
 export async function migrateDatabase(opts: {
   url: string;
@@ -87,22 +88,30 @@ export async function migrateDatabase(opts: {
   let step: MigrateStep = 'ROLE';
   let connection: MigrateConnection | null = null;
   try {
-    connection = await openMigrateConnection(url, migrationsDir);
-    if (connection === null) {
+    const opened = await openMigrateConnection(url, migrationsDir);
+    if (opened === null) {
       throw new StepError('BUSY');
     }
-    const { db, signal } = connection;
+    connection = opened;
+    const { db, signal } = opened;
+    const assertLocked = async (): Promise<void> => {
+      if (!(await opened.holdsLock())) {
+        throw new StepError('LOCK_LOST');
+      }
+    };
     // First: with the wrong role, nothing changes.
     await assertAppRole(db, appRole);
     await markNotReady(db, appRole);
 
     step = 'MIGRATE';
-    await connection.migrate();
+    await opened.migrate();
+    await assertLocked();
 
     step = 'BOSS_MIGRATE';
     if (!(await hasSafeQueueTables(db))) {
       throw new StepError('QUEUE_UNSAFE');
     }
+    await assertLocked();
     const failure = await runPgBoss('migrate', url, signal);
     if (failure !== null) {
       throw new StepError(failure);
@@ -111,20 +120,22 @@ export async function migrateDatabase(opts: {
     // `migrate` stores the new version before it builds the last indexes. When such a build fails,
     // the next `migrate` finds the new version and reports success; only `doctor` sees the gap.
     step = 'BOSS_DOCTOR';
-    if ((await runPgBoss('doctor', url, signal)) !== null) {
-      throw new StepError('DRIFT');
-    }
     if (await hasWaitingBuilds(db)) {
       throw new StepError('BUILDING');
     }
+    await assertLocked();
+    if ((await runPgBoss('doctor', url, signal)) !== null) {
+      throw new StepError('DRIFT');
+    }
 
     step = 'GRANTS';
-    const { pendingMigrations } = connection;
     await applyAppGrants(db, appRole, async () => {
       step = 'VERIFY';
-      if ((await pendingMigrations()) !== 0) {
+      if ((await opened.pendingMigrations()) !== 0) {
         throw new StepError('PENDING');
       }
+      // The last statement before the commit.
+      await assertLocked();
     });
   } catch (err) {
     const isLost = connection !== null && (await connection.isLost());
@@ -177,6 +188,8 @@ export function exitOnUncaughtError(
 
 const invokedPath = process.argv[1];
 if (invokedPath !== undefined && import.meta.url === pathToFileURL(invokedPath).href) {
+  // The listener of Node prints every warning. `pg` makes one for some values of `sslmode`.
+  process.removeAllListeners('warning');
   exitOnUncaughtError(process);
   process.exitCode = await runMigrateCli();
 }

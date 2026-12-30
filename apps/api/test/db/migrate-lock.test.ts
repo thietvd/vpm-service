@@ -1,12 +1,11 @@
-import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { getRollbackPlans } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { migrateDatabase } from '../../src/cli/migrate.js';
+import { applyAppGrants } from '../../src/db/app-grants.js';
 import type { DbHandle } from '../../src/db/client.js';
 import { openMigrateConnection } from '../../src/db/migrate-connection.js';
 import { prepareDb } from '../../src/db/prepare-db.js';
@@ -19,10 +18,11 @@ import {
   sqlCodeOf,
   type AppRoleDb,
 } from '../helpers/app-role.js';
-import { failureOf, runCommand } from '../helpers/run-migrate.js';
+import { failureOf, runCommand, runPgBossCli } from '../helpers/run-migrate.js';
 
 /** 'j' and the SHA-224 of the name of the queue, as `create_queue` of pg-boss makes it. */
 const TABLE_OF_PART = 'jfd054f32fc46c29ab34f00c0199254355b94cc5386dcaa89a09836aa';
+const TABLE_OF_MISSING = 'j8121e820d9fd3ce23ff06db70fe10d2d430229c2209e25609de5102d';
 const TABLE_OF_OTHER = 'j9b17b0a06699c6fad348d64627447ae89114f2b7a15d9691de1e8367';
 
 const BOSS_VERSION = sql`SELECT version FROM pgboss.version`;
@@ -31,7 +31,19 @@ const GROUP_INDEXES = sql`
   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
   WHERE c.relnamespace = 'pgboss'::regnamespace AND c.relname LIKE '%\\_i18'
 `;
-const QUEUES = sql`SELECT name, partition, table_name FROM pgboss.queue`;
+/** Every column, also those that pg-boss adds later. */
+const QUEUES = sql`SELECT to_jsonb(q)::text FROM pgboss.queue q`;
+/** The lock that pg-boss takes for its migration: `advisoryLockKey` in its `plans.js`. */
+const BOSS_LOCK_KEY = sql`
+  ('x' || encode(sha224((current_database() || '.pgboss.pgboss')::bytea), 'hex'))::bit(64)::bigint
+`;
+/** Sessions that wait for it. A key of 64 bits stands in two columns, with `objsubid` 1. */
+const BOSS_WAITERS = sql`
+  SELECT l.pid FROM pg_locks l
+  WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND (l.classid::bigint << 32) | l.objid::bigint = ${BOSS_LOCK_KEY}
+`;
 const LAST_MIGRATION = sql`SELECT max(id)::int FROM drizzle.__drizzle_migrations`;
 
 /** The session that holds the lock of the command `migrate`, see `ADVISORY_LOCKS`. */
@@ -87,6 +99,21 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
   }
 
   const rollbackBoss = () => testDb.owner.db.execute(sql.raw(getRollbackPlans('pgboss', 49)));
+
+  /** Holds the lock of pg-boss, so that its command on version 48 waits before it changes anything. */
+  async function whileBossWaits(
+    run: (untilItWaits: () => Promise<void>) => Promise<void>,
+  ): Promise<void> {
+    await testDb.owner.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${BOSS_LOCK_KEY})`);
+      try {
+        await run(() => waitForRow(BOSS_WAITERS));
+      } catch (err) {
+        await tx.execute(sql`SELECT pg_terminate_backend(w.pid) FROM (${BOSS_WAITERS}) w`);
+        throw err;
+      }
+    });
+  }
 
   beforeAll(async () => {
     testDb = await createAppRoleDb();
@@ -157,14 +184,13 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
     });
 
     it('S1-3: mất kết nối khi đang rảnh: dừng cả lệnh con, không trả quyền, chỉ in một dòng', async () => {
-      const { db } = testDb.owner;
+      await rollbackBoss();
       let running: ReturnType<typeof runCommand> | undefined;
-      await db.transaction(async (tx) => {
-        // pg-boss reads this table first, so its command waits here and the lock connection is idle.
-        await tx.execute(sql`LOCK TABLE pgboss.version IN ACCESS EXCLUSIVE MODE`);
+      await whileBossWaits(async (untilItWaits) => {
         let result: Awaited<ReturnType<typeof runCommand>> | undefined;
         running = runCommand(command()).then((ended) => (result = ended));
-        await waitForRow(waitersFor('pgboss.version'));
+        // The lock connection is idle now.
+        await untilItWaits();
         await cutLockHolder();
         await vi.waitFor(
           () => expectSafe(result !== undefined, 'lệnh phải dừng trong khi lệnh con còn chờ'),
@@ -174,11 +200,102 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
           result!.code === 1 && result!.output === 'BOSS_MIGRATE LOCK_LOST\n',
           'chỉ được in BOSS_MIGRATE LOCK_LOST',
         );
+        // The process is gone. Its session would still run the upgrade once it gets the lock.
+        const { db } = testDb.owner;
+        await db.execute(sql`SELECT pg_terminate_backend(w.pid) FROM (${BOSS_WAITERS}) w`);
+        await vi.waitFor(async () => expect(await linesOf(db, BOSS_WAITERS)).toEqual([]));
       });
       await running;
       expect(await appStart()).toBe('42501');
       expect(await failureOf(migrate)).toBe(null);
       expect(await appStart()).toBe(null);
+    });
+
+    it('R1: trong lúc lệnh con chạy, ứng dụng không ghi được gì vào pgboss', async () => {
+      const { db } = testDb.owner;
+      await rollbackBoss();
+      const writes = [
+        sql`UPDATE pgboss.queue SET table_name = table_name`,
+        sql`INSERT INTO pgboss.bam (name, version, table_name, command) VALUES ('t12', 49, 'job', 'SELECT 1')`,
+        sql`UPDATE pgboss.version SET version = version`,
+      ];
+      const tryAll = async () => {
+        const codes: (string | null)[] = [];
+        for (const write of writes) {
+          codes.push(await sqlCodeOf(() => app.db.execute(write)));
+        }
+        return codes;
+      };
+      // The application has these rights until the command starts.
+      expect(await tryAll()).toEqual([null, null, null]);
+      await db.execute(sql`DELETE FROM pgboss.bam WHERE name = 't12'`);
+
+      let running: Promise<string | null> | undefined;
+      await whileBossWaits(async (untilItWaits) => {
+        running = failureOf(migrate);
+        await untilItWaits();
+        expect(await tryAll()).toEqual(['42501', '42501', '42501']);
+      });
+      expect(await running).toBe(null);
+      expect(await linesOf(db, BOSS_VERSION)).toEqual(['49']);
+      expect(await appStart()).toBe(null);
+    });
+
+    it('F6: migration trả khóa mà kết nối còn sống: MIGRATE LOCK_LOST, không trả quyền', async () => {
+      const dir = await migrationsWith('SELECT pg_advisory_unlock_all();');
+      expect(await failureOf(() => migrate(dir))).toBe('MIGRATE LOCK_LOST');
+      expect(await appStart()).toBe('42501');
+      expect(await failureOf(migrate)).toBe(null);
+      expect(await appStart()).toBe(null);
+    });
+
+    it('F6: khóa mất ngay trước khi chốt: VERIFY LOCK_LOST, không trả quyền', async () => {
+      // Only `applyAppGrants` runs a GRANT, and it does so in the transaction that it commits last.
+      await testDb.admin(`
+        CREATE FUNCTION t12_unlock() RETURNS event_trigger LANGUAGE plpgsql AS
+          $$ BEGIN PERFORM pg_advisory_unlock_all(); END $$;
+        CREATE EVENT TRIGGER t12_unlock ON ddl_command_end WHEN TAG IN ('GRANT')
+          EXECUTE FUNCTION t12_unlock();
+      `);
+      try {
+        expect(await failureOf(migrate)).toBe('VERIFY LOCK_LOST');
+        expect(await appStart()).toBe('42501');
+      } finally {
+        await testDb.admin('DROP EVENT TRIGGER t12_unlock; DROP FUNCTION t12_unlock();');
+      }
+      expect(await failureOf(migrate)).toBe(null);
+      expect(await appStart()).toBe(null);
+    });
+
+    it('F6: hỏi khóa ở máy chủ: đúng khóa, đúng chế độ', async () => {
+      const connection = (await openMigrateConnection(testDb.ownerUrl))!;
+      try {
+        expect([await connection.holdsLock(), await connection.isLost()]).toEqual([true, false]);
+        await connection.db.execute(sql`SELECT pg_advisory_unlock_all()`);
+        // Locks that are like it, and are not it.
+        await connection.db.execute(sql`
+          SELECT pg_advisory_lock(9001, 1), pg_advisory_lock(9002, 0), pg_advisory_lock_shared(9001, 0),
+                 pg_advisory_lock((9001::bigint << 32))
+        `);
+        expect([await connection.holdsLock(), await connection.isLost()]).toEqual([false, true]);
+      } finally {
+        await connection.close();
+      }
+    });
+
+    it('F6: phiên khác giữ khóa thì phiên này không giữ', async () => {
+      const connection = (await openMigrateConnection(testDb.ownerUrl))!;
+      try {
+        await connection.db.execute(sql`SELECT pg_advisory_unlock_all()`);
+        const other = (await openMigrateConnection(testDb.ownerUrl))!;
+        try {
+          expect([await connection.holdsLock(), await other.holdsLock()]).toEqual([false, true]);
+        } finally {
+          await other.close();
+        }
+      } finally {
+        await connection.close();
+      }
     });
 
     it('S1-7: kết nối giữ khóa bị cắt: báo mất, không tự nối lại', async () => {
@@ -197,23 +314,18 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
 
     it('S1-4: hai lệnh pg-boss migrate cùng lúc: cấu trúc vẫn đúng, lệnh migrate sau đó chạy xong', async () => {
       const { db } = testDb.owner;
-      const cli = createRequire(import.meta.url).resolve('pg-boss/dist/cli.js');
-      const run = () =>
-        new Promise<boolean>((resolve) => {
-          execFile(
-            process.execPath,
-            [cli, 'migrate'],
-            { env: { PGBOSS_DATABASE_URL: testDb.ownerUrl } },
-            (err) => resolve(err === null),
-          );
-        });
+      const run = async () => (await runPgBossCli('migrate', testDb.ownerUrl)).code === 0;
       await rollbackBoss();
       const ended = await Promise.all([run(), run()]);
       expect(ended).toContain(true);
-      expect(await linesOf(db, BOSS_VERSION)).toEqual(['49']);
+      const isComplete = async () => {
+        expect(await linesOf(db, BOSS_VERSION)).toEqual(['49']);
+        expect(await linesOf(db, GROUP_INDEXES)).toEqual(['job_common_i18 true']);
+      };
+      // Before the command `migrate`, which must find nothing to repair.
+      await isComplete();
       expect(await failureOf(migrate)).toBe(null);
-      expect(await linesOf(db, BOSS_VERSION)).toEqual(['49']);
-      expect(await linesOf(db, GROUP_INDEXES)).toEqual(['job_common_i18 true']);
+      await isComplete();
     });
 
     it('S1-5: VERIFY PENDING: không trả quyền, chạy lại thì xong', async () => {
@@ -277,9 +389,12 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
     it('S2-2: tên bảng không đúng của hàng đợi: dừng trước lệnh con, dữ liệu y nguyên, không trả quyền', async () => {
       const { db } = testDb.owner;
       await rollbackBoss();
+      const original = await linesOf(db, QUEUES);
       const repair = async () => {
         await db.execute(sql`DELETE FROM pgboss.queue WHERE name IN ('t12_missing', ${'t12\\x'})`);
+        await db.execute(sql`UPDATE pgboss.queue SET partition = true WHERE name = 't12_part'`);
         await setTable(TABLE_OF_PART)(db);
+        await db.execute(sql`DROP TABLE IF EXISTS ${sql.raw(`pgboss.${TABLE_OF_MISSING}`)}`);
       };
       const insert = (name: string, table: string) => (appDb: DbHandle['db']) =>
         appDb.execute(sql`
@@ -293,10 +408,20 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         ['có câu lệnh trong tên', setTable('job (name); DROP TABLE pgboss.job_common CASCADE; --')],
         ['bảng có thật, sai dạng', setTable('job_common')],
         ['đúng dạng, của hàng đợi khác', setTable(TABLE_OF_OTHER)],
+        ['đúng tên, không có bảng', insert('t12_missing', TABLE_OF_MISSING)],
         [
-          'đúng tên, không có bảng',
-          // The SHA-224 of 't12_missing'.
-          insert('t12_missing', 'j8121e820d9fd3ce23ff06db70fe10d2d430229c2209e25609de5102d'),
+          'đúng tên, bảng không gắn vào pgboss.job',
+          async (appDb) => {
+            await db.execute(
+              sql`CREATE TABLE ${sql.raw(`pgboss.${TABLE_OF_MISSING}`)} (id integer)`,
+            );
+            await insert('t12_missing', TABLE_OF_MISSING)(appDb);
+          },
+        ],
+        [
+          'phân vùng có thật mà hàng đợi ghi là không có',
+          (appDb) =>
+            appDb.execute(sql`UPDATE pgboss.queue SET partition = false WHERE name = 't12_part'`),
         ],
         ['dấu gạch ngược trong tên hàng đợi', insert('t12\\x', TABLE_OF_PART)],
       ];
@@ -310,10 +435,9 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         const [version] = await linesOf(db, BOSS_VERSION);
         results.push([name, failure, version, isSame, await appStart()].join(' | '));
         await repair();
+        expect(await linesOf(db, QUEUES)).toEqual(original);
         // Gives the rights back for the next one, without the upgrade.
-        await db.execute(
-          sql`GRANT INSERT, UPDATE ON pgboss.queue TO ${sql.identifier(testDb.role)}`,
-        );
+        await applyAppGrants(db, testDb.role);
       }
       expect(results).toEqual(
         spoils.map(([name]) => `${name} | BOSS_MIGRATE QUEUE_UNSAFE | 48 | true | 42501`),
@@ -337,35 +461,78 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
       }
       expect(await failureOf(migrate)).toBe(null);
     });
+
+    it('K6: còn phiên đang dựng chỉ mục: chờ xong rồi mới chạy lệnh con', async () => {
+      const { db } = testDb.owner;
+      await rollbackBoss();
+      let running: Promise<string | null> | undefined;
+      await db.transaction(async (tx) => {
+        // The lock that CREATE INDEX CONCURRENTLY holds.
+        await tx.execute(sql`LOCK TABLE pgboss.job_common IN SHARE UPDATE EXCLUSIVE MODE`);
+        running = failureOf(migrate);
+        await waitForRow(waitersFor('pgboss.job_common'));
+        expect(
+          await linesOf(
+            db,
+            sql`
+              SELECT l.mode FROM pg_locks l
+              WHERE l.relation = 'pgboss.job_common'::regclass AND NOT l.granted
+            `,
+          ),
+        ).toEqual(['ShareRowExclusiveLock']);
+        expect(await linesOf(db, BOSS_VERSION)).toEqual(['48']);
+      });
+      expect(await running).toBe(null);
+      expect(await linesOf(db, BOSS_VERSION)).toEqual(['49']);
+      expect((await linesOf(db, GROUP_INDEXES)).every((line) => line.endsWith(' true'))).toBe(true);
+    });
   });
 
-  it('S4-1: ở 49 mà còn việc dựng chỉ mục: BOSS_DOCTOR BUILDING, không trả quyền, không chạy câu lệnh trong bảng', async () => {
-    const { db } = testDb.owner;
-    const [definition] = await linesOf(
-      db,
-      sql`SELECT pg_get_indexdef('pgboss.job_common_i18'::regclass) AS definition`,
-    );
-    const statuses = sql`SELECT status FROM pgboss.bam WHERE name = 't12_build'`;
-    await db.execute(sql`DROP INDEX pgboss.job_common_i18`);
-    // The application can write this table.
-    await app.db.execute(sql`
-      INSERT INTO pgboss.bam (name, version, status, table_name, command)
-      VALUES ('t12_build', 49, 'pending', 'job_common', ${definition!})
-    `);
-    try {
-      expect(await failureOf(migrate)).toBe('BOSS_DOCTOR BUILDING');
-      expect(await appStart()).toBe('42501');
-      expect(await linesOf(db, statuses)).toEqual(['pending']);
+  describe('S4: việc dựng chỉ mục còn chờ', () => {
+    it.each(['pending', 'in_progress', 'failed', 'rejected'])(
+      'S4-1: ở 49 mà còn việc %s: BOSS_DOCTOR BUILDING, không trả quyền, không chạy câu lệnh trong bảng',
+      async (status) => {
+        const { db } = testDb.owner;
+        const [definition] = (await linesOf(
+          db,
+          sql`SELECT pg_get_indexdef('pgboss.job_common_i18'::regclass) AS definition`,
+        )) as [string];
+        const setStatus = (value: string) =>
+          db.execute(sql`UPDATE pgboss.bam SET status = ${value} WHERE name = 't12_build'`);
+        // The application can write this table.
+        await app.db.execute(sql`
+          INSERT INTO pgboss.bam (name, version, status, table_name, command)
+          VALUES ('t12_build', 49, ${status}, 'job_common', ${definition})
+        `);
+        try {
+          // The index is there, so `doctor` finds nothing wrong.
+          expect(await failureOf(migrate)).toBe('BOSS_DOCTOR BUILDING');
+          expect(await appStart()).toBe('42501');
 
-      // The build is there, and its row still says that it failed.
-      await db.execute(sql.raw(definition!));
-      await db.execute(sql`UPDATE pgboss.bam SET status = 'failed' WHERE name = 't12_build'`);
-      expect(await failureOf(migrate)).toBe('BOSS_DOCTOR BUILDING');
-      await db.execute(sql`UPDATE pgboss.bam SET status = 'completed' WHERE name = 't12_build'`);
-      expect(await failureOf(migrate)).toBe(null);
-      expect(await appStart()).toBe(null);
-    } finally {
-      await db.execute(sql`DELETE FROM pgboss.bam WHERE name = 't12_build'`);
-    }
+          await db.execute(sql`DROP INDEX pgboss.job_common_i18`);
+          try {
+            expect(await failureOf(migrate)).toBe('BOSS_DOCTOR BUILDING');
+            expect(
+              await linesOf(db, sql`SELECT status FROM pgboss.bam WHERE name = 't12_build'`),
+            ).toEqual([status]);
+            // The statement in the row did not run.
+            expect(
+              await linesOf(
+                db,
+                sql`SELECT to_regclass('pgboss.job_common_i18') IS NULL AS missing`,
+              ),
+            ).toEqual(['true']);
+            await setStatus('completed');
+            expect(await failureOf(migrate)).toBe('BOSS_DOCTOR DRIFT');
+          } finally {
+            await db.execute(sql.raw(definition));
+          }
+          expect(await failureOf(migrate)).toBe(null);
+          expect(await appStart()).toBe(null);
+        } finally {
+          await db.execute(sql`DELETE FROM pgboss.bam WHERE name = 't12_build'`);
+        }
+      },
+    );
   });
 });
