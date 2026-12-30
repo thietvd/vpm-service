@@ -46,7 +46,12 @@ export class AuthGuard implements CanActivate {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
 
-    const session = await this.sessionService.validate(rawToken);
+    const isBackgroundGet =
+      req.method === 'GET' && req.headers['x-vpm-background'] === '1';
+    const session = await this.sessionService.validate(
+      rawToken,
+      isBackgroundGet ? { touch: false } : undefined,
+    );
     if (!session) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }

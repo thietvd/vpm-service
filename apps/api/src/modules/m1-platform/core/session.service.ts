@@ -85,7 +85,10 @@ export class SessionService {
     return { token, csrfToken, sessionId };
   }
 
-  async validate(token: string): Promise<AuthSessionContext | null> {
+  async validate(
+    token: string,
+    opts?: { touch?: boolean },
+  ): Promise<AuthSessionContext | null> {
     if (!token || token.length > MAX_TOKEN_LENGTH) {
       return null;
     }
@@ -128,7 +131,10 @@ export class SessionService {
       return null;
     }
 
-    if (nowMs - row.last_seen_at.getTime() > LAST_SEEN_UPDATE_THRESHOLD_MS) {
+    if (
+      opts?.touch !== false &&
+      nowMs - row.last_seen_at.getTime() > LAST_SEEN_UPDATE_THRESHOLD_MS
+    ) {
       // Không gia hạn phiên đã hết hạn trong lúc chờ khóa. Nhả khóa phiên trước khi vào controller.
       const active = await this.db.transaction(async (tx) => {
         if (!(await this.isActiveById(row.id, row.user_id, tx))) {
