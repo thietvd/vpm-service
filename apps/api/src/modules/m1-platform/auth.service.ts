@@ -190,6 +190,7 @@ export class AuthService implements OnModuleInit {
       }
 
       const okOutcome = await this.db.transaction(async (tx) => {
+        await setTransactionTimeout(tx, this.loginTiming?.txTimeoutMs ?? LOGIN_TX_TIMEOUT_MS);
         const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
         if (!fresh || fresh.password_hash !== user.password_hash) {
           return { kind: 'invalid' as const };
