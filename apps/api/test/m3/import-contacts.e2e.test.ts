@@ -455,14 +455,12 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     // 3a. Item 7 (plan exact data): 2 contacts BOTH named 'C1' with phone '0900000123' under same customer -> REF_AMBIGUOUS at name
     await awaitSensitiveDb(
       'insert exact ambiguous contact',
-      testApp.db
-        .insert(contacts)
-        .values({
-          customer_id: cust!.id,
-          name: 'C1',
-          gender: 'FEMALE',
-          mobile_phone: '0900000123',
-        }),
+      testApp.db.insert(contacts).values({
+        customer_id: cust!.id,
+        name: 'C1',
+        gender: 'FEMALE',
+        mobile_phone: '0900000123',
+      }),
     );
     const snapBeforeExactAmbig = await snapshotAllTables(testApp);
     const exactAmbigBuf = await buildXlsx(
