@@ -20,6 +20,7 @@ export async function bumpTeamVersions(
     .update(teams)
     .set({
       version: sql`${teams.version} + 1`,
+      updated_at: now,
       updated_by: callerUserId,
     })
     .where(inArray(teams.id, uniqueIds));
