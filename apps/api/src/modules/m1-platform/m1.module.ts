@@ -6,6 +6,7 @@ import { AuditController } from './audit.controller.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { CatalogController } from './catalog.controller.js';
+import { LOGIN_TIMING } from './core/login-timing.js';
 import { MeController } from './me.controller.js';
 import { PreferencesService } from './preferences.service.js';
 import { RolesController } from './roles.controller.js';
@@ -40,6 +41,7 @@ import { UsersService } from './users.service.js';
     StationsService,
     UsersService,
     TeamsService,
+    { provide: LOGIN_TIMING, useValue: undefined },
   ],
   exports: [
     AuthService,

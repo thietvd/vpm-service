@@ -8,6 +8,7 @@ import { AppModule, configureApp } from '../../src/app.module.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
+import { LOGIN_TIMING, type LoginTiming } from '../../src/modules/m1-platform/core/login-timing.js';
 import { EML_STORE, type EmlStore } from '../../src/storage/eml-store.js';
 import { MemoryEmlStore } from './memory-eml-store.js';
 import { createTestDb, type TestDb } from './test-db.js';
@@ -29,6 +30,8 @@ export interface CreateTestAppOptions {
   emlStore?: EmlStore;
   /** Lets the app connect pg-boss to `testDb.handle`. By default that throws. */
   useRealHandle?: boolean;
+  /** Overrides `LOGIN_TIMING` for AuthService; defaults to `{ stepMs: 1 }` in tests. */
+  loginTiming?: Partial<LoginTiming>;
 }
 
 interface InFlightTracker {
@@ -327,6 +330,8 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       .useValue(fakeHandle)
       .overrideProvider(EML_STORE)
       .useValue(options?.emlStore ?? new MemoryEmlStore())
+      .overrideProvider(LOGIN_TIMING)
+      .useValue(options?.loginTiming ?? { stepMs: 1 })
       .compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>(
