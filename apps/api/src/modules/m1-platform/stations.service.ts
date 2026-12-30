@@ -8,6 +8,7 @@ import {
 } from '@vpm/shared';
 import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -27,6 +28,7 @@ interface StationRow {
   province: string | null;
   city: string | null;
   active: boolean;
+  version: number;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -43,6 +45,7 @@ function toStationDto(row: StationRow): StationDto {
     province: row.province,
     city: row.city,
     active: Boolean(row.active),
+    version: Number(row.version),
     created_at: toVnIso(createdAt),
     updated_at: toVnIso(updatedAt),
   };
@@ -89,7 +92,7 @@ export class StationsService {
         FROM "station" child
         INNER JOIN scoped_stations parent ON child.parent_id = parent.id
       )
-      SELECT s.id, s.parent_id, s.name, s.type, s.province, s.city, s.active, s.created_at, s.updated_at
+      SELECT s.id, s.parent_id, s.name, s.type, s.province, s.city, s.active, s.version, s.created_at, s.updated_at
       FROM "station" s
       INNER JOIN scoped_stations ss ON ss.id = s.id
       ORDER BY s.id ASC
@@ -174,6 +177,8 @@ export class StationsService {
         throw new ApiError(404, 'NOT_FOUND', 'Station not found');
       }
 
+      assertBaseVersion('Station', input.base_version, existing.version);
+
       const parentChanged = input.parent_id !== existing.parent_id;
 
       // A11: Only check parent scope & hierarchy rules when parent_id actually changes, so a
@@ -250,6 +255,7 @@ export class StationsService {
           province,
           city,
           active: input.active,
+          version: sql`${stations.version} + 1`,
           updated_at: now,
           updated_by: caller.userId,
         })

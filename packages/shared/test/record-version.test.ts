@@ -6,6 +6,8 @@ import {
   createCustomerSchema,
   createEquipmentSchema,
   createRoleSchema,
+  createStationSchema,
+  createTeamSchema,
   createUserSchema,
   updateBranchSchema,
   updateContactSchema,
@@ -14,6 +16,8 @@ import {
   updateEquipmentContactsSchema,
   updateEquipmentSchema,
   updateRoleSchema,
+  updateStationSchema,
+  updateTeamSchema,
   updateUserSchema,
 } from '../src/index.js';
 
@@ -32,6 +36,26 @@ const equipmentBody = {
   equipment_type: 'I60XL',
   customer_id: 1,
   station_id: 1,
+};
+const stationBody = {
+  parent_id: null,
+  name: 'Trạm thử',
+  type: 'OPT',
+  province: 'Hà Nội',
+  city: 'Hà Nội',
+  active: true,
+};
+const teamUpdateBody = {
+  name: 'Nhóm thử',
+  lead_user_id: 1,
+  active: true,
+  member_ids: [],
+};
+const teamCreateBody = {
+  station_id: 1,
+  name: 'Nhóm thử',
+  lead_user_id: 1,
+  active: true,
 };
 
 const UPDATE_CASES: SchemaCase[] = [
@@ -56,6 +80,8 @@ const UPDATE_CASES: SchemaCase[] = [
   { name: 'branch', schema: updateBranchSchema, body: branchBody },
   { name: 'contact', schema: updateContactSchema, body: contactBody },
   { name: 'equipment', schema: updateEquipmentSchema, body: equipmentBody },
+  { name: 'station', schema: updateStationSchema, body: stationBody },
+  { name: 'team', schema: updateTeamSchema, body: teamUpdateBody },
   {
     name: 'customer_config',
     schema: updateCustomerConfigSchema,
@@ -98,6 +124,8 @@ const CREATE_CASES: SchemaCase[] = [
   { name: 'branch', schema: createBranchSchema, body: branchBody },
   { name: 'contact', schema: createContactSchema, body: contactBody },
   { name: 'equipment', schema: createEquipmentSchema, body: equipmentBody },
+  { name: 'station', schema: createStationSchema, body: stationBody },
+  { name: 'team', schema: createTeamSchema, body: teamCreateBody },
 ];
 
 /** Reports only issue codes and paths, never the submitted values. */
@@ -132,14 +160,15 @@ describe('base_version in update schemas (#153)', () => {
     expect(issuesOf(schema, { ...body, base_version: 1 })).toEqual([':unrecognized_keys']);
   });
 
-  it.each(UPDATE_CASES.filter((c) => ['branch', 'contact', 'equipment'].includes(c.name)))(
-    'V-S1: update schema of $name still rejects unknown keys',
-    ({ schema, body }) => {
-      expect(issuesOf(schema, { ...body, base_version: 1, extra: 'x' })).toEqual([
-        ':unrecognized_keys',
-      ]);
-    },
-  );
+  it.each(
+    UPDATE_CASES.filter((c) =>
+      ['branch', 'contact', 'equipment', 'station', 'team'].includes(c.name),
+    ),
+  )('V-S1: update schema of $name still rejects unknown keys', ({ schema, body }) => {
+    expect(issuesOf(schema, { ...body, base_version: 1, extra: 'x' })).toEqual([
+      ':unrecognized_keys',
+    ]);
+  });
 
   it('13V-9: update schema of equipment contacts requires base_contact_ids', () => {
     const schema = updateEquipmentContactsSchema;

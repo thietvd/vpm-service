@@ -45,6 +45,7 @@ export interface CreateTeamMutationInput {
   input: CreateTeamInput;
   memberIds?: readonly number[];
   expectedScope: number;
+  shouldContinue: () => boolean;
 }
 
 export interface UpdateTeamMutationInput {
@@ -64,6 +65,31 @@ export interface TeamMutationsHandle {
   acknowledgeReload: (expectedScope: number) => void;
 }
 
+function isUsableTeamMember(member: unknown): member is { id: number } {
+  if (typeof member !== 'object' || member === null) {
+    return false;
+  }
+  const id = (member as { id?: unknown }).id;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1;
+}
+
+export function isUsableTeam(record: unknown): record is TeamDto {
+  if (typeof record !== 'object' || record === null) {
+    return false;
+  }
+  const candidate = record as Partial<TeamDto>;
+  return (
+    typeof candidate.id === 'number' &&
+    Number.isSafeInteger(candidate.id) &&
+    candidate.id >= 1 &&
+    Array.isArray(candidate.members) &&
+    candidate.members.every(isUsableTeamMember) &&
+    typeof candidate.version === 'number' &&
+    Number.isSafeInteger(candidate.version) &&
+    candidate.version >= 1
+  );
+}
+
 export function hasOwnTeamRelationChanged(
   meId: number | null,
   beforeTeam: TeamDto | null,
@@ -74,8 +100,13 @@ export function hasOwnTeamRelationChanged(
   }
   const wasLead = beforeTeam !== null && beforeTeam.lead_user_id === meId;
   const isLead = afterTeam.lead_user_id === meId;
-  const wasMember = beforeTeam !== null && beforeTeam.members.some((m) => m.id === meId);
-  const isMember = afterTeam.members.some((m) => m.id === meId);
+  const wasMember =
+    beforeTeam !== null &&
+    Array.isArray(beforeTeam.members) &&
+    beforeTeam.members.some((m) => isUsableTeamMember(m) && m.id === meId);
+  const isMember =
+    Array.isArray(afterTeam.members) &&
+    afterTeam.members.some((m) => isUsableTeamMember(m) && m.id === meId);
   return wasLead !== isLead || wasMember !== isMember;
 }
 
@@ -106,6 +137,7 @@ export function useTeamMutations(): TeamMutationsHandle {
       input,
       memberIds,
       expectedScope,
+      shouldContinue,
     }: CreateTeamMutationInput): Promise<TeamCreateResult> => {
       const result = await runScopedWrite<TeamCreateData>(deps, {
         ready: isReadyNow(),
@@ -122,12 +154,16 @@ export function useTeamMutations(): TeamMutationsHandle {
             return { kind: 'created', team: created };
           }
           ctx.assertScope();
+          if (!shouldContinue() || !isUsableTeam(created)) {
+            return { kind: 'created_without_members', team: created, error: null };
+          }
           try {
             const updated = await updateTeam(http, created.id, {
               name: created.name,
               lead_user_id: created.lead_user_id,
               active: created.active,
               member_ids: uniqueMemberIds,
+              base_version: created.version,
             });
             return { kind: 'created', team: updated };
           } catch (error) {

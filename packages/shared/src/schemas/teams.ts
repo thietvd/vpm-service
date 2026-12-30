@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { baseVersionSchema } from './base-version.js';
 
 const PG_INT_MAX = 2_147_483_647;
 
@@ -35,6 +36,7 @@ export const updateTeamSchema = z.strictObject({
   lead_user_id: pgIntIdSchema,
   active: z.boolean(),
   member_ids: z.array(pgIntIdSchema).max(500),
+  base_version: baseVersionSchema,
 });
 
 export type UpdateTeamInput = z.infer<typeof updateTeamSchema>;
@@ -53,6 +55,7 @@ export interface TeamDto {
   lead_full_name: string;
   active: boolean;
   members: TeamMemberDto[];
+  version: number;
   created_at: string;
   updated_at: string;
 }

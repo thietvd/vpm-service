@@ -39,6 +39,7 @@ function makeTeam(overrides: Partial<TeamDto> = {}): TeamDto {
       { id: 60, full_name: 'KTV 1' },
       { id: 61, full_name: 'KTV 2' },
     ],
+    version: 1,
     created_at: '2026-12-20T08:00:00+07:00',
     updated_at: '2026-12-20T09:00:00+07:00',
     ...overrides,
@@ -208,6 +209,7 @@ describe('queries/teams (AD-06)', () => {
     const noPermRes = await noPermHook.result.current.create({
       input: { station_id: 2, name: 'Nhóm Mới', lead_user_id: 50, active: true },
       expectedScope: noPermHook.result.current.scopeGenAtRender,
+      shouldContinue: () => true,
     });
     expectStaleOutcome(noPermRes, 'W1: create without team.manage must return stale');
     expect(requestSpy).toHaveBeenCalledTimes(0);
@@ -232,6 +234,7 @@ describe('queries/teams (AD-06)', () => {
     const driftRes = await driftHook.result.current.create({
       input: { station_id: 2, name: 'Nhóm Lệch Phạm Vi', lead_user_id: 50, active: true },
       expectedScope: capturedScope,
+      shouldContinue: () => true,
     });
     expectStaleOutcome(
       driftRes,
@@ -254,6 +257,7 @@ describe('queries/teams (AD-06)', () => {
     const res = await manageHook.result.current.create({
       input: { station_id: 2, name: 'Nhóm Mới', lead_user_id: 50, active: true },
       expectedScope: manageHook.result.current.scopeGenAtRender,
+      shouldContinue: () => true,
     });
     expect(res.status).toBe('succeeded');
     expect(requestSpy).toHaveBeenCalledTimes(1);
@@ -318,6 +322,7 @@ describe('queries/teams (AD-06)', () => {
       input: { station_id: 2, name: 'Nhóm Đủ TV', lead_user_id: 50, active: false },
       memberIds: [60, 61, 60],
       expectedScope: hook.result.current.scopeGenAtRender,
+      shouldContinue: () => true,
     });
 
     expectSafe(
@@ -403,6 +408,7 @@ describe('queries/teams (AD-06)', () => {
       input: { station_id: 2, name: 'Nhóm đủ thành viên', lead_user_id: 50, active: true },
       memberIds: [60, 61],
       expectedScope: 11,
+      shouldContinue: () => true,
     });
 
     expect(coreSpy).toHaveBeenCalledTimes(1);
@@ -436,7 +442,13 @@ describe('queries/teams (AD-06)', () => {
     const noPermRes = await noPermHook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 50,
+        active: true,
+        member_ids: [],
+        base_version: beforeTeam.version,
+      },
       expectedScope: noPermHook.result.current.scopeGenAtRender,
     });
     expectStaleOutcome(noPermRes, 'W3: update without team.manage must return stale');
@@ -460,7 +472,13 @@ describe('queries/teams (AD-06)', () => {
     const driftRes = await driftHook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 50,
+        active: true,
+        member_ids: [],
+        base_version: beforeTeam.version,
+      },
       expectedScope: capturedScope,
     });
     expectStaleOutcome(driftRes, 'W3: update after scope bump must return stale');
@@ -482,7 +500,13 @@ describe('queries/teams (AD-06)', () => {
     const res = await hook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 50,
+        active: true,
+        member_ids: [],
+        base_version: beforeTeam.version,
+      },
       expectedScope: hook.result.current.scopeGenAtRender,
     });
 
@@ -559,11 +583,18 @@ describe('queries/teams (AD-06)', () => {
             ? await hook.result.current.create({
                 input: { station_id: 2, name: 'T', lead_user_id: 50, active: true },
                 expectedScope: 2,
+                shouldContinue: () => true,
               })
             : await hook.result.current.update({
                 id: 10,
                 beforeTeam: makeTeam(),
-                input: { name: 'T', lead_user_id: 50, active: true, member_ids: [] },
+                input: {
+                  name: 'T',
+                  lead_user_id: 50,
+                  active: true,
+                  member_ids: [],
+                  base_version: 1,
+                },
                 expectedScope: 2,
               });
 
@@ -634,6 +665,7 @@ describe('queries/teams (AD-06)', () => {
       const first = await hook.result.current.create({
         input: { station_id: 2, name: 'T', lead_user_id: 5, active: true },
         expectedScope: 2,
+        shouldContinue: () => true,
       });
       expect(first.status).toBe('session_refresh_failed');
 
@@ -678,6 +710,7 @@ describe('queries/teams (AD-06)', () => {
         input: { station_id: 2, name: 'Partial', lead_user_id: 50, active: true },
         memberIds: [60],
         expectedScope: 2,
+        shouldContinue: () => true,
       });
       expectSafe(
         res.status === 'succeeded' &&
@@ -744,6 +777,7 @@ describe('queries/teams (AD-06)', () => {
       input: { station_id: 2, name: 'Nhóm Lỗi Bước 2', lead_user_id: 50, active: true },
       memberIds: [60],
       expectedScope: 1,
+      shouldContinue: () => true,
     });
 
     // Check K7 invalidation count AND cache state independently of partialRes.status check (A10)
@@ -853,6 +887,7 @@ describe('queries/teams (AD-06)', () => {
       input: { station_id: 2, name: 'Đổi phạm vi giữa 2 bước', lead_user_id: 50, active: true },
       memberIds: [60],
       expectedScope: 1,
+      shouldContinue: () => true,
     });
 
     session2.bumpScopeGeneration();
@@ -904,12 +939,14 @@ describe('queries/teams (AD-06)', () => {
     const p1 = hook.result.current.create({
       input: { station_id: 2, name: 'Nhóm Của Mình', lead_user_id: userId, active: true },
       expectedScope: 0,
+      shouldContinue: () => true,
     });
 
     // Duplicate click while first write is in flight -> busy, 0 extra HTTP
     const dup = await hook.result.current.create({
       input: { station_id: 2, name: 'Nhóm Của Mình', lead_user_id: userId, active: true },
       expectedScope: 0,
+      shouldContinue: () => true,
     });
     expectSafe(dup.status === 'busy', 'Duplicate create while in-flight must return busy');
     expect(requestSpy.mock.calls.filter((c) => c[0] === 'POST').length).toBe(1);
@@ -1025,7 +1062,13 @@ describe('queries/teams (AD-06)', () => {
     const p1 = hook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 51, active: true, member_ids: [60] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 51,
+        active: true,
+        member_ids: [60],
+        base_version: beforeTeam.version,
+      },
       expectedScope: 0,
     });
 
@@ -1033,7 +1076,13 @@ describe('queries/teams (AD-06)', () => {
     const dup = await hook.result.current.update({
       id: 10,
       beforeTeam,
-      input: { name: afterTeam.name, lead_user_id: 51, active: true, member_ids: [60] },
+      input: {
+        name: afterTeam.name,
+        lead_user_id: 51,
+        active: true,
+        member_ids: [60],
+        base_version: beforeTeam.version,
+      },
       expectedScope: 0,
     });
     expectSafe(dup.status === 'busy', 'Duplicate update while PUT pending must return busy');
@@ -1094,6 +1143,7 @@ describe('queries/teams (AD-06)', () => {
       writeRes = await hook.result.current.create({
         input: { station_id: 2, name: 'Nhóm Retry', lead_user_id: userId, active: true },
         expectedScope: 0,
+        shouldContinue: () => true,
       });
     });
 
@@ -1149,4 +1199,276 @@ describe('queries/teams (AD-06)', () => {
     expect(hook.result.current.syncState.phase).toBe('idle');
     hook.unmount();
   });
+
+  it('T10-12 (M8 hook): create sends created.version (distinguishable 7) on step-2 PUT and preserves real fetch transport rejection', async () => {
+    const queryClient = createTestQueryClient();
+    const userId = 5;
+    const createdV7 = makeTeam({
+      id: 770,
+      station_id: 2,
+      name: 'Nhóm M8 Hook',
+      lead_user_id: 50,
+      active: true,
+      members: [],
+      version: 7,
+    });
+    const updatedV8 = makeTeam({
+      ...createdV7,
+      members: [{ id: 60, full_name: 'KTV 60' }],
+      version: 8,
+    });
+
+    const putBodies: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.endsWith('/teams')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(createdV7), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (method === 'PUT' && url.endsWith('/teams/770')) {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+        putBodies.push(parsedBody);
+        if (putBodies.length === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(updatedV8), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${method} ${url}`));
+    });
+
+    const session = createFakeSession({
+      me: makeMe({ id: userId, permissions: ['team.manage'] }),
+      scopeGeneration: 3,
+    });
+    const hook = renderHook(() => useTeamMutations(), {
+      wrapper: session.createWrapper(queryClient),
+    });
+
+    // 1. Step-2 PUT sends base_version = created.version (7), not hardcoded 1.
+    const okRes = await hook.result.current.create({
+      input: { station_id: 2, name: 'Nhóm M8 Hook', lead_user_id: 50, active: true },
+      memberIds: [60],
+      expectedScope: 3,
+      shouldContinue: () => true,
+    });
+    expectSafe(
+      okRes.status === 'succeeded' && okRes.data.kind === 'created',
+      'M8 hook: create with members must succeed',
+    );
+    expect(putBodies).toHaveLength(1);
+    expect(putBodies[0]).toStrictEqual({
+      name: 'Nhóm M8 Hook',
+      lead_user_id: 50,
+      active: true,
+      member_ids: [60],
+      base_version: 7,
+    });
+    act(() => {
+      hook.result.current.acknowledgeReload(3);
+    });
+
+    // 2. Step-2 PUT transport rejection via real fetch rejects -> created_without_members with TypeError.
+    const netRes = await hook.result.current.create({
+      input: { station_id: 2, name: 'Nhóm M8 Hook', lead_user_id: 50, active: true },
+      memberIds: [60],
+      expectedScope: 3,
+      shouldContinue: () => true,
+    });
+    expectSafe(
+      netRes.status === 'succeeded' &&
+        netRes.data.kind === 'created_without_members' &&
+        netRes.data.team.version === 7 &&
+        netRes.data.error instanceof TypeError,
+      'M8 hook: real fetch rejection must return created_without_members with TypeError',
+    );
+    expect(putBodies).toHaveLength(2);
+    expect(putBodies[1]?.['base_version']).toBe(7);
+
+    fetchSpy.mockRestore();
+    hook.unmount();
+  });
+
+  it('M1 (hook): when shouldContinue returns false after POST resolves, returns created_without_members with error=null, sends 0 PUT, and still invalidates K7', async () => {
+    const queryClient = createTestQueryClient();
+    const userId = 5;
+    seedK7Cache(queryClient, userId);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const createdTeam = makeTeam({
+      id: 775,
+      station_id: 2,
+      name: 'Nhóm M1 Hook',
+      lead_user_id: 50,
+      active: true,
+      members: [],
+      version: 1,
+    });
+
+    const postDeferred = createDeferred<TeamDto>();
+    const calls: Array<{ method: string; path: string }> = [];
+    vi.spyOn(http, 'request').mockImplementation((method, path) => {
+      calls.push({ method, path });
+      if (method === 'POST' && path === '/teams') {
+        return postDeferred.promise;
+      }
+      return Promise.reject(new Error(`Unexpected request: ${method} ${path}`));
+    });
+
+    const session = createFakeSession({
+      me: makeMe({ id: userId, permissions: ['team.manage'] }),
+      scopeGeneration: 2,
+    });
+    const hook = renderHook(() => useTeamMutations(), {
+      wrapper: session.createWrapper(queryClient),
+    });
+
+    let allowContinue = true;
+    const pending = hook.result.current.create({
+      input: { station_id: 2, name: 'Nhóm M1 Hook', lead_user_id: 50, active: true },
+      memberIds: [60],
+      expectedScope: 2,
+      shouldContinue: () => allowContinue,
+    });
+
+    await waitFor(() => {
+      expectSafe(
+        calls.length === 1 && calls[0]?.method === 'POST' && calls[0]?.path === '/teams',
+        'M1 hook: POST /teams must start before shouldContinue flips',
+      );
+    });
+
+    allowContinue = false;
+    postDeferred.resolve(createdTeam);
+
+    const res = await pending;
+    expectSafe(
+      res.status === 'succeeded' &&
+        res.data.kind === 'created_without_members' &&
+        res.data.team.id === createdTeam.id &&
+        res.data.error === null,
+      'M1 hook: shouldContinue=false must return created_without_members with error=null',
+    );
+    expectSafe(
+      calls.length === 1 && calls[0]?.method === 'POST' && calls[0]?.path === '/teams',
+      'M1 hook: shouldContinue=false must issue only POST /teams and 0 PUT',
+    );
+    expectExactInvalidationCounts(
+      invalidateSpy,
+      EXPECTED_INVALIDATION_PREFIXES,
+      'M1 hook: K7 must still be invalidated after POST succeeded',
+    );
+    hook.unmount();
+  });
+
+  it.each([
+    {
+      label: 'members: [null]',
+      corrupt: (t: TeamDto) => ({ ...t, members: [null] }) as unknown as TeamDto,
+    },
+    {
+      label: 'version: 1.5',
+      corrupt: (t: TeamDto) => ({ ...t, version: 1.5 }),
+    },
+    {
+      label: 'id: 0',
+      corrupt: (t: TeamDto) => ({ ...t, id: 0 }),
+    },
+    {
+      label: 'missing id',
+      corrupt: (t: TeamDto) => ({ ...t, id: undefined }) as unknown as TeamDto,
+    },
+    {
+      label: 'id: 1.5',
+      corrupt: (t: TeamDto) => ({ ...t, id: 1.5 }),
+    },
+    {
+      label: 'id wrong type string',
+      corrupt: (t: TeamDto) => ({ ...t, id: '1' }) as unknown as TeamDto,
+    },
+  ])(
+    'B3 (hook): unusable POST response ($label) does not call PUT members, returns created_without_members with error=null, and invalidates K7',
+    async ({ corrupt }) => {
+      const queryClient = createTestQueryClient();
+      const userId = 5;
+      seedK7Cache(queryClient, userId);
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const unusableCreated = corrupt(
+        makeTeam({
+          id: 776,
+          station_id: 2,
+          name: 'Nhóm B3 Hook',
+          lead_user_id: 50,
+          active: true,
+          members: [],
+          version: 1,
+        }),
+      );
+
+      const calls: Array<{ method: string; path: string }> = [];
+      vi.spyOn(http, 'request').mockImplementation((method, path) => {
+        calls.push({ method, path });
+        if (method === 'POST' && path === '/teams') {
+          return Promise.resolve(unusableCreated);
+        }
+        if (method === 'PUT' && path.startsWith('/teams/')) {
+          return Promise.resolve(
+            makeTeam({
+              id: 776,
+              station_id: 2,
+              name: 'Nhóm B3 Hook',
+              lead_user_id: 50,
+              active: true,
+              members: [{ id: 60, full_name: 'KTV 60' }],
+              version: 2,
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${path}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: userId, permissions: ['team.manage'] }),
+        scopeGeneration: 2,
+      });
+      const hook = renderHook(() => useTeamMutations(), {
+        wrapper: session.createWrapper(queryClient),
+      });
+
+      const res = await hook.result.current.create({
+        input: { station_id: 2, name: 'Nhóm B3 Hook', lead_user_id: 50, active: true },
+        memberIds: [60],
+        expectedScope: 2,
+        shouldContinue: () => true,
+      });
+
+      expectSafe(
+        res.status === 'succeeded' &&
+          res.data.kind === 'created_without_members' &&
+          res.data.team.id === unusableCreated.id &&
+          res.data.error === null,
+        'B3 hook: unusable POST response must return created_without_members with error=null',
+      );
+      expectSafe(
+        calls.length === 1 && calls[0]?.method === 'POST' && calls[0]?.path === '/teams',
+        'B3 hook: unusable POST response must issue only POST /teams and 0 PUT',
+      );
+      expectExactInvalidationCounts(
+        invalidateSpy,
+        EXPECTED_INVALIDATION_PREFIXES,
+        'B3 hook: K7 must still be invalidated after unusable POST response',
+      );
+      hook.unmount();
+    },
+  );
 });

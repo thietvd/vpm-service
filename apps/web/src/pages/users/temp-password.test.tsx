@@ -68,6 +68,7 @@ const STATION: StationDto = {
   province: 'Hà Nội',
   city: 'Cầu Giấy',
   active: true,
+  version: 1,
 };
 
 interface Captured {

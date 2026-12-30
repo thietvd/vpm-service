@@ -10,6 +10,7 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -19,6 +20,7 @@ import { AuditService } from './core/audit.service.js';
 import { CallerVerificationService } from './core/caller-verification.service.js';
 import { PermissionService } from './core/permission.service.js';
 import { ScopeService, inScope, type UserScope } from './core/scope.service.js';
+import { bumpTeamVersions } from './core/team-version.js';
 import { roles, stations, teams, userRoles, users } from './schema.js';
 
 type TeamRow = typeof teams.$inferSelect;
@@ -34,6 +36,7 @@ function toTeamDto(row: TeamRow, leadFullName: string, members: TeamMemberDto[])
     lead_full_name: leadFullName,
     active: row.active,
     members,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -471,6 +474,8 @@ export class TeamsService {
         throw new ApiError(404, 'NOT_FOUND', 'Team not found');
       }
 
+      assertBaseVersion('Team', input.base_version, existingTeam.version);
+
       // Re-verify lead after lock acquisition. When pre-check skipped locking targets because an
       // incoming member failed scope pre-check, read leadRow non-locking so a valid lead still
       // passes and Pass 1 reports TEAM_MEMBER_OUT_OF_SCOPE (while an ineligible lead still fails
@@ -587,26 +592,6 @@ export class TeamsService {
       }
 
       const now = new Date();
-      let updatedTeam = existingTeam;
-      if (teamFieldsChanged) {
-        const [saved] = await tx
-          .update(teams)
-          .set({
-            name,
-            lead_user_id: input.lead_user_id,
-            active: input.active,
-            updated_at: now,
-            updated_by: caller.userId,
-          })
-          .where(eq(teams.id, id))
-          .returning();
-
-        if (!saved) {
-          throw new Error('Failed to update team');
-        }
-        updatedTeam = saved;
-      }
-
       const auditRows: AuditRow[] = [];
 
       if (toRemove.length > 0) {
@@ -641,6 +626,28 @@ export class TeamsService {
           auditRows.push(...auditDiff('user', uid, { team_id: prevTeamId }, { team_id: id }));
         }
       }
+
+      const [updatedTeam] = await tx
+        .update(teams)
+        .set({
+          name,
+          lead_user_id: input.lead_user_id,
+          active: input.active,
+          version: sql`${teams.version} + 1`,
+          updated_at: now,
+          updated_by: caller.userId,
+        })
+        .where(eq(teams.id, id))
+        .returning();
+
+      if (!updatedTeam) {
+        throw new Error('Failed to update team');
+      }
+
+      const otherTeamIds = toAdd
+        .map((uid) => lockedUsers.get(uid)?.team_id ?? null)
+        .filter((tid): tid is number => tid !== null && tid !== id);
+      await bumpTeamVersions(tx, otherTeamIds, now, caller.userId);
 
       auditRows.push(
         ...auditDiff(

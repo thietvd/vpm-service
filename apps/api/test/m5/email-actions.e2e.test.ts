@@ -57,7 +57,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
-import { sendJson, type ApiResult, type ApiSession } from '../helpers/record-version.js';
+import { sendJson, versionOf, type ApiResult, type ApiSession } from '../helpers/record-version.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import {
@@ -1793,6 +1793,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         const audit = await getMaxAuditId(db);
         const moves: Promise<ApiResult>[] = [];
         let isMoved = false;
+        const childVersion = await versionOf(db, 'station', childOfA);
         try {
           const result = await raceWithChange(
             (tx) => holdDevice(equipment_id, tx),
@@ -1805,6 +1806,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
                 city: null,
                 active: true,
                 parent_id: stationB,
+                base_version: childVersion,
               };
               const server = testApp.app.getHttpServer();
               const refused = await waitForRefusedTryLock(

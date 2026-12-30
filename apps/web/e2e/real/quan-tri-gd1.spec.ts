@@ -508,6 +508,7 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
               lead_user_id: users.lead1.id,
               active: true,
               member_ids: [users.lead1.id],
+              base_version: team.version,
             }),
           'Không dựng được thành viên nhóm',
         );

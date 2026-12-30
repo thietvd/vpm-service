@@ -391,7 +391,16 @@
       {
         "id": "FR-M1-04.stale",
         "text": "Hai người cùng sửa một trạm thì người lưu sau bị từ chối, dữ liệu của người trước còn nguyên",
-        "gap": "#134"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/record-version.e2e.test.ts",
+            "title": "V-A1: $name starts at 1, bumps to 2, rejects a second edit from 1"
+          },
+          {
+            "file": "apps/web/e2e/real/teams.spec.ts",
+            "title": "T10-16: two sessions edit the same team, stale save shows conflict in VI/EN at 1440x900 and 390x844, loading latest lets second user save both members"
+          }
+        ]
       }
     ]
   },
@@ -1143,7 +1152,16 @@
       {
         "id": "FR-M1-11.stale",
         "text": "Hai người cùng sửa một nhóm thì người lưu sau bị từ chối, thành viên người trước thêm còn nguyên",
-        "gap": "#134"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/record-version.e2e.test.ts",
+            "title": "T10-04: member-only edit bumps team version so a concurrent stale edit gets 409 without side effects"
+          },
+          {
+            "file": "apps/web/e2e/real/teams.spec.ts",
+            "title": "T10-16: two sessions edit the same team, stale save shows conflict in VI/EN at 1440x900 and 390x844, loading latest lets second user save both members"
+          }
+        ]
       }
     ]
   },

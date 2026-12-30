@@ -72,6 +72,7 @@ function buildStations(seededAt: string): StationDto[] {
     province: s.province,
     city: s.city,
     active: true,
+    version: 1,
     created_at: seededAt,
     updated_at: seededAt,
   }));
