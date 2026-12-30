@@ -18,8 +18,9 @@ import { auditDiff, type AuditRow } from './audit-diff.js';
 import { AuditService } from './audit.service.js';
 
 const ORDERED_SETTING_KEYS = Object.keys(SYSTEM_SETTINGS) as SettingKey[];
-// Bù thời gian giao dịch khi đổi hạn nhàn rỗi; phiên sắp hết hạn trong 2 phút bị thu hồi sớm là chấp nhận được vì đổi cấu hình rất hiếm.
-const IDLE_REVOKE_GRACE_MS = 2 * 60 * 1000;
+// Bù thời gian giao dịch khi đổi hạn phiên; phiên sắp hết hạn trong 2 phút bị thu hồi sớm là chấp nhận được vì đổi cấu hình rất hiếm.
+const REVOKE_GRACE_MS = 2 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
 @Injectable()
 export class SettingsService {
@@ -90,9 +91,7 @@ export class SettingsService {
     keepSessionId?: string,
   ): Promise<void> {
     const revokeNow = new Date();
-    const cutoff = new Date(
-      revokeNow.getTime() - oldIdleMinutes * 60 * 1000 + IDLE_REVOKE_GRACE_MS,
-    );
+    const cutoff = new Date(revokeNow.getTime() - oldIdleMinutes * 60 * 1000 + REVOKE_GRACE_MS);
     const condition =
       keepSessionId !== undefined
         ? and(
@@ -102,6 +101,23 @@ export class SettingsService {
           )
         : and(isNull(userSessions.revoked_at), lt(userSessions.last_seen_at, cutoff));
     await tx.update(userSessions).set({ revoked_at: revokeNow }).where(condition);
+  }
+
+  private async revokeAbsoluteExpiredSessionsInTx(
+    tx: Db,
+    oldHours: number,
+    newHours: number,
+  ): Promise<void> {
+    const revokeNow = new Date();
+    const cutoffMs =
+      newHours < oldHours
+        ? revokeNow.getTime() - newHours * HOUR_MS
+        : revokeNow.getTime() - oldHours * HOUR_MS + REVOKE_GRACE_MS;
+    const cutoff = new Date(cutoffMs);
+    await tx
+      .update(userSessions)
+      .set({ revoked_at: revokeNow })
+      .where(and(isNull(userSessions.revoked_at), lt(userSessions.created_at, cutoff)));
   }
 
   async setManyInTx(
@@ -148,6 +164,13 @@ export class SettingsService {
             if (newIdleMinutes !== oldIdleMinutes) {
               await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes, options?.keepSessionId);
             }
+          } else if (key === 'auth.session_absolute_hours') {
+            const absSpec = SYSTEM_SETTINGS['auth.session_absolute_hours'];
+            const oldHours = absSpec.default;
+            const newHours = absSpec.schema.parse(newValue);
+            if (newHours !== oldHours) {
+              await this.revokeAbsoluteExpiredSessionsInTx(tx, oldHours, newHours);
+            }
           }
           continue;
         }
@@ -180,6 +203,13 @@ export class SettingsService {
           const newIdleMinutes = idleSpec.schema.parse(newValue);
           if (newIdleMinutes !== oldIdleMinutes) {
             await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes, options?.keepSessionId);
+          }
+        } else if (key === 'auth.session_absolute_hours') {
+          const absSpec = SYSTEM_SETTINGS['auth.session_absolute_hours'];
+          const oldHours = absSpec.schema.parse(existing.value);
+          const newHours = absSpec.schema.parse(newValue);
+          if (newHours !== oldHours) {
+            await this.revokeAbsoluteExpiredSessionsInTx(tx, oldHours, newHours);
           }
         }
       }
