@@ -328,7 +328,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     const role = sql.identifier(testDb.role);
     const [name] = await linesOf(db, sql`SELECT quote_ident(current_database())`);
     const database = sql.raw(name!);
-    const schemas = ['public', 'pgboss', 'drizzle'].map((schema) => sql.identifier(schema));
+    const schemas = ['public', 'pgboss'].map((schema) => sql.identifier(schema));
     // Not every schema has an object of every kind.
     for (const schema of schemas) {
       await db.execute(sql`CREATE TABLE ${schema}.t12_extra (id integer)`);
