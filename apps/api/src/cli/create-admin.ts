@@ -6,6 +6,7 @@ import { maskPii } from '../common/mask-pii.js';
 import { loadEnv } from '../config/env.js';
 import { createDb, type Db, type DbConfig, type DbHandle } from '../db/client.js';
 import { ADVISORY_LOCKS, acquireAdvisoryXactLock, getPgError } from '../db/pg-utils.js';
+import { MigrationsPendingError, prepareDb } from '../db/prepare-db.js';
 import { auditDiff } from '../modules/m1-platform/core/audit-diff.js';
 import { AuditService } from '../modules/m1-platform/core/audit.service.js';
 import { generateTempPassword, hashPassword } from '../modules/m1-platform/core/password.js';
@@ -184,6 +185,9 @@ function formatSafeCliError(err: unknown): string {
     }
     return maskPii(err.message);
   }
+  if (err instanceof MigrationsPendingError) {
+    return err.message;
+  }
   const pgErr = getPgError(err);
   if (pgErr?.code && /^[0-9A-Z]{5}$/.test(pgErr.code)) {
     return `Database error while creating ADMIN user (PG code: ${pgErr.code})`;
@@ -243,7 +247,7 @@ export async function runCreateAdminCli(
   let handle: DbHandle | undefined;
   try {
     handle = await openDb(dbCfg, { migrationsDir: env.migrationsDir });
-    await handle.migrate();
+    await prepareDb(handle, env.migrateOnStart);
     const result = await doCreateAdmin(handle.db, new AuditService(), parsedArgs);
     writeOut(
       `Created ADMIN user "${result.username}" (id=${result.userId}).\nTemporary password (shown once): ${result.tempPassword}\n`,

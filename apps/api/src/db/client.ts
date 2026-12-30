@@ -198,9 +198,14 @@ export async function countPendingMigrations(
 
 export async function createDb(
   cfg: DbConfig,
-  opts?: { migrationsDir?: string },
+  opts?: {
+    migrationsDir?: string;
+    /** `false`: pg-boss only checks the version of its schema. Default `true`. */
+    bossMigrate?: boolean;
+  },
 ): Promise<DbHandle> {
   const migrationsFolder = resolveMigrationsDir(opts?.migrationsDir);
+  const bossMigration = opts?.bossMigrate === false ? { migrate: false } : {};
 
   if (cfg.kind === 'pg') {
     const pool = new pg.Pool({
@@ -239,6 +244,7 @@ export async function createDb(
         connectionString: stripApplicationNameFromUrl(cfg.url),
         max: 3,
         application_name: 'vpm-worker-jobs',
+        ...bossMigration,
       }),
       bossSenderOptions: (): ConstructorOptions => ({
         ...senderConnection(cfg.url),
@@ -262,6 +268,7 @@ export async function createDb(
     bossOptions: (): ConstructorOptions => ({
       backend: 'pglite',
       db: fromPglite(client),
+      ...bossMigration,
     }),
     bossSenderOptions: (): ConstructorOptions => ({
       backend: 'pglite',
