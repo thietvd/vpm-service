@@ -202,11 +202,25 @@ function createSession(publish: (state: typeof initialState) => void) {
   let coverSeq = 0;
   let restoredSeq = 0;
   let awaitingPageShow = false;
+  let httpCsrf: string | null = null;
+  let resumed: PromiseWithResolvers<void> | undefined;
   let channel: BroadcastChannel | null = null;
 
   function patch(changes: Partial<typeof state>) {
     state = { ...state, ...changes };
     if (mounted) publish(state);
+  }
+
+  function closeHttpGeneration(token: string | null) {
+    http.setCsrfToken(token);
+    httpCsrf = token;
+  }
+
+  function syncCsrf(token: string | null) {
+    if (token !== httpCsrf) {
+      http.setCsrfToken(token);
+      httpCsrf = token;
+    }
   }
 
   function hasDomCover() {
@@ -219,7 +233,25 @@ function createSession(publish: (state: typeof initialState) => void) {
 
   function cover() {
     coverSeq += 1;
+    resumed ??= Promise.withResolvers<void>();
     document.documentElement.dataset.vpmCovered = '';
+  }
+
+  function showFailure(error: unknown) {
+    if (isCovered()) {
+      if (state.status === 'authenticated') {
+        patch({ restoreErrorCode: errorCode(error) });
+      } else {
+        patch({
+          verifiedCover: restoredSeq,
+          ...(state.status === 'loading' || state.isRevalidating || epoch.lock
+            ? { bootErrorCode: errorCode(error) }
+            : {}),
+        });
+      }
+    } else if (state.status === 'loading' || state.isRevalidating || epoch.lock) {
+      patch({ bootErrorCode: errorCode(error) });
+    }
   }
 
   function current(owner: Epoch) {
@@ -239,7 +271,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     const scope = ++scopeGeneration;
     const hadSession = state.me !== null;
     patch({ isRevalidating: true });
-    http.setCsrfToken(next?.csrf_token ?? null);
+    closeHttpGeneration(next?.csrf_token ?? null);
     clearDemoActionOnSessionEnd();
     clearStationSyncState();
     clearScopedWriteState();
@@ -311,8 +343,10 @@ function createSession(publish: (state: typeof initialState) => void) {
       } catch (error) {
         if (owner.clearing === clearing) owner.clearing = undefined;
         if (current(owner)) {
-          http.setCsrfToken(state.me?.csrf_token ?? null);
-          if (needsEarlyCover && restoredSeq === coverSeq) {
+          syncCsrf(state.me?.csrf_token ?? null);
+          if (source === 'probe') {
+            if (changed) showFailure(error);
+          } else if (needsEarlyCover && restoredSeq === coverSeq) {
             background('restore');
           }
         }
@@ -331,7 +365,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     if (!fresh && restoredSeq === coverSeq) {
       document.documentElement.dataset.vpmCovered = '';
     }
-    http.setCsrfToken(next.csrf_token);
+    syncCsrf(next.csrf_token);
     lastVerifiedAt = Date.now();
     patch({
       me: next,
@@ -392,6 +426,10 @@ function createSession(publish: (state: typeof initialState) => void) {
             }
             continue;
           }
+          if (restoredSeq !== coverSeq) {
+            await resumed?.promise;
+            continue;
+          }
           batch.again = false;
           const version = owner.profileVersion;
           const scope = scopeGeneration;
@@ -401,7 +439,7 @@ function createSession(publish: (state: typeof initialState) => void) {
           try {
             let dto = await http.request<MeDto>('GET', '/me', { authProbe: true, signal });
             if (!current(owner)) return;
-            if (restoredSeq === coverSeq && coverAtRequest !== coverSeq) continue;
+            if (coverAtRequest !== coverSeq) continue;
             if (signal.aborted || scope !== scopeGeneration) continue;
             if (batch.again && version === owner.profileVersion) continue;
             const saved = state.me;
@@ -417,7 +455,7 @@ function createSession(publish: (state: typeof initialState) => void) {
             return;
           } catch (error) {
             if (!current(owner)) return;
-            if (restoredSeq === coverSeq && coverAtRequest !== coverSeq) continue;
+            if (coverAtRequest !== coverSeq) continue;
             if (batch.again || signal.aborted) continue;
             if (error instanceof ApiRequestError && error.status === 401) {
               if (owner.logout && !isCovered()) owner.logout.unauthorized = true;
@@ -430,20 +468,7 @@ function createSession(publish: (state: typeof initialState) => void) {
               batch.result.resolve(null);
               return;
             }
-            if (isCovered()) {
-              if (state.status === 'authenticated') {
-                patch({ restoreErrorCode: errorCode(error) });
-              } else {
-                patch({
-                  verifiedCover: restoredSeq,
-                  ...(state.status === 'loading' || state.isRevalidating || owner.lock
-                    ? { bootErrorCode: errorCode(error) }
-                    : {}),
-                });
-              }
-            } else if (state.status === 'loading' || state.isRevalidating || owner.lock) {
-              patch({ bootErrorCode: errorCode(error) });
-            }
+            showFailure(error);
             batch.result.reject(error);
             return;
           }
@@ -478,6 +503,8 @@ function createSession(publish: (state: typeof initialState) => void) {
   function restore() {
     if (!isCovered() || restoredSeq === coverSeq) return;
     restoredSeq = coverSeq;
+    resumed?.resolve();
+    resumed = undefined;
     if (state.bootErrorCode !== null || (state.status === 'anonymous' && !epoch.batch)) {
       patch({ restoreErrorCode: null, verifiedCover: restoredSeq });
       return;
@@ -570,6 +597,9 @@ function createSession(publish: (state: typeof initialState) => void) {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
       awaitingPageShow = false;
+      resumed?.resolve();
+      resumed = undefined;
+      syncCsrf(null);
       delete document.documentElement.dataset.vpmCovered;
       channel?.removeEventListener('message', onMessage);
       channel?.close();
@@ -593,6 +623,15 @@ function createSession(publish: (state: typeof initialState) => void) {
   }
 
   async function signOut() {
+    while (epoch.clearing) {
+      const pendingClear = epoch.clearing;
+      try {
+        await pendingClear;
+      } catch {
+        // Chờ dọn phạm vi kết thúc trước khi gửi lệnh đăng xuất theo phiên hiện hành.
+      }
+      if (!mounted) return;
+    }
     const owner = epoch;
     if (!state.me || owner.logout || state.status !== 'authenticated') return;
     const attempt = { unauthorized: false };
@@ -733,7 +772,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (state.verifiedCover === session.getCoverSeq()) {
       delete document.documentElement.dataset.vpmCovered;
     }
-  }, [session, state.verifiedCover]);
+  }, [session, state]);
   const { bootErrorCode, me, restoreErrorCode } = state;
   const value = useMemo<SessionContextValue>(
     () => ({
