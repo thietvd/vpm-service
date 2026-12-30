@@ -635,7 +635,6 @@ export class TeamsService {
           active: input.active,
           version: sql`${teams.version} + 1`,
           updated_at: now,
-          updated_by: caller.userId,
         })
         .where(eq(teams.id, id))
         .returning();
