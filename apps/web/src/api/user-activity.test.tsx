@@ -31,7 +31,7 @@ function makeMe(): MeDto {
 }
 
 beforeAll(() => {
-  server.listen({ onUnhandledRequest: 'error' });
+  server.listen({ onUnhandledFrame: 'error' });
 });
 
 afterEach(() => {
@@ -116,10 +116,7 @@ describe('T11-15: X-VPM-Background qua http thật khi đã dựng SessionProvid
       target.dispatchEvent(new Event('pointermove', { bubbles: true }));
     });
     await http.request('GET', '/activity-probe');
-    expectSafe(
-      captured.at(-1)?.bg === '1',
-      'pointermove không được đặt lại mốc hoạt động',
-    );
+    expectSafe(captured.at(-1)?.bg === '1', 'pointermove không được đặt lại mốc hoạt động');
 
     // Từng loại sự kiện đặt lại mốc: pointerdown, keydown, wheel, touchstart (capture, kể cả khi không bubble)
     for (const eventName of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const) {
