@@ -756,7 +756,7 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         });
 
         // Wait until pg_locks proves T2 is actively blocked by T1, then release T1.
-        let pollError: unknown;
+        let pollError: Error | undefined;
         try {
           await vi.waitFor(
             async () => {
@@ -771,7 +771,7 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
                   LIMIT 1
                 `);
               } catch (err) {
-                pollError = err;
+                pollError = err instanceof Error ? err : new Error(String(err));
                 return;
               }
               if (extractRows(blocked).length > 0) {

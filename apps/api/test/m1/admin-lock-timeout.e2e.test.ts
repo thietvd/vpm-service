@@ -31,7 +31,7 @@ async function waitForAdvisoryWaiter(
   timeoutMs = 2000,
 ): Promise<ObservedWaiter | null> {
   const [classId, objId] = lockKey;
-  let dbError: unknown;
+  let dbError: Error | undefined;
   try {
     const observed = await vi.waitFor(
       async () => {
@@ -53,7 +53,7 @@ async function waitForAdvisoryWaiter(
             LIMIT 1
           `);
         } catch (err) {
-          dbError = err;
+          dbError = err instanceof Error ? err : new Error(String(err));
           return null;
         }
         const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
@@ -90,7 +90,7 @@ async function waitForRowLockWaiterHoldingAdvisory(
   timeoutMs = 2000,
 ): Promise<ObservedWaiter | null> {
   const [classId, objId] = advisoryLockKey;
-  let dbError: unknown;
+  let dbError: Error | undefined;
   try {
     const observed = await vi.waitFor(
       async () => {
@@ -119,7 +119,7 @@ async function waitForRowLockWaiterHoldingAdvisory(
             LIMIT 1
           `);
         } catch (err) {
-          dbError = err;
+          dbError = err instanceof Error ? err : new Error(String(err));
           return null;
         }
         const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
@@ -255,7 +255,11 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     const usersAfter = await testApp.db.select().from(users).orderBy(asc(users.id));
     const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expectSafeEqual(usersAfter, usersBefore, 'users table must remain unchanged after lock timeout');
+    expectSafeEqual(
+      usersAfter,
+      usersBefore,
+      'users table must remain unchanged after lock timeout',
+    );
     expectSafeEqual(
       auditsAfter,
       auditsBefore,
@@ -328,7 +332,11 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     const usersAfter = await testApp.db.select().from(users).orderBy(asc(users.id));
     const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expectSafeEqual(usersAfter, usersBefore, 'users table must remain unchanged after lock timeout');
+    expectSafeEqual(
+      usersAfter,
+      usersBefore,
+      'users table must remain unchanged after lock timeout',
+    );
     expectSafeEqual(
       auditsAfter,
       auditsBefore,
