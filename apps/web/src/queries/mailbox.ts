@@ -260,7 +260,7 @@ export function refreshMails(
   for (const queryKey of MAIL_KEYS) {
     void queryClient.invalidateQueries({
       queryKey,
-      predicate: (query) => exceptId === undefined || query.queryKey[3] !== exceptId,
+      predicate: (query) => query.queryKey[3] !== exceptId,
     });
   }
 }
