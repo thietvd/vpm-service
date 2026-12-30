@@ -202,7 +202,11 @@ export class SettingsService {
     if (lockedIds.length === 0) {
       return;
     }
-    void lockedIds;
+    const revokeNow = new Date();
+    await tx
+      .update(userSessions)
+      .set({ revoked_at: revokeNow })
+      .where(and(sql`${userSessions.id} = ANY(${sql.param(lockedIds)}::uuid[])`, condition));
   }
 
   private async revokeAbsoluteExpiredSessionsInTx(

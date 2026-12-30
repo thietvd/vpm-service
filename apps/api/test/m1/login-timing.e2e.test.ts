@@ -803,7 +803,7 @@ describe(
                 async () => {
                   await testApp.db
                     .update(users)
-                    .set({ failed_login_count: 4 })
+                    .set({ failed_login_count: 4, locked_until: null })
                     .where(eq(users.id, lockoutUser.id));
                   const before = await readLockState(lockoutUser.id);
                   expect(before.failed_login_count).toBe(4);
