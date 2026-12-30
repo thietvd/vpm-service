@@ -228,7 +228,6 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
   });
 
   it('T12-04: không sửa, xóa được nhật ký, không đổi được cấu trúc, không đổi được vai trò', async () => {
-    await testDb.admin(`GRANT "${testDb.ownerRole}" TO "${testDb.role}"`);
     const denied = [
       `UPDATE audit_log SET new_value = 'x'`,
       `DELETE FROM audit_log`,

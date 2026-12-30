@@ -34,6 +34,7 @@ export async function assertAppRole(db: Db, appRole: string = APP_ROLE): Promise
       OR r.rolcreaterole
       OR r.rolreplication
       OR r.rolbypassrls
+      OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
     ) AS unsafe
     FROM pg_roles r
     WHERE r.rolname = ${appRole}
@@ -235,6 +236,6 @@ export async function applyAppGrants(
     await tx.execute(sql`GRANT SELECT ON TABLE drizzle.__drizzle_migrations TO ${role}`);
 
     await assertNoExtraRights(tx, appRole);
+    await beforeCommit?.();
   });
-  await beforeCommit?.();
 }

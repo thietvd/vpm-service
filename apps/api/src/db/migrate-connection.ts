@@ -26,7 +26,8 @@ export async function openMigrateConnection(
   const client = new pg.Client({ connectionString: url, keepAlive: true });
   const ended = new AbortController();
   // Without a listener for `error`, Node ends the process and prints the message of the driver.
-  client.on('error', () => undefined);
+  client.on('error', () => ended.abort());
+  client.on('end', () => ended.abort());
   try {
     await client.connect();
     const [classId, objectId] = ADVISORY_LOCKS.MIGRATE_COMMAND;
