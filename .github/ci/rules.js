@@ -12,10 +12,15 @@ import { pathToFileURL } from 'node:url';
 const ROOT_DOCS = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'REVIEW.md']);
 // Trong docs/ có hai chỗ mã đọc tới: bộ thư mẫu của bộ đọc email, và DESIGN.md sinh ra màu của web.
 const READ_BY_CODE = ['docs/test-emails/', 'docs/thiet-ke/giao-dien/'];
-// Vùng không liên quan tới sao lưu, phục hồi CSDL hay gói Docker: chạy đủ mọi job, chỉ bỏ khối T09.
-const NO_RESTORE_PREFIXES = ['docs/', 'apps/web/', 'packages/', 'apps/api/test/', 'scripts/'];
-// Trong apps/api/src/: CSDL, migration và CLI (khối T09 dùng create-admin) phải chạy đủ.
-const API_SRC_FULL = ['apps/api/src/db/', 'apps/api/src/migrations/', 'apps/api/src/cli/'];
+// Chỉ cho phép những vùng không chạy trong máy chủ (mọi thứ dưới apps/api/src/ và các gói shared,
+// email-parser, sla-engine, ticket-rules đều chạy đủ để bảo vệ khối T09).
+const NO_RESTORE_PREFIXES = [
+  'docs/',
+  'scripts/',
+  'apps/web/',
+  'apps/api/test/',
+  'packages/api-client/',
+];
 
 function isDoc(file) {
   if (ROOT_DOCS.has(file)) return true;
@@ -27,12 +32,7 @@ function isDoc(file) {
 }
 
 function canSkipRestore(file) {
-  if (isDoc(file)) return true;
-  if (NO_RESTORE_PREFIXES.some((prefix) => file.startsWith(prefix))) return true;
-  if (file.startsWith('apps/api/src/')) {
-    return !API_SRC_FULL.some((prefix) => file.startsWith(prefix));
-  }
-  return false;
+  return isDoc(file) || NO_RESTORE_PREFIXES.some((prefix) => file.startsWith(prefix));
 }
 
 /** Job mỗi job tổng phải thấy trong `needs`. */

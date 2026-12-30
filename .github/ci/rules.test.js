@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { modeOf, problemsOf } from './rules.js';
+import { SKIPPED, modeOf, problemsOf } from './rules.js';
 
 const here = import.meta.dirname;
 const pr = (files, branch = 'gd2/1-viec') => modeOf('pull_request', branch, files);
@@ -28,7 +28,7 @@ test('từng loại tài liệu được bỏ phần nặng', () => {
 
 test('một tệp khác tài liệu, ở vị trí nào cũng không phải docs và vào đúng chế độ', () => {
   for (const [file, expected] of [
-    ['apps/api/src/main.ts', 'no-restore'],
+    ['apps/api/src/main.ts', 'full'],
     ['apps/web/README.md', 'no-restore'],
     ['deploy/README.md', 'full'],
     ['.github/workflows/ci.yml', 'full'],
@@ -63,13 +63,11 @@ test('C354-01: từng loại đường dẫn cho phép, đứng một mình và 
     'docs/plans/so-do.svg',
     'docs/test-emails/expected.json',
     'docs/thiet-ke/giao-dien/DESIGN.md',
+    'scripts/check-test-safety.js',
     'apps/web/src/App.tsx',
     'apps/web/README.md',
-    'packages/shared/src/index.ts',
     'apps/api/test/app.spec.ts',
-    'scripts/check-test-safety.js',
-    'apps/api/src/main.ts',
-    'apps/api/src/modules/m1-platform/auth.service.ts',
+    'packages/api-client/src/index.ts',
   ]) {
     assert.equal(pr([file]), 'no-restore', file);
     assert.equal(pr([file, 'docs/plans/a.md']), 'no-restore', `${file} + docs`);
@@ -83,11 +81,10 @@ test('C354-01: từng loại đường dẫn cho phép, đứng một mình và 
     pr([
       'AGENTS.md',
       'docs/plans/so-do.svg',
-      'apps/web/src/App.tsx',
-      'packages/shared/src/index.ts',
-      'apps/api/test/app.spec.ts',
       'scripts/check-test-safety.js',
-      'apps/api/src/main.ts',
+      'apps/web/src/App.tsx',
+      'apps/api/test/app.spec.ts',
+      'packages/api-client/src/index.ts',
     ]),
     'no-restore',
   );
@@ -99,10 +96,25 @@ test('C354-02: từng đường dẫn phải chạy đủ ở đầu, giữa, cu
     'deploy/README.md',
     'Dockerfile',
     '.dockerignore',
+    'apps/api/src/main.ts',
+    'apps/api/src/worker.ts',
     'apps/api/src/migrations/0022_x.sql',
     'apps/api/src/migrations/meta/_journal.json',
     'apps/api/src/db/schema.ts',
     'apps/api/src/cli/create-admin.ts',
+    'apps/api/src/modules/health/a.ts',
+    'apps/api/src/modules/m1-platform/auth.service.ts',
+    'apps/api/src/modules/m1-platform/core/session.service.ts',
+    'apps/api/src/modules/m2-customers/customers.service.ts',
+    'apps/api/src/modules/m3-equipment/schema.ts',
+    'apps/api/src/modules/m4-sla-config/schema.ts',
+    'apps/api/src/modules/m5-tickets/email/email-ingest.service.ts',
+    'apps/api/src/modules/m6-moi/a.ts',
+    'packages/shared/src/schemas/auth.ts',
+    'packages/email-parser/src/index.ts',
+    'packages/sla-engine/src/index.ts',
+    'packages/ticket-rules/src/index.ts',
+    'packages/moi/a.ts',
     'pnpm-lock.yaml',
     'package.json',
     'apps/api/package.json',
@@ -112,23 +124,46 @@ test('C354-02: từng đường dẫn phải chạy đủ ở đầu, giữa, cu
     '.github/ci/rules.js',
     'moi/a.ts',
     'apps/moi/a.ts',
-    'Apps/web/a.ts',
-    'apps/webx/a.ts',
-    'x/apps/web/a.ts',
-    'x/apps/api/src/a.ts',
-    'Apps/api/src/a.ts',
-    'apps/api/srcx/a.ts',
   ]) {
     assert.equal(pr([file]), 'full', file);
-    assert.equal(pr([file, 'apps/web/a.ts', 'packages/shared/a.ts']), 'full', `đầu: ${file}`);
-    assert.equal(pr(['apps/web/a.ts', file, 'packages/shared/a.ts']), 'full', `giữa: ${file}`);
-    assert.equal(pr(['apps/web/a.ts', 'packages/shared/a.ts', file]), 'full', `cuối: ${file}`);
+    assert.equal(pr([file, 'apps/web/a.ts', 'packages/api-client/a.ts']), 'full', `đầu: ${file}`);
+    assert.equal(pr(['apps/web/a.ts', file, 'packages/api-client/a.ts']), 'full', `giữa: ${file}`);
+    assert.equal(pr(['apps/web/a.ts', 'packages/api-client/a.ts', file]), 'full', `cuối: ${file}`);
+  }
+});
+
+test('C354-02b: biên đường dẫn cho từng tiền tố cho phép (khớp đúng, thiếu /, hoa thường, giữa đường dẫn)', () => {
+  // Bảng viết tay cho đủ 5 tiền tố trong danh sách cho phép.
+  for (const [match, noSlash, wrongCase, midPath] of [
+    ['docs/plans/so-do.svg', 'docs-cu/so-do.svg', 'Docs/plans/so-do.svg', 'x/docs/plans/so-do.svg'],
+    ['scripts/a.js', 'scripts-cu/a.js', 'Scripts/a.js', 'x/scripts/a.js'],
+    ['apps/web/a.ts', 'apps/webx/a.ts', 'Apps/web/a.ts', 'x/apps/web/a.ts'],
+    [
+      'apps/api/test/a.spec.ts',
+      'apps/api/testing/a.spec.ts',
+      'apps/api/Test/a.spec.ts',
+      'x/apps/api/test/a.spec.ts',
+    ],
+    [
+      'packages/api-client/a.ts',
+      'packages/api-client-cu/a.ts',
+      'packages/Api-client/a.ts',
+      'x/packages/api-client/a.ts',
+    ],
+  ]) {
+    assert.equal(pr([match]), 'no-restore', `khớp đúng: ${match}`);
+    for (const bad of [noSlash, wrongCase, midPath]) {
+      assert.equal(pr([bad]), 'full', bad);
+      assert.equal(pr([bad, 'apps/web/a.ts', 'packages/api-client/a.ts']), 'full', `đầu: ${bad}`);
+      assert.equal(pr(['apps/web/a.ts', bad, 'packages/api-client/a.ts']), 'full', `giữa: ${bad}`);
+      assert.equal(pr(['apps/web/a.ts', 'packages/api-client/a.ts', bad]), 'full', `cuối: ${bad}`);
+    }
   }
 });
 
 test('C354-03: push, sự kiện lạ, danh sách rỗng, nhánh đối chứng, PR chỉ tài liệu không bao giờ là no-restore', () => {
   for (const event of ['push', 'workflow_dispatch', '']) {
-    for (const files of [['apps/web/a.ts'], ['apps/api/src/main.ts'], ['docs/plans/a.md']]) {
+    for (const files of [['apps/web/a.ts'], ['packages/api-client/a.ts'], ['docs/plans/a.md']]) {
       assert.equal(modeOf(event, 'gd2/354', files), 'full', `${event} ${files[0]}`);
     }
   }
@@ -228,8 +263,8 @@ test('job tổng: đạt khi đúng phần phải chạy đã xanh', () => {
     }
     // PR thêm job mới: luật của nhánh đích chưa biết job đó, nhưng vẫn đòi nó xanh.
     const extra = (result) => needsOf(total, 'full', { moi: { result, outputs: {} } });
-    assert.equal(problemsOf(total, extra('success')).length, 0);
-    assert.equal(problemsOf(total, extra('failure')).length, 1);
+    assert.deepEqual(problemsOf(total, extra('success')), []);
+    assert.deepEqual(problemsOf(total, extra('failure')), ['moi: failure, phải là success']);
   }
 });
 
@@ -239,49 +274,75 @@ test('job tổng: một job sai kết quả hoặc bị thiếu thì không đ�
       for (const job of NEEDED[total]) {
         const good = RUNS[mode].includes(job) ? 'success' : 'skipped';
         for (const result of ['success', 'failure', 'cancelled', 'skipped', '', undefined]) {
-          const problems = problemsOf(total, needsOf(total, mode, { [job]: { result } }));
-          assert.equal(
-            problems.length,
-            result === good ? 0 : 1,
+          assert.deepEqual(
+            problemsOf(total, needsOf(total, mode, { [job]: { result } })),
+            result === good ? [] : [`${job}: ${result}, phải là ${good}`],
             `${total} ${mode} ${job} ${result}`,
           );
         }
         const missing = needsOf(total, mode);
         delete missing[job];
-        assert.equal(problemsOf(total, missing).length, 1, `${total} ${mode} thiếu ${job}`);
+        assert.deepEqual(
+          problemsOf(total, missing),
+          [`${job}: thiếu`],
+          `${total} ${mode} thiếu ${job}`,
+        );
       }
     }
   }
 });
 
-test('C354-04: verdict ở no-restore đòi mọi job success; từng job skipped, failure, thiếu đều không đạt', () => {
-  const verdict = (total, needs) =>
-    run(['verdict', total], { env: { NEEDS: JSON.stringify(needs) } }).status;
+test('C354-04: verdict ở no-restore đòi mọi job success; so trọn mảng lý do và stderr CLI', () => {
+  assert.deepEqual(SKIPPED['no-restore'], []);
+  const runVerdict = (total, needs) => {
+    const { status, stdout, stderr } = run(['verdict', total], {
+      env: { NEEDS: JSON.stringify(needs) },
+    });
+    return { status, stdout, stderr };
+  };
   for (const total of ['check', 'web']) {
     const ok = needsOf(total, 'no-restore');
     assert.deepEqual(problemsOf(total, ok), [], total);
-    assert.equal(verdict(total, ok), 0, total);
+    assert.deepEqual(runVerdict(total, ok), { status: 0, stdout: '', stderr: '' }, total);
     for (const job of NEEDED[total]) {
-      assert.equal(
-        problemsOf(total, needsOf(total, 'no-restore', { [job]: { result: 'skipped' } })).length,
-        1,
-      );
-      assert.equal(
-        problemsOf(total, needsOf(total, 'no-restore', { [job]: { result: 'failure' } })).length,
-        1,
-      );
+      for (const result of ['skipped', 'failure', 'cancelled']) {
+        const expected = `${job}: ${result}, phải là success`;
+        assert.deepEqual(
+          problemsOf(total, needsOf(total, 'no-restore', { [job]: { result } })),
+          [expected],
+          `${total} ${job} ${result}`,
+        );
+      }
       const missing = needsOf(total, 'no-restore');
       delete missing[job];
-      assert.equal(problemsOf(total, missing).length, 1);
+      assert.deepEqual(problemsOf(total, missing), [`${job}: thiếu`], `${total} thiếu ${job}`);
     }
   }
-  assert.equal(
-    verdict('check', needsOf('check', 'no-restore', { docker: { result: 'skipped' } })),
-    1,
+  assert.deepEqual(
+    runVerdict('check', needsOf('check', 'no-restore', { docker: { result: 'skipped' } })),
+    { status: 1, stdout: '', stderr: 'docker: skipped, phải là success\n' },
   );
-  assert.equal(
-    verdict('check', needsOf('check', 'no-restore', { docker: { result: 'failure' } })),
-    1,
+  assert.deepEqual(
+    runVerdict('check', needsOf('check', 'no-restore', { docker: { result: 'failure' } })),
+    { status: 1, stdout: '', stderr: 'docker: failure, phải là success\n' },
+  );
+  assert.deepEqual(
+    runVerdict(
+      'check',
+      needsOf('check', 'no-restore', { 'api-postgres': { result: 'cancelled' } }),
+    ),
+    { status: 1, stdout: '', stderr: 'api-postgres: cancelled, phải là success\n' },
+  );
+  const missingDocker = needsOf('check', 'no-restore');
+  delete missingDocker.docker;
+  assert.deepEqual(runVerdict('check', missingDocker), {
+    status: 1,
+    stdout: '',
+    stderr: 'docker: thiếu\n',
+  });
+  assert.deepEqual(
+    runVerdict('web', needsOf('web', 'no-restore', { 'web-real': { result: 'skipped' } })),
+    { status: 1, stdout: '', stderr: 'web-real: skipped, phải là success\n' },
   );
 });
 
@@ -289,10 +350,18 @@ test('job tổng: scope hỏng, chế độ lạ hay nhánh đối chứng thì 
   for (const total of ['check', 'web']) {
     for (const result of ['failure', 'cancelled', 'skipped', '']) {
       const scope = { result, outputs: { mode: 'full' } };
-      assert.equal(problemsOf(total, needsOf(total, 'full', { scope })).length, 1, result);
+      assert.deepEqual(
+        problemsOf(total, needsOf(total, 'full', { scope })),
+        [`scope: ${result}`],
+        result,
+      );
     }
     for (const mode of ['trial-postgres', 'trial-docker', '', undefined, 'la', 'toString']) {
-      assert.equal(problemsOf(total, needsOf(total, mode)).length, 1, `${total} ${mode}`);
+      assert.deepEqual(
+        problemsOf(total, needsOf(total, mode)),
+        ['Nhánh đối chứng, hoặc không rõ phạm vi: không được gộp'],
+        `${total} ${mode}`,
+      );
     }
   }
 });
@@ -427,7 +496,7 @@ const RULES = readFileSync(path.join(here, 'rules.js'), 'utf8');
 const scriptOf = (job) =>
   /^ {8}run: \|\n((?: {10}.*\n|\n)+)/m.exec(`${jobs[job]}\n`)[1].replaceAll(/^ {10}/gm, '');
 
-function withMergeCommit({ baseRules, prRules, file }, use) {
+function withRepo({ baseRules, baseFiles = { 'package.json': 'base\n' } }, use) {
   const temp = mkdtempSync(path.join(tmpdir(), 'vpm-ci-'));
   const cwd = path.join(temp, 'repo');
   const write = (name, text) => {
@@ -437,41 +506,62 @@ function withMergeCommit({ baseRules, prRules, file }, use) {
   const git = (...args) => {
     const config = ['user.name=t', 'user.email=t@example.com', 'core.hooksPath=/dev/null'];
     const { status } = spawnSync('git', [...config.flatMap((c) => ['-c', c]), ...args], { cwd });
-    assert.equal(status, 0, args[0]);
+    assert.equal(status, 0, args.join(' '));
   };
-  const commit = (rules, name) => {
-    if (rules !== undefined) write('.github/ci/rules.js', rules);
-    write(name, 'x');
-    git('add', '-A');
-    git('commit', '-qm', 'x');
+  let count = 0;
+  let branchSeq = 0;
+  const runStep = (job, env) => {
+    count += 1;
+    const output = path.join(temp, `out-${count}`);
+    writeFileSync(output, '');
+    const { status } = spawnSync('bash', ['-e', '-c', scriptOf(job)], {
+      cwd,
+      env: {
+        ...process.env,
+        RUNNER_TEMP: temp.replaceAll('\\', '/'),
+        GITHUB_OUTPUT: output.replaceAll('\\', '/'),
+        ...env,
+      },
+    });
+    return { ok: status === 0, output: readFileSync(output, 'utf8') };
   };
   try {
     mkdirSync(cwd);
     git('init', '-qb', 'dich');
-    commit(baseRules, 'package.json');
-    git('checkout', '-qb', 'pr');
-    commit(prRules, file);
-    git('checkout', '-q', 'dich');
-    git('merge', '-q', '--no-ff', '-m', 'x', 'pr');
-    let count = 0;
-    use((job, env) => {
-      count += 1;
-      const output = path.join(temp, `out-${count}`);
-      writeFileSync(output, '');
-      const { status } = spawnSync('bash', ['-e', '-c', scriptOf(job)], {
-        cwd,
-        env: {
-          ...process.env,
-          RUNNER_TEMP: temp.replaceAll('\\', '/'),
-          GITHUB_OUTPUT: output.replaceAll('\\', '/'),
-          ...env,
-        },
-      });
-      return { ok: status === 0, output: readFileSync(output, 'utf8') };
-    });
+    if (baseRules !== undefined) write('.github/ci/rules.js', baseRules);
+    for (const [name, text] of Object.entries(baseFiles)) write(name, text);
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    const mergePr = (mutatePr, fn) => {
+      branchSeq += 1;
+      const prBranch = `pr-${branchSeq}`;
+      git('checkout', '-q', '-B', prBranch, 'dich');
+      mutatePr({ write, git });
+      git('add', '-A');
+      git('commit', '-qm', prBranch);
+      git('checkout', '-q', '--detach', 'dich');
+      git('merge', '-q', '--no-ff', '-m', `merge-${prBranch}`, prBranch);
+      fn(runStep);
+    };
+    const updateBase = (mutateBase) => {
+      git('checkout', '-q', 'dich');
+      mutateBase({ write, git });
+      git('add', '-A');
+      git('commit', '-qm', 'update-base');
+    };
+    use({ mergePr, updateBase, runStep });
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+}
+
+function withMergeCommit({ baseRules, prRules, file }, use) {
+  withRepo({ baseRules }, ({ mergePr }) => {
+    mergePr(({ write }) => {
+      if (prRules !== undefined) write('.github/ci/rules.js', prRules);
+      write(file, 'pr-change\n');
+    }, use);
+  });
 }
 
 // Luật của PR tự cho mình đạt: phân loại nào cũng là tài liệu, kết luận nào cũng đạt.
@@ -555,60 +645,157 @@ test('ci.yml chạy thật: PR tài liệu, sau khi gộp, chế độ lạ, kh�
       assert.equal(step(total, { ...noGit, NEEDS }).ok, false, total);
     }
   });
-  for (const mode of ['DOCS', 'NO-RESTORE', 'TRIAL-DOCKER', '']) {
-    const baseRules = `console.log('mode=${mode}');\n`;
-    withMergeCommit({ baseRules, file: 'a.ts' }, (step) => {
-      assert.deepEqual(
-        step('scope', event('pull_request', 'gd2/1')),
-        { ok: false, output: '' },
-        mode,
-      );
-    });
-  }
-});
-
-test('C354-06: ci.yml chạy thật: scope in mode=no-restore, từ chối NO-RESTORE', () => {
-  withMergeCommit({ baseRules: RULES, file: 'apps/web/a.ts' }, (step) => {
-    const prEnv = event('pull_request', 'gd2/1');
-    assert.deepEqual(step('scope', prEnv), { ok: true, output: 'mode=no-restore\n' });
-    assert.deepEqual(step('scope', event('push', '')), { ok: true, output: 'mode=full\n' });
-    for (const total of ['check', 'web']) {
-      const verdict = (needs) => step(total, { ...prEnv, NEEDS: JSON.stringify(needs) }).ok;
-      assert.equal(verdict(needsOf(total, 'no-restore')), true, total);
-      const [job] = NEEDED[total];
-      assert.equal(
-        verdict(needsOf(total, 'no-restore', { [job]: { result: 'skipped' } })),
-        false,
-        total,
+  withRepo({ baseRules: RULES }, ({ updateBase, mergePr }) => {
+    for (const mode of ['DOCS', 'NO-RESTORE', 'TRIAL-DOCKER', '']) {
+      updateBase(({ write }) => {
+        write('.github/ci/rules.js', `console.log('mode=${mode}');\n`);
+      });
+      mergePr(
+        ({ write }) => {
+          write(`a-${mode || 'empty'}.ts`, 'pr\n');
+        },
+        (step) => {
+          assert.deepEqual(
+            step('scope', event('pull_request', 'gd2/1')),
+            { ok: false, output: '' },
+            mode,
+          );
+        },
       );
     }
   });
-  withMergeCommit(
-    { baseRules: "console.log('mode=NO-RESTORE');\n", file: 'apps/web/a.ts' },
-    (step) => {
-      assert.deepEqual(step('scope', event('pull_request', 'gd2/1')), { ok: false, output: '' });
+});
+
+test('C354-06 & A2: ci.yml chạy thật: no-restore, từ chối NO-RESTORE, đổi tên và xóa tệp qua git', () => {
+  const prEnv = event('pull_request', 'gd2/1');
+  withRepo(
+    {
+      baseRules: RULES,
+      baseFiles: {
+        'package.json': 'base\n',
+        'deploy/cu.sh': 'echo noi-dung-du-dai-de-git-nhan-doi-ten-100-phan-tram\n',
+        'apps/web/cu.ts': 'export const cu = "noi-dung-du-dai-de-git-nhan-doi-ten";\n',
+      },
+    },
+    ({ mergePr, updateBase }) => {
+      // PR chỉ sửa tệp được phép -> mode=no-restore; push -> full; mọi job đều phải success.
+      mergePr(
+        ({ write }) => {
+          write('apps/web/a.ts', 'export const a = 1;\n');
+        },
+        (step) => {
+          assert.deepEqual(step('scope', prEnv), { ok: true, output: 'mode=no-restore\n' });
+          assert.deepEqual(step('scope', event('push', '')), { ok: true, output: 'mode=full\n' });
+          for (const total of ['check', 'web']) {
+            const verdict = (needs) => step(total, { ...prEnv, NEEDS: JSON.stringify(needs) }).ok;
+            assert.equal(verdict(needsOf(total, 'no-restore')), true, total);
+            for (const job of NEEDED[total]) {
+              assert.equal(
+                verdict(needsOf(total, 'no-restore', { [job]: { result: 'skipped' } })),
+                false,
+                `${total} ${job}`,
+              );
+            }
+          }
+        },
+      );
+      // A2: đổi tên từ deploy/ sang apps/web/ phải là mode=full (bỏ --no-renames sẽ thành no-restore).
+      mergePr(
+        ({ git }) => {
+          git('mv', 'deploy/cu.sh', 'apps/web/cu.sh');
+        },
+        (step) => {
+          assert.deepEqual(
+            step('scope', prEnv),
+            { ok: true, output: 'mode=full\n' },
+            'mv deploy/ -> apps/web/',
+          );
+        },
+      );
+      // A2: chiều ngược lại, đổi tên từ apps/web/ sang deploy/ -> mode=full.
+      mergePr(
+        ({ git }) => {
+          git('mv', 'apps/web/cu.ts', 'deploy/cu.ts');
+        },
+        (step) => {
+          assert.deepEqual(
+            step('scope', prEnv),
+            { ok: true, output: 'mode=full\n' },
+            'mv apps/web/ -> deploy/',
+          );
+        },
+      );
+      // A2: xóa tệp trong deploy/ (kể cả khi sửa kèm tệp được phép) -> mode=full.
+      mergePr(
+        ({ git, write }) => {
+          git('rm', '-q', 'deploy/cu.sh');
+          write('apps/web/b.ts', 'export const b = 2;\n');
+        },
+        (step) => {
+          assert.deepEqual(
+            step('scope', prEnv),
+            { ok: true, output: 'mode=full\n' },
+            'rm deploy/cu.sh',
+          );
+        },
+      );
+      // NO-RESTORE phải bị scope từ chối.
+      updateBase(({ write }) => {
+        write('.github/ci/rules.js', "console.log('mode=NO-RESTORE');\n");
+      });
+      mergePr(
+        ({ write }) => {
+          write('apps/web/c.ts', 'export const c = 3;\n');
+        },
+        (step) => {
+          assert.deepEqual(step('scope', prEnv), { ok: false, output: '' }, 'NO-RESTORE');
+        },
+      );
     },
   );
 });
 
-test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; mọi T09- nằm trong, không T06- nào nằm trong', () => {
+test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới cấu trúc và log nguyên văn', () => {
   const smokePath = path.join(here, '../../deploy/smoke.sh');
   const syntax = spawnSync('bash', ['-n', smokePath], { encoding: 'utf8' });
   assert.equal(syntax.status, 0, syntax.stderr);
 
   const lines = readFileSync(smokePath, 'utf8').replaceAll('\r\n', '\n').split('\n');
+  const isCodeLine = (line) => line.trim() !== '' && !/^\s*#/.test(line);
+  const codeLinesBetween = (from, to) =>
+    lines
+      .slice(from, to)
+      .map((line, offset) => ({ lineNo: from + offset + 1, line }))
+      .filter(({ line }) => isCodeLine(line));
+
+  const t09Headers = lines
+    .map((line, idx) => (line.startsWith('# --- T09:') ? idx : -1))
+    .filter((idx) => idx >= 0);
+  assert.equal(t09Headers.length, 1, 'phải có đúng một tiêu đề # --- T09:');
+  const t09HeaderIdx = t09Headers[0];
+
+  const t0608Headers = lines
+    .map((line, idx) => (line.startsWith('# --- T06-08:') ? idx : -1))
+    .filter((idx) => idx >= 0);
+  assert.equal(t0608Headers.length, 1, 'phải có đúng một tiêu đề # --- T06-08:');
+  const t0608HeaderIdx = t0608Headers[0];
+  assert.ok(t0608HeaderIdx > t09HeaderIdx, '# --- T06-08: phải đứng sau # --- T09:');
+
   const ifIndices = lines
     .map((line, idx) => (line.includes('SMOKE_SKIP_RESTORE') && /^if\b/.test(line) ? idx : -1))
     .filter((idx) => idx >= 0);
   assert.equal(ifIndices.length, 1, 'phải có đúng một câu if cho SMOKE_SKIP_RESTORE');
   const ifIdx = ifIndices[0];
+  assert.ok(ifIdx > t09HeaderIdx, 'dòng if phải đứng sau tiêu đề # --- T09:');
+  assert.deepEqual(
+    codeLinesBetween(t09HeaderIdx + 1, ifIdx),
+    [],
+    'dòng if phải là dòng lệnh đầu tiên sau tiêu đề # --- T09:',
+  );
+
   const elseIdx = lines.indexOf('else', ifIdx + 1);
   assert.ok(elseIdx > ifIdx, 'phải có nhánh else cho khối T09');
   const skipBody = lines.slice(ifIdx + 1, elseIdx);
-  assert.ok(
-    skipBody.some((line) => /^\s*echo\b/.test(line)),
-    'nhánh bỏ phải in log giải thích',
-  );
 
   let depth = 1;
   let fiIdx = -1;
@@ -623,17 +810,48 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; mọi T09- n
     }
   }
   assert.ok(fiIdx > elseIdx, 'phải có fi đóng khối bọc T09');
-
-  const snippet = [lines[ifIdx], ...skipBody, '  echo SKIPPED', 'else', '  echo RAN', 'fi'].join(
-    '\n',
+  assert.ok(fiIdx < t0608HeaderIdx, 'fi đóng khối T09 phải đứng trước tiêu đề # --- T06-08:');
+  assert.deepEqual(
+    codeLinesBetween(fiIdx + 1, t0608HeaderIdx),
+    [],
+    'giữa fi đóng khối T09 và tiêu đề # --- T06-08: không được có dòng lệnh nào',
   );
-  for (const [label, value, expected] of [
-    ['không đặt', undefined, 'RAN'],
-    ['trống', '', 'RAN'],
-    ['false', 'false', 'RAN'],
-    ['TRUE', 'TRUE', 'RAN'],
-    ['1', '1', 'RAN'],
-    ['true', 'true', 'SKIPPED'],
+
+  const finalLogCalls = lines
+    .map((line, idx) =>
+      isCodeLine(line) && line.trim() === "check_logs_have_no_secret 'cuối cùng'" ? idx : -1,
+    )
+    .filter((idx) => idx >= 0);
+  assert.equal(
+    finalLogCalls.length,
+    1,
+    "phải có đúng một lời gọi check_logs_have_no_secret 'cuối cùng'",
+  );
+  assert.ok(
+    finalLogCalls[0] > fiIdx,
+    "check_logs_have_no_secret 'cuối cùng' phải nằm ngoài khối bọc T09",
+  );
+
+  const EXPECTED_SKIP_LOG =
+    'Bỏ khối T09 (sao lưu, phục hồi CSDL) vì SMOKE_SKIP_RESTORE=true (PR không đụng phần liên quan).';
+  const snippet = [
+    lines[ifIdx],
+    ...skipBody,
+    '  echo __SKIPPED__',
+    'else',
+    '  echo __RAN__',
+    'fi',
+  ].join('\n');
+  for (const [label, value, expectedStdout] of [
+    ['không đặt', undefined, '__RAN__\n'],
+    ['trống', '', '__RAN__\n'],
+    ['false', 'false', '__RAN__\n'],
+    ['TRUE', 'TRUE', '__RAN__\n'],
+    ['1', '1', '__RAN__\n'],
+    [' true ', ' true ', '__RAN__\n'],
+    ['true ', 'true ', '__RAN__\n'],
+    ['true x', 'true x', '__RAN__\n'],
+    ['true', 'true', `${EXPECTED_SKIP_LOG}\n__SKIPPED__\n`],
   ]) {
     const env = { ...process.env };
     if (value === undefined) delete env.SMOKE_SKIP_RESTORE;
@@ -643,16 +861,7 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; mọi T09- n
       encoding: 'utf8',
     });
     assert.equal(status, 0, `${label}: ${stderr}`);
-    const outLines = stdout.trim().split('\n');
-    assert.equal(outLines.at(-1), expected, `${label}: ${stdout}`);
-    if (expected === 'SKIPPED') {
-      assert.ok(
-        outLines.length >= 2 && outLines[0].includes('T09'),
-        `log bỏ phải nêu rõ T09: ${stdout}`,
-      );
-    } else {
-      assert.equal(outLines.length, 1, `chạy đủ không được in log bỏ: ${stdout}`);
-    }
+    assert.equal(stdout, expectedStdout, label);
   }
 
   const t09Inside = [];
@@ -661,13 +870,13 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; mọi T09- n
   const t06Outside = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\s*#/.test(line)) continue;
+    if (!isCodeLine(line)) continue;
     const inWrapped = i > elseIdx && i < fiIdx;
     if (/\bT09-/.test(line)) (inWrapped ? t09Inside : t09Outside).push(i + 1);
     if (/\bT06-/.test(line)) (inWrapped ? t06Inside : t06Outside).push(i + 1);
   }
-  assert.ok(t09Inside.length > 0, 'phải có mã T09- trong khối bọc');
+  assert.notEqual(t09Inside.length, 0, 'phải có mã T09- trong khối bọc');
   assert.deepEqual(t09Outside, [], 'mọi mã T09- phải nằm trong khối bọc');
-  assert.ok(t06Outside.length > 0, 'phải có mã T06- ngoài khối bọc');
+  assert.notEqual(t06Outside.length, 0, 'phải có mã T06- ngoài khối bọc');
   assert.deepEqual(t06Inside, [], 'không mã T06- nào được nằm trong khối bọc');
 });
