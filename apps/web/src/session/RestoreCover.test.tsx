@@ -579,6 +579,14 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
       expect(getSession().scopeSeq).toBe(0);
       fireEvent.change(screen.getByLabelText('session-draft'), {
         target: { value: 'OLD_SESSION_DRAFT' },
@@ -671,6 +679,14 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
       expect(getSession().scopeSeq).toBe(0);
       fireEvent.change(screen.getByLabelText('session-draft'), {
         target: { value: 'OLD_SESSION_DRAFT' },
@@ -1000,6 +1016,14 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
       expect(getSession().scopeSeq).toBe(0);
       fireEvent.change(screen.getByLabelText('session-draft'), {
         target: { value: 'OLD_SESSION_DRAFT' },
@@ -1065,6 +1089,14 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
       expect(getSession().scopeSeq).toBe(0);
       fireEvent.change(screen.getByLabelText('session-draft'), {
         target: { value: 'OLD_SESSION_DRAFT' },
@@ -2835,6 +2867,14 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
 
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
+
       const firstCancelStarted = createDeferred<void>();
       const firstCancelGate = createDeferred<void>();
       const secondCancelStarted = createDeferred<void>();
@@ -3031,6 +3071,14 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
 
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
+
       let shouldFailCancel = true;
       const origCancel = queryClient.cancelQueries.bind(queryClient);
       vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
@@ -3091,6 +3139,14 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      // Ngay sau khi công bố phiên ban đầu (không qua clearScope), cổng công bố phải đặt đúng CSRF của A
+      await http.request('POST', '/csrf-check', { body: { ok: true } });
+      expectSafe(
+        capturedWriteCsrf === userA.csrf_token,
+        'Header X-CSRF-Token ngay sau khi công bố phiên A phải là mã của A',
+      );
+      capturedWriteCsrf = null;
 
       let shouldFailCancel = true;
       const origCancel = queryClient.cancelQueries.bind(queryClient);
