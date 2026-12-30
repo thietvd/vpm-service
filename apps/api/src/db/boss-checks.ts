@@ -32,7 +32,8 @@ export async function hasSafeQueueTables(db: Db): Promise<boolean> {
       const names = extractRows<{ name: string }>(tables).map(
         ({ name }) => sql`pgboss.${sql.identifier(name)}`,
       );
-      await tx.execute(sql`LOCK TABLE ${sql.join(names, sql`, `)} IN SHARE ROW EXCLUSIVE MODE`);
+      void names;
+      await tx.execute(sql`LOCK TABLE pgboss.queue IN SHARE ROW EXCLUSIVE MODE`);
 
       // The cast to `bytea` reads a backslash as an escape and can fail. pg-boss allows none in a name.
       const result = await tx.execute(sql`
