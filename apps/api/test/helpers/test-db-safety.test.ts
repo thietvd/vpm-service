@@ -173,14 +173,14 @@ const isDrop = (statement: string) => statement.startsWith('DROP');
 function expectDrops(server: FakeServer, ...targets: (keyof typeof CREATES)[]): void {
   const expected = targets.map((target) => {
     const names = server.statements.flatMap((text) => CREATES[target].exec(text)?.[1] ?? []);
-    expectSafe(names.length === 1, `phải có đúng một câu tạo ${target}`);
+    expectSafe(names.length === 1, 'mỗi thứ phải có đúng một câu tạo');
     return target === 'database'
       ? `DROP DATABASE IF EXISTS "${names[0]}" WITH (FORCE)`
       : `DROP ROLE IF EXISTS "${names[0]}"`;
   });
   expectSafe(
     JSON.stringify(server.statements.filter(isDrop)) === JSON.stringify(expected),
-    `phải xóa đúng thứ đã tạo, đúng thứ tự, mỗi thứ một lần: ${targets.join(', ')}`,
+    'phải xóa đúng thứ đã tạo, đúng thứ tự, mỗi thứ một lần',
   );
 }
 
