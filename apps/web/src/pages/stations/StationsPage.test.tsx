@@ -1511,6 +1511,70 @@ describe(
           ),
         );
 
+        // Round 2 (NO pre-write GET in flight): yields a macrotask before cancelQueries so React
+        // commits syncState=idle before invalidateQueries; proves isHandlingWrite keeps treeQuery
+        // disabled across that window so default staleTime=0 fires 1 GET, not 2!
+        const origCancelQueries = queryClient.cancelQueries.bind(queryClient);
+        const yieldCancelSpy = vi
+          .spyOn(queryClient, 'cancelQueries')
+          .mockImplementationOnce(async (filters, options) => {
+            await new Promise((r) => setTimeout(r, 0));
+            return origCancelQueries(filters, options);
+          });
+        const putDeferred2 = createDeferred<Response>();
+        const freshConflictGet2 = createDeferred<StationDto[]>();
+        let round2GetSeen = false;
+        server.use(
+          mswHttp.get('*/api/v1/stations', () => {
+            requests.push({ method: 'GET', path: '/stations' });
+            getCount += 1;
+            if (!round2GetSeen) {
+              round2GetSeen = true;
+              return freshConflictGet2.promise.then((list) => HttpResponse.json(list));
+            }
+            return HttpResponse.json([{ ...stV2, version: 3 }]);
+          }),
+          mswHttp.put('*/api/v1/stations/20', () => {
+            requests.push({ method: 'PUT', path: '/stations/20' });
+            if (putMode === 'deferred409') {
+              return putDeferred2.promise;
+            }
+            if (putMode === '500') {
+              return HttpResponse.json(
+                { code: 'INTERNAL_ERROR', message: 'boom' },
+                { status: 500 },
+              );
+            }
+            return HttpResponse.json({ ...stV2, name: 'Trạm M4 Đã Lưu', version: 4 });
+          }),
+        );
+        const getsBeforeRound2 = getCount;
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+        await waitFor(() => expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(2));
+        act(() => {
+          putDeferred2.resolve(
+            HttpResponse.json(
+              { code: 'STALE_VERSION', message: 'stale', details: { current_version: 3 } },
+              { status: 409 },
+            ),
+          );
+        });
+        const loadBtn2 = await within(dialog).findByRole<HTMLButtonElement>('button', {
+          name: 'Tải bản mới',
+        });
+        await waitFor(() => expect(getCount).toBe(getsBeforeRound2 + 1));
+        act(() => freshConflictGet2.resolve([{ ...stV2, name: 'Trạm M4 V3', version: 3 }]));
+        await waitFor(() => expect(loadBtn2.disabled).toBe(false));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(getCount - getsBeforeRound2).toBe(1);
+        yieldCancelSpy.mockRestore();
+        fireEvent.click(loadBtn2);
+        await waitFor(() =>
+          expect(within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/).value).toBe(
+            'Trạm M4 V3',
+          ),
+        );
+
         // Regular 500 error releases isHandlingWrite in finally so treeQuery stays enabled and can reload!
         putMode = '500';
         fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
@@ -1893,9 +1957,16 @@ describe(
       expect(within(dialogDiff).queryByRole('alert')).toBeNull();
       expect(within(dialogDiff).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
 
-      // M14: Capture onLatestLoaded from modal B, close B, reopen A in conflict, invoke stale onLatestLoaded -> A stays in conflict!
+      // M14: Capture onLatestLoaded from modal B (different id) AND from an earlier openSeq of SAME station A,
+      // then open A in conflict and invoke both stale callbacks -> A stays in conflict!
       const staleOnLatestLoadedFromB = stationModalSpyState.latestProps!.onLatestLoaded;
       fireEvent.click(within(dialogDiff).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+      const dialogAPrev = await screen.findByRole('dialog');
+      const staleOnLatestLoadedFromSameA = stationModalSpyState.latestProps!.onLatestLoaded;
+      fireEvent.click(within(dialogAPrev).getByRole('button', { name: 'Hủy' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
       fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
@@ -1912,6 +1983,7 @@ describe(
       await within(dialogAConflict).findByRole('button', { name: 'Tải bản mới' });
       act(() => {
         staleOnLatestLoadedFromB(stParent);
+        staleOnLatestLoadedFromSameA(stA);
       });
       expect(within(dialogAConflict).queryByRole('button', { name: 'Tải bản mới' })).not.toBeNull();
 

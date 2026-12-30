@@ -4934,6 +4934,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const getsBeforeStaleCallback = teamsGets;
       act(() => {
         staleOnLatestLoadedA(teamA);
+        staleOnLatestLoadedA(teamB);
       });
       expectSafe(
         within(dialogB14).queryByRole('button', { name: 'Tải bản mới' }) !== null,
