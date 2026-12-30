@@ -317,21 +317,20 @@ function createSession(publish: (state: typeof initialState) => void) {
       } finally {
         if (owner.clearing === clearing) owner.clearing = undefined;
       }
+      if (
+        source === 'probe' &&
+        coverAtRequest !== undefined &&
+        restoredSeq === coverSeq &&
+        coverAtRequest !== coverSeq
+      ) {
+        http.setCsrfToken(state.me?.csrf_token ?? null);
+        if (changed) {
+          background('restore');
+        }
+        return null;
+      }
     } else if (!prev) {
       http.setCsrfToken(next.csrf_token);
-    }
-
-    if (
-      source === 'probe' &&
-      coverAtRequest !== undefined &&
-      restoredSeq === coverSeq &&
-      coverAtRequest !== coverSeq
-    ) {
-      http.setCsrfToken(state.me?.csrf_token ?? null);
-      if (changed) {
-        background('restore');
-      }
-      return null;
     }
 
     // Chỉ GET bắt đầu sau khi khóa mới có thể mở lại nghiệp vụ.
