@@ -1152,7 +1152,7 @@ describe(
       });
     });
 
-    it('T10-13b: STALE_VERSION keeps all six fields editable, triggers one real GET after treeQuery re-enables, Load latest replaces all six fields, clears nameRequiredError, rebuilds parent options from new base, and saves base_version 2', async () => {
+    it('T10-13b (M6): STALE_VERSION differs on all 6 fields across 3 milestones (both directions for type & active), triggers 1 GET at staleTime 60s, rebuilds parent options from new base, and saves v2/v3', async () => {
       // Non-zero staleTime separates invalidation from default staleTime=0 refetch-on-enable.
       queryClient.setQueryDefaults(['org', 'listStations'], { staleTime: 60_000 });
       const parent1 = makeStation({ id: 10, parent_id: null, name: 'Trạm Cha 10', version: 1 });
@@ -1167,7 +1167,9 @@ describe(
         active: true,
         version: 1,
       });
-      // Server V2 moved target under outside-scope parent 99 and changed all 6 fields!
+      // Round 1 server V2 differs from draft on ALL 6 fields:
+      // draft: parent=11, name='Nháp 6 Ô', type='OPT', province='Hải Phòng', city='Ngô Quyền', active=true
+      // v2:    parent=99, name='Trạm Sửa V2 Máy Chủ', type='BRANCH', province='Đà Nẵng', city='Hải Châu', active=false
       const targetV2 = makeStation({
         id: 20,
         parent_id: 99,
@@ -1178,9 +1180,22 @@ describe(
         active: false,
         version: 2,
       });
+      // Round 2 server V3 flips both binary fields (type BRANCH->OPT, active false->true) and all other 4 fields!
+      const targetV3 = makeStation({
+        id: 20,
+        parent_id: 10,
+        name: 'Trạm Sửa V3 Máy Chủ',
+        type: 'OPT',
+        province: 'Cần Thơ',
+        city: 'Ninh Kiều',
+        active: true,
+        version: 3,
+      });
 
+      const requests: Array<{ method: string; path: string }> = [];
       let getCount = 0;
-      const reloadDeferred = createDeferred<StationDto[]>();
+      const reloadDeferred1 = createDeferred<StationDto[]>();
+      const reloadDeferred2 = createDeferred<StationDto[]>();
       const putBodies: Array<Record<string, unknown>> = [];
 
       server.use(
@@ -1188,16 +1203,25 @@ describe(
           HttpResponse.json(makeMe({ stations: { all: false, ids: [10, 11, 20] } })),
         ),
         mswHttp.get('*/api/v1/stations', () => {
+          requests.push({ method: 'GET', path: '/stations' });
           getCount += 1;
           if (getCount === 1) {
             return HttpResponse.json([parent1, parent2, targetV1]);
           }
           if (getCount === 2) {
-            return reloadDeferred.promise.then((list) => HttpResponse.json(list));
+            return reloadDeferred1.promise.then((list) => HttpResponse.json(list));
           }
-          return HttpResponse.json([parent1, parent2, { ...targetV2, version: 3 }]);
+          if (getCount === 3) {
+            return reloadDeferred2.promise.then((list) => HttpResponse.json(list));
+          }
+          return HttpResponse.json([parent1, parent2, { ...targetV3, version: 4 }]);
+        }),
+        mswHttp.post('*/api/v1/stations', () => {
+          requests.push({ method: 'POST', path: '/stations' });
+          return HttpResponse.json(targetV1, { status: 201 });
         }),
         mswHttp.put('*/api/v1/stations/20', async ({ request }) => {
+          requests.push({ method: 'PUT', path: '/stations/20' });
           const body = (await request.json()) as Record<string, unknown>;
           putBodies.push(body);
           if (putBodies.length === 1) {
@@ -1206,7 +1230,13 @@ describe(
               { status: 409 },
             );
           }
-          return HttpResponse.json({ ...targetV2, name: String(body['name']), version: 3 });
+          if (putBodies.length === 2) {
+            return HttpResponse.json(
+              { code: 'STALE_VERSION', message: 'stale', details: { current_version: 3 } },
+              { status: 409 },
+            );
+          }
+          return HttpResponse.json({ ...targetV3, name: String(body['name']), version: 4 });
         }),
       );
 
@@ -1225,51 +1255,49 @@ describe(
       const provinceInput = within(dialog).getByLabelText<HTMLInputElement>(/^Tỉnh$/i);
       const cityInput = within(dialog).getByLabelText<HTMLInputElement>(/^Thành phố$/i);
       const activeBox = within(dialog).getByLabelText<HTMLInputElement>('Đang hoạt động');
+      const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
 
-      // First trigger nameRequiredError, then restore a non-empty name and change all 6 fields.
-      fireEvent.change(nameInput, { target: { value: '   ' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
-      expect(dialog.textContent).toContain('Vui lòng nhập tên trạm.');
-
+      // Draft differs from targetV2 on ALL 6 fields (keep type=OPT & active=true so they differ from V2 BRANCH & false!).
       selectMantineOption(parentInput, 'Trạm Cha 11');
       fireEvent.change(nameInput, { target: { value: 'Nháp 6 Ô' } });
-      selectMantineOption(typeInput, 'Chi nhánh (BRANCH)');
       fireEvent.change(provinceInput, { target: { value: 'Hải Phòng' } });
       fireEvent.change(cityInput, { target: { value: 'Ngô Quyền' } });
-      fireEvent.click(activeBox);
 
-      const getsBeforeSave = getCount;
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      const getsBeforeSave1 = getCount;
+      fireEvent.click(saveBtn);
 
-      // Wait for ConflictAlert + real GET /stations triggered once query re-enabled.
+      // Milestone 1: GET pending -> all 6 draft fields intact, Save & Load latest disabled.
       const loadLatestBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
         name: 'Tải bản mới',
       });
-      await waitFor(() => expect(getCount).toBe(getsBeforeSave + 1));
+      await waitFor(() => expect(getCount).toBe(getsBeforeSave1 + 1));
       expect(loadLatestBtn.disabled).toBe(true);
-      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-        true,
-      );
-      // All 6 draft fields kept and still editable.
+      expect(saveBtn.disabled).toBe(true);
       expect(parentInput.value).toBe('Trạm Cha 11');
       expect(nameInput.value).toBe('Nháp 6 Ô');
-      expect(typeInput.value).toBe('Chi nhánh (BRANCH)');
+      expect(typeInput.value).toBe('Đội vận hành (OPT)');
       expect(provinceInput.value).toBe('Hải Phòng');
       expect(cityInput.value).toBe('Ngô Quyền');
-      expect(activeBox.checked).toBe(false);
+      expect(activeBox.checked).toBe(true);
       expect(nameInput.disabled).toBe(false);
 
-      // Resolve reload GET with V2 (outside-scope parent 99).
-      act(() => reloadDeferred.resolve([parent1, parent2, targetV2]));
+      // Milestone 2: GET resolved, BEFORE clicking Load latest -> all 6 draft fields STILL intact!
+      act(() => reloadDeferred1.resolve([parent1, parent2, targetV2]));
       await waitFor(() => expect(loadLatestBtn.disabled).toBe(false));
-      expect(getCount - getsBeforeSave).toBe(1);
+      expect(getCount - getsBeforeSave1).toBe(1);
+      expect(saveBtn.disabled).toBe(true);
+      expect(parentInput.value).toBe('Trạm Cha 11');
+      expect(nameInput.value).toBe('Nháp 6 Ô');
+      expect(typeInput.value).toBe('Đội vận hành (OPT)');
+      expect(provinceInput.value).toBe('Hải Phòng');
+      expect(cityInput.value).toBe('Ngô Quyền');
+      expect(activeBox.checked).toBe(true);
 
+      // Milestone 3: Click "Tải bản mới" -> all 6 fields replaced by V2, outside-scope parent #99 rebuilt!
       fireEvent.click(loadLatestBtn);
       await waitFor(() => {
         expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
       });
-
-      // All 6 fields replaced by V2, parent option rebuilt with outside-scope parent #99 and hint shown.
       expect(parentInput.value).toContain('#99');
       expect(dialog.textContent).toContain(
         'Giữ nguyên lựa chọn này để không làm thay đổi trạm cha nằm ngoài phạm vi của bạn.',
@@ -1279,35 +1307,368 @@ describe(
       expect(provinceInput.value).toBe('Đà Nẵng');
       expect(cityInput.value).toBe('Hải Châu');
       expect(activeBox.checked).toBe(false);
-      expect(dialog.textContent).not.toContain('Vui lòng nhập tên trạm.');
+      expect(saveBtn.disabled).toBe(false);
 
-      // Save again -> sends base_version 2 with outside-scope parent_id 99 preserved.
-      fireEvent.change(nameInput, { target: { value: 'Trạm Sửa V2 Đã Lưu' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      // Round 2: Save from V2 (draft has BRANCH & active=false) -> 409 STALE_VERSION -> V3 has OPT & active=true!
+      fireEvent.change(nameInput, { target: { value: 'Nháp Vòng 2' } });
+      const getsBeforeSave2 = getCount;
+      fireEvent.click(saveBtn);
 
       await waitFor(() => expect(putBodies).toHaveLength(2));
       expect(putBodies[1]).toStrictEqual({
         parent_id: 99,
-        name: 'Trạm Sửa V2 Đã Lưu',
+        name: 'Nháp Vòng 2',
         type: 'BRANCH',
         province: 'Đà Nẵng',
         city: 'Hải Châu',
         active: false,
         base_version: 2,
       });
+
+      const loadLatestBtn2 = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      await waitFor(() => expect(getCount).toBe(getsBeforeSave2 + 1));
+      act(() => reloadDeferred2.resolve([parent1, parent2, targetV3]));
+      await waitFor(() => expect(loadLatestBtn2.disabled).toBe(false));
+      expect(typeInput.value).toBe('Chi nhánh (BRANCH)');
+      expect(activeBox.checked).toBe(false);
+
+      fireEvent.click(loadLatestBtn2);
+      await waitFor(() => {
+        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+      });
+      expect(parentInput.value).toBe('Trạm Cha 10');
+      expect(nameInput.value).toBe('Trạm Sửa V3 Máy Chủ');
+      expect(typeInput.value).toBe('Đội vận hành (OPT)');
+      expect(provinceInput.value).toBe('Cần Thơ');
+      expect(cityInput.value).toBe('Ninh Kiều');
+      expect(activeBox.checked).toBe(true);
+
+      fireEvent.change(nameInput, { target: { value: 'Trạm Sửa V3 Đã Lưu' } });
+      fireEvent.click(saveBtn);
+      await waitFor(() => expect(putBodies).toHaveLength(3));
+      expect(putBodies[2]).toStrictEqual({
+        parent_id: 10,
+        name: 'Trạm Sửa V3 Đã Lưu',
+        type: 'OPT',
+        province: 'Cần Thơ',
+        city: 'Ninh Kiều',
+        active: true,
+        base_version: 3,
+      });
+      expect(requests.filter((r) => r.method === 'POST')).toHaveLength(0);
     });
 
-    it('T10-14 (Stations): GET 500 after conflict offers GET-only Reload; missing station shows missing message with Close button; late STALE_VERSION does not touch newly opened station B', async () => {
+    it('T10-13b (M6 field error): Load latest clears visible nameRequiredError in StationFormModal', async () => {
+      const stV1 = makeStation({ id: 20, parent_id: null, name: 'Trạm Lỗi Ô', version: 1 });
+      const stV2 = makeStation({
+        id: 20,
+        parent_id: null,
+        name: 'Trạm Bản Mới',
+        type: 'BRANCH',
+        province: 'Huế',
+        city: 'Huế',
+        active: false,
+        version: 2,
+      });
+
+      const makeUi = (conflict: StationFormModalProps['conflict']) => (
+        <MantineProvider env="test" theme={vpmTheme}>
+          <StationFormModal
+            opened
+            target={{ kind: 'edit', station: stV1, openSeq: 1 }}
+            stations={[stV1]}
+            canSelectRoot
+            isSubmitting={false}
+            submitError={null}
+            conflict={conflict}
+            onLatestLoaded={() => {}}
+            onClose={() => {}}
+            onSubmit={() => {}}
+          />
+        </MantineProvider>
+      );
+
+      const view = render(makeUi(null));
+      const dialog = await screen.findByRole('dialog');
+      const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+      fireEvent.change(nameInput, { target: { value: '   ' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      expect(dialog.textContent).toContain('Vui lòng nhập tên trạm.');
+
+      view.rerender(makeUi({ status: 'ready', record: stV2, reload: () => {} }));
+      expect(dialog.textContent).toContain('Vui lòng nhập tên trạm.');
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Tải bản mới' }));
+      await waitFor(() => {
+        expect(dialog.textContent).not.toContain('Vui lòng nhập tên trạm.');
+      });
+      expect(nameInput.value).toBe('Trạm Bản Mới');
+    });
+
+    it.each([
+      { staleTime: 0, label: 'default staleTime 0' },
+      { staleTime: 60_000, label: 'staleTime 60s' },
+    ])(
+      'M4 (Stations, $label): cancels in-flight pre-write GET on STALE_VERSION and fires exactly 1 fresh GET; normal save and 500 error release isHandlingWrite cleanly',
+      async ({ staleTime }) => {
+        queryClient.setQueryDefaults(['org', 'listStations'], { staleTime });
+        const stV1 = makeStation({ id: 20, parent_id: null, name: 'Trạm M4 V1', version: 1 });
+        const stV2 = makeStation({ id: 20, parent_id: null, name: 'Trạm M4 V2', version: 2 });
+
+        let getCount = 0;
+        let stalePreWriteAborted = false;
+        const stalePreWriteGet = createDeferred<StationDto[]>();
+        const freshConflictGet = createDeferred<StationDto[]>();
+        const putDeferred = createDeferred<Response>();
+        let putMode: 'deferred409' | '500' | 'ok' = 'deferred409';
+        const requests: Array<{ method: string; path: string }> = [];
+
+        server.use(
+          mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+          mswHttp.get('*/api/v1/stations', ({ request }) => {
+            requests.push({ method: 'GET', path: '/stations' });
+            getCount += 1;
+            if (getCount === 1) {
+              return HttpResponse.json([stV1]);
+            }
+            if (getCount === 2) {
+              request.signal.addEventListener('abort', () => {
+                stalePreWriteAborted = true;
+              });
+              return stalePreWriteGet.promise.then((list) => HttpResponse.json(list));
+            }
+            if (getCount === 3) {
+              return freshConflictGet.promise.then((list) => HttpResponse.json(list));
+            }
+            return HttpResponse.json([stV2]);
+          }),
+          mswHttp.put('*/api/v1/stations/20', () => {
+            requests.push({ method: 'PUT', path: '/stations/20' });
+            if (putMode === 'deferred409') {
+              return putDeferred.promise;
+            }
+            if (putMode === '500') {
+              return HttpResponse.json(
+                { code: 'INTERNAL_ERROR', message: 'boom' },
+                { status: 500 },
+              );
+            }
+            return HttpResponse.json({ ...stV2, name: 'Trạm M4 Đã Lưu', version: 3 });
+          }),
+        );
+
+        renderPage();
+        await screen.findByText('Trạm M4 V1');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm M4 V1' }));
+        const dialog = await screen.findByRole('dialog');
+
+        // Start a pre-write background GET (#2, returning stale v1) BEFORE clicking Save!
+        act(() => {
+          void queryClient.refetchQueries({ queryKey: ['org', 'listStations'] });
+        });
+        await waitFor(() => expect(getCount).toBe(2));
+
+        // Click Save -> PUT starts while stale pre-write GET #2 is still in flight.
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+        await waitFor(() => expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(1));
+        const getsAtPutReturn = getCount;
+
+        // Resolve PUT with 409 STALE_VERSION -> cancels stale GET #2 and fires EXACTLY 1 fresh GET (#3)!
+        act(() => {
+          putDeferred.resolve(
+            HttpResponse.json(
+              { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
+              { status: 409 },
+            ),
+          );
+        });
+
+        const loadBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+          name: 'Tải bản mới',
+        });
+        await waitFor(() => expect(getCount).toBe(getsAtPutReturn + 1));
+        expect(stalePreWriteAborted).toBe(true);
+        expect(loadBtn.disabled).toBe(true);
+
+        // Resolving stale pre-write GET #2 late with v1 MUST NOT enable Load latest or win!
+        act(() => stalePreWriteGet.resolve([stV1]));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(loadBtn.disabled).toBe(true);
+        expect(getCount - getsAtPutReturn).toBe(1);
+
+        // Resolving fresh GET #3 with v2 enables Load latest and loads v2, total fresh GETs = 1!
+        act(() => freshConflictGet.resolve([stV2]));
+        await waitFor(() => expect(loadBtn.disabled).toBe(false));
+        expect(getCount - getsAtPutReturn).toBe(1);
+
+        fireEvent.click(loadBtn);
+        await waitFor(() =>
+          expect(within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/).value).toBe(
+            'Trạm M4 V2',
+          ),
+        );
+
+        // Regular 500 error releases isHandlingWrite in finally so treeQuery stays enabled and can reload!
+        putMode = '500';
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+        await waitFor(() => expect(within(dialog).getByRole('alert')).toBeTruthy());
+        const getsBeforeAfterErrorRefetch = getCount;
+        act(() => {
+          void queryClient.invalidateQueries({ queryKey: ['org', 'listStations'] });
+        });
+        await waitFor(() => expect(getCount).toBeGreaterThan(getsBeforeAfterErrorRefetch));
+
+        // Successful save closes modal and triggers exactly 1 post-save tree reload GET!
+        putMode = 'ok';
+        const getsBeforeOkSave = getCount;
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        await waitFor(() => expect(getCount).toBe(getsBeforeOkSave + 1));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(getCount).toBe(getsBeforeOkSave + 1);
+      },
+    );
+
+    it.each([
+      {
+        label: 'missing version',
+        corrupt: (s: StationDto) => {
+          const c = { ...s } as Record<string, unknown>;
+          delete c['version'];
+          return c as unknown as StationDto;
+        },
+      },
+      { label: 'version 0', corrupt: (s: StationDto) => ({ ...s, version: 0 }) },
+      {
+        label: 'missing province key',
+        corrupt: (s: StationDto) => {
+          const c = { ...s } as Record<string, unknown>;
+          delete c['province'];
+          return c as unknown as StationDto;
+        },
+      },
+      {
+        label: 'missing city key',
+        corrupt: (s: StationDto) => {
+          const c = { ...s } as Record<string, unknown>;
+          delete c['city'];
+          return c as unknown as StationDto;
+        },
+      },
+      {
+        label: 'non-string province',
+        corrupt: (s: StationDto) => ({ ...s, province: 123 as unknown as string }),
+      },
+      {
+        label: 'non-string city',
+        corrupt: (s: StationDto) => ({ ...s, city: 123 as unknown as string }),
+      },
+    ])(
+      'M3/B3 (Stations): unusable StationDto ($label) is treated as failed on conflict reload (draft kept, Reload shown, 0 extra PUT) and blocks edit open',
+      async ({ corrupt }) => {
+        const goodV1 = makeStation({
+          id: 20,
+          parent_id: null,
+          name: 'Trạm Đủ Trường',
+          province: 'Hà Nội',
+          city: 'Ba Đình',
+          version: 1,
+        });
+        const badV2 = corrupt(
+          makeStation({
+            id: 20,
+            parent_id: null,
+            name: 'Trạm Thiếu Trường',
+            province: 'Đà Nẵng',
+            city: 'Hải Châu',
+            version: 2,
+          }),
+        );
+        const goodV2 = makeStation({
+          id: 20,
+          parent_id: null,
+          name: 'Trạm Bản 2 Đủ',
+          province: null,
+          city: null,
+          version: 2,
+        });
+
+        let mode: 'good1' | 'bad2' | 'good2' = 'good1';
+        const requests: Array<{ method: string; path: string }> = [];
+
+        server.use(
+          mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+          mswHttp.get('*/api/v1/stations', () => {
+            requests.push({ method: 'GET', path: '/stations' });
+            if (mode === 'good1') return HttpResponse.json([goodV1]);
+            if (mode === 'bad2') return HttpResponse.json([badV2]);
+            return HttpResponse.json([goodV2]);
+          }),
+          mswHttp.put('*/api/v1/stations/20', () => {
+            requests.push({ method: 'PUT', path: '/stations/20' });
+            return HttpResponse.json(
+              { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
+              { status: 409 },
+            );
+          }),
+        );
+
+        renderPage();
+        await screen.findByText('Trạm Đủ Trường');
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Đủ Trường' }));
+        const dialog = await screen.findByRole('dialog');
+        const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+        fireEvent.change(nameInput, { target: { value: 'Nháp Trạm Giữ Nguyên' } });
+
+        mode = 'bad2';
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+        const reloadBtn = await within(dialog).findByRole('button', { name: 'Tải lại' });
+        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(true);
+        expect(nameInput.value).toBe('Nháp Trạm Giữ Nguyên');
+
+        // Reload with usable goodV2 (province: null, city: null are valid!) -> Load latest appears, 0 PUT!
+        const reqBeforeReload = requests.length;
+        mode = 'good2';
+        fireEvent.click(reloadBtn);
+        const loadBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+          name: 'Tải bản mới',
+        });
+        await waitFor(() => expect(loadBtn.disabled).toBe(false));
+        expect(requests.slice(reqBeforeReload)).toStrictEqual([
+          { method: 'GET', path: '/stations' },
+        ]);
+
+        // Close, switch list to badV2, clicking Edit must NOT open modal -> 0 PUT!
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        mode = 'bad2';
+        act(() => {
+          void queryClient.invalidateQueries({ queryKey: ['org', 'listStations'] });
+        });
+        await screen.findByText('Trạm Thiếu Trường');
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Thiếu Trường' }));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(1);
+      },
+    );
+
+    it('T10-14 (M10 Stations): GET 500 keeps draft & disables Save with GET-only Reload (0 POST/PUT); missing keeps draft & offers only Close', async () => {
       const stA = makeStation({ id: 1, parent_id: null, name: 'Trạm A T14', version: 1 });
       const stB = makeStation({ id: 2, parent_id: null, name: 'Trạm B T14', version: 1 });
       let getMode: 'normal' | 'fail500' | 'missingA' = 'normal';
-      let getCalls = 0;
-      let putCalls = 0;
+      const requests: Array<{ method: string; path: string }> = [];
 
       server.use(
         mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
         mswHttp.get('*/api/v1/stations', () => {
-          getCalls += 1;
+          requests.push({ method: 'GET', path: '/stations' });
           if (getMode === 'fail500') {
             return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'boom' }, { status: 500 });
           }
@@ -1316,8 +1677,12 @@ describe(
           }
           return HttpResponse.json([stA, stB]);
         }),
+        mswHttp.post('*/api/v1/stations', () => {
+          requests.push({ method: 'POST', path: '/stations' });
+          return HttpResponse.json(stA, { status: 201 });
+        }),
         mswHttp.put('*/api/v1/stations/1', () => {
-          putCalls += 1;
+          requests.push({ method: 'PUT', path: '/stations/1' });
           return HttpResponse.json(
             { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
             { status: 409 },
@@ -1328,37 +1693,50 @@ describe(
       renderPage();
       await screen.findByText('Trạm A T14');
 
-      // 1. GET fails with 500 -> Reload button calls ONLY GET.
+      // 1. GET fails with 500 -> draft kept, Save disabled, Reload sends ONLY GET /stations (0 POST, 0 PUT).
       fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T14' }));
       let dialog = await screen.findByRole('dialog');
+      const nameInput1 = within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+      fireEvent.change(nameInput1, { target: { value: 'Nháp Trạm 500' } });
+
       getMode = 'fail500';
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
       const reloadBtn = await within(dialog).findByRole('button', { name: 'Tải lại' });
-      const getsBefore = getCalls;
-      const putsBefore = putCalls;
+      expect(nameInput1.value).toBe('Nháp Trạm 500');
+      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+        true,
+      );
+
+      const reqBeforeReload = requests.length;
       getMode = 'normal';
       fireEvent.click(reloadBtn);
 
-      await waitFor(() => expect(getCalls).toBe(getsBefore + 1));
       await within(dialog).findByRole('button', { name: 'Tải bản mới' });
-      expect(putCalls).toBe(putsBefore);
+      expect(requests.slice(reqBeforeReload)).toStrictEqual([{ method: 'GET', path: '/stations' }]);
+      expect(nameInput1.value).toBe('Nháp Trạm 500');
 
-      // 2. Missing station -> shows missing alert, Cancel button turns into Close.
+      // 2. Missing station -> draft kept, Save disabled, NO Reload & NO Load latest, only Close works.
       fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
       fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T14' }));
       dialog = await screen.findByRole('dialog');
+      const nameInput2 = within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+      fireEvent.change(nameInput2, { target: { value: 'Nháp Trạm Mất' } });
+
       getMode = 'missingA';
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
       await waitFor(() => {
         expect(dialog.textContent).toContain('Bản ghi này không còn trong danh sách đang xem.');
       });
+      expect(nameInput2.value).toBe('Nháp Trạm Mất');
       expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
         true,
       );
+      expect(within(dialog).queryByRole('button', { name: 'Tải lại' })).toBeNull();
+      expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
       expect(within(dialog).queryByRole('button', { name: 'Hủy' })).toBeNull();
       const closeBtns = within(dialog).getAllByRole('button', { name: 'Đóng' });
       expect(closeBtns.length).toBeGreaterThanOrEqual(2);
@@ -1366,7 +1744,7 @@ describe(
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
 
-    it('T10-17: late responses (error, STALE_VERSION, succeeded) from a previous openSeq on the SAME station A do not touch reopened modal A, and getTargetKey resets draft across openSeq', async () => {
+    it('T10-17 (M14 Stations): late responses from previous openSeq on SAME station A and stale onLatestLoaded from A do not touch open modal B/reopened A', async () => {
       // Note: In the live UI, StationsPage locks actionsLocked while syncState.phase === 'writing'
       // and StationFormModal blocks onClose while isSubmitting. We spy useStationMutations so the
       // page's openSeq guard can be exercised directly across closing and reopening the SAME station A.
@@ -1515,7 +1893,116 @@ describe(
       expect(within(dialogDiff).queryByRole('alert')).toBeNull();
       expect(within(dialogDiff).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
 
+      // M14: Capture onLatestLoaded from modal B, close B, reopen A in conflict, invoke stale onLatestLoaded -> A stays in conflict!
+      const staleOnLatestLoadedFromB = stationModalSpyState.latestProps!.onLatestLoaded;
+      fireEvent.click(within(dialogDiff).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+      const dialogAConflict = await screen.findByRole('dialog');
+      fireEvent.click(within(dialogAConflict).getByRole('button', { name: 'Lưu' }));
+      const pendingAConflict = deferreds.at(-1)!;
+      await act(async () => {
+        pendingAConflict.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingAConflict.promise;
+      });
+      await within(dialogAConflict).findByRole('button', { name: 'Tải bản mới' });
+      act(() => {
+        staleOnLatestLoadedFromB(stParent);
+      });
+      expect(within(dialogAConflict).queryByRole('button', { name: 'Tải bản mới' })).not.toBeNull();
+
+      // M4 Constraint 3: Closing A & opening B while await cancelQueries is pending still refreshes list without marking B in conflict!
+      fireEvent.click(within(dialogAConflict).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      const cancelDeferred = createDeferred<void>();
+      const cancelSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementationOnce(() => cancelDeferred.promise);
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      invalidateSpy.mockClear();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+      const dialogACancel = await screen.findByRole('dialog');
+      fireEvent.click(within(dialogACancel).getByRole('button', { name: 'Lưu' }));
+      const pendingACancel = deferreds.at(-1)!;
+      await act(async () => {
+        pendingACancel.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingACancel.promise;
+      });
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+      // Close A and open B BEFORE cancelQueries resolves!
+      fireEvent.click(within(dialogACancel).getByRole('button', { name: 'Hủy' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Cha T17' }));
+      const dialogBWhileCancel = await screen.findByRole('dialog');
+
+      await act(async () => {
+        cancelDeferred.resolve();
+        await Promise.resolve();
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['org', 'listStations'] });
+      expect(within(dialogBWhileCancel).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+      expect(within(dialogBWhileCancel).queryByRole('alert')).toBeNull();
+      cancelSpy.mockRestore();
+      invalidateSpy.mockRestore();
+
       pageRender.unmount();
+
+      // M4 Constraint 3 (session change during cancelQueries): changing session scope before cancelQueries settles must NOT invalidate for old session!
+      function ScopeBumpHarness() {
+        const { replaceSession } = useSession();
+        return (
+          <>
+            <button
+              type="button"
+              onClick={() => replaceSession(makeMe({ id: 2, stations: { all: false, ids: [1] } }))}
+            >
+              bump-scope-during-cancel
+            </button>
+            <StationsPage />
+          </>
+        );
+      }
+      const scopeRender = renderPage(<ScopeBumpHarness />);
+      await screen.findByText('Trạm A T17');
+      const cancelScopeDeferred = createDeferred<void>();
+      const cancelScopeSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementationOnce(() => cancelScopeDeferred.promise);
+      const invalidateScopeSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      invalidateScopeSpy.mockClear();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A T17' }));
+      const dialogScope = await screen.findByRole('dialog');
+      fireEvent.click(within(dialogScope).getByRole('button', { name: 'Lưu' }));
+      const pendingScope = deferreds.at(-1)!;
+      await act(async () => {
+        pendingScope.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+        });
+        await pendingScope.promise;
+      });
+      expect(cancelScopeSpy).toHaveBeenCalledTimes(1);
+
+      // Change session BEFORE cancelQueries resolves -> invalidateQueries must NOT be called for old session!
+      fireEvent.click(screen.getByRole('button', { name: 'bump-scope-during-cancel' }));
+      await act(async () => {
+        cancelScopeDeferred.resolve();
+        await Promise.resolve();
+      });
+      expect(invalidateScopeSpy).not.toHaveBeenCalledWith({ queryKey: ['org', 'listStations'] });
+      cancelScopeSpy.mockRestore();
+      invalidateScopeSpy.mockRestore();
+      scopeRender.unmount();
 
       // Directly verify getTargetKey includes openSeq so switching openSeq on the SAME station id remounts draft.
       const { rerender, unmount } = render(
