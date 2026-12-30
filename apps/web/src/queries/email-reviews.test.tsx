@@ -1471,6 +1471,18 @@ describe('email review query and write hooks', () => {
     const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
     const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
     const itemC = makeReviewItem({ id: 503, reading_hash: REVIEW_HASH_1 });
+    // Bản mới khác bản cũ ở mọi số đếm, để bản cũ quay lại không bị nhận nhầm là bản mới.
+    const oldSummary = makeSummary([itemA, itemB]);
+    const newSummary = makeSummary([itemB, itemC], {
+      total: 7,
+      reviewed: 4,
+      stale: 1,
+      unreviewed: 2,
+      unmatched: 3,
+      unknown_line: 5,
+      meets_target: false,
+      fields: oldSummary.fields.map((field) => ({ ...field, correct: 3, wrong: 1, rate: 0.75 })),
+    });
     const reloadList = createDeferred<Page<EmailReviewItemDto>>();
     const reloadSummary = createDeferred<ReturnType<typeof makeSummary>>();
     let listCalls = 0;
@@ -1485,7 +1497,7 @@ describe('email review query and write hooks', () => {
         }
         if (req.method === 'GET' && req.path === '/emails/reviews/summary') {
           summaryCalls += 1;
-          return summaryCalls === 1 ? makeSummary([itemA, itemB]) : reloadSummary.promise;
+          return summaryCalls === 1 ? oldSummary : reloadSummary.promise;
         }
         return NOT_HANDLED;
       },
@@ -1553,7 +1565,7 @@ describe('email review query and write hooks', () => {
     expect([observersOf(listKey), observersOf(summaryKey)]).toEqual([2, 2]);
 
     reloadList.resolve({ total: 9, items: [itemB, itemC] });
-    reloadSummary.resolve(makeSummary([itemB, itemC]));
+    reloadSummary.resolve(newSummary);
     await settle();
 
     const seqAfterMark = currentMarkSeq();
@@ -1566,7 +1578,7 @@ describe('email review query and write hooks', () => {
       );
       expectSafeEqual(
         result.current.summary.data,
-        makeSummary([itemB, itemC]),
+        newSummary,
         'Cả hai nơi xem phải nhận tổng hợp mới',
       );
     }

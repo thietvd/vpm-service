@@ -70,6 +70,9 @@ import { clearLeftScope, isLeftScopeAnnounced } from '../mailbox/mail-return';
 import { formatUserDateTime } from '../users/user-helpers';
 
 const SLOW = { timeout: 15_000 };
+/** Nguyên câu trong tệp dịch, viết cứng: phép kiểm có và phép kiểm vắng phải dùng chung chuỗi này. */
+const READING_CHANGED =
+  'Kết quả đọc thư vừa thay đổi nên phần đang chọn đã được xóa để kiểm lại theo bản mới.';
 
 function countTextOccurrences(needle: string, container: HTMLElement = document.body): number {
   const text = container.textContent ?? '';
@@ -845,7 +848,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     items[1] = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_3 });
     await queryClient.refetchQueries({ queryKey: ['emailReviews', 'list'] });
     await waitForSafe(
-      () => (document.body.textContent ?? '').includes('Kết quả đọc thư vừa thay đổi'),
+      () => countTextOccurrences(READING_CHANGED) === 1,
       'Phải hiện câu báo khi reading_hash đổi',
     );
     expectCardState(501, {
@@ -2305,7 +2308,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     // PUT A returns 429 -> draft drops, readingChanged notice shows, card updates to H3 cleanly!
     putA.reject(apiError(429, 'RATE_LIMITED'));
     await waitForSafe(
-      () => (document.body.textContent ?? '').includes('Kết quả đọc thư vừa thay đổi'),
+      () => countTextOccurrences(READING_CHANGED) === 1,
       'Khác hash + 429 phải xóa nháp và hiện câu báo đổi kết quả đọc',
     );
     expectCardState(501, {
@@ -7386,11 +7389,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           note: 'Nháp B M26',
           locked: false,
         });
-        expect(
-          countTextOccurrences(
-            'Kết quả đọc thư vừa thay đổi nên phần đang chọn đã được xóa để kiểm lại theo bản mới.',
-          ),
-        ).toBe(0);
+        expect(countTextOccurrences(READING_CHANGED)).toBe(0);
         expect(listCalls).toBe(3);
         expect(summaryCalls).toBe(2);
 
