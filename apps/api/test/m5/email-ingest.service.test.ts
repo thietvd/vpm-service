@@ -67,6 +67,7 @@ import {
   matchValue,
   sha256Hex,
 } from '../helpers/email-state.js';
+import { pgUrlOf } from '../helpers/pg-url.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -126,10 +127,15 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     testDb = await createTestDb();
-    moduleRef = await createEmailModule(testDb.db, env, {
-      store: () => store,
-      queue: () => queue,
-    });
+    moduleRef = await createEmailModule(
+      testDb.db,
+      env,
+      {
+        store: () => store,
+        queue: () => queue,
+      },
+      testDb.owner,
+    );
     service = moduleRef.get(EmailIngestService);
     templates = moduleRef.get(EmailTemplateService);
     customerId = (await insertTestCustomer(testDb.db, { name: 'Ingest Bank' })).id;
@@ -229,11 +235,11 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   };
 
   const withDdl = async <T>(up: string, down: string, run: () => Promise<T>): Promise<T> => {
-    await testDb.db.execute(sql.raw(up));
+    await testDb.owner!.db.execute(sql.raw(up));
     try {
       return await run();
     } finally {
-      await testDb.db.execute(sql.raw(down));
+      await testDb.owner!.db.execute(sql.raw(down));
     }
   };
 
@@ -1968,11 +1974,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
       /** The same database, through connections of its own. */
       const openPool = async (options = '') => {
-        const url = new URL(process.env['TEST_DATABASE_URL']!);
         const [current] = extractRows<{ name: string }>(
           await testDb.db.execute(sql`SELECT current_database() AS name`),
         );
-        url.pathname = `/${current!.name}`;
+        const url = new URL(
+          pgUrlOf(process.env['TEST_DATABASE_URL']!, { database: current!.name }),
+        );
         if (options !== '') {
           url.searchParams.set('options', options);
         }
@@ -2106,7 +2113,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
               await Promise.race([held.asked, swept]);
               // Only the sweep holds this lock now.
               ended = extractRows(
-                await testDb.db.execute(sql`
+                await testDb.owner!.db.execute(sql`
                   SELECT pg_terminate_backend(pid) AS ended FROM pg_locks
                   WHERE granted AND ${isLock(ADVISORY_LOCKS.M5_EMAIL_FILES)}`),
               );
@@ -2789,7 +2796,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   describe('a database error leaves ingest without SQL, parameters or cause', () => {
     // The database error names the sender, like the parameters Drizzle adds to it.
     const failInsert = async <T>(run: () => Promise<T>) => {
-      await testDb.db.execute(sql`
+      await testDb.owner!.db.execute(sql`
         CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'forced failure %', NEW.sender USING ERRCODE = '55P03'; END $$
       `);

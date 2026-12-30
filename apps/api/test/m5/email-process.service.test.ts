@@ -109,10 +109,15 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   beforeAll(async () => {
     testDb = await createTestDb();
     const { db } = testDb;
-    moduleRef = await createEmailModule(db, loadEnv({ NODE_ENV: 'test' }), {
-      store: () => store,
-      queue: () => queue,
-    });
+    moduleRef = await createEmailModule(
+      db,
+      loadEnv({ NODE_ENV: 'test' }),
+      {
+        store: () => store,
+        queue: () => queue,
+      },
+      testDb.owner,
+    );
     ingest = moduleRef.get(EmailIngestService);
     processor = moduleRef.get(EmailProcessService);
     templates = moduleRef.get(EmailTemplateService);
@@ -908,27 +913,27 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
     /** The database error quotes the subject, like the parameters Drizzle adds to it. */
     const failUpdate = async <T>(when: string, run: () => Promise<T>): Promise<T> => {
-      await testDb.db.execute(sql`
+      await testDb.owner!.db.execute(sql`
         CREATE OR REPLACE FUNCTION force_update_failure() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'forced % %', NEW.sender, NEW.subject; END $$
       `);
-      await testDb.db.execute(
+      await testDb.owner!.db.execute(
         sql.raw(`CREATE TRIGGER "force_update_failure" BEFORE UPDATE ON "email_message"
           FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION force_update_failure()`),
       );
       try {
         return await run();
       } finally {
-        await testDb.db.execute(sql`DROP TRIGGER "force_update_failure" ON "email_message"`);
+        await testDb.owner!.db.execute(sql`DROP TRIGGER "force_update_failure" ON "email_message"`);
       }
     };
 
     const withoutTable = async <T>(table: string, run: () => Promise<T>): Promise<T> => {
-      await testDb.db.execute(sql.raw(`ALTER TABLE "${table}" RENAME TO "table_away"`));
+      await testDb.owner!.db.execute(sql.raw(`ALTER TABLE "${table}" RENAME TO "table_away"`));
       try {
         return await run();
       } finally {
-        await testDb.db.execute(sql.raw(`ALTER TABLE "table_away" RENAME TO "${table}"`));
+        await testDb.owner!.db.execute(sql.raw(`ALTER TABLE "table_away" RENAME TO "${table}"`));
       }
     };
 

@@ -160,11 +160,11 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
 
   /** Changes the schema so that a real statement of the service fails, then puts it back. */
   const withDdl = async <T>(up: string, down: string, run: () => Promise<T>): Promise<T> => {
-    await testDb.db.execute(sql.raw(up));
+    await testDb.owner!.db.execute(sql.raw(up));
     try {
       return await run();
     } finally {
-      await testDb.db.execute(sql.raw(down));
+      await testDb.owner!.db.execute(sql.raw(down));
     }
   };
 
@@ -174,7 +174,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     table: string,
     run: () => Promise<T>,
   ): Promise<T> => {
-    await testDb.db.execute(sql`
+    await testDb.owner!.db.execute(sql`
       CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'forced failure' USING ERRCODE = '55P03'; END $$
     `);

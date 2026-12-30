@@ -163,11 +163,13 @@ describe('email-template:init', { timeout: 60_000 }, () => {
   });
 
   it('a database error prints only the SQLSTATE', async () => {
-    await testDb.db.execute('ALTER TABLE "email_template" RENAME TO "email_template_away"');
+    await testDb.owner!.db.execute('ALTER TABLE "email_template" RENAME TO "email_template_away"');
     try {
       expect(await init(customerId)).toBe(1);
     } finally {
-      await testDb.db.execute('ALTER TABLE "email_template_away" RENAME TO "email_template"');
+      await testDb.owner!.db.execute(
+        'ALTER TABLE "email_template_away" RENAME TO "email_template"',
+      );
     }
     expectSafe(
       err === 'Error: Database error while creating the email template (PG code: 42P01)\n',

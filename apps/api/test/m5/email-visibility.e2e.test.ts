@@ -24,7 +24,7 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
   beforeAll(async () => {
     testApp = await createTestApp();
     visibility = testApp.app.get(EmailVisibilityService, { strict: false });
-    ({ stations, devices, mailIds } = await insertVisibilityMails(testApp.db));
+    ({ stations, devices, mailIds } = await insertVisibilityMails(testApp.db, testApp.owner!));
     const stationIds = new Set(Object.values(stations));
     expect(Object.values(devices).filter((id) => stationIds.has(id))).toEqual([]);
   });

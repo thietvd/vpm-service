@@ -1,6 +1,7 @@
 import { Test, type TestingModule } from '@nestjs/testing';
 import { sql } from 'drizzle-orm';
 import { ENV, type Env } from '../../src/config/env.js';
+import { APP_ROLE } from '../../src/db/app-grants.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
 import { JOB_QUEUE, type JobQueue } from '../../src/jobs/job-queue.js';
@@ -38,13 +39,23 @@ export class MemoryQueue implements JobQueue {
   }
 }
 
-/** Creates the `test_job` table and the module. Both fakes are read on each call. */
+/**
+ * Creates the `test_job` table and the module. Both fakes are read on each call. `owner` is
+ * `TestDb.owner`: the application may not create a table.
+ */
 export async function createEmailModule(
   db: Db,
   env: Env,
   fakes: { store: () => EmlStore; queue: () => JobQueue },
+  owner: DbHandle | undefined,
 ): Promise<TestingModule> {
-  await db.execute(sql`CREATE TABLE test_job (email_id integer NOT NULL)`);
+  const ownerDb = owner?.db ?? db;
+  await ownerDb.execute(sql`CREATE TABLE test_job (email_id integer NOT NULL)`);
+  if (ownerDb !== db) {
+    await ownerDb.execute(
+      sql`GRANT SELECT, INSERT, UPDATE, DELETE ON test_job TO ${sql.identifier(APP_ROLE)}`,
+    );
+  }
   const handle: DbHandle = {
     db,
     migrate: async () => {},

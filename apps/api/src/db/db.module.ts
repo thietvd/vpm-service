@@ -33,7 +33,10 @@ function createDbProviders(pgMax?: number): Provider[] {
     {
       provide: DB_HANDLE,
       useFactory: async (env: Env): Promise<DbHandle> =>
-        createDb(dbConfigFromEnv(env, pgMax), { migrationsDir: env.migrationsDir }),
+        createDb(dbConfigFromEnv(env, pgMax), {
+          migrationsDir: env.migrationsDir,
+          bossMigrate: env.migrateOnStart,
+        }),
       inject: [ENV],
     },
     {

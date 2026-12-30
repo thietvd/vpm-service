@@ -151,10 +151,15 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
     const { db } = testDb;
     store = new MemoryEmlStore();
     queue = new MemoryQueue(db);
-    moduleRef = await createEmailModule(db, loadEnv({ NODE_ENV: 'test' }), {
-      store: () => store,
-      queue: () => queue,
-    });
+    moduleRef = await createEmailModule(
+      db,
+      loadEnv({ NODE_ENV: 'test' }),
+      {
+        store: () => store,
+        queue: () => queue,
+      },
+      testDb.owner,
+    );
     ingest = moduleRef.get(EmailIngestService);
     processor = moduleRef.get(EmailProcessService);
 

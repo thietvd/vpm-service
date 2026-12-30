@@ -6,6 +6,7 @@ import { AppLogger, sanitizeForLog } from './common/mask-pii.js';
 import { ENV, type Env } from './config/env.js';
 import type { DbHandle } from './db/client.js';
 import { DB_HANDLE } from './db/db.module.js';
+import { prepareDb } from './db/prepare-db.js';
 
 async function bootstrap(logger: AppLogger): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger });
@@ -14,7 +15,7 @@ async function bootstrap(logger: AppLogger): Promise<void> {
   app.enableShutdownHooks();
 
   const dbHandle = app.get<DbHandle>(DB_HANDLE);
-  await dbHandle.migrate();
+  await prepareDb(dbHandle, env.migrateOnStart);
 
   await app.listen(env.port);
   logger.log(`VPM API listening on port ${env.port}`);

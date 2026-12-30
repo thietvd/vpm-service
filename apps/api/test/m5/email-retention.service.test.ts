@@ -88,10 +88,15 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     testDb = await createTestDb();
-    moduleRef = await createEmailModule(testDb.db, loadEnv({ NODE_ENV: 'test' }), {
-      store: () => store,
-      queue: () => queue,
-    });
+    moduleRef = await createEmailModule(
+      testDb.db,
+      loadEnv({ NODE_ENV: 'test' }),
+      {
+        store: () => store,
+        queue: () => queue,
+      },
+      testDb.owner,
+    );
     service = moduleRef.get(EmailRetentionService);
   });
 
@@ -614,7 +619,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     await withRealStore(async (root) => {
       await addMail('m1');
       await addMail('m2');
-      await testDb.db.execute(sql`
+      await testDb.owner!.db.execute(sql`
         CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
           IF NEW.gmail_message_id = 'file:m1.eml' THEN
@@ -623,14 +628,14 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
           RETURN NEW;
         END $$
       `);
-      await testDb.db.execute(sql`
+      await testDb.owner!.db.execute(sql`
         CREATE TRIGGER force_failure BEFORE UPDATE ON email_message
           FOR EACH ROW EXECUTE FUNCTION force_failure()
       `);
       try {
         await expectIncomplete(service.purge(NOW));
       } finally {
-        await testDb.db.execute(sql`DROP TRIGGER force_failure ON email_message`);
+        await testDb.owner!.db.execute(sql`DROP TRIGGER force_failure ON email_message`);
       }
       expect(await files()).toEqual([kept('m1'), gone('m2')]);
       expectSafe(!existsSync(path.join(root, keyOf('m1'))), 'T01-05: the file must be gone');

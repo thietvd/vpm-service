@@ -47,7 +47,7 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
   beforeAll(async () => {
     testApp = await createTestApp({ emlStore: store });
     const { db } = testApp;
-    mails = await insertVisibilityMails(db, (number, sourceId, receivedAt) => {
+    mails = await insertVisibilityMails(db, testApp.owner!, (number, sourceId, receivedAt) => {
       const key = emlKeyOf(sourceId, receivedAt);
       store.stored.set(key, Buffer.from(`Content-Type: text/plain\r\n\r\nbody ${number}\r\n`));
       return key;

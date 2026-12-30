@@ -1,5 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
-import type { Db } from '../../src/db/client.js';
+import type { Db, DbHandle } from '../../src/db/client.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
   emailMessages,
@@ -69,6 +69,7 @@ export interface VisibilityMails {
 /** The 13 mails of T01-11 and T02-01. `emlPathOf` gives the stored file of a mail, by its number. */
 export async function insertVisibilityMails(
   db: Db,
+  owner: DbHandle,
   emlPathOf: (number: number, sourceId: string, receivedAt: Date) => string | null = () => null,
 ): Promise<VisibilityMails> {
   const a = await insertTestStation(db, { name: 'Mail A' });
@@ -83,7 +84,7 @@ export async function insertVisibilityMails(
     return row!.id;
   };
   // Far from the ids of the stations and mails, so a device id used as one of them cannot pass.
-  await db.execute(sql`SELECT setval(pg_get_serial_sequence('equipment', 'id'), 1000)`);
+  await owner.db.execute(sql`SELECT setval(pg_get_serial_sequence('equipment', 'id'), 1000)`);
   const devices = {
     A1: await addDevice('SN-MAIL-A1', a1.id),
     B: await addDevice('SN-MAIL-B', b.id),

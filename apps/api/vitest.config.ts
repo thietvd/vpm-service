@@ -33,6 +33,7 @@ export default defineConfig({
     conditions: ['@vpm/source'],
   },
   test: {
+    globalSetup: ['./test/helpers/app-template.ts'],
     setupFiles: [path.resolve(import.meta.dirname, './test/setup/safe-request.ts')],
   },
 });

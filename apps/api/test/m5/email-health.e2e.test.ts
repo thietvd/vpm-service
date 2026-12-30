@@ -631,7 +631,9 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
   });
 
   it('reports a database failure by its code only', async () => {
-    await db.execute(sql`ALTER TABLE "email_message" RENAME TO "email_message_away"`);
+    await testApp.owner!.db.execute(
+      sql`ALTER TABLE "email_message" RENAME TO "email_message_away"`,
+    );
     try {
       await expect(read()).rejects.toMatchObject({
         name: 'EmailTemplateStoreError',
@@ -639,7 +641,9 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
         code: '42P01',
       });
     } finally {
-      await db.execute(sql`ALTER TABLE "email_message_away" RENAME TO "email_message"`);
+      await testApp.owner!.db.execute(
+        sql`ALTER TABLE "email_message_away" RENAME TO "email_message"`,
+      );
     }
   });
 });

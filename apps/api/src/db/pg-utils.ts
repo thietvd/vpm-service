@@ -38,6 +38,8 @@ export const ADVISORY_LOCKS = {
    * `M5_EMAIL_CUSTOMER_NS`.
    */
   M5_EMAIL_FILES: [5003, 0] as const,
+  /** Held by the command `migrate` from its first statement to its last. A lock of the session. */
+  MIGRATE_COMMAND: [9001, 0] as const,
 } as const;
 
 export const PG_LOCK_NOT_AVAILABLE_CODE = '55P03';

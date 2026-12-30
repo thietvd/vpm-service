@@ -18,6 +18,8 @@ export interface Env {
   loginRateLimitPerMin: number;
   adminLockTimeoutMs: number;
   migrationsDir: string;
+  /** `false`: the process never changes the database structure, also not the one of pg-boss. */
+  migrateOnStart: boolean;
   dataKeys: ReadonlyMap<number, Buffer>;
   dataKeyCurrent: number;
   s3:
@@ -222,6 +224,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
   const loginRateLimitPerMin = parseInteger(env, 'LOGIN_RATE_LIMIT_PER_MIN', 10, 0, 10000);
   const adminLockTimeoutMs = parseInteger(env, 'ADMIN_LOCK_TIMEOUT_MS', 5000, 1, 300000);
   const migrationsDir = resolveMigrationsDir(undefined, env);
+  const migrateOnStart = parseBoolean(env, 'MIGRATE_ON_START', true);
   const s3 = parseS3(env, isProd);
   const emlDir = isProd ? undefined : readOptional(env, 'EML_DIR');
   const emailSystemSenders = parseEmailList(env, 'EMAIL_SYSTEM_SENDERS');
@@ -242,6 +245,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
     loginRateLimitPerMin,
     adminLockTimeoutMs,
     migrationsDir,
+    migrateOnStart,
     dataKeys: dataKeyRing.keys,
     dataKeyCurrent: dataKeyRing.currentKeyId,
     s3,

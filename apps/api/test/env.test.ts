@@ -289,3 +289,16 @@ describe('loadEnv: nơi lưu .eml và địa chỉ hệ thống (T03-09)', () =>
     }
   });
 });
+
+describe('loadEnv: MIGRATE_ON_START', () => {
+  it('T12-02: MIGRATE_ON_START bỏ trống là true, false là false, giá trị lạ thì lỗi chỉ nêu tên biến', () => {
+    expect(loadEnv({}).migrateOnStart).toBe(true);
+    expect(loadEnv({ MIGRATE_ON_START: ' ' }).migrateOnStart).toBe(true);
+    expect(loadEnv({ MIGRATE_ON_START: 'true' }).migrateOnStart).toBe(true);
+    expect(loadEnv({ MIGRATE_ON_START: 'false' }).migrateOnStart).toBe(false);
+    expectEnvError(
+      { MIGRATE_ON_START: 'gia-tri-la' },
+      'Invalid environment variable: MIGRATE_ON_START',
+    );
+  });
+});

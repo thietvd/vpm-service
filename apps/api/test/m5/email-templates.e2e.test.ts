@@ -219,39 +219,20 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
     state: string,
     run: () => Promise<T>,
   ): Promise<T> => {
-    await db.execute(
+    await testApp.owner!.db.execute(
       sql.raw(`CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'forced failure' USING ERRCODE = '${state}'; END $$`),
     );
-    await db.execute(
+    await testApp.owner!.db.execute(
       sql.raw(`CREATE TRIGGER force_failure BEFORE INSERT OR UPDATE ON "${table}"
         FOR EACH ROW EXECUTE FUNCTION force_failure()`),
     );
     try {
       return await run();
     } finally {
-      await db.execute(sql.raw(`DROP TRIGGER force_failure ON "${table}"`));
+      await testApp.owner!.db.execute(sql.raw(`DROP TRIGGER force_failure ON "${table}"`));
     }
   };
-
-  it('T04-02: the API runs while pg-boss has no schema, and only the reprocess route needs it', async () => {
-    const [found] = extractRows<{ schema: string | null }>(
-      await db.execute(sql`SELECT to_regnamespace('pgboss')::text AS schema`),
-    );
-    expect(found?.schema).toBeNull();
-    const health = await sendJson(testApp.app.getHttpServer(), admin, 'get', '/health');
-    expect(health.status).toBe(200);
-    expect(answerOf(await call(admin, 'get', ''))).toBe('200');
-    expect(answerOf(await call(admin, 'get', '/queue'))).toBe('200');
-
-    const { id } = await addTemplate('t02', { mode: 'CHAY_THU' });
-    const before = await snapshot(id);
-    const days = { from: '2026-12-21', to: '2026-12-21' };
-    expect(answerOf(await call(admin, 'post', `/templates/${id}/reprocess`, days))).toBe(
-      '503 JOB_QUEUE_UNAVAILABLE',
-    );
-    await expectNothingWritten(before);
-  });
 
   it('lists the templates by id and shows one with exactly the agreed fields', async () => {
     const first = await addTemplate('list-a');
@@ -1166,5 +1147,68 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         await impatient.close();
       }
     });
+  });
+});
+
+describe('Email templates API without the schema of pg-boss (#332)', { timeout: 30_000 }, () => {
+  it('T04-02: the API runs while pg-boss has no schema, and only the reprocess route needs it', async () => {
+    const testDb = await createTestDb();
+    let testApp: TestApp | undefined;
+    const hasBossSchema = async () =>
+      extractRows<{ present: boolean }>(
+        await testDb.db.execute(sql`SELECT to_regnamespace('pgboss') IS NOT NULL AS present`),
+      )[0]?.present;
+    try {
+      // The command `migrate` makes it, see `createTestDb`. It goes away before the API starts.
+      if (await hasBossSchema()) {
+        await testDb.owner!.db.execute(sql`ALTER SCHEMA pgboss RENAME TO pgboss_away`);
+      }
+      expect(await hasBossSchema()).toBe(false);
+
+      testApp = await createTestApp({ testDb, useRealHandle: true });
+      const { app, db } = testApp;
+      const server = app.getHttpServer();
+      const admin = await createAndLoginUser(db, server, {
+        username: 'template.no.boss',
+        roleCodes: ['ADMIN'],
+        all_stations: true,
+      });
+      const customer = await insertTestCustomer(db, { name: 'Template Bank' });
+      const call = (method: 'get' | 'post', path: string, body?: Record<string, unknown>) =>
+        sendJson(server, admin, method, path, body);
+
+      expect((await call('get', '/health')).status).toBe(200);
+      expect(answerOf(await call('get', '/emails'))).toBe('200');
+      expect(answerOf(await call('get', '/emails/queue'))).toBe('200');
+
+      const templates = app.get(EmailTemplateService, { strict: false });
+      const { id } = await awaitSensitiveDb(
+        'create a template',
+        templates.create(SYSTEM, {
+          customerId: customer.id,
+          code: 't02',
+          name: 'Template',
+          definition: tmsTemplateDefinition([testSender('t02')]),
+        }),
+      );
+      await templates.setMode(SYSTEM, id, 'CHAY_THU');
+      expect(answerOf(await call('get', `/emails/templates/${id}`))).toBe('200');
+      const stateOf = async () => ({
+        rows: await awaitSensitiveDb('read the templates', db.select().from(emailTemplates)),
+        audit: await getMaxAuditId(db),
+      });
+      const before = await stateOf();
+      const days = { from: '2026-12-21', to: '2026-12-21' };
+      expect(answerOf(await call('post', `/emails/templates/${id}/reprocess`, days))).toBe(
+        '503 JOB_QUEUE_UNAVAILABLE',
+      );
+      expectSafe(
+        isDeepStrictEqual(await stateOf(), before),
+        'the template or the audit log has changed',
+      );
+      expect(await hasBossSchema()).toBe(false);
+    } finally {
+      await (testApp ?? testDb).close();
+    }
   });
 });

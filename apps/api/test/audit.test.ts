@@ -384,11 +384,11 @@ describe('AuditService and audit_log append-only enforcement', () => {
     );
 
     await expectAppendOnlyError(
-      testDb.db.execute(sql`UPDATE audit_log SET new_value = 'tampered'`),
+      testDb.owner!.db.execute(sql`UPDATE audit_log SET new_value = 'tampered'`),
     );
 
-    await expectAppendOnlyError(testDb.db.execute(sql`DELETE FROM audit_log`));
+    await expectAppendOnlyError(testDb.owner!.db.execute(sql`DELETE FROM audit_log`));
 
-    await expectAppendOnlyError(testDb.db.execute(sql`TRUNCATE TABLE audit_log`));
+    await expectAppendOnlyError(testDb.owner!.db.execute(sql`TRUNCATE TABLE audit_log`));
   });
 });

@@ -1,11 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator';
-import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import {
+  PgDialect,
+  type PgDatabase,
+  type PgQueryResultHKT,
+  type PgSession,
+} from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
+import { readMigrationFiles, type MigrationMeta } from 'drizzle-orm/migrator';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
 import { fromPglite, type ConstructorOptions } from 'pg-boss';
@@ -196,11 +202,64 @@ export async function countPendingMigrations(
   return Math.max(0, totalMigrations - appliedMigrations);
 }
 
+/**
+ * PostgreSQL refuses every statement that starts or ends a transaction inside `EXECUTE`. So wrapped
+ * like this, no migration can end the transaction around it, however its text is written.
+ * `SELECT … INTO` is refused there too, so a migration has to use `CREATE TABLE … AS` instead. The
+ * hash stays the one of the file: the history must read the same as after a plain run.
+ */
+function withoutTransactionControl(migrations: MigrationMeta[]): MigrationMeta[] {
+  const wrap = (text: string) =>
+    `DO ${pg.escapeLiteral(`BEGIN EXECUTE ${pg.escapeLiteral(text)}; END`)}`;
+  return migrations.map((migration) => ({ ...migration, sql: migration.sql.map(wrap) }));
+}
+
+/**
+ * What `createDb` gives, on the one connection of the caller. The caller opens and closes it.
+ *
+ * Here `migrate` is one transaction from its first statement to its last. `begin` runs first in it:
+ * before the history of the migrations is read, and before the first migration.
+ */
+export function dbOfClient(
+  client: pg.Client,
+  begin: () => Promise<void>,
+  migrationsDir?: string,
+): Pick<DbHandle, 'db' | 'migrate' | 'pendingMigrations'> {
+  const migrationsFolder = resolveMigrationsDir(migrationsDir);
+  const db = drizzlePg(client, { schema });
+  const typedDb = db as unknown as Db;
+  return {
+    db: typedDb,
+    migrate: () =>
+      typedDb.transaction(async (tx) => {
+        await begin();
+        // Drizzle wants a session of its own, and `transaction` of a real one sends `begin` and
+        // `commit`. That `commit` would end this transaction. The one of `tx` makes a savepoint.
+        const session: Pick<PgSession, 'execute' | 'all' | 'transaction'> = {
+          execute: <T>(query: SQL) => tx.execute(query) as Promise<T>,
+          all: async (query) => extractRows(await tx.execute(query)) as never,
+          transaction: (run) => tx.transaction((inner) => run(inner as never)),
+        };
+        await new PgDialect().migrate(
+          withoutTransactionControl(readMigrationFiles({ migrationsFolder })),
+          session as PgSession,
+          { migrationsFolder },
+        );
+      }),
+    pendingMigrations: () => countPendingMigrations(typedDb, migrationsFolder),
+  };
+}
+
 export async function createDb(
   cfg: DbConfig,
-  opts?: { migrationsDir?: string },
+  opts?: {
+    migrationsDir?: string;
+    /** `false`: pg-boss only checks the version of its schema. Default `true`. */
+    bossMigrate?: boolean;
+  },
 ): Promise<DbHandle> {
   const migrationsFolder = resolveMigrationsDir(opts?.migrationsDir);
+  const bossMigration = opts?.bossMigrate === false ? { migrate: false } : {};
 
   if (cfg.kind === 'pg') {
     const pool = new pg.Pool({
@@ -239,6 +298,7 @@ export async function createDb(
         connectionString: stripApplicationNameFromUrl(cfg.url),
         max: 3,
         application_name: 'vpm-worker-jobs',
+        ...bossMigration,
       }),
       bossSenderOptions: (): ConstructorOptions => ({
         ...senderConnection(cfg.url),
@@ -262,6 +322,7 @@ export async function createDb(
     bossOptions: (): ConstructorOptions => ({
       backend: 'pglite',
       db: fromPglite(client),
+      ...bossMigration,
     }),
     bossSenderOptions: (): ConstructorOptions => ({
       backend: 'pglite',
