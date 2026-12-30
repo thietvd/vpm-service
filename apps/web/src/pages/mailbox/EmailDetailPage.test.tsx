@@ -1,3 +1,4 @@
+import { QueryObserver } from '@tanstack/react-query';
 import { act, screen } from '@testing-library/react';
 import type { EmailDetailDto, EmailSourceDto } from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
@@ -718,9 +719,13 @@ describe('EM-01: thư gốc chỉ được đọc khi chi tiết của chính th
     const page = await openSourceOfB();
     page.holdDetail();
     const cache = page.queryClient.getQueryCache();
+    await clickButton('Ẩn thư gốc');
+    await settle();
+    // React gỡ khung ngay sau khi chi tiết mất và hủy GET, che mất chốt lúc trả về. Nơi xem này giữ GET sống.
+    const keeper = new QueryObserver(page.queryClient, { queryKey: SOURCE_B, enabled: false });
+    const release = keeper.subscribe(() => undefined);
     const source = cache.find({ queryKey: SOURCE_B, exact: true })!;
-    const before = source.state.dataUpdateCount;
-    // Dọn ngay trước khi truy vấn nhận phản hồi. Chậm một nhịp là React đã gỡ khung và hủy GET.
+    expect([source.state.data === undefined, source.observers.length]).toEqual([true, 1]);
     const request = vi.spyOn(http, 'request');
     const send = request.getMockImplementation()!;
     let watchersAtReturn = -1;
@@ -732,11 +737,12 @@ describe('EM-01: thư gốc chỉ được đọc khi chi tiết của chính th
       });
       return response;
     });
-    act(() => void page.queryClient.refetchQueries({ queryKey: SOURCE_B }));
+    await clickButton(SHOW_SOURCE);
     await settle();
     expect(page.paths()).toEqual(['GET /emails/302/source', 'GET /emails/302']);
-    expect(watchersAtReturn).toBe(1);
-    expect(source.state.dataUpdateCount).toBe(before);
+    expect(watchersAtReturn).toBe(2);
+    expect([source.state.dataUpdateCount, source.state.status]).toEqual([0, 'pending']);
+    expect(cache.find({ queryKey: SOURCE_B, exact: true }) === source).toBe(true);
     expectSafe(!page.hasDetail() && !pageShows(SOURCE_CANARY), 'Chưa có chi tiết thì không hiện');
 
     page.nextDetail.resolve();
@@ -747,6 +753,7 @@ describe('EM-01: thư gốc chỉ được đọc khi chi tiết của chính th
       'GET /emails/302',
       'GET /emails/302/source',
     ]);
+    release();
   });
 
   it.each([
