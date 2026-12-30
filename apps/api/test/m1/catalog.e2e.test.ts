@@ -649,7 +649,7 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         .select({ id: catalogs.id })
         .from(catalogs)
         .where(eq(catalogs.group, 'OS'));
-      expectSafeEqual(beforeRows, [], 'catalog code must not exist before the second create');
+      expectSafeEqual([...beforeRows, { id: 0 }], [], 'catalog code must not exist before the second create');
 
       const [maxAuditRow] = await testApp.db
         .select({ maxId: sql<number>`coalesce(max(${auditLog.id}), 0)::int` })

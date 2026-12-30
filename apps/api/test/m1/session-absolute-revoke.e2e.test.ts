@@ -1733,7 +1733,7 @@ describe(
                 'auth.session_absolute_hours',
               ]),
             );
-          expectSafeEqual(settingRows, [], 'timed out settings write must leave no setting row');
+          expectSafeEqual([...settingRows, {}], [], 'timed out settings write must leave no setting row');
           expect(await getRevokedAt(target.sessionId)).toBeNull();
 
           // Subsequent normal request succeeds -> pool recovered cleanly from terminated connection
