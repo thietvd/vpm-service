@@ -1,12 +1,13 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { ApiRequestError, type TicketDetail } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { Activity, useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
+import { waitForSafe } from '../../test/helpers/safe-dom';
 import { makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
 import { SessionProvider } from '../session/SessionProvider';
@@ -368,13 +369,14 @@ function setup(row: WriteRow) {
     },
     /** Trả lời lượt GET /me thứ `n` (đếm từ 1) và đợi màn vào đúng trạm. */
     async answerMe(n: number, stationId: number) {
-      await waitFor(() => expect(meGates.length).toBe(n));
+      await waitForSafe(() => meGates.length === n, 'Phải có đủ lượt GET /me');
       await act(async () => {
         meGates[n - 1]!.resolve(atStation(stationId));
         await meGates[n - 1]!.promise;
       });
-      await waitFor(() =>
-        expect(screen.getByTestId('screen').textContent).toBe(`station-${stationId}`),
+      await waitForSafe(
+        () => screen.getByTestId('screen').textContent === `station-${stationId}`,
+        'Màn phải vào đúng trạm',
       );
     },
     send(): Outcome {
@@ -395,7 +397,8 @@ function setup(row: WriteRow) {
     },
     async releaseWrite() {
       await act(async () => {
-        writeResult.resolve(writeDetail);
+        // Bản sao riêng: mã sửa thẳng vào phản hồi thì mẫu mong đợi không đổi theo.
+        writeResult.resolve(structuredClone(writeDetail));
         await flushTurn();
       });
     },
@@ -436,8 +439,11 @@ function expectStale(outcome: Outcome) {
 }
 
 /** So mà không in chi tiết phiếu khi đỏ. */
-const sameJson = (actual: unknown, expected: unknown): boolean =>
-  JSON.stringify(actual) === JSON.stringify(expected);
+const sameJson = (actual: unknown, expected: unknown): boolean => {
+  const text = (value: unknown) =>
+    JSON.stringify(value, (_key, item: unknown) => (item === undefined ? '<undefined>' : item));
+  return text(actual) === text(expected);
+};
 
 function expectResolved(outcome: Outcome) {
   expect(outcome.state).toBe('resolved');
@@ -451,18 +457,18 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     t.reconnect();
-    await waitFor(() => expect(t.meGates.length).toBe(2));
+    await waitForSafe(() => t.meGates.length === 2, 'Phải có đủ lượt GET /me');
     seedBankDetail();
     await t.releaseWrite();
     expectStale(outcome);
     expect(screen.getByTestId('screen').textContent).toBe('loading');
 
     await t.answerMe(2, 2);
-    expect(cachedDetails()).toEqual([]);
-    expect(t.detailWrites()).toEqual([]);
+    expect(cachedDetails().length).toBe(0);
+    expect(t.detailWrites().length).toBe(0);
     expect(t.invalidatedKeys()).toEqual([]);
     expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
     expect(t.writes.length).toBe(1);
@@ -472,15 +478,15 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     t.reconnect();
     await t.answerMe(2, 2);
     seedBankDetail();
     await t.releaseWrite();
     expectStale(outcome);
-    expect(cachedDetails()).toEqual([]);
-    expect(t.detailWrites()).toEqual([]);
+    expect(cachedDetails().length).toBe(0);
+    expect(t.detailWrites().length).toBe(0);
     expect(t.invalidatedKeys()).toEqual([]);
     expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
     expect(t.writes.length).toBe(1);
@@ -490,14 +496,14 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     await t.refreshTo(2, 2);
     seedBankDetail();
     await t.releaseWrite();
     expectStale(outcome);
-    expect(cachedDetails()).toEqual([]);
-    expect(t.detailWrites()).toEqual([]);
+    expect(cachedDetails().length).toBe(0);
+    expect(t.detailWrites().length).toBe(0);
     expect(t.invalidatedKeys()).toEqual([]);
     expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
     expect(t.writes.length).toBe(1);
@@ -508,7 +514,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     await t.answerMe(1, 1);
     const release = t.holdInvalidations();
     const outcome = t.send();
-    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     await t.releaseWrite();
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(outcome.state).toBe('pending');
@@ -520,7 +526,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       await flushTurn();
     });
     expectStale(outcome);
-    expect(cachedDetails()).toEqual([]);
+    expect(cachedDetails().length).toBe(0);
     expectSafe(
       sameJson(t.detailWrites(), expectedDetails),
       'Phải ghi chi tiết đúng một lần, đủ trường',
@@ -537,7 +543,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     seedBankDetail();
     const release = t.holdInvalidations();
     const outcome = t.send();
-    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     await t.releaseWrite();
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(outcome.state).toBe('pending');
@@ -566,7 +572,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       await t.answerMe(1, 1);
       const release = t.holdInvalidations();
       const outcome = t.send();
-      await waitFor(() => expect(t.writes).toEqual([row.sent]));
+      await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
       await t.releaseWrite();
       await act(async () => {
         row.invalidated.forEach((_, n) => {
@@ -589,7 +595,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       const t = setup(row);
       await t.answerMe(1, 1);
       const outcome = t.send();
-      await waitFor(() => expect(t.writes).toEqual([row.sent]));
+      await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
       t.reconnect();
       if (when === 'sau') await t.answerMe(2, 2);
       await t.failWrite(new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
@@ -600,22 +606,39 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     }
   });
 
-  it('lệnh báo lỗi khi còn đúng phạm vi -> trả nguyên lỗi', async () => {
+  it('đổi trạm rồi mới gửi, báo lỗi sau khi đổi trạm lần nữa -> nơi gọi không nhận được lỗi gốc', async () => {
     const t = setup(row);
     await t.answerMe(1, 1);
+    await t.refreshTo(2, 2);
     const outcome = t.send();
-    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
+    await t.refreshTo(3, 3);
+    expect(t.getSession().getScopeGeneration()).toBe(2);
+    await t.failWrite(new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
+    expectStale(outcome);
+  });
+
+  it.each([
+    ['chưa đổi trạm lần nào', 0],
+    ['đã đổi trạm trước khi gửi', 1],
+  ])('lệnh báo lỗi khi còn đúng phạm vi, %s -> trả nguyên lỗi', async (_name, generation) => {
+    const t = setup(row);
+    await t.answerMe(1, 1);
+    if (generation === 1) await t.refreshTo(2, 2);
+    expect(t.getSession().getScopeGeneration()).toBe(generation);
+    const outcome = t.send();
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     const error = new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS');
     await t.failWrite(error);
     expect(outcome.state).toBe('rejected');
-    expect(outcome.value).toBe(error);
+    expectSafe(outcome.value === error, 'Phải trả đúng đối tượng lỗi gốc');
   });
 
   it('phạm vi không đổi, kể cả khi vừa hỏi lại phiên -> ghi chi tiết và làm mới đủ các danh sách', async () => {
     const t = setup(row);
     await t.answerMe(1, 1);
     const outcome = t.send();
-    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
 
     await t.refreshTo(2, 1);
     await t.releaseWrite();

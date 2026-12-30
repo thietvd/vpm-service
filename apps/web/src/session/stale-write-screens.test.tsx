@@ -1,7 +1,7 @@
 import { MantineProvider } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { ApiRequestError, type BankTicketView, type TicketDetail } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { Activity, useEffect, type ReactElement } from 'react';
@@ -9,6 +9,7 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
+import { waitForSafe } from '../../test/helpers/safe-dom';
 import { makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
 import type { DemoActionEvent } from '../demo-bridge';
@@ -84,6 +85,10 @@ beforeEach(() => {
   queryClient.clear();
   clearDemoAction();
   vi.spyOn(notifications, 'show').mockReturnValue('id');
+  // jsdom không có scrollIntoView, màn KTV cuộn tới cảnh báo khi thiếu trường.
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
   // jsdom không có canvas.
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
     beginPath: () => {},
@@ -145,7 +150,7 @@ function setupHttp(detail: TicketDetail | BankTicketView) {
       });
     },
     async answerMe(n: number, me: MeDto) {
-      await waitFor(() => expect(meGates.length).toBe(n));
+      await waitForSafe(() => meGates.length === n, 'Phải có đủ lượt GET /me');
       await act(async () => {
         meGates[n - 1]!.resolve(me);
         await flushTurn();
@@ -238,6 +243,14 @@ function drawSignature() {
   fireEvent.pointerUp(canvas, { clientX: 90, clientY: 60, pointerId: 1 });
 }
 
+/** Kết quả ghi khác bản trước ở mọi trường sự kiện demo dùng, trừ `id`: lấy nhầm bản trước thì đỏ. */
+const AFTER = {
+  ticket_no: 'T-TEST-301-SAU',
+  customer_name: 'Khách hàng thử sau ghi',
+  engineer_id: 96,
+  engineer_name: 'KTV thử sau ghi',
+} as const;
+
 interface ScreenRow {
   name: string;
   role: string;
@@ -256,7 +269,13 @@ const SCREENS: ScreenRow[] = [
     role: 'COORD',
     page: <ApprovalDetailPage />,
     detail: approvalDetail,
-    result: { ...approvalDetail, review_comment: 'Nhận xét thử' },
+    result: {
+      ...approvalDetail,
+      ...AFTER,
+      customer_id: 7,
+      branch_id: 8,
+      review_comment: 'Nhận xét thử',
+    },
     submit: async () => {
       fireEvent.click(await screen.findByTestId('approval-save-review-btn'));
     },
@@ -264,10 +283,10 @@ const SCREENS: ScreenRow[] = [
     event: {
       kind: 'REVIEW_COMMENT_SAVED',
       ticket_id: 301,
-      ticket_no: 'T-TEST-301',
-      customer_id: 5,
-      customer_name: 'Khách hàng thử',
-      branch_id: 6,
+      ticket_no: 'T-TEST-301-SAU',
+      customer_id: 7,
+      customer_name: 'Khách hàng thử sau ghi',
+      branch_id: 8,
     },
     notified: 1,
   },
@@ -276,7 +295,7 @@ const SCREENS: ScreenRow[] = [
     role: 'CUSTOMER_SIGNER',
     page: <BankSignDetailPage />,
     detail: bankView,
-    result: { ...bankView, status: 'SUCCESS' },
+    result: { ...bankView, ...AFTER, status: 'SUCCESS' },
     submit: async () => {
       fireEvent.change(await screen.findByLabelText(/Họ tên người ký/), {
         target: { value: 'Người ký thử' },
@@ -290,7 +309,7 @@ const SCREENS: ScreenRow[] = [
       fireEvent.click(done);
     },
     sent: 'POST /tickets/301/signs',
-    event: { kind: 'SIGNED', ticket_id: 301, ticket_no: 'T-TEST-301' },
+    event: { kind: 'SIGNED', ticket_id: 301, ticket_no: 'T-TEST-301-SAU' },
     notified: 0,
   },
   {
@@ -298,7 +317,7 @@ const SCREENS: ScreenRow[] = [
     role: 'CUSTOMER_SIGNER',
     page: <BankSignDetailPage />,
     detail: bankView,
-    result: { ...bankView, status: 'REJECTED' },
+    result: { ...bankView, ...AFTER, status: 'REJECTED' },
     submit: async () => {
       fireEvent.click(await screen.findByTestId('bank-reject-open-btn'));
       fireEvent.click(await screen.findByRole('button', { name: 'Xác nhận trả lại' }));
@@ -307,9 +326,9 @@ const SCREENS: ScreenRow[] = [
     event: {
       kind: 'REJECTED',
       ticket_id: 301,
-      ticket_no: 'T-TEST-301',
-      engineer_id: 94,
-      engineer_name: 'KTV thử',
+      ticket_no: 'T-TEST-301-SAU',
+      engineer_id: 96,
+      engineer_name: 'KTV thử sau ghi',
     },
     notified: 0,
   },
@@ -321,14 +340,17 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
     const app = renderApp(row.page);
     await net.answerMe(1, userA(row.role));
     await row.submit();
-    await waitFor(() => expect(net.writes).toEqual([row.sent]));
+    await waitForSafe(
+      () => JSON.stringify(net.writes) === JSON.stringify([row.sent]),
+      'Phải gửi đúng các lệnh ghi',
+    );
     return { net, app };
   }
 
   it('ngắt, lệnh cũ trả 200 trước khi boot xác nhận người khác -> không có sự kiện', async () => {
     const { net, app } = await submitAsA();
     app.reconnect();
-    await waitFor(() => expect(net.meGates.length).toBe(2));
+    await waitForSafe(() => net.meGates.length === 2, 'Phải có đủ lượt GET /me');
     await net.answerWrite(1, row.result);
     expectEvents(app.demoEvents, [null]);
 
@@ -353,7 +375,8 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
   it('phạm vi không đổi -> đúng một sự kiện', async () => {
     const { net, app } = await submitAsA();
     await net.answerWrite(1, row.result);
-    await waitFor(() => expectEvents(app.demoEvents, [null, row.event]));
+    await waitForSafe(() => app.demoEvents.length === 2, 'Phải phát đúng một sự kiện demo');
+    expectEvents(app.demoEvents, [null, row.event]);
     expect(notifications.show).toHaveBeenCalledTimes(row.notified);
     expect(net.writes).toEqual([row.sent]);
   });
@@ -368,7 +391,10 @@ describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi c�
     const app = renderApp(<MyTicketDetailPage />);
     await net.answerMe(1, userA('ENG'));
     fireEvent.click(await screen.findByTestId('ktv-primary-action'));
-    await waitFor(() => expect(net.writes).toEqual([PUT]));
+    await waitForSafe(
+      () => JSON.stringify(net.writes) === JSON.stringify([PUT]),
+      'Phải gửi đúng các lệnh ghi',
+    );
     return { net, app };
   }
 
@@ -383,7 +409,7 @@ describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi c�
       app.view.unmount();
       renderApp(<>station-page</>);
       if (when === 'trước') {
-        await waitFor(() => expect(net.meGates.length).toBe(2));
+        await waitForSafe(() => net.meGates.length === 2, 'Phải có đủ lượt GET /me');
         await net.answerWrite(1, solvingDetail);
       }
       await net.answerMe(2, userA('ENG', station));
@@ -398,10 +424,13 @@ describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi c�
   it('gỡ provider cũ, SOLVED cũ báo thiếu trường trước khi boot xong -> không đọc lại phiếu bằng khóa cũ', async () => {
     const { net, app } = await completeAsA();
     await net.answerWrite(1, solvingDetail);
-    await waitFor(() => expect(net.writes).toEqual([PUT, SOLVED]));
+    await waitForSafe(
+      () => JSON.stringify(net.writes) === JSON.stringify([PUT, SOLVED]),
+      'Phải gửi đúng các lệnh ghi',
+    );
     app.view.unmount();
     renderApp(<>station-page</>);
-    await waitFor(() => expect(net.meGates.length).toBe(2));
+    await waitForSafe(() => net.meGates.length === 2, 'Phải có đủ lượt GET /me');
     const readsBefore = net.detailReads();
     await net.failWrite(2, new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
     expect(net.detailReads()).toBe(readsBefore);
@@ -411,16 +440,25 @@ describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi c�
   it('phạm vi không đổi, SOLVED báo thiếu trường -> vẫn đọc lại phiếu một lần', async () => {
     const { net } = await completeAsA();
     await net.answerWrite(1, solvingDetail);
-    await waitFor(() => expect(net.writes).toEqual([PUT, SOLVED]));
+    await waitForSafe(
+      () => JSON.stringify(net.writes) === JSON.stringify([PUT, SOLVED]),
+      'Phải gửi đúng các lệnh ghi',
+    );
     const readsBefore = net.detailReads();
     await net.failWrite(2, new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
-    await waitFor(() => expect(net.detailReads()).toBe(readsBefore + 1));
+    await waitForSafe(
+      () => net.detailReads() === readsBefore + 1,
+      'Phải đọc lại phiếu đúng một lần',
+    );
   });
 
   it('phạm vi không đổi -> gửi tiếp SOLVED đúng một lần', async () => {
     const { net } = await completeAsA();
     await net.answerWrite(1, solvingDetail);
-    await waitFor(() => expect(net.writes).toEqual([PUT, SOLVED]));
+    await waitForSafe(
+      () => JSON.stringify(net.writes) === JSON.stringify([PUT, SOLVED]),
+      'Phải gửi đúng các lệnh ghi',
+    );
     await net.answerWrite(2, { ...solvingDetail, status: 'SOLVED' });
     expect(net.writes).toEqual([PUT, SOLVED]);
   });
