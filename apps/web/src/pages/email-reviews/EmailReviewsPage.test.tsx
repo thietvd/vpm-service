@@ -4463,7 +4463,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
     const mark = api.mark();
     // In ONE act: flip tower to Wrong AND click Save synchronously!
-    await act(async () => {
+    act(() => {
       pickFieldAnswer(501, 'tower', false);
       fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
     });
@@ -4541,7 +4541,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       await settle();
 
       const mark = api.mark();
-      await act(async () => {
+      act(() => {
         fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
         pickFieldAnswer(501, 'tower', false);
       });
@@ -4630,7 +4630,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       await settle();
 
       const mark = api.mark();
-      await act(async () => {
+      act(() => {
         fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
         pickFieldAnswer(502, 'tower', false);
       });
@@ -4699,7 +4699,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     const doneTab = screen.getByTestId('review-tab-DONE');
 
     const mark = api.mark();
-    await act(async () => {
+    act(() => {
       fireEvent.click(doneTab);
       fireEvent.click(oldWrongBtn);
       fireEvent.click(oldSaveBtn);
@@ -4819,7 +4819,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     // Open source panel for A and wait for it to load.
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
     await waitForSafe(
-      () => within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !== null,
+      () =>
+        within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !==
+        null,
       'Khung thư gốc A phải mở xong',
     );
     expect(sourceAGets).toBe(1);
@@ -4856,7 +4858,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     // B still reads source and saves normally!
     fireEvent.click(cardScope(502).getByRole('button', { name: 'Xem thư gốc' }));
     await waitForSafe(
-      () => within(screen.getByTestId('review-card-502')).queryByTestId('email-source-content') !== null,
+      () =>
+        within(screen.getByTestId('review-card-502')).queryByTestId('email-source-content') !==
+        null,
       'Thư B vẫn phải đọc được thư gốc sau khi A bị 404',
     );
     expect(sourceBGets).toBe(1);
@@ -4872,7 +4876,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
     await waitForSafe(
-      () => within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !== null,
+      () =>
+        within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !==
+        null,
       'Thư A quay lại từ GET mới phải đọc lại được thư gốc',
     );
     expect(sourceAGets).toBe(2);
@@ -5071,7 +5077,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         } else {
           fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
         }
-        await waitForSafe(() => actionBStarted, `Lệnh ${action} của B phải đã gửi`);
+        await waitForSafe(() => actionBStarted, 'Lệnh của B phải đã gửi');
 
         // PUT A returns 403 while GET B hangs!
         putA.reject(apiError(403, 'FORBIDDEN'));
@@ -5095,11 +5101,11 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
             !bodyText.includes('Đã lưu bản sửa.') &&
             !bodyText.includes('Đã bỏ qua thư.') &&
             !bodyText.includes('Đã phân tích xong.'),
-          `[${action}] Thành công muộn sau 403 không được hiện thông báo hay mở lại hộp`,
+          'Thành công muộn sau 403 không được hiện thông báo hay mở lại hộp',
         );
         expectSafe(
           router().pathname === '/hop-thu/502',
-          `[${action}] Thành công muộn sau 403 không được chuyển trang`,
+          'Thành công muộn sau 403 không được chuyển trang',
         );
         unmount();
       }
@@ -5326,7 +5332,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
         await waitForSafe(
           () => (document.body.textContent ?? '').includes(expectedNotice),
-          `[${action}] Không có 403 thì phải hiện thông báo như cũ`,
+          'Không có 403 thì phải hiện thông báo như cũ',
         );
         unmount();
       }

@@ -158,7 +158,7 @@ export function EmailReviewsPage() {
     if (state.ownerKey !== ownerKey) {
       dispatch({ type: 'ownerChanged', ownerKey, view: nextReviewView() });
     }
-  }, [state.ownerKey, ownerKey]);
+  }, [state.ownerKey, ownerKey, dispatch]);
 
   useLayoutEffect(() => {
     return subscribeReviewAccess((event) => {
@@ -174,13 +174,13 @@ export function EmailReviewsPage() {
       }
       dispatch({ type: 'mailGone', id: event.emailId });
     });
-  }, [userId]);
+  }, [userId, dispatch]);
 
   useEffect(() => {
     if (!sessionReady && state.intent !== null) {
       dispatch({ type: 'sessionNotReady' });
     }
-  }, [sessionReady, state.intent]);
+  }, [sessionReady, state.intent, dispatch]);
 
   useEffect(() => {
     if (blocker.state === 'blocked' && (!hasAnyDraft || !sessionReady)) {
