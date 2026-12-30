@@ -229,21 +229,53 @@ test('ci.yml: typecheck và build chỉ được bỏ khi không chạy kiểm t
   }
 });
 
-test('ci.yml: job tổng luôn chạy, chờ đủ job, nhận đủ biến', () => {
+// So nguyên văn phần khai báo quanh đoạn lệnh: thêm `if`, `continue-on-error`, bớt một biến hay một bước đều
+// đỏ. Nội dung đoạn lệnh thì các ca `chạy thật` bên dưới kiểm.
+const frameOf = (job) =>
+  jobs[job]
+    .replace(/^( {8}run: \|\n)(?: {10}.*\n?|\n)+/m, '$1')
+    .split('\n')
+    .filter((line) => line.trim() !== '' && !line.trim().startsWith('#'))
+    .map((line) => line.replace(/ #.*$/, '').replace(/@[0-9a-f]{40}$/, '@SHA'));
+const CHECKOUT = [
+  '    steps:',
+  '      - uses: actions/checkout@SHA',
+  '        with:',
+  '          persist-credentials: false',
+  '          fetch-depth: 2',
+];
+const ENV = [
+  '          EVENT: ${{ github.event_name }}',
+  '          BRANCH: ${{ github.head_ref }}',
+];
+
+test('ci.yml: khung của job phân loại và hai job tổng đúng nguyên văn', () => {
+  assert.deepEqual(frameOf('scope'), [
+    '  scope:',
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 5',
+    '    outputs:',
+    '      mode: ${{ steps.scope.outputs.mode }}',
+    ...CHECKOUT,
+    '      - id: scope',
+    '        env:',
+    ...ENV,
+    '        run: |',
+  ]);
   for (const total of ['check', 'web']) {
-    assert.match(jobs[total], /^ {4}if: always\(\)$/m, total);
-    const needs = /^ {4}needs: \[(.*)\]$/m.exec(jobs[total])?.[1].split(', ');
-    assert.deepEqual(needs, ['scope', ...NEEDED[total]], total);
-    assert.match(jobs[total], /^ {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}$/m, total);
+    assert.deepEqual(frameOf(total), [
+      `  ${total}:`,
+      `    needs: [${['scope', ...NEEDED[total]].join(', ')}]`,
+      '    if: always()',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 5',
+      ...CHECKOUT,
+      '      - env:',
+      ...ENV,
+      '          NEEDS: ${{ toJSON(needs) }}',
+      '        run: |',
+    ]);
   }
-  for (const job of ['scope', 'check', 'web']) {
-    assert.match(jobs[job], /^ {10}EVENT: \$\{\{ github\.event_name \}\}$/m, job);
-    assert.match(jobs[job], /^ {10}BRANCH: \$\{\{ github\.head_ref \}\}$/m, job);
-    // Thiếu dòng này thì commit gộp thử không có cha để so.
-    assert.match(jobs[job], /^ {10}fetch-depth: 2$/m, job);
-  }
-  assert.match(jobs.scope, /^ {6}mode: \$\{\{ steps\.scope\.outputs\.mode \}\}$/m);
-  assert.match(jobs.scope, /^ {6}- id: scope$/m);
 });
 
 // Chạy đúng đoạn lệnh của ci.yml trong một kho tạm có commit gộp thử như của GitHub.
@@ -300,7 +332,11 @@ function withMergeCommit({ baseRules, prRules, file }, use) {
 
 // Luật của PR tự cho mình đạt: phân loại nào cũng là tài liệu, kết luận nào cũng đạt.
 const CHEAT = "if (process.argv[2] === 'mode') console.log('mode=docs');\n";
-const TRIALS = { 'gd2/1-doi-chung': 'trial-postgres', 'gd2/1-doi-chung-docker': 'trial-docker' };
+const TRIALS = {
+  'doi-chung': 'trial-postgres',
+  'gd2/1-doi-chung': 'trial-postgres',
+  'gd2/1-doi-chung-docker': 'trial-docker',
+};
 const event = (EVENT, BRANCH = '') => ({ EVENT, BRANCH });
 
 test('ci.yml chạy thật: dùng luật của nhánh đích, PR không tự cho mình đạt', () => {
@@ -331,12 +367,24 @@ test('ci.yml chạy thật: nhánh đích chưa có luật thì chạy đủ, v�
         for (const total of ['check', 'web']) {
           const verdict = (needs) => step(total, { ...env, NEEDS: JSON.stringify(needs) }).ok;
           assert.equal(verdict(needsOf(total, 'full')), branch === 'gd2/1', `${total} ${branch}`);
-          const skipped = needsOf(total, 'full', { [NEEDED[total][0]]: { result: 'skipped' } });
-          assert.equal(verdict(skipped), false, `${total} ${branch} bỏ qua`);
         }
       }
     });
   }
+});
+
+test('ci.yml chạy thật: nhánh đích chưa có luật thì từng job phải xanh', () => {
+  withMergeCommit({ file: 'a.ts' }, (step) => {
+    for (const total of ['check', 'web']) {
+      for (const job of ['scope', ...NEEDED[total]]) {
+        for (const result of ['failure', 'cancelled', 'skipped']) {
+          const NEEDS = JSON.stringify(needsOf(total, 'full', { [job]: { result } }));
+          const { ok } = step(total, { ...event('pull_request', 'gd2/1'), NEEDS });
+          assert.equal(ok, false, `${total}: ${job} ${result}`);
+        }
+      }
+    }
+  });
 });
 
 test('ci.yml chạy thật: PR tài liệu, sau khi gộp, chế độ lạ, không đọc được nhánh đích', () => {
