@@ -2,7 +2,7 @@
 
 **Đọc trước:** [phần chung](README.md); đặc tả 11.4, 11.5; `deploy/README.md`; `apps/api/src/db/client.ts`, `main.ts`, `worker.ts`, `cli/create-admin.ts`. Đối chiếu mã ở `dev` `09318fe`.
 
-**Bản nháp, chờ chủ dự án duyệt. Chưa viết mã.** Nên xong trước khi cài máy chủ thật: lúc đó chưa có CSDL nào phải chuyển đổi.
+**Chủ dự án đã duyệt 30/12/2026. Chưa viết mã.** Phải xong trước khi cài máy chủ thật: lúc đó chưa có CSDL nào phải chuyển đổi.
 
 ## Vì sao làm
 
@@ -25,7 +25,7 @@ API, tiến trình nền và bước đổi cấu trúc CSDL đang dùng chung t
 - **Dữ liệu, bảng, API:** không đổi, không có migration mới.
 - **Vận hành:** thêm hai biến môi trường. Cài mới và nâng cấp có đổi cấu trúc CSDL thêm một lệnh.
 
-## Cần chủ dự án duyệt
+## Chủ dự án đã duyệt (30/12/2026, đồng ý cả hai đề xuất)
 
 | # | Câu hỏi | Đề xuất |
 |---|---|---|
