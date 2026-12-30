@@ -656,6 +656,51 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       return row!;
     };
 
+    const snapshotTeamsAndUsers = async (
+      teamIds: readonly number[],
+      userIds: readonly number[],
+    ) => {
+      const teamRows =
+        teamIds.length === 0
+          ? []
+          : await db
+              .select({
+                id: teams.id,
+                version: teams.version,
+                updated_by: teams.updated_by,
+                updated_at: teams.updated_at,
+              })
+              .from(teams)
+              .where(inArray(teams.id, [...teamIds]));
+      const userRows =
+        userIds.length === 0
+          ? []
+          : await db
+              .select({
+                id: users.id,
+                team_id: users.team_id,
+                version: users.version,
+                updated_by: users.updated_by,
+                updated_at: users.updated_at,
+              })
+              .from(users)
+              .where(inArray(users.id, [...userIds]));
+      return {
+        teams: Object.fromEntries(
+          teamRows.map(({ id, version, updated_by, updated_at }) => [
+            id,
+            { version, updated_by, updated_at },
+          ]),
+        ) as Record<number, Awaited<ReturnType<typeof teamRowOf>>>,
+        users: Object.fromEntries(
+          userRows.map(({ id, team_id, version, updated_by, updated_at }) => [
+            id,
+            { team_id, version, updated_by, updated_at },
+          ]),
+        ) as Record<number, Awaited<ReturnType<typeof userRowOf>>>,
+      };
+    };
+
     const expectTeamBumped = (
       after: { version: number; updated_by: number | null; updated_at: Date },
       expectedVersion: number,
@@ -901,8 +946,9 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       const createdUser = (res.body as { user: UserDto }).user;
       expectCreatedAtVersionOne(createdUser);
       expect(createdUser.team_id).toBe(team.id);
-      expect((await userRowOf(createdUser.id)).team_id).toBe(team.id);
-      expectTeamBumped(await teamRowOf(team.id), 2, secondAdmin.id);
+      const snapAfter = await snapshotTeamsAndUsers([team.id], [createdUser.id]);
+      expectUserMoved(snapAfter.users[createdUser.id]!, team.id, 1, secondAdmin.id);
+      expectTeamBumped(snapAfter.teams[team.id]!, 2, secondAdmin.id);
       expect(
         await getAuditRowsAfter(db, auditBefore, { entity: 'team', entityId: String(team.id) }),
       ).toHaveLength(0);
@@ -1037,12 +1083,12 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         const engB2 = await createUser({ team_id: teamB.id });
         const engC1 = await createUser({ team_id: teamC.id });
 
-        const aBefore = await versionOf(db, 'team', teamA.id);
-        const bBefore = await versionOf(db, 'team', teamB.id);
-        const cBefore = await versionOf(db, 'team', teamC.id);
-        const dBefore = await versionOf(db, 'team', teamD.id);
         await backdateTeams([teamA.id, teamB.id, teamC.id, teamD.id]);
         await backdateUsers([engB1.id, engB2.id, engC1.id]);
+        const before = await snapshotTeamsAndUsers(
+          [teamA.id, teamB.id, teamC.id, teamD.id],
+          [engB1.id, engB2.id, engC1.id],
+        );
 
         const [teamRes, userRes] = await Promise.all([
           put(
@@ -1052,32 +1098,53 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
               lead_user_id: lead.id,
               active: true,
               member_ids: [engB1.id, engC1.id],
-              base_version: aBefore,
+              base_version: before.teams[teamA.id]!.version,
             },
             sess1,
           ),
-          put(`/users/${engB2.id}`, { ...userBody({ team_id: teamD.id }), base_version: 1 }, sess2),
+          put(
+            `/users/${engB2.id}`,
+            { ...userBody({ team_id: teamD.id }), base_version: before.users[engB2.id]!.version },
+            sess2,
+          ),
         ]);
 
         expect(teamRes.status).toBe(200);
         expect(userRes.status).toBe(200);
 
-        const aAfter = await teamRowOf(teamA.id);
-        const bAfter = await teamRowOf(teamB.id);
-        const cAfter = await teamRowOf(teamC.id);
-        const dAfter = await teamRowOf(teamD.id);
-        expect(aAfter.version - aBefore).toBe(1);
-        expect(bAfter.version - bBefore).toBe(2);
-        expect(cAfter.version - cBefore).toBe(1);
-        expect(dAfter.version - dBefore).toBe(1);
-        expect(aAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
-        expect(bAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
-        expect(cAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
-        expect(dAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
+        const after = await snapshotTeamsAndUsers(
+          [teamA.id, teamB.id, teamC.id, teamD.id],
+          [engB1.id, engB2.id, engC1.id],
+        );
+        expectTeamBumped(after.teams[teamA.id]!, before.teams[teamA.id]!.version + 1, admin.id);
+        expect(after.teams[teamB.id]!.version).toBe(before.teams[teamB.id]!.version + 2);
+        expect(after.teams[teamB.id]!.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
+        expect([admin.id, secondAdmin.id]).toContain(after.teams[teamB.id]!.updated_by);
+        expectTeamBumped(after.teams[teamC.id]!, before.teams[teamC.id]!.version + 1, admin.id);
+        expectTeamBumped(
+          after.teams[teamD.id]!,
+          before.teams[teamD.id]!.version + 1,
+          secondAdmin.id,
+        );
 
-        expect((await userRowOf(engB1.id)).team_id).toBe(teamA.id);
-        expect((await userRowOf(engC1.id)).team_id).toBe(teamA.id);
-        expect((await userRowOf(engB2.id)).team_id).toBe(teamD.id);
+        expectUserMoved(
+          after.users[engB1.id]!,
+          teamA.id,
+          before.users[engB1.id]!.version + 1,
+          admin.id,
+        );
+        expectUserMoved(
+          after.users[engC1.id]!,
+          teamA.id,
+          before.users[engC1.id]!.version + 1,
+          admin.id,
+        );
+        expectUserMoved(
+          after.users[engB2.id]!,
+          teamD.id,
+          before.users[engB2.id]!.version + 1,
+          secondAdmin.id,
+        );
       }
 
       // Pair 2: Overlapping target user engShared (in inactive B) — teamA takes [engShared, engC1] while user edit moves engShared to active D.
@@ -1090,10 +1157,12 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         const engShared = await createUser({ team_id: teamB.id });
         const engC1 = await createUser({ team_id: teamC.id });
 
-        const aBefore = await versionOf(db, 'team', teamA.id);
-        const bBefore = await versionOf(db, 'team', teamB.id);
-        const cBefore = await versionOf(db, 'team', teamC.id);
-        const dBefore = await versionOf(db, 'team', teamD.id);
+        await backdateTeams([teamA.id, teamB.id, teamC.id, teamD.id]);
+        await backdateUsers([engShared.id, engC1.id]);
+        const before = await snapshotTeamsAndUsers(
+          [teamA.id, teamB.id, teamC.id, teamD.id],
+          [engShared.id, engC1.id],
+        );
 
         const [teamRes, userRes] = await Promise.all([
           put(
@@ -1103,33 +1172,65 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
               lead_user_id: lead.id,
               active: true,
               member_ids: [engShared.id, engC1.id],
-              base_version: aBefore,
+              base_version: before.teams[teamA.id]!.version,
             },
             sess1,
           ),
           put(
             `/users/${engShared.id}`,
-            { ...userBody({ team_id: teamD.id }), base_version: 1 },
+            {
+              ...userBody({ team_id: teamD.id }),
+              base_version: before.users[engShared.id]!.version,
+            },
             sess2,
           ),
         ]);
 
-        const aDiff = (await versionOf(db, 'team', teamA.id)) - aBefore;
-        const bDiff = (await versionOf(db, 'team', teamB.id)) - bBefore;
-        const cDiff = (await versionOf(db, 'team', teamC.id)) - cBefore;
-        const dDiff = (await versionOf(db, 'team', teamD.id)) - dBefore;
+        const after = await snapshotTeamsAndUsers(
+          [teamA.id, teamB.id, teamC.id, teamD.id],
+          [engShared.id, engC1.id],
+        );
 
         if (teamRes.status === 200) {
-          expect(errorOf(userRes)).toEqual(staleVersion(2));
-          expect([aDiff, bDiff, cDiff, dDiff]).toEqual([1, 1, 1, 0]);
-          expect((await userRowOf(engShared.id)).team_id).toBe(teamA.id);
-          expect((await userRowOf(engC1.id)).team_id).toBe(teamA.id);
+          expect(errorOf(userRes)).toEqual(staleVersion(before.users[engShared.id]!.version + 1));
+          expectTeamBumped(after.teams[teamA.id]!, before.teams[teamA.id]!.version + 1, admin.id);
+          expectTeamBumped(after.teams[teamB.id]!, before.teams[teamB.id]!.version + 1, admin.id);
+          expectTeamBumped(after.teams[teamC.id]!, before.teams[teamC.id]!.version + 1, admin.id);
+          expect(after.teams[teamD.id]).toEqual(before.teams[teamD.id]);
+          expectUserMoved(
+            after.users[engShared.id]!,
+            teamA.id,
+            before.users[engShared.id]!.version + 1,
+            admin.id,
+          );
+          expectUserMoved(
+            after.users[engC1.id]!,
+            teamA.id,
+            before.users[engC1.id]!.version + 1,
+            admin.id,
+          );
         } else {
           expect(userRes.status).toBe(200);
           expect(errorOf(teamRes)).toMatchObject({ status: 409, code: 'CONFLICT' });
-          expect([aDiff, bDiff, cDiff, dDiff]).toEqual([0, 1, 0, 1]);
-          expect((await userRowOf(engShared.id)).team_id).toBe(teamD.id);
-          expect((await userRowOf(engC1.id)).team_id).toBe(teamC.id);
+          expect(after.teams[teamA.id]).toEqual(before.teams[teamA.id]);
+          expectTeamBumped(
+            after.teams[teamB.id]!,
+            before.teams[teamB.id]!.version + 1,
+            secondAdmin.id,
+          );
+          expect(after.teams[teamC.id]).toEqual(before.teams[teamC.id]);
+          expectTeamBumped(
+            after.teams[teamD.id]!,
+            before.teams[teamD.id]!.version + 1,
+            secondAdmin.id,
+          );
+          expectUserMoved(
+            after.users[engShared.id]!,
+            teamD.id,
+            before.users[engShared.id]!.version + 1,
+            secondAdmin.id,
+          );
+          expect(after.users[engC1.id]).toEqual(before.users[engC1.id]);
         }
       }
     });
