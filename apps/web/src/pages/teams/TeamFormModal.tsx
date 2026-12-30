@@ -77,6 +77,7 @@ export interface TeamFormModalProps {
   submitError: unknown;
   conflict: (LatestRecord<TeamDto> & { reload: () => void }) | null;
   partialCreatedTeam: TeamDto | null;
+  needsMembers?: boolean;
   settledTeam: TeamDto | undefined;
   isTeamsListFetching?: boolean;
   deniedCandidateStations?: ReadonlySet<number>;
@@ -110,6 +111,7 @@ function TeamFormBody({
   submitError,
   conflict,
   partialCreatedTeam,
+  needsMembers = false,
   settledTeam,
   isTeamsListFetching = false,
   deniedCandidateStations,
@@ -522,14 +524,22 @@ function TeamFormBody({
   const leadDisabled =
     isSubmitting || !canManageTeams || effectiveStationId === null || !candidatesReady;
 
+  const isSessionRecovery =
+    syncPhase === 'session_refresh_failed' || syncPhase === 'refreshing_session';
+  const isLegacyConflictError =
+    submitError instanceof ApiRequestError && submitError.code === 'CONFLICT';
   const showInDialogSessionRefreshFailed = syncPhase === 'session_refresh_failed';
   const showCreatedWithoutMembers =
-    conflict === null && partialCreatedTeam !== null && submitError !== null;
-  const showInDialogUnsettledAlert =
     conflict === null &&
-    isBlockedByUnsettled &&
-    syncPhase !== 'session_refresh_failed' &&
-    syncPhase !== 'refreshing_session';
+    needsMembers &&
+    submitError !== null &&
+    (!isSessionRecovery || isLegacyConflictError);
+  const showInDialogUnsettledAlert =
+    conflict === null && isBlockedByUnsettled && !isSessionRecovery;
+  const effectiveGeneralError =
+    conflict !== null || showCreatedWithoutMembers || (isSessionRecovery && !isLegacyConflictError)
+      ? null
+      : mappedErrors.general;
   const hasAnyNotice =
     conflict !== null ||
     showCreatedWithoutMembers ||
@@ -546,7 +556,7 @@ function TeamFormBody({
         conflict?.status === 'missing' ? t('common:close') : t('teams:teams.actions.cancel')
       }
       submitDisabled={submitDisabled}
-      generalError={conflict !== null ? null : mappedErrors.general}
+      generalError={effectiveGeneralError}
       notice={
         hasAnyNotice ? (
           <>
@@ -559,6 +569,12 @@ function TeamFormBody({
                     name: partialCreatedTeam.name,
                   })}
                 </span>
+                {mappedErrors.general ? (
+                  <>
+                    <br />
+                    <span style={WRAPPABLE_NOTICE_STYLE}>{mappedErrors.general}</span>
+                  </>
+                ) : null}
               </AdminAlert>
             ) : null}
 
@@ -907,7 +923,9 @@ function EditTeamModalHost(props: EditTeamModalHostProps) {
   } = props;
 
   const matchingSettled =
-    settledTeam !== undefined && settledTeam.id === target.teamId ? settledTeam : null;
+    settledTeam !== undefined && settledTeam.id === target.teamId && isUsableTeam(settledTeam)
+      ? settledTeam
+      : null;
 
   const [latchedBaseTeam, setLatchedBaseTeam] = useState<TeamDto | null>(() => matchingSettled);
 

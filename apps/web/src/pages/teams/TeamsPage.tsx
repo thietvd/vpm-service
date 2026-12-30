@@ -47,6 +47,7 @@ interface TeamModalSession {
   openSeq: number;
   target: TeamModalTarget;
   partial: TeamDto | null;
+  needsMembers: boolean;
   phase: TeamModalPhase;
 }
 
@@ -119,6 +120,7 @@ export function TeamsPage() {
   const openSeqRef = useRef(0);
   const modalSessionRef = useRef<TeamModalSession | null>(null);
   const isSavingLocalRef = useRef(false);
+  const handlingWriteRef = useRef(false);
   const deniedTeamsErrorRef = useRef<{
     userId: number | null;
     keyHash: string;
@@ -390,6 +392,7 @@ export function TeamsPage() {
         openSeq: nextOpenSeq,
       },
       partial: null,
+      needsMembers: false,
       phase: { kind: 'idle' },
     });
   };
@@ -409,6 +412,7 @@ export function TeamsPage() {
         listQueryKey: teamsQueryKey,
       },
       partial: null,
+      needsMembers: false,
       phase: { kind: 'idle' },
     });
   };
@@ -445,6 +449,7 @@ export function TeamsPage() {
       commitModalSession({
         ...active,
         partial: active.partial !== null ? record : null,
+        needsMembers: false,
         phase: { kind: 'idle' },
       });
     },
@@ -452,7 +457,11 @@ export function TeamsPage() {
   );
 
   const handleCandidatesDenied = useCallback(
-    (stationId: number) => {
+    (openSeq: number, stationId: number) => {
+      const active = modalSessionRef.current;
+      if (active === null || active.openSeq !== openSeq) {
+        return;
+      }
       setDeniedCandidateState((prev) => {
         const base = prev.userId === userId ? prev.stations : EMPTY_STATION_SET;
         if (base.has(stationId)) {
@@ -467,7 +476,11 @@ export function TeamsPage() {
   );
 
   const handleCandidatesRetry = useCallback(
-    (stationId: number) => {
+    (openSeq: number, stationId: number) => {
+      const active = modalSessionRef.current;
+      if (active === null || active.openSeq !== openSeq) {
+        return;
+      }
       setDeniedCandidateState((prev) => {
         const base = prev.userId === userId ? prev.stations : EMPTY_STATION_SET;
         if (!base.has(stationId)) {
@@ -594,8 +607,23 @@ export function TeamsPage() {
     },
     [handleStationChanged, activeOpenSeq],
   );
+  const onModalCandidatesDenied = useCallback(
+    (stationId: number) => {
+      handleCandidatesDenied(activeOpenSeq, stationId);
+    },
+    [handleCandidatesDenied, activeOpenSeq],
+  );
+  const onModalCandidatesRetry = useCallback(
+    (stationId: number) => {
+      handleCandidatesRetry(activeOpenSeq, stationId);
+    },
+    [handleCandidatesRetry, activeOpenSeq],
+  );
 
   const handleModalSubmit = async (payload: TeamFormSubmitPayload) => {
+    if (handlingWriteRef.current) {
+      return;
+    }
     const capturedScope = scopeGenAtRender;
     const currentSession = modalSessionRef.current;
 
@@ -643,55 +671,60 @@ export function TeamsPage() {
       }
 
       commitModalSession({ ...currentSession, phase: { kind: 'idle' } });
-      const result = await mutations.update({
-        id: payload.id,
-        input: payload.input,
-        beforeTeam: payload.beforeTeam,
-        expectedScope: capturedScope,
-      });
-      if (!mountedRef.current || modalSessionRef.current?.openSeq !== payload.openSeq) {
-        return;
-      }
-      if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
-        openSeqRef.current += 1;
-        commitModalSession(null);
-        setSavedTeamName(result.data.name);
-      } else if (result.status === 'error') {
-        if (isStaleVersionError(result.error)) {
-          modalSessionRef.current = {
-            ...modalSessionRef.current,
-            phase: { kind: 'conflict' },
-          };
-          await queryClient.cancelQueries({
-            queryKey: currentModal.listQueryKey,
-            exact: true,
-          });
-          if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
-            return;
-          }
-          const listKeyHash = hashKey(currentModal.listQueryKey);
-          const isKeyDenied =
-            deniedTeamsErrorRef.current !== null &&
-            deniedTeamsErrorRef.current.userId === userId &&
-            deniedTeamsErrorRef.current.keyHash === listKeyHash;
-          if (!isKeyDenied) {
-            void queryClient.invalidateQueries({
+      handlingWriteRef.current = true;
+      try {
+        const result = await mutations.update({
+          id: payload.id,
+          input: payload.input,
+          beforeTeam: payload.beforeTeam,
+          expectedScope: capturedScope,
+        });
+        if (!mountedRef.current || modalSessionRef.current?.openSeq !== payload.openSeq) {
+          return;
+        }
+        if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
+          openSeqRef.current += 1;
+          commitModalSession(null);
+          setSavedTeamName(result.data.name);
+        } else if (result.status === 'error') {
+          if (isStaleVersionError(result.error)) {
+            modalSessionRef.current = {
+              ...modalSessionRef.current,
+              phase: { kind: 'conflict' },
+            };
+            await queryClient.cancelQueries({
               queryKey: currentModal.listQueryKey,
               exact: true,
             });
-          }
-          if (modalSessionRef.current?.openSeq === payload.openSeq) {
+            if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
+              return;
+            }
+            const listKeyHash = hashKey(currentModal.listQueryKey);
+            const isKeyDenied =
+              deniedTeamsErrorRef.current !== null &&
+              deniedTeamsErrorRef.current.userId === userId &&
+              deniedTeamsErrorRef.current.keyHash === listKeyHash;
+            if (!isKeyDenied) {
+              void queryClient.invalidateQueries({
+                queryKey: currentModal.listQueryKey,
+                exact: true,
+              });
+            }
+            if (modalSessionRef.current?.openSeq === payload.openSeq) {
+              commitModalSession({
+                ...modalSessionRef.current,
+                phase: { kind: 'conflict' },
+              });
+            }
+          } else {
             commitModalSession({
               ...modalSessionRef.current,
-              phase: { kind: 'conflict' },
+              phase: { kind: 'error', error: result.error },
             });
           }
-        } else {
-          commitModalSession({
-            ...modalSessionRef.current,
-            phase: { kind: 'error', error: result.error },
-          });
         }
+      } finally {
+        handlingWriteRef.current = false;
       }
       return;
     }
@@ -731,50 +764,55 @@ export function TeamsPage() {
       }
 
       commitModalSession({ ...currentSession, phase: { kind: 'idle' } });
-      const result = await mutations.update({
-        id: activePartial.id,
-        input: payload.input,
-        beforeTeam: activePartial,
-        expectedScope: capturedScope,
-      });
-      if (!mountedRef.current || modalSessionRef.current?.openSeq !== payload.openSeq) {
-        return;
-      }
-      if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
-        openSeqRef.current += 1;
-        commitModalSession(null);
-        setSavedTeamName(result.data.name);
-      } else if (result.status === 'error') {
-        if (isStaleVersionError(result.error)) {
-          const listKey = teamsQueryKeyRef.current;
-          modalSessionRef.current = {
-            ...modalSessionRef.current,
-            phase: { kind: 'conflict' },
-          };
-          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
-          if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
-            return;
-          }
-          const listKeyHash = hashKey(listKey);
-          const isKeyDenied =
-            deniedTeamsErrorRef.current !== null &&
-            deniedTeamsErrorRef.current.userId === userId &&
-            deniedTeamsErrorRef.current.keyHash === listKeyHash;
-          if (!isKeyDenied) {
-            void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
-          }
-          if (modalSessionRef.current?.openSeq === payload.openSeq) {
-            commitModalSession({
+      handlingWriteRef.current = true;
+      try {
+        const result = await mutations.update({
+          id: activePartial.id,
+          input: payload.input,
+          beforeTeam: activePartial,
+          expectedScope: capturedScope,
+        });
+        if (!mountedRef.current || modalSessionRef.current?.openSeq !== payload.openSeq) {
+          return;
+        }
+        if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
+          openSeqRef.current += 1;
+          commitModalSession(null);
+          setSavedTeamName(result.data.name);
+        } else if (result.status === 'error') {
+          if (isStaleVersionError(result.error)) {
+            const listKey = teamsQueryKeyRef.current;
+            modalSessionRef.current = {
               ...modalSessionRef.current,
               phase: { kind: 'conflict' },
+            };
+            await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+            if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
+              return;
+            }
+            const listKeyHash = hashKey(listKey);
+            const isKeyDenied =
+              deniedTeamsErrorRef.current !== null &&
+              deniedTeamsErrorRef.current.userId === userId &&
+              deniedTeamsErrorRef.current.keyHash === listKeyHash;
+            if (!isKeyDenied) {
+              void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
+            }
+            if (modalSessionRef.current?.openSeq === payload.openSeq) {
+              commitModalSession({
+                ...modalSessionRef.current,
+                phase: { kind: 'conflict' },
+              });
+            }
+          } else {
+            commitModalSession({
+              ...modalSessionRef.current,
+              phase: { kind: 'error', error: result.error },
             });
           }
-        } else {
-          commitModalSession({
-            ...modalSessionRef.current,
-            phase: { kind: 'error', error: result.error },
-          });
         }
+      } finally {
+        handlingWriteRef.current = false;
       }
       return;
     }
@@ -807,51 +845,59 @@ export function TeamsPage() {
     }
 
     commitModalSession({ ...currentSession, phase: { kind: 'idle' } });
-    const result = await mutations.create({
-      input: payload.input,
-      memberIds: payload.memberIds,
-      expectedScope: capturedScope,
-    });
-    if (!mountedRef.current || modalSessionRef.current?.openSeq !== payload.openSeq) {
-      return;
-    }
-    if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
-      if (result.data.kind === 'created_without_members') {
-        const willResetFilter =
-          selectedStationIdRef.current !== null &&
-          selectedStationIdRef.current !== result.data.team.station_id;
-        const targetListHash = willResetFilter
-          ? hashKey(teamsKeys.listTeams(userId, undefined))
-          : teamsQueryKeyHashRef.current;
-        const targetAlreadyDenied =
-          deniedTeamsErrorRef.current !== null &&
-          deniedTeamsErrorRef.current.userId === userId &&
-          deniedTeamsErrorRef.current.keyHash === targetListHash;
-        if (targetAlreadyDenied) {
-          handleTeamsListDenied(payload.openSeq);
-          return;
-        }
-        if (willResetFilter) {
-          setSelectedStationId(null);
-        }
-        const nextPhase: TeamModalPhase = isStaleVersionError(result.data.error)
-          ? { kind: 'conflict' }
-          : { kind: 'error', error: result.data.error };
-        commitModalSession({
-          ...modalSessionRef.current,
-          partial: result.data.team,
-          phase: nextPhase,
-        });
+    handlingWriteRef.current = true;
+    try {
+      const result = await mutations.create({
+        input: payload.input,
+        memberIds: payload.memberIds,
+        expectedScope: capturedScope,
+        shouldContinue: () =>
+          mountedRef.current && modalSessionRef.current?.openSeq === payload.openSeq,
+      });
+      if (!mountedRef.current || modalSessionRef.current?.openSeq !== payload.openSeq) {
         return;
       }
-      openSeqRef.current += 1;
-      commitModalSession(null);
-      setSavedTeamName(result.data.team.name);
-    } else if (result.status === 'error') {
-      commitModalSession({
-        ...modalSessionRef.current,
-        phase: { kind: 'error', error: result.error },
-      });
+      if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
+        if (result.data.kind === 'created_without_members') {
+          const willResetFilter =
+            selectedStationIdRef.current !== null &&
+            selectedStationIdRef.current !== result.data.team.station_id;
+          const targetListHash = willResetFilter
+            ? hashKey(teamsKeys.listTeams(userId, undefined))
+            : teamsQueryKeyHashRef.current;
+          const targetAlreadyDenied =
+            deniedTeamsErrorRef.current !== null &&
+            deniedTeamsErrorRef.current.userId === userId &&
+            deniedTeamsErrorRef.current.keyHash === targetListHash;
+          if (targetAlreadyDenied) {
+            handleTeamsListDenied(payload.openSeq);
+            return;
+          }
+          if (willResetFilter) {
+            setSelectedStationId(null);
+          }
+          const nextPhase: TeamModalPhase = isStaleVersionError(result.data.error)
+            ? { kind: 'conflict' }
+            : { kind: 'error', error: result.data.error };
+          commitModalSession({
+            ...modalSessionRef.current,
+            partial: result.data.team,
+            needsMembers: true,
+            phase: nextPhase,
+          });
+          return;
+        }
+        openSeqRef.current += 1;
+        commitModalSession(null);
+        setSavedTeamName(result.data.team.name);
+      } else if (result.status === 'error') {
+        commitModalSession({
+          ...modalSessionRef.current,
+          phase: { kind: 'error', error: result.error },
+        });
+      }
+    } finally {
+      handlingWriteRef.current = false;
     }
   };
 
@@ -1087,14 +1133,15 @@ export function TeamsPage() {
         submitError={modalSession?.phase.kind === 'error' ? modalSession.phase.error : null}
         conflict={hasConflict && !blockingSessionSync ? latestTeam : null}
         partialCreatedTeam={partialCreatedTeam}
+        needsMembers={modalSession?.needsMembers ?? false}
         settledTeam={settledTeam}
         isTeamsListFetching={teamsQuery.isFetching}
         deniedCandidateStations={deniedCandidateStations}
         onLatestLoaded={onModalLatestLoaded}
         onClose={onModalClose}
         onStationChanged={onModalStationChanged}
-        onCandidatesDenied={handleCandidatesDenied}
-        onCandidatesRetry={handleCandidatesRetry}
+        onCandidatesDenied={onModalCandidatesDenied}
+        onCandidatesRetry={onModalCandidatesRetry}
         onRetryTeamsList={handleRetryTeamsList}
         onRetrySessionRefresh={() => void handleRetrySessionRefresh()}
         onSubmit={handleModalSubmit}

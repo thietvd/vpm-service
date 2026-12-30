@@ -45,6 +45,7 @@ export interface CreateTeamMutationInput {
   input: CreateTeamInput;
   memberIds?: readonly number[];
   expectedScope: number;
+  shouldContinue: () => boolean;
 }
 
 export interface UpdateTeamMutationInput {
@@ -106,6 +107,7 @@ export function useTeamMutations(): TeamMutationsHandle {
       input,
       memberIds,
       expectedScope,
+      shouldContinue,
     }: CreateTeamMutationInput): Promise<TeamCreateResult> => {
       const result = await runScopedWrite<TeamCreateData>(deps, {
         ready: isReadyNow(),
@@ -122,6 +124,9 @@ export function useTeamMutations(): TeamMutationsHandle {
             return { kind: 'created', team: created };
           }
           ctx.assertScope();
+          if (!shouldContinue()) {
+            return { kind: 'created_without_members', team: created, error: null };
+          }
           try {
             const updated = await updateTeam(http, created.id, {
               name: created.name,

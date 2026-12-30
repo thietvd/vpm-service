@@ -43,6 +43,14 @@ export function filterEligibleLeads(candidates: readonly TeamCandidateDto[]): Te
   return candidates.filter((candidate) => candidate.roles.includes(TEAM_LEAD_ROLE_CODE));
 }
 
+function isUsableTeamMember(member: unknown): boolean {
+  if (typeof member !== 'object' || member === null) {
+    return false;
+  }
+  const id = (member as { id?: unknown }).id;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1;
+}
+
 export function isUsableTeam(record: unknown): record is TeamDto {
   if (typeof record !== 'object' || record === null) {
     return false;
@@ -50,6 +58,7 @@ export function isUsableTeam(record: unknown): record is TeamDto {
   const candidate = record as Partial<TeamDto>;
   return (
     Array.isArray(candidate.members) &&
+    candidate.members.every(isUsableTeamMember) &&
     typeof candidate.version === 'number' &&
     Number.isSafeInteger(candidate.version) &&
     candidate.version >= 1
