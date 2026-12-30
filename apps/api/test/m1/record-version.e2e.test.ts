@@ -1,6 +1,6 @@
 import type { Server } from 'node:http';
 import type { RoleDto, StationDto, TeamDto, UserDto } from '@vpm/shared';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
@@ -611,9 +611,31 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
   });
 
   describe('Team and station record versions (#134, T10-04..T10-09)', () => {
+    const OLD_TS = new Date('2025-01-01T00:00:00.000Z');
+
+    const backdateTeams = async (ids: readonly number[]) => {
+      if (ids.length === 0) return;
+      await db
+        .update(teams)
+        .set({ updated_at: OLD_TS })
+        .where(inArray(teams.id, [...ids]));
+    };
+
+    const backdateUsers = async (ids: readonly number[]) => {
+      if (ids.length === 0) return;
+      await db
+        .update(users)
+        .set({ updated_at: OLD_TS })
+        .where(inArray(users.id, [...ids]));
+    };
+
     const teamRowOf = async (id: number) => {
       const [row] = await db
-        .select({ version: teams.version, updated_by: teams.updated_by })
+        .select({
+          version: teams.version,
+          updated_by: teams.updated_by,
+          updated_at: teams.updated_at,
+        })
         .from(teams)
         .where(eq(teams.id, id))
         .limit(1);
@@ -622,11 +644,43 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
 
     const userRowOf = async (id: number) => {
       const [row] = await db
-        .select({ team_id: users.team_id, version: users.version })
+        .select({
+          team_id: users.team_id,
+          version: users.version,
+          updated_by: users.updated_by,
+          updated_at: users.updated_at,
+        })
         .from(users)
         .where(eq(users.id, id))
         .limit(1);
       return row!;
+    };
+
+    const expectTeamBumped = (
+      after: { version: number; updated_by: number | null; updated_at: Date },
+      expectedVersion: number,
+      expectedUpdatedBy: number,
+    ) => {
+      expect(after.version).toBe(expectedVersion);
+      expect(after.updated_by).toBe(expectedUpdatedBy);
+      expect(after.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
+    };
+
+    const expectUserMoved = (
+      after: {
+        team_id: number | null;
+        version: number;
+        updated_by: number | null;
+        updated_at: Date;
+      },
+      expectedTeamId: number | null,
+      expectedVersion: number,
+      expectedUpdatedBy: number,
+    ) => {
+      expect(after.team_id).toBe(expectedTeamId);
+      expect(after.version).toBe(expectedVersion);
+      expect(after.updated_by).toBe(expectedUpdatedBy);
+      expect(after.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
     };
 
     async function createTeamForT10(
@@ -660,6 +714,9 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       const eng1 = await createUser();
       const eng2 = await createUser();
       const team = await createTeamForT10(lead.id, 'T10-04 Team');
+      await backdateTeams([team.id]);
+      await backdateUsers([lead.id, eng1.id, eng2.id]);
+      const eng2Before = await userRowOf(eng2.id);
 
       const sessionA = await loginFresh(db, server, admin.username, admin.password);
       const sessionB = await loginFresh(db, server, secondAdmin.username, secondAdmin.password);
@@ -678,8 +735,11 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       );
       expect(resA.status).toBe(200);
       expect((resA.body as TeamDto).version).toBe(2);
-      expect(await versionOf(db, 'team', team.id)).toBe(2);
+      expectTeamBumped(await teamRowOf(team.id), 2, admin.id);
+      expectUserMoved(await userRowOf(eng1.id), team.id, 2, admin.id);
 
+      const teamSnapAfterA = await teamRowOf(team.id);
+      const eng1SnapAfterA = await userRowOf(eng1.id);
       const auditBefore = await getMaxAuditId(db);
 
       // B submits eng2 with stale base_version 1 -> 409 STALE_VERSION (current_version: 2).
@@ -703,14 +763,18 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         [eng1.id],
         'T10-04: team must keep only KTV 1',
       );
-      expect(await userRowOf(eng2.id)).toEqual({ team_id: null, version: 1 });
+      expect(await teamRowOf(team.id)).toEqual(teamSnapAfterA);
+      expect(await userRowOf(eng1.id)).toEqual(eng1SnapAfterA);
+      expect(await userRowOf(eng2.id)).toEqual(eng2Before);
       expect(await getMaxAuditId(db)).toBe(auditBefore);
     });
 
-    it('T10-05a: PUT /users/{id} moving a user into team X bumps X by 1 with updated_by and no extra team audit', async () => {
+    it('T10-05a: PUT /users/{id} moving a user into team X bumps X by 1 with updated_by, updated_at, user.team_id, and no extra team audit', async () => {
       const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
       const eng = await createUser();
       const teamX = await createTeamForT10(lead.id, 'T10-05a Team');
+      await backdateTeams([teamX.id]);
+      await backdateUsers([eng.id]);
       const auditBefore = await getMaxAuditId(db);
 
       const res = await put(
@@ -720,7 +784,9 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       );
       expect(res.status).toBe(200);
       expect((res.body as UserDto).version).toBe(2);
-      expect(await teamRowOf(teamX.id)).toEqual({ version: 2, updated_by: secondAdmin.id });
+      expect((res.body as UserDto).team_id).toBe(teamX.id);
+      expectTeamBumped(await teamRowOf(teamX.id), 2, secondAdmin.id);
+      expectUserMoved(await userRowOf(eng.id), teamX.id, 2, secondAdmin.id);
       expect(
         await getAuditRowsAfter(db, auditBefore, { entity: 'team', entityId: String(teamX.id) }),
       ).toHaveLength(0);
@@ -735,11 +801,14 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       expect(errorOf(stale)).toEqual(staleVersion(2));
     });
 
-    it('T10-05b: PUT /users/{id} removing a user from team X bumps X by 1 with updated_by and no extra team audit', async () => {
+    it('T10-05b: PUT /users/{id} removing a user from team X bumps X by 1 with updated_by, updated_at, user.team_id=null, and no extra team audit', async () => {
       const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
       const teamX = await createTeamForT10(lead.id, 'T10-05b Team');
       const eng = await createUser({ team_id: teamX.id });
       expect(await versionOf(db, 'team', teamX.id)).toBe(2);
+      expect((await userRowOf(eng.id)).team_id).toBe(teamX.id);
+      await backdateTeams([teamX.id]);
+      await backdateUsers([eng.id]);
       const auditBefore = await getMaxAuditId(db);
 
       const res = await put(
@@ -749,7 +818,9 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       );
       expect(res.status).toBe(200);
       expect((res.body as UserDto).version).toBe(2);
-      expect(await teamRowOf(teamX.id)).toEqual({ version: 3, updated_by: secondAdmin.id });
+      expect((res.body as UserDto).team_id).toBeNull();
+      expectTeamBumped(await teamRowOf(teamX.id), 3, secondAdmin.id);
+      expectUserMoved(await userRowOf(eng.id), null, 2, secondAdmin.id);
       expect(
         await getAuditRowsAfter(db, auditBefore, { entity: 'team', entityId: String(teamX.id) }),
       ).toHaveLength(0);
@@ -764,22 +835,28 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       expect(errorOf(stale)).toEqual(staleVersion(3));
     });
 
-    it('T10-05c: PUT /users/{id} moving a user from inactive team X to team Y bumps both once; name-only edit bumps neither', async () => {
+    it('T10-05c: PUT /users/{id} moving a user from inactive team X to team Y bumps both once with updated_at; name-only edit bumps neither', async () => {
       const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
       const teamX = await createTeamForT10(lead.id, 'T10-05c Inactive', hnId, false);
       const teamY = await createTeamForT10(lead.id, 'T10-05c Active', hnId, true);
       const eng = await createUser({ team_id: teamX.id });
       expect(await versionOf(db, 'team', teamX.id)).toBe(2);
       expect(await versionOf(db, 'team', teamY.id)).toBe(1);
+      await backdateTeams([teamX.id, teamY.id]);
+      await backdateUsers([eng.id, lead.id]);
+      const teamXBeforeRename = await teamRowOf(teamX.id);
+      const teamYBeforeRename = await teamRowOf(teamY.id);
 
-      // Name-only edit on member and lead does not bump teamX.
+      // Name-only edit on member and lead does not bump teamX or teamY (including updated_at).
       const renameMember = await put(
         `/users/${eng.id}`,
         { ...userBody({ full_name: 'Renamed Member', team_id: teamX.id }), base_version: 1 },
         secondAdmin,
       );
       expect(renameMember.status).toBe(200);
-      expect(await teamRowOf(teamX.id)).toEqual({ version: 2, updated_by: admin.id });
+      expect(await teamRowOf(teamX.id)).toEqual(teamXBeforeRename);
+      expect(await teamRowOf(teamY.id)).toEqual(teamYBeforeRename);
+      expectUserMoved(await userRowOf(eng.id), teamX.id, 2, secondAdmin.id);
 
       const renameLead = await put(
         `/users/${lead.id}`,
@@ -790,10 +867,11 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         secondAdmin,
       );
       expect(renameLead.status).toBe(200);
-      expect(await teamRowOf(teamX.id)).toEqual({ version: 2, updated_by: admin.id });
-      expect(await teamRowOf(teamY.id)).toEqual({ version: 1, updated_by: admin.id });
+      expect(await teamRowOf(teamX.id)).toEqual(teamXBeforeRename);
+      expect(await teamRowOf(teamY.id)).toEqual(teamYBeforeRename);
 
-      // Move eng from inactive teamX to active teamY -> both bump by 1, updated_by = secondAdmin.id.
+      // Move eng from inactive teamX to active teamY -> both bump by 1 with updated_by & updated_at.
+      await backdateUsers([eng.id]);
       const auditBefore = await getMaxAuditId(db);
       const moveRes = await put(
         `/users/${eng.id}`,
@@ -801,14 +879,16 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         secondAdmin,
       );
       expect(moveRes.status).toBe(200);
-      expect(await teamRowOf(teamX.id)).toEqual({ version: 3, updated_by: secondAdmin.id });
-      expect(await teamRowOf(teamY.id)).toEqual({ version: 2, updated_by: secondAdmin.id });
+      expectTeamBumped(await teamRowOf(teamX.id), 3, secondAdmin.id);
+      expectTeamBumped(await teamRowOf(teamY.id), 2, secondAdmin.id);
+      expectUserMoved(await userRowOf(eng.id), teamY.id, 3, secondAdmin.id);
       expect(await getAuditRowsAfter(db, auditBefore, { entity: 'team' })).toHaveLength(0);
     });
 
-    it('T10-06: POST /users with team_id bumps the assigned team by 1 with updated_by and no extra team audit', async () => {
+    it('T10-06: POST /users with team_id bumps the assigned team by 1 with updated_by, updated_at, user.team_id, and no extra team audit', async () => {
       const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
       const team = await createTeamForT10(lead.id, 'T10-06 Team');
+      await backdateTeams([team.id]);
       const auditBefore = await getMaxAuditId(db);
 
       const body = userBody({ team_id: team.id });
@@ -818,8 +898,11 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         username: uniqueName('t10.post.'),
       });
       expect(res.status).toBe(201);
-      expectCreatedAtVersionOne((res.body as { user: UserDto }).user);
-      expect(await teamRowOf(team.id)).toEqual({ version: 2, updated_by: secondAdmin.id });
+      const createdUser = (res.body as { user: UserDto }).user;
+      expectCreatedAtVersionOne(createdUser);
+      expect(createdUser.team_id).toBe(team.id);
+      expect((await userRowOf(createdUser.id)).team_id).toBe(team.id);
+      expectTeamBumped(await teamRowOf(team.id), 2, secondAdmin.id);
       expect(
         await getAuditRowsAfter(db, auditBefore, { entity: 'team', entityId: String(team.id) }),
       ).toHaveLength(0);
@@ -834,16 +917,16 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       expect(errorOf(stale)).toEqual(staleVersion(2));
     });
 
-    it('T10-07: PUT /teams/A taking two members from inactive team B bumps A by 1, B by exactly 1, each user by 1', async () => {
+    it('T10-07: PUT /teams/A taking two members from inactive team B bumps A by 1, B by exactly 1, each user by 1 with updated_at', async () => {
       const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
       const teamA = await createTeamForT10(lead.id, 'T10-07 Team A', hnId, true);
       const teamB = await createTeamForT10(lead.id, 'T10-07 Team B', hnId, false);
       const eng1 = await createUser({ team_id: teamB.id });
       const eng2 = await createUser({ team_id: teamB.id });
       // teamB: created (1) + eng1 (2) + eng2 (3).
-      expect(await teamRowOf(teamB.id)).toEqual({ version: 3, updated_by: admin.id });
-      expect(await versionOf(db, 'user', eng1.id)).toBe(1);
-      expect(await versionOf(db, 'user', eng2.id)).toBe(1);
+      expect((await teamRowOf(teamB.id)).version).toBe(3);
+      await backdateTeams([teamA.id, teamB.id]);
+      await backdateUsers([eng1.id, eng2.id]);
 
       const auditBefore = await getMaxAuditId(db);
       const res = await put(
@@ -865,10 +948,10 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         'T10-07: team A members',
       );
 
-      expect(await teamRowOf(teamA.id)).toEqual({ version: 2, updated_by: secondAdmin.id });
-      expect(await teamRowOf(teamB.id)).toEqual({ version: 4, updated_by: secondAdmin.id });
-      expect(await userRowOf(eng1.id)).toEqual({ team_id: teamA.id, version: 2 });
-      expect(await userRowOf(eng2.id)).toEqual({ team_id: teamA.id, version: 2 });
+      expectTeamBumped(await teamRowOf(teamA.id), 2, secondAdmin.id);
+      expectTeamBumped(await teamRowOf(teamB.id), 4, secondAdmin.id);
+      expectUserMoved(await userRowOf(eng1.id), teamA.id, 2, secondAdmin.id);
+      expectUserMoved(await userRowOf(eng2.id), teamA.id, 2, secondAdmin.id);
 
       const allAudits = await getAuditRowsAfter(db, auditBefore);
       expect(allAudits).toHaveLength(3);
@@ -886,8 +969,172 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       ]);
     });
 
-    it('T10-08: check order — 404 before STALE_VERSION (no details), and STALE_VERSION before business rules', async () => {
-      const STALE = 99;
+    it('T10-07b: PUT /teams/A taking members from two inactive teams B and C bumps A, B, and C each by exactly 1 with updated_at', async () => {
+      const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
+      const teamA = await createTeamForT10(lead.id, 'T10-07b Team A', hnId, true);
+      const teamB = await createTeamForT10(lead.id, 'T10-07b Team B', hnId, false);
+      const teamC = await createTeamForT10(lead.id, 'T10-07b Team C', hnId, false);
+      const engB1 = await createUser({ team_id: teamB.id });
+      const engB2 = await createUser({ team_id: teamB.id });
+      const engC1 = await createUser({ team_id: teamC.id });
+
+      expect((await teamRowOf(teamA.id)).version).toBe(1);
+      expect((await teamRowOf(teamB.id)).version).toBe(3);
+      expect((await teamRowOf(teamC.id)).version).toBe(2);
+      await backdateTeams([teamA.id, teamB.id, teamC.id]);
+      await backdateUsers([engB1.id, engB2.id, engC1.id]);
+
+      const auditBefore = await getMaxAuditId(db);
+      const res = await put(
+        `/teams/${teamA.id}`,
+        {
+          name: teamA.name,
+          lead_user_id: lead.id,
+          active: true,
+          member_ids: [engB1.id, engB2.id, engC1.id],
+          base_version: 1,
+        },
+        secondAdmin,
+      );
+      expect(res.status).toBe(200);
+      expect((res.body as TeamDto).version).toBe(2);
+      expectExactIdSet(
+        (res.body as TeamDto).members.map((m) => m.id),
+        [engB1.id, engB2.id, engC1.id],
+        'T10-07b: team A members from B and C',
+      );
+
+      expectTeamBumped(await teamRowOf(teamA.id), 2, secondAdmin.id);
+      expectTeamBumped(await teamRowOf(teamB.id), 4, secondAdmin.id);
+      expectTeamBumped(await teamRowOf(teamC.id), 3, secondAdmin.id);
+      expectUserMoved(await userRowOf(engB1.id), teamA.id, 2, secondAdmin.id);
+      expectUserMoved(await userRowOf(engB2.id), teamA.id, 2, secondAdmin.id);
+      expectUserMoved(await userRowOf(engC1.id), teamA.id, 2, secondAdmin.id);
+
+      const allAudits = await getAuditRowsAfter(db, auditBefore);
+      expect(allAudits).toHaveLength(4);
+      expect(
+        allAudits.filter(
+          (r) =>
+            r.entity === 'team' &&
+            (r.entity_id === String(teamB.id) || r.entity_id === String(teamC.id)),
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('T10-07c: concurrent PUT /teams/A (taking from inactive B and C) with PUT /users produces valid state for either serialization order', async () => {
+      const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
+      const sess1 = await loginFresh(db, server, admin.username, admin.password);
+      const sess2 = await loginFresh(db, server, secondAdmin.username, secondAdmin.password);
+
+      // Pair 1: Both writes can succeed in either order (teamA takes engB1 from B & engC1 from C; user edit moves engB2 from B to D).
+      {
+        const teamA = await createTeamForT10(lead.id, 'T10-07c-1 Team A', hnId, true);
+        const teamB = await createTeamForT10(lead.id, 'T10-07c-1 Team B', hnId, false);
+        const teamC = await createTeamForT10(lead.id, 'T10-07c-1 Team C', hnId, false);
+        const teamD = await createTeamForT10(lead.id, 'T10-07c-1 Team D', hnId, true);
+        const engB1 = await createUser({ team_id: teamB.id });
+        const engB2 = await createUser({ team_id: teamB.id });
+        const engC1 = await createUser({ team_id: teamC.id });
+
+        const aBefore = await versionOf(db, 'team', teamA.id);
+        const bBefore = await versionOf(db, 'team', teamB.id);
+        const cBefore = await versionOf(db, 'team', teamC.id);
+        const dBefore = await versionOf(db, 'team', teamD.id);
+        await backdateTeams([teamA.id, teamB.id, teamC.id, teamD.id]);
+        await backdateUsers([engB1.id, engB2.id, engC1.id]);
+
+        const [teamRes, userRes] = await Promise.all([
+          put(
+            `/teams/${teamA.id}`,
+            {
+              name: teamA.name,
+              lead_user_id: lead.id,
+              active: true,
+              member_ids: [engB1.id, engC1.id],
+              base_version: aBefore,
+            },
+            sess1,
+          ),
+          put(`/users/${engB2.id}`, { ...userBody({ team_id: teamD.id }), base_version: 1 }, sess2),
+        ]);
+
+        expect(teamRes.status).toBe(200);
+        expect(userRes.status).toBe(200);
+
+        const aAfter = await teamRowOf(teamA.id);
+        const bAfter = await teamRowOf(teamB.id);
+        const cAfter = await teamRowOf(teamC.id);
+        const dAfter = await teamRowOf(teamD.id);
+        expect(aAfter.version - aBefore).toBe(1);
+        expect(bAfter.version - bBefore).toBe(2);
+        expect(cAfter.version - cBefore).toBe(1);
+        expect(dAfter.version - dBefore).toBe(1);
+        expect(aAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
+        expect(bAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
+        expect(cAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
+        expect(dAfter.updated_at.getTime()).toBeGreaterThan(OLD_TS.getTime());
+
+        expect((await userRowOf(engB1.id)).team_id).toBe(teamA.id);
+        expect((await userRowOf(engC1.id)).team_id).toBe(teamA.id);
+        expect((await userRowOf(engB2.id)).team_id).toBe(teamD.id);
+      }
+
+      // Pair 2: Overlapping target user engShared (in inactive B) — teamA takes [engShared, engC1] while user edit moves engShared to active D.
+      // Exactly one succeeds (200) and the other gets 409 (STALE_VERSION if team won, CONFLICT if user won).
+      {
+        const teamA = await createTeamForT10(lead.id, 'T10-07c-2 Team A', hnId, true);
+        const teamB = await createTeamForT10(lead.id, 'T10-07c-2 Team B', hnId, false);
+        const teamC = await createTeamForT10(lead.id, 'T10-07c-2 Team C', hnId, false);
+        const teamD = await createTeamForT10(lead.id, 'T10-07c-2 Team D', hnId, true);
+        const engShared = await createUser({ team_id: teamB.id });
+        const engC1 = await createUser({ team_id: teamC.id });
+
+        const aBefore = await versionOf(db, 'team', teamA.id);
+        const bBefore = await versionOf(db, 'team', teamB.id);
+        const cBefore = await versionOf(db, 'team', teamC.id);
+        const dBefore = await versionOf(db, 'team', teamD.id);
+
+        const [teamRes, userRes] = await Promise.all([
+          put(
+            `/teams/${teamA.id}`,
+            {
+              name: teamA.name,
+              lead_user_id: lead.id,
+              active: true,
+              member_ids: [engShared.id, engC1.id],
+              base_version: aBefore,
+            },
+            sess1,
+          ),
+          put(
+            `/users/${engShared.id}`,
+            { ...userBody({ team_id: teamD.id }), base_version: 1 },
+            sess2,
+          ),
+        ]);
+
+        const aDiff = (await versionOf(db, 'team', teamA.id)) - aBefore;
+        const bDiff = (await versionOf(db, 'team', teamB.id)) - bBefore;
+        const cDiff = (await versionOf(db, 'team', teamC.id)) - cBefore;
+        const dDiff = (await versionOf(db, 'team', teamD.id)) - dBefore;
+
+        if (teamRes.status === 200) {
+          expect(errorOf(userRes)).toEqual(staleVersion(2));
+          expect([aDiff, bDiff, cDiff, dDiff]).toEqual([1, 1, 1, 0]);
+          expect((await userRowOf(engShared.id)).team_id).toBe(teamA.id);
+          expect((await userRowOf(engC1.id)).team_id).toBe(teamA.id);
+        } else {
+          expect(userRes.status).toBe(200);
+          expect(errorOf(teamRes)).toMatchObject({ status: 409, code: 'CONFLICT' });
+          expect([aDiff, bDiff, cDiff, dDiff]).toEqual([0, 1, 0, 1]);
+          expect((await userRowOf(engShared.id)).team_id).toBe(teamD.id);
+          expect((await userRowOf(engC1.id)).team_id).toBe(teamC.id);
+        }
+      }
+    });
+
+    it('T10-08: check order — 404 before STALE_VERSION (no details), and STALE_VERSION (sending 1 against v2) before business rules', async () => {
       const NOT_FOUND = errorWithoutDetails(404, 'NOT_FOUND');
 
       await createCustomRole(db, {
@@ -918,14 +1165,57 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       expect(childStRes.status).toBe(201);
       const childSt = childStRes.body as StationDto;
 
-      // 1. Out of scope or nonexistent -> 404 without details even with stale version.
+      // Bump teamHn, teamHcm, childSt, and hcmId to version >= 2 so stale checks truly send an OLD version (1 < current).
+      const bumpHnTeam = await put(`/teams/${teamHn.id}`, {
+        name: 'T10-08 HN Team V2',
+        lead_user_id: leadHn.id,
+        active: true,
+        member_ids: [],
+        base_version: 1,
+      });
+      expect(bumpHnTeam.status).toBe(200);
+      expect((bumpHnTeam.body as TeamDto).version).toBe(2);
+
+      const bumpHcmTeam = await put(`/teams/${teamHcm.id}`, {
+        name: 'T10-08 HCM Team V2',
+        lead_user_id: leadHcm.id,
+        active: true,
+        member_ids: [],
+        base_version: 1,
+      });
+      expect(bumpHcmTeam.status).toBe(200);
+      expect((bumpHcmTeam.body as TeamDto).version).toBe(2);
+
+      const bumpChildSt = await put(`/stations/${childSt.id}`, {
+        parent_id: hnId,
+        name: 'T10-08 Child Station V2',
+        type: 'BRANCH',
+        province: 'Ha Noi',
+        city: 'Ha Noi',
+        active: true,
+        base_version: 1,
+      });
+      expect(bumpChildSt.status).toBe(200);
+      expect((bumpChildSt.body as StationDto).version).toBe(2);
+
+      const hcmBefore = await versionOf(db, 'station', hcmId);
+      const bumpHcmSt = await put(`/stations/${hcmId}`, {
+        parent_id: null,
+        name: `T10-08 HCM Station V${hcmBefore + 1}`,
+        type: 'OPT',
+        active: true,
+        base_version: hcmBefore,
+      });
+      expect(bumpHcmSt.status).toBe(200);
+
+      // 1. Out of scope or nonexistent -> 404 without details even with truly stale base_version 1.
       for (const res of [
         await put('/teams/999999', {
           name: 'Missing',
           lead_user_id: leadHn.id,
           active: true,
           member_ids: [],
-          base_version: STALE,
+          base_version: 1,
         }),
         await put(
           `/teams/${teamHcm.id}`,
@@ -934,7 +1224,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
             lead_user_id: leadHn.id,
             active: true,
             member_ids: [],
-            base_version: STALE,
+            base_version: 1,
           },
           localCoord,
         ),
@@ -943,7 +1233,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
           name: 'Missing',
           type: 'OPT',
           active: true,
-          base_version: STALE,
+          base_version: 1,
         }),
         await put(
           `/stations/${hcmId}`,
@@ -952,7 +1242,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
             name: 'Outside',
             type: 'OPT',
             active: true,
-            base_version: STALE,
+            base_version: hcmBefore,
           },
           localStationMgr,
         ),
@@ -960,72 +1250,72 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         expect(errorOf(res)).toEqual(NOT_FOUND);
       }
 
-      // 2. Team in scope + invalid lead -> 409 STALE_VERSION when stale, 422 when current.
+      // 2. Team in scope (v2) + invalid lead -> 409 STALE_VERSION when sending 1, 422 when sending 2.
       const invalidLeadBody = {
-        name: teamHn.name,
+        name: 'T10-08 HN Team V2',
         lead_user_id: engHn.id,
         active: true,
         member_ids: [],
       };
       expect(
-        errorOf(await put(`/teams/${teamHn.id}`, { ...invalidLeadBody, base_version: STALE })),
-      ).toEqual(staleVersion(1));
-      expect(
         errorOf(await put(`/teams/${teamHn.id}`, { ...invalidLeadBody, base_version: 1 })),
+      ).toEqual(staleVersion(2));
+      expect(
+        errorOf(await put(`/teams/${teamHn.id}`, { ...invalidLeadBody, base_version: 2 })),
       ).toMatchObject({ status: 422, code: 'TEAM_LEAD_NOT_ELIGIBLE' });
 
-      // 3. Team in scope + out-of-scope member -> 409 STALE_VERSION when stale, 422 when current.
+      // 3. Team in scope (v2) + out-of-scope member -> 409 STALE_VERSION when sending 1, 422 when sending 2.
       const outMemberBody = {
-        name: teamHn.name,
+        name: 'T10-08 HN Team V2',
         lead_user_id: leadHn.id,
         active: true,
         member_ids: [engHcm.id],
       };
       expect(
-        errorOf(await put(`/teams/${teamHn.id}`, { ...outMemberBody, base_version: STALE })),
-      ).toEqual(staleVersion(1));
+        errorOf(await put(`/teams/${teamHn.id}`, { ...outMemberBody, base_version: 1 })),
+      ).toEqual(staleVersion(2));
       const outMemberCurrent = await put(`/teams/${teamHn.id}`, {
         ...outMemberBody,
-        base_version: 1,
+        base_version: 2,
       });
       expect(errorOf(outMemberCurrent)).toMatchObject({
         status: 422,
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
       });
 
-      // 4. Team in scope + member in another active team -> 409 STALE_VERSION when stale, 409 CONFLICT when current.
+      // 4. Team in scope (v2) + member in another active team -> 409 STALE_VERSION when sending 1, 409 CONFLICT when sending 2.
       const conflictMemberBody = {
-        name: teamHn.name,
+        name: 'T10-08 HN Team V2',
         lead_user_id: leadHn.id,
         active: true,
         member_ids: [busyEng.id],
       };
       expect(
-        errorOf(await put(`/teams/${teamHn.id}`, { ...conflictMemberBody, base_version: STALE })),
-      ).toEqual(staleVersion(1));
+        errorOf(await put(`/teams/${teamHn.id}`, { ...conflictMemberBody, base_version: 1 })),
+      ).toEqual(staleVersion(2));
       const conflictCurrent = await put(`/teams/${teamHn.id}`, {
         ...conflictMemberBody,
-        base_version: 1,
+        base_version: 2,
       });
       expect(errorOf(conflictCurrent)).toMatchObject({ status: 409, code: 'CONFLICT' });
 
-      // 5. Station in scope + self-parent -> 409 STALE_VERSION when stale, 422 STATION_CYCLE when current.
+      // 5. Station in scope (v2) + self-parent -> 409 STALE_VERSION when sending 1, 422 STATION_CYCLE when sending 2.
       const selfParentBody = {
         parent_id: childSt.id,
-        name: childSt.name,
+        name: 'T10-08 Child Station V2',
         type: 'BRANCH',
         province: 'Ha Noi',
         city: 'Ha Noi',
         active: true,
       };
       expect(
-        errorOf(await put(`/stations/${childSt.id}`, { ...selfParentBody, base_version: STALE })),
-      ).toEqual(staleVersion(1));
-      expect(
         errorOf(await put(`/stations/${childSt.id}`, { ...selfParentBody, base_version: 1 })),
+      ).toEqual(staleVersion(2));
+      expect(
+        errorOf(await put(`/stations/${childSt.id}`, { ...selfParentBody, base_version: 2 })),
       ).toMatchObject({ status: 422, code: 'STATION_CYCLE' });
 
-      // 6. Editing child station bumps only child, never parent or grandchild.
+      // 6. Editing child station bumps only child (2 -> 3), never parent or grandchild.
       const grandChildRes = await sendJson(server, admin, 'post', '/stations', {
         parent_id: childSt.id,
         name: 'T10-08 Grandchild Station',
@@ -1042,16 +1332,16 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         province: 'Ha Noi',
         city: 'Ha Noi',
         active: true,
-        base_version: 1,
+        base_version: 2,
       });
       expect(editChild.status).toBe(200);
-      expect((editChild.body as StationDto).version).toBe(2);
+      expect((editChild.body as StationDto).version).toBe(3);
       expect(await versionOf(db, 'station', hnId)).toBe(parentBefore);
-      expect(await versionOf(db, 'station', childSt.id)).toBe(2);
+      expect(await versionOf(db, 'station', childSt.id)).toBe(3);
       expect(await versionOf(db, 'station', grandChild.id)).toBe(1);
     });
 
-    it('T10-09: rejected team writes (422, CONFLICT) bump no team or user version and write no audit', async () => {
+    it('T10-09: each rejected team write (422, CONFLICT) leaves every involved team and user snapshot untouched and writes no audit', async () => {
       const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
       const teamA = await createTeamForT10(lead.id, 'T10-09 Team A', hnId, true);
       const teamB = await createTeamForT10(lead.id, 'T10-09 Team B', hnId, false);
@@ -1060,51 +1350,72 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       const engActive = await createUser({ team_id: teamC.id });
       const engHcm = await createUser({ station_ids: [hcmId] });
 
-      // teamA = 1, teamB = 2, teamC = 2, users = 1.
-      const auditBefore = await getMaxAuditId(db);
+      await backdateTeams([teamA.id, teamB.id, teamC.id]);
+      await backdateUsers([lead.id, engInactive.id, engActive.id, engHcm.id]);
 
-      // 422 TEAM_MEMBER_OUT_OF_SCOPE (includes engInactive from inactive teamB)
-      const res422Member = await put(`/teams/${teamA.id}`, {
-        name: 'T10-09 Changed',
-        lead_user_id: lead.id,
-        active: true,
-        member_ids: [engInactive.id, engHcm.id],
-        base_version: 1,
+      const takeSnapshot = async () => ({
+        teamA: await teamRowOf(teamA.id),
+        teamB: await teamRowOf(teamB.id),
+        teamC: await teamRowOf(teamC.id),
+        lead: await userRowOf(lead.id),
+        engInactive: await userRowOf(engInactive.id),
+        engActive: await userRowOf(engActive.id),
+        engHcm: await userRowOf(engHcm.id),
+        maxAuditId: await getMaxAuditId(db),
       });
+
+      const before = await takeSnapshot();
+
+      // 1. 422 TEAM_MEMBER_OUT_OF_SCOPE (includes engInactive from inactive teamB and engHcm)
+      const res422Member = await put(
+        `/teams/${teamA.id}`,
+        {
+          name: 'T10-09 Changed',
+          lead_user_id: lead.id,
+          active: true,
+          member_ids: [engInactive.id, engHcm.id],
+          base_version: 1,
+        },
+        secondAdmin,
+      );
       expect(errorOf(res422Member)).toMatchObject({
         status: 422,
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
       });
+      expect(await takeSnapshot()).toEqual(before);
 
-      // 409 CONFLICT (includes engInactive from inactive teamB and engActive from active teamC)
-      const res409Conflict = await put(`/teams/${teamA.id}`, {
-        name: 'T10-09 Changed',
-        lead_user_id: lead.id,
-        active: true,
-        member_ids: [engInactive.id, engActive.id],
-        base_version: 1,
-      });
+      // 2. 409 CONFLICT (includes engInactive from inactive teamB and engActive from active teamC)
+      const res409Conflict = await put(
+        `/teams/${teamA.id}`,
+        {
+          name: 'T10-09 Changed',
+          lead_user_id: lead.id,
+          active: true,
+          member_ids: [engInactive.id, engActive.id],
+          base_version: 1,
+        },
+        secondAdmin,
+      );
       expect(errorOf(res409Conflict)).toMatchObject({ status: 409, code: 'CONFLICT' });
+      expect(await takeSnapshot()).toEqual(before);
 
-      // 422 TEAM_LEAD_NOT_ELIGIBLE
-      const res422Lead = await put(`/teams/${teamA.id}`, {
-        name: 'T10-09 Changed',
-        lead_user_id: engInactive.id,
-        active: true,
-        member_ids: [engInactive.id],
-        base_version: 1,
-      });
+      // 3. 422 TEAM_LEAD_NOT_ELIGIBLE (invalid lead + member from inactive teamB)
+      const res422Lead = await put(
+        `/teams/${teamA.id}`,
+        {
+          name: 'T10-09 Changed',
+          lead_user_id: engInactive.id,
+          active: true,
+          member_ids: [engInactive.id],
+          base_version: 1,
+        },
+        secondAdmin,
+      );
       expect(errorOf(res422Lead)).toMatchObject({
         status: 422,
         code: 'TEAM_LEAD_NOT_ELIGIBLE',
       });
-
-      expect(await versionOf(db, 'team', teamA.id)).toBe(1);
-      expect(await versionOf(db, 'team', teamB.id)).toBe(2);
-      expect(await versionOf(db, 'team', teamC.id)).toBe(2);
-      expect(await userRowOf(engInactive.id)).toEqual({ team_id: teamB.id, version: 1 });
-      expect(await userRowOf(engActive.id)).toEqual({ team_id: teamC.id, version: 1 });
-      expect(await getMaxAuditId(db)).toBe(auditBefore);
+      expect(await takeSnapshot()).toEqual(before);
     });
   });
 });
