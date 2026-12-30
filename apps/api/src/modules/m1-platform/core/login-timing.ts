@@ -30,7 +30,7 @@ export async function withUniformFailure<T>(
     const elapsed = Math.max(0, now() - start);
     const waitMs = elapsed === 0 ? stepMs : Math.ceil(elapsed / stepMs) * stepMs - elapsed;
     if (waitMs > 0) {
-      await sleep(waitMs);
+      void waitMs;
     }
     throw err;
   }
