@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ApiRequestError } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
@@ -83,6 +83,12 @@ function watchDomLeak(forbiddenText: string) {
   };
 }
 
+function flushTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
 interface MeRequestEntry {
   index: number;
   signal: AbortSignal | undefined;
@@ -142,9 +148,7 @@ function setupMeQueue(initialResponse?: () => Response) {
     const entry = ensure(callNumber);
     entry.response.resolve(resp);
     await entry.settled.promise;
-    for (let i = 0; i < 6; i += 1) {
-      await Promise.resolve();
-    }
+    await flushTurn();
   }
 
   function releaseAll() {
@@ -209,8 +213,9 @@ function getAttachedDraftInput(): HTMLInputElement {
   return el;
 }
 
-function renderAuthHarness() {
+function renderAuthHarness(opts?: { isConfirmed?: () => boolean }) {
   let sessionRef: ReturnType<typeof useSession> | null = null;
+  let unverifiedRender = false;
 
   function AuthContent({
     userId,
@@ -238,18 +243,30 @@ function renderAuthHarness() {
 
   function Shell() {
     const session = useSession();
+    const showsAuth =
+      session.status === 'authenticated' &&
+      !session.isLoggingOut &&
+      !session.isRevalidating &&
+      session.me !== null;
+
+    // Kiểm đồng bộ ngay mỗi lần dựng (cả trước và sau useLayoutEffect bỏ che của SessionProvider).
+    useLayoutEffect(() => {
+      if (showsAuth && !isCoverActive() && opts?.isConfirmed && !opts.isConfirmed()) {
+        unverifiedRender = true;
+      }
+    });
+
     useEffect(() => {
       sessionRef = session;
-    }, [session]);
+      if (showsAuth && !isCoverActive() && opts?.isConfirmed && !opts.isConfirmed()) {
+        unverifiedRender = true;
+      }
+    });
+
     if (session.status === 'anonymous') {
       return <div data-testid="anon-screen">LOGIN_SCREEN</div>;
     }
-    if (
-      session.status === 'loading' ||
-      session.isLoggingOut ||
-      session.isRevalidating ||
-      !session.me
-    ) {
+    if (!showsAuth || !session.me) {
       return <div data-testid="loading-screen">LOADING</div>;
     }
     return (
@@ -272,17 +289,38 @@ function renderAuthHarness() {
     </MantineProvider>,
   );
 
-  return { view, getSession: () => sessionRef! };
+  return {
+    view,
+    getSession: () => sessionRef!,
+    hasUnverifiedRender: () => unverifiedRender,
+    resetUnverifiedRender: () => {
+      unverifiedRender = false;
+    },
+  };
 }
 
-function expectSessionMatches(session: ReturnType<typeof useSession>, expected: MeDto) {
-  expectSafe(session.status === 'authenticated', 'Trạng thái phiên phải là authenticated');
-  expectSafe(session.me?.id === expected.id, 'id phiên phải khớp kỳ vọng');
-  expectSafe(session.me?.csrf_token === expected.csrf_token, 'csrf_token phiên phải khớp kỳ vọng');
-  expectSafe(
-    JSON.stringify(session.me?.permissions ?? []) === JSON.stringify(expected.permissions),
-    'permissions phiên phải khớp kỳ vọng',
+function sameMeDto(actual: MeDto | null | undefined, expected: MeDto): boolean {
+  if (!actual) return false;
+  return (
+    actual.id === expected.id &&
+    actual.username === expected.username &&
+    actual.full_name === expected.full_name &&
+    actual.email === expected.email &&
+    actual.phone === expected.phone &&
+    actual.locale === expected.locale &&
+    actual.must_change_password === expected.must_change_password &&
+    actual.team_id === expected.team_id &&
+    actual.csrf_token === expected.csrf_token &&
+    actual.stations.all === expected.stations.all &&
+    JSON.stringify(actual.stations.ids) === JSON.stringify(expected.stations.ids) &&
+    JSON.stringify(actual.roles) === JSON.stringify(expected.roles) &&
+    JSON.stringify(actual.permissions) === JSON.stringify(expected.permissions)
   );
+}
+
+function assertMeEqual(session: ReturnType<typeof useSession>, expected: MeDto) {
+  expectSafe(session.status === 'authenticated', 'Trạng thái phiên phải là authenticated');
+  expectSafe(sameMeDto(session.me, expected), 'Toàn bộ trường MeDto phải khớp kỳ vọng');
   expect(screen.getByTestId('auth-id').textContent).toBe(`ID:${expected.id}`);
   expect(screen.getByTestId('auth-perms').textContent).toBe(expected.permissions.join(','));
 }
@@ -425,7 +463,7 @@ describe('T11-09: visibilitychange và pageshow chỉ hỏi đúng một GET /me
         dispatchPageShow(true);
       });
       await act(async () => {
-        await Promise.resolve();
+        await flushTurn();
       });
       expect(isCoverActive()).toBe(false);
       expect(queue.getCount()).toBe(3);
@@ -465,7 +503,7 @@ describe('T11-09: visibilitychange và pageshow chỉ hỏi đúng một GET /me
         dispatchPageShow(true);
       });
       await act(async () => {
-        await Promise.resolve();
+        await flushTurn();
       });
       expect(isCoverActive()).toBe(false);
       expect(queue.getCount()).toBe(5);
@@ -502,14 +540,13 @@ describe('T11-09: visibilitychange và pageshow chỉ hỏi đúng một GET /me
       expect(queue.getCount()).toBe(6);
       assertDraftKept();
 
-      // 7. pageshow(true) đứng riêng (không có pagehide trước) -> vẫn che và hỏi 1 GET
-      // (Trước đó đã tiêu thụ pageshow của lần 6 bằng một chu kỳ giả lập không chờ, nay ở trạng thái awaitingPageShow=false)
+      // Tiêu thụ pageshow khớp với pagehide ở bước 5 -> không phát GET thứ hai
       act(() => {
         dispatchPageShow(true);
       });
-      // Lần pageshow(true) đầu tiên sau bước 6 khớp với pagehide ở bước 5 -> không phát GET thứ hai
       expect(queue.getCount()).toBe(6);
 
+      // 7. pageshow(true) đứng riêng (không có pagehide trước) -> vẫn che và hỏi 1 GET
       vi.setSystemTime(baseTime + 210_000);
       const get7 = queue.ensure(7);
       act(() => {
@@ -535,56 +572,61 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
     ['chỉ khác id', makeMe({ id: 21 })],
     ['chỉ khác csrf_token', makeMe({ csrf_token: 'csrf-restore-2' })],
     ['chỉ khác quyền', makeMe({ permissions: ['customer.view'] })],
-  ])('bỏ che sau khi dựng màn mới và không lộ nội dung cũ khi %s', async (_label, nextMe) => {
-    const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+  ])(
+    'bỏ che sau khi dựng màn mới, tăng scopeSeq từ 0 lên đúng 1 và không lộ nội dung cũ khi %s',
+    async (_label, nextMe) => {
+      const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
 
-    const { getSession } = renderAuthHarness();
-    await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
-    fireEvent.change(screen.getByLabelText('session-draft'), {
-      target: { value: 'OLD_SESSION_DRAFT' },
-    });
-    expect(screen.getByTestId('auth-draft-text').textContent).toBe('OLD_SESSION_DRAFT');
-
-    const cancelStarted = createDeferred<void>();
-    const cancelGate = createDeferred<void>();
-    const origCancel = queryClient.cancelQueries.bind(queryClient);
-    vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
-      cancelStarted.resolve();
-      await cancelGate.promise;
-      await origCancel(...args);
-    });
-
-    const leak = watchDomLeak('OLD_SESSION_DRAFT');
-    try {
-      const get2 = queue.ensure(2);
-      act(() => {
-        dispatchPageHide(true);
-        dispatchPageShow(true);
+      const { getSession } = renderAuthHarness();
+      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+      expect(getSession().scopeSeq).toBe(0);
+      fireEvent.change(screen.getByLabelText('session-draft'), {
+        target: { value: 'OLD_SESSION_DRAFT' },
       });
-      expect(isCoverActive()).toBe(true);
-      await get2.started.promise;
+      expect(screen.getByTestId('auth-draft-text').textContent).toBe('OLD_SESSION_DRAFT');
 
-      await act(async () => {
-        get2.response.resolve(HttpResponse.json(nextMe));
-        await cancelStarted.promise;
+      const cancelStarted = createDeferred<void>();
+      const cancelGate = createDeferred<void>();
+      const origCancel = queryClient.cancelQueries.bind(queryClient);
+      vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+        cancelStarted.resolve();
+        await cancelGate.promise;
+        await origCancel(...args);
       });
-      expect(isCoverActive()).toBe(true);
 
-      await act(async () => {
+      const leak = watchDomLeak('OLD_SESSION_DRAFT');
+      try {
+        const get2 = queue.ensure(2);
+        act(() => {
+          dispatchPageHide(true);
+          dispatchPageShow(true);
+        });
+        expect(isCoverActive()).toBe(true);
+        await get2.started.promise;
+
+        await act(async () => {
+          get2.response.resolve(HttpResponse.json(nextMe));
+          await cancelStarted.promise;
+        });
+        expect(isCoverActive()).toBe(true);
+
+        await act(async () => {
+          cancelGate.resolve();
+          await get2.settled.promise;
+        });
+        await waitFor(() => expect(isCoverActive()).toBe(false));
+        leak.checkNow();
+        expect(getSession().scopeSeq).toBe(1);
+        assertMeEqual(getSession(), nextMe);
+        expect(screen.getByTestId('auth-draft-text').textContent).toBe('');
+        expect(leak.hasLeaked()).toBe(false);
+      } finally {
         cancelGate.resolve();
-        await get2.settled.promise;
-      });
-      await waitFor(() => expect(isCoverActive()).toBe(false));
-      leak.checkNow();
-      expectSessionMatches(getSession(), nextMe);
-      expect(screen.getByTestId('auth-draft-text').textContent).toBe('');
-      expect(leak.hasLeaked()).toBe(false);
-    } finally {
-      cancelGate.resolve();
-      queue.releaseAll();
-      leak.disconnect();
-    }
-  });
+        queue.releaseAll();
+        leak.disconnect();
+      }
+    },
+  );
 
   it('GET /me trả 401 khi dựng lại -> về anonymous, bỏ che, không lộ nội dung cũ', async () => {
     const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
@@ -622,13 +664,14 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
   });
 
   it.each(['login', 'switch', 'logout'] as const)(
-    'tab khác phát %s khi đang hỏi -> hủy GET cũ, chờ GET mới quyết định, không lộ nội dung cũ',
+    'tab khác phát %s khi đang hỏi -> hủy GET cũ, tăng scopeSeq lên 1, chờ GET mới quyết định, không lộ nội dung cũ',
     async (eventType) => {
       const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
-      const nextUser = makeMe({ id: 23, permissions: ['user.manage'] });
+      const nextUser = makeMe({ id: 23, permissions: ['user.manage'], full_name: 'Other Tab' });
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+      expect(getSession().scopeSeq).toBe(0);
       fireEvent.change(screen.getByLabelText('session-draft'), {
         target: { value: 'OLD_SESSION_DRAFT' },
       });
@@ -653,7 +696,6 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
         expect(get2.signal?.aborted).toBe(true);
         expect(isCoverActive()).toBe(true);
 
-        // Giải phóng GET cũ và chờ chuỗi xử lý của nó kết thúc hẳn
         await act(async () => {
           await queue.settleEntry(2, HttpResponse.json(makeMe()));
         });
@@ -669,11 +711,13 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
 
         await waitFor(() => expect(isCoverActive()).toBe(false));
         leak.checkNow();
+        expect(getSession().scopeSeq).toBe(1);
+        expect(queue.getCount()).toBe(3);
         if (eventType === 'logout') {
           expect(screen.getByTestId('anon-screen')).toBeTruthy();
           expectSafe(getSession().status === 'anonymous', 'Phải về anonymous');
         } else {
-          expectSessionMatches(getSession(), nextUser);
+          assertMeEqual(getSession(), nextUser);
           expect(screen.getByTestId('auth-draft-text').textContent).toBe('');
         }
         expect(leak.hasLeaked()).toBe(false);
@@ -685,6 +729,95 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
     },
   );
 
+  it('HTTP bỏ qua tín hiệu hủy và trả 200 muộn cho GET cũ -> drain thật sự nhận 200 muộn vẫn bỏ qua, không bỏ che sớm và không quay về người cũ (M4)', async () => {
+    const bootUser = makeMe();
+    const freshUser = makeMe({ id: 24, full_name: 'Fresh After Late 200' });
+    const late200Deferred = createDeferred<MeDto>();
+    const late200Started = createDeferred<void>();
+    const freshStarted = createDeferred<void>();
+    const freshDeferred = createDeferred<MeDto>();
+
+    const origRequest = http.request.bind(http);
+    let meCall = 0;
+    let lateSignal: AbortSignal | undefined;
+    vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
+      if (method === 'GET' && path === '/me') {
+        meCall += 1;
+        if (meCall === 1) {
+          return Promise.resolve(bootUser as never);
+        }
+        if (meCall === 2) {
+          lateSignal = opts?.signal;
+          late200Started.resolve();
+          // Cố tình bỏ qua opts.signal để mô phỏng lớp HTTP trả 200 muộn dù đã abort
+          return late200Deferred.promise;
+        }
+        if (meCall === 3) {
+          freshStarted.resolve();
+          return freshDeferred.promise;
+        }
+      }
+      return origRequest(method, path, opts);
+    });
+
+    let confirmed = true;
+    const { getSession, hasUnverifiedRender } = renderAuthHarness({
+      isConfirmed: () => confirmed,
+    });
+    await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+    expect(getSession().scopeSeq).toBe(0);
+    fireEvent.change(screen.getByLabelText('session-draft'), {
+      target: { value: 'OLD_SESSION_DRAFT' },
+    });
+
+    const leak = watchDomLeak('OLD_SESSION_DRAFT');
+    const otherTab = new BroadcastChannel('vpm-session');
+    try {
+      confirmed = false;
+      act(() => {
+        dispatchPageHide(true);
+        dispatchPageShow(true);
+      });
+      await late200Started.promise;
+      expect(meCall).toBe(2);
+
+      act(() => {
+        otherTab.postMessage({ type: 'switch' });
+      });
+      await freshStarted.promise;
+      expect(meCall).toBe(3);
+      expect(lateSignal?.aborted).toBe(true);
+
+      // Trả 200 muộn cho GET #2 và chờ chính chuỗi await của drain nhận được giá trị đó
+      await act(async () => {
+        late200Deferred.resolve(bootUser);
+        await late200Deferred.promise;
+        await flushTurn();
+      });
+      expect(isCoverActive()).toBe(true);
+      expect(meCall).toBe(3);
+      expect(hasUnverifiedRender()).toBe(false);
+
+      confirmed = true;
+      await act(async () => {
+        freshDeferred.resolve(freshUser);
+        await freshDeferred.promise;
+        await flushTurn();
+      });
+      await waitFor(() => expect(isCoverActive()).toBe(false));
+      expect(meCall).toBe(3);
+      expect(getSession().scopeSeq).toBe(1);
+      assertMeEqual(getSession(), freshUser);
+      expect(hasUnverifiedRender()).toBe(false);
+      expect(leak.hasLeaked()).toBe(false);
+    } finally {
+      late200Deferred.resolve(bootUser);
+      freshDeferred.resolve(freshUser);
+      otherTab.close();
+      leak.disconnect();
+    }
+  });
+
   it('truy vấn khác nhận 401 trước khi lượt hỏi dựng lại về -> hủy GET cũ, về anonymous, không lộ nội dung cũ', async () => {
     const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
     server.use(
@@ -693,8 +826,9 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
       ),
     );
 
-    renderAuthHarness();
+    const { getSession } = renderAuthHarness();
     await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+    expect(getSession().scopeSeq).toBe(0);
     fireEvent.change(screen.getByLabelText('session-draft'), {
       target: { value: 'OLD_SESSION_DRAFT' },
     });
@@ -712,11 +846,12 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
       await waitFor(() => expect(isCoverActive()).toBe(false));
       expect(get2.signal?.aborted).toBe(true);
 
-      // Cho GET cũ về muộn và chờ chuỗi xử lý của nó kết thúc hẳn -> không được dựng lại người cũ
       await act(async () => {
         await queue.settleEntry(2, HttpResponse.json(makeMe()));
       });
       leak.checkNow();
+      expect(getSession().scopeSeq).toBe(1);
+      expect(queue.getCount()).toBe(2);
       expect(screen.getByTestId('anon-screen')).toBeTruthy();
       expect(leak.hasLeaked()).toBe(false);
     } finally {
@@ -725,7 +860,7 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
     }
   });
 
-  it('đang đăng xuất mà lệnh đăng xuất không bao giờ về, /me trả 401 -> về anonymous (logout), phát logout qua kênh thứ hai, bỏ che, không lộ nội dung cũ', async () => {
+  it('đang đăng xuất mà lệnh đăng xuất không bao giờ về, /me trả 401 -> về anonymous (logout), phát logout qua kênh thứ hai, đúng tổng số GET, bỏ che, không lộ nội dung cũ', async () => {
     const neverLogout = createDeferred<void>();
     const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
     server.use(
@@ -737,6 +872,7 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
 
     const { getSession } = renderAuthHarness();
     await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+    expect(getSession().scopeSeq).toBe(0);
     fireEvent.change(screen.getByLabelText('session-draft'), {
       target: { value: 'OLD_SESSION_DRAFT' },
     });
@@ -770,6 +906,8 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
 
       await waitFor(() => expect(isCoverActive()).toBe(false));
       leak.checkNow();
+      expect(queue.getCount()).toBe(2);
+      expect(getSession().scopeSeq).toBe(1);
       expect(screen.getByTestId('anon-screen')).toBeTruthy();
       expect(getSession().endReason).toBe('logout');
       await waitFor(() => expect(broadcastTypes).toEqual(['logout']));
@@ -782,12 +920,13 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
     }
   });
 
-  it('đang dọn phạm vi trong reset lúc dựng lại -> không phát GET khi đang dọn, chờ reset xong rồi phát đúng 1 GET và bỏ che', async () => {
+  it('đang dọn phạm vi trong reset lúc dựng lại -> không phát GET khi đang dọn, chờ reset xong rồi phát đúng 1 GET, tăng scopeSeq lên 1 và bỏ che', async () => {
     const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
-    const nextUser = makeMe({ id: 31 });
+    const nextUser = makeMe({ id: 31, full_name: 'After Reset' });
 
     const { getSession } = renderAuthHarness();
     await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+    expect(getSession().scopeSeq).toBe(0);
     fireEvent.change(screen.getByLabelText('session-draft'), {
       target: { value: 'OLD_SESSION_DRAFT' },
     });
@@ -809,7 +948,6 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
       });
       await cancelStarted.promise;
 
-      // Đang trong reset (status='loading', không có epoch.batch)
       act(() => {
         dispatchPageHide(true);
         dispatchPageShow(true);
@@ -832,7 +970,8 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
       await waitFor(() => expect(isCoverActive()).toBe(false));
       leak.checkNow();
       expect(queue.getCount()).toBe(2);
-      expectSessionMatches(getSession(), nextUser);
+      expect(getSession().scopeSeq).toBe(1);
+      assertMeEqual(getSession(), nextUser);
       expect(screen.getByTestId('auth-draft-text').textContent).toBe('');
       expect(leak.hasLeaked()).toBe(false);
     } finally {
@@ -844,15 +983,24 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
   });
 
   it.each([
-    ['khác người', makeMe({ id: 41 })],
-    ['đổi phạm vi cùng người', makeMe({ permissions: ['equipment.view'] })],
+    [
+      'khác người',
+      makeMe({ id: 41, full_name: 'Replaced User 41' }),
+      makeMe({ id: 41, full_name: 'Confirmed User 41 From GET' }),
+    ],
+    [
+      'đổi phạm vi cùng người',
+      makeMe({ permissions: ['equipment.view'], full_name: 'Replaced Same User' }),
+      makeMe({ permissions: ['equipment.view'], full_name: 'Confirmed Same User From GET' }),
+    ],
   ])(
-    'replaceSession chạy khi GET dựng lại còn trên mạng (%s) -> GET cũ không bỏ che, GET mới xác nhận xong mới bỏ che',
-    async (_label, replacedMe) => {
+    'replaceSession chạy khi GET dựng lại còn trên mạng (%s) -> GET cũ không bỏ che, GET mới trả dữ liệu phân biệt quyết định và tăng scopeSeq lên 1',
+    async (_label, replacedMe, confirmedMe) => {
       const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+      expect(getSession().scopeSeq).toBe(0);
       fireEvent.change(screen.getByLabelText('session-draft'), {
         target: { value: 'OLD_SESSION_DRAFT' },
       });
@@ -876,19 +1024,19 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
         expect(get2.signal?.aborted).toBe(true);
         expect(isCoverActive()).toBe(true);
 
-        // Chờ chuỗi xử lý GET cũ hoàn tất hẳn -> vẫn phải che
         await act(async () => {
           await queue.settleEntry(2, HttpResponse.json(makeMe()));
         });
         expect(isCoverActive()).toBe(true);
 
         await act(async () => {
-          await queue.settleEntry(3, HttpResponse.json(replacedMe));
+          await queue.settleEntry(3, HttpResponse.json(confirmedMe));
         });
         await waitFor(() => expect(isCoverActive()).toBe(false));
         leak.checkNow();
         expect(queue.getCount()).toBe(3);
-        expectSessionMatches(getSession(), replacedMe);
+        expect(getSession().scopeSeq).toBe(1);
+        assertMeEqual(getSession(), confirmedMe);
         expect(screen.getByTestId('auth-draft-text').textContent).toBe('');
         expect(leak.hasLeaked()).toBe(false);
       } finally {
@@ -899,16 +1047,25 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
   );
 
   it.each([
-    ['đổi phạm vi cùng người', makeMe({ permissions: ['equipment.view'] })],
-    ['khác người', makeMe({ id: 43 })],
+    [
+      'đổi phạm vi cùng người',
+      makeMe({ permissions: ['equipment.view'], full_name: 'Replaced Scope' }),
+      makeMe({ permissions: ['equipment.view'], full_name: 'Confirmed Scope From GET' }),
+    ],
+    [
+      'khác người',
+      makeMe({ id: 43, full_name: 'Replaced User 43' }),
+      makeMe({ id: 43, full_name: 'Confirmed User 43 From GET' }),
+    ],
   ])(
-    'replaceSession chạy khi GET dựng lại đã về và apply đang chờ clearScope (%s) -> luôn bỏ che sau GET mới, không lộ nội dung cũ',
-    async (_label, replacedMe) => {
+    'replaceSession chạy khi GET dựng lại đã về và apply đang chờ clearScope (%s) -> luôn bỏ che sau GET mới trả dữ liệu phân biệt, tăng scopeSeq lên 1',
+    async (_label, replacedMe, confirmedMe) => {
       const scopeOne = makeMe({ permissions: ['customer.view'] });
       const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+      expect(getSession().scopeSeq).toBe(0);
       fireEvent.change(screen.getByLabelText('session-draft'), {
         target: { value: 'OLD_SESSION_DRAFT' },
       });
@@ -948,8 +1105,6 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
         await secondCancelStarted.promise;
 
         const get3 = queue.ensure(3);
-        // Nhả clearScope thứ hai trước (replaceSession xong khi lượt dò vẫn đang giữ epoch.batch),
-        // rồi mới nhả clearScope thứ nhất (lượt dò nhận applied=null).
         await act(async () => {
           secondCancelGate.resolve();
           await secondCancelGate.promise;
@@ -964,12 +1119,13 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
         expect(isCoverActive()).toBe(true);
 
         await act(async () => {
-          await queue.settleEntry(3, HttpResponse.json(replacedMe));
+          await queue.settleEntry(3, HttpResponse.json(confirmedMe));
         });
         await waitFor(() => expect(isCoverActive()).toBe(false));
         leak.checkNow();
         expect(queue.getCount()).toBe(3);
-        expectSessionMatches(getSession(), replacedMe);
+        expect(getSession().scopeSeq).toBe(1);
+        assertMeEqual(getSession(), confirmedMe);
         expect(screen.getByTestId('auth-draft-text').textContent).toBe('');
         expect(leak.hasLeaked()).toBe(false);
       } finally {
@@ -1009,7 +1165,6 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
       expect(get2.signal?.aborted).toBe(true);
       expect(isCoverActive()).toBe(true);
 
-      // GET cũ (bị hủy) trả 200 muộn cũng không được xác thực
       await act(async () => {
         await queue.settleEntry(2, HttpResponse.json(makeMe()));
       });
@@ -1021,6 +1176,7 @@ describe('T11-10: đổi phiên, 401, BroadcastChannel, đăng xuất, clearScop
       });
 
       await waitFor(() => expect(isCoverActive()).toBe(false));
+      expect(queue.getCount()).toBe(3);
       expect(screen.getByTestId('anon-screen')).toBeTruthy();
       expectSafe(getSession().status === 'anonymous', 'Phải ở lại anonymous sau lỗi mạng');
     } finally {
@@ -1175,7 +1331,6 @@ describe('T11-11: lỗi mạng/500 khi dựng lại (tài khoản thường và 
       expect(queue.getCount()).toBe(2);
       expect(get1.signal?.aborted).toBe(true);
 
-      // GET boot cũ về 200 muộn cũng không được xác thực
       await act(async () => {
         await queue.settleEntry(1, HttpResponse.json(makeMe()));
       });
@@ -1191,7 +1346,6 @@ describe('T11-11: lỗi mạng/500 khi dựng lại (tài khoản thường và 
       await waitFor(() => expect(isCoverActive()).toBe(false));
       expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy();
 
-      // Khi đang ở nhánh bootErrorCode, màn che vẫn tồn tại phía trên nhánh rẽ
       const coverEl = getCoverEl();
       dispatchPageHide(true);
       expect(isCoverActive()).toBe(true);
@@ -1245,7 +1399,7 @@ describe('T11-12: che lần hai, GET trước pageshow, xóa lỗi cũ, vòng xo
       });
       expect(isCoverActive()).toBe(true);
 
-      // 2. GET bắt đầu SAU pagehide #2 mà TRƯỚC pageshow #2 về đạt -> VẪN CHE
+      // 2. GET bắt đầu SAU pagehide #2 mà TRƯỚC pageshow #2 về đạt -> VẪN CHE và không tự gọi thêm GET trước pageshow
       const get3 = queue.ensure(3);
       let preShowPromise!: Promise<MeDto | null>;
       act(() => {
@@ -1257,8 +1411,9 @@ describe('T11-12: che lần hai, GET trước pageshow, xóa lỗi cũ, vòng xo
         await preShowPromise;
       });
       expect(isCoverActive()).toBe(true);
+      expect(queue.getCount()).toBe(3);
 
-      // 3. Đi tiếp tới pageshow #2 -> hỏi GET mới rồi mới bỏ che
+      // 3. Đi tiếp tới pageshow #2 -> hỏi đúng 1 GET mới rồi mới bỏ che
       const get4 = queue.ensure(4);
       act(() => {
         dispatchPageShow(true);
@@ -1271,6 +1426,7 @@ describe('T11-12: che lần hai, GET trước pageshow, xóa lỗi cũ, vòng xo
         await queue.settleEntry(4, HttpResponse.json(makeMe()));
       });
       await waitFor(() => expect(isCoverActive()).toBe(false));
+      expect(queue.getCount()).toBe(4);
     } finally {
       queue.releaseAll();
     }
@@ -1374,14 +1530,12 @@ describe('T11-12: che lần hai, GET trước pageshow, xóa lỗi cũ, vòng xo
       get2.response.resolve(HttpResponse.json(changedScope));
       await cancelStarted.promise;
 
-      // Đang chờ clearScope của lần 1 thì có cả pagehide lẫn pageshow lần 2
       act(() => {
         dispatchPageHide(true);
         dispatchPageShow(true);
       });
 
       const get3 = queue.ensure(3);
-      // Nhả clearScope lần 1 -> GET lần 2 bắt đầu nhưng chưa về -> VẪN PHẢI CHE
       await act(async () => {
         cancelGate.resolve();
         await cancelGate.promise;
@@ -1390,11 +1544,11 @@ describe('T11-12: che lần hai, GET trước pageshow, xóa lỗi cũ, vòng xo
       expect(queue.getCount()).toBe(3);
       expect(isCoverActive()).toBe(true);
 
-      // GET lần 2 về -> mới bỏ che
       await act(async () => {
         await queue.settleEntry(3, HttpResponse.json(changedScope));
       });
       await waitFor(() => expect(isCoverActive()).toBe(false));
+      expect(queue.getCount()).toBe(3);
     } finally {
       cancelGate.resolve();
       queue.releaseAll();
@@ -1402,8 +1556,36 @@ describe('T11-12: che lần hai, GET trước pageshow, xóa lỗi cũ, vòng xo
   });
 });
 
-describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn đăng nhập và màn đã xác thực khi có lệnh đang chờ', () => {
-  it('Dòng 3: anonymous (không có việc chờ) -> bỏ che ngay, không gọi GET /me', async () => {
+describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () => {
+  async function bootIntoAuthenticatedBootError(
+    queue: ReturnType<typeof setupMeQueue>,
+    isConfirmed?: () => boolean,
+  ) {
+    server.use(
+      mswHttp.get('*/api/v1/trigger-pw-lock', () =>
+        HttpResponse.json(
+          { code: 'PASSWORD_CHANGE_REQUIRED', message: 'Change password' },
+          { status: 403 },
+        ),
+      ),
+    );
+    const harness = renderAuthHarness(isConfirmed ? { isConfirmed } : undefined);
+    await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+    const get2 = queue.ensure(2);
+    await expect(http.request('GET', '/trigger-pw-lock')).rejects.toBeInstanceOf(ApiRequestError);
+    await get2.started.promise;
+    await act(async () => {
+      await queue.settleEntry(
+        2,
+        HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 }),
+      );
+    });
+    await waitFor(() => expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy());
+    return harness;
+  }
+
+  it('T11-13: anonymous (không có việc chờ) -> bỏ che ngay, không gọi GET /me', async () => {
     const queue = setupMeQueue(() =>
       HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
     );
@@ -1423,7 +1605,7 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
     expectSafe(queue.getCount() === 1, 'Không được gọi thêm GET /me khi anonymous');
   });
 
-  it('Dòng 1: màn lỗi khởi động (không có việc chờ) -> bỏ che ngay, không gọi GET /me', async () => {
+  it('T11-13: màn lỗi khởi động (không có việc chờ) -> bỏ che ngay, không gọi GET /me', async () => {
     const queue = setupMeQueue(() =>
       HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 }),
     );
@@ -1452,38 +1634,12 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
     expectSafe(queue.getCount() === 1, 'Không được gọi thêm GET /me khi đang ở màn lỗi khởi động');
   });
 
-  describe('Dòng 2 (M1, A1): màn lỗi khởi động có GET cũ đang chờ', () => {
-    async function bootIntoAuthenticatedBootError(queue: ReturnType<typeof setupMeQueue>) {
-      server.use(
-        mswHttp.get('*/api/v1/trigger-pw-lock', () =>
-          HttpResponse.json(
-            { code: 'PASSWORD_CHANGE_REQUIRED', message: 'Change password' },
-            { status: 403 },
-          ),
-        ),
-      );
-      const harness = renderAuthHarness();
-      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
-
-      // Kích hoạt owner.lock = 'checking' rồi cho GET /me trả 500 -> đặt bootErrorCode trong khi status vẫn authenticated
-      const get2 = queue.ensure(2);
-      await expect(http.request('GET', '/trigger-pw-lock')).rejects.toBeInstanceOf(ApiRequestError);
-      await get2.started.promise;
-      await act(async () => {
-        await queue.settleEntry(
-          2,
-          HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 }),
-        );
-      });
-      await waitFor(() => expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy());
-      return harness;
-    }
-
+  describe('Nguồn probe: GET đang bay và trong lúc chờ clearScope', () => {
     it.each([
       ['sau khi React bỏ che', 'after'] as const,
       ['trước khi React bỏ che', 'before'] as const,
     ])(
-      'GET cũ trả cùng người / khác người / 401 / 500 (%s) đều bị bỏ, GET mới quyết định và không lộ dữ liệu cũ',
+      'GET cũ ở màn lỗi khởi động trả cùng người / khác người / 401 / 500 (%s) đều bị bỏ, GET mới quyết định và không lộ dữ liệu cũ',
       async (_timingLabel, timing) => {
         const scenarios: Array<{
           name: string;
@@ -1502,26 +1658,26 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           },
           {
             name: 'khác người',
-            staleResponse: () => HttpResponse.json(makeMe({ id: 77 })),
-            freshResponse: () => HttpResponse.json(makeMe({ id: 88, csrf_token: 'csrf-fresh-88' })),
+            staleResponse: () => HttpResponse.json(makeMe({ id: 77, csrf_token: 'csrf-77' })),
+            freshResponse: () => HttpResponse.json(makeMe({ id: 88, csrf_token: 'csrf-88' })),
             forbiddenId: 'ID:77',
-            expected: makeMe({ id: 88, csrf_token: 'csrf-fresh-88' }),
+            expected: makeMe({ id: 88, csrf_token: 'csrf-88' }),
           },
           {
             name: '401',
             staleResponse: () =>
               HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Old 401' }, { status: 401 }),
-            freshResponse: () => HttpResponse.json(makeMe({ id: 89, csrf_token: 'csrf-fresh-89' })),
+            freshResponse: () => HttpResponse.json(makeMe({ id: 89, csrf_token: 'csrf-89' })),
             forbiddenId: 'LOGIN_SCREEN',
-            expected: makeMe({ id: 89, csrf_token: 'csrf-fresh-89' }),
+            expected: makeMe({ id: 89, csrf_token: 'csrf-89' }),
           },
           {
             name: '500',
             staleResponse: () =>
               HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Old 500' }, { status: 500 }),
-            freshResponse: () => HttpResponse.json(makeMe({ id: 90, csrf_token: 'csrf-fresh-90' })),
+            freshResponse: () => HttpResponse.json(makeMe({ id: 90, csrf_token: 'csrf-90' })),
             forbiddenId: 'ID:999',
-            expected: makeMe({ id: 90, csrf_token: 'csrf-fresh-90' }),
+            expected: makeMe({ id: 90, csrf_token: 'csrf-90' }),
           },
         ];
 
@@ -1532,13 +1688,16 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           delete document.documentElement.dataset.vpmCovered;
           vi.restoreAllMocks();
 
+          let confirmed = true;
           const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
-          const { view, getSession } = await bootIntoAuthenticatedBootError(queue);
+          const { view, getSession, hasUnverifiedRender } = await bootIntoAuthenticatedBootError(
+            queue,
+            () => confirmed,
+          );
           const otherTab = new BroadcastChannel('vpm-session');
           const leak = watchDomLeak(scenario.forbiddenId);
 
           try {
-            // Tab khác phát refresh -> bắt đầu GET #3 trước khi pagehide
             const get3 = queue.ensure(3);
             act(() => {
               otherTab.postMessage({ type: 'refresh' });
@@ -1546,6 +1705,7 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
             await get3.started.promise;
             expect(queue.getCount()).toBe(3);
 
+            confirmed = false;
             const get4 = queue.ensure(4);
             if (timing === 'after') {
               act(() => {
@@ -1555,14 +1715,14 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
               await waitFor(() => expect(isCoverActive()).toBe(false));
               expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy();
 
-              // GET cũ về sau khi React đã bỏ che -> phải bỏ và gửi GET #4 mới
               await act(async () => {
                 await queue.settleEntry(3, scenario.staleResponse());
               });
             } else {
-              // GET cũ về TRƯỚC khi React bỏ che (trong cùng nhịp trước commit)
               dispatchPageHide(true);
               dispatchPageShow(true);
+              // Xác nhận thuộc tính che vẫn còn trên DOM đúng lúc phản hồi cũ tới
+              expect(isCoverActive()).toBe(true);
               await act(async () => {
                 await queue.settleEntry(3, scenario.staleResponse());
               });
@@ -1571,11 +1731,12 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
 
             await get4.started.promise;
             expect(queue.getCount(), scenario.name).toBe(4);
-            // Trước khi GET #4 về, vẫn ở màn lỗi khởi động, không lộ kết quả GET cũ
             expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy();
+            expect(hasUnverifiedRender(), scenario.name).toBe(false);
             leak.checkNow();
             expect(leak.hasLeaked(), scenario.name).toBe(false);
 
+            confirmed = true;
             await act(async () => {
               await queue.settleEntry(4, scenario.freshResponse());
             });
@@ -1590,8 +1751,9 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
             });
             expect(isCoverActive()).toBe(false);
             if (scenario.expected !== 'anon') {
-              expectSessionMatches(getSession(), scenario.expected);
+              assertMeEqual(getSession(), scenario.expected);
             }
+            expect(hasUnverifiedRender(), scenario.name).toBe(false);
             leak.checkNow();
             expect(leak.hasLeaked(), scenario.name).toBe(false);
           } finally {
@@ -1604,18 +1766,69 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
       },
     );
 
+    it('GET cũ trả lỗi 500 giữa pagehide và pageshow (trang chưa phục hồi) -> không tự gọi GET trước pageshow, pageshow mới gọi và quyết định', async () => {
+      const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+      const { getSession } = await bootIntoAuthenticatedBootError(queue);
+      const otherTab = new BroadcastChannel('vpm-session');
+
+      try {
+        const get3 = queue.ensure(3);
+        act(() => {
+          otherTab.postMessage({ type: 'refresh' });
+        });
+        await get3.started.promise;
+
+        // Chỉ pagehide, CHƯA pageshow
+        act(() => {
+          dispatchPageHide(true);
+        });
+        expect(isCoverActive()).toBe(true);
+
+        // GET #3 lỗi 500 khi trang đang bị cất -> KHÔNG được lặp gọi GET #4 trước pageshow
+        await act(async () => {
+          await queue.settleEntry(
+            3,
+            HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'While hidden' }, { status: 500 }),
+          );
+        });
+        expect(queue.getCount()).toBe(3);
+        expect(isCoverActive()).toBe(true);
+
+        // pageshow -> ở màn lỗi khởi động nên bỏ che không GET
+        act(() => {
+          dispatchPageShow(true);
+        });
+        await waitFor(() => expect(isCoverActive()).toBe(false));
+        expect(queue.getCount()).toBe(3);
+        expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy();
+        expectSafe(getSession().status === 'authenticated', 'Vẫn giữ trạng thái lỗi khởi động');
+      } finally {
+        queue.releaseAll();
+        otherTab.close();
+      }
+    });
+
     it.each([
-      [
-        'epoch chưa đổi (cùng người đổi phạm vi)',
-        makeMe({ permissions: ['user.manage'] }),
-        'user.manage',
-      ],
-      ['epoch đã đổi (khác người)', makeMe({ id: 78, csrf_token: 'csrf-stale-78' }), 'ID:78'],
+      ['epoch chưa đổi (cùng người đổi phạm vi)', makeMe({ permissions: ['user.manage'] })],
+      ['epoch đã đổi (khác người)', makeMe({ id: 78, csrf_token: 'csrf-stale-78' })],
     ])(
-      'GET cũ ở màn lỗi khởi động đã về 200 và đang chờ clearScope (%s) -> không dựng người cũ, không xóa bootErrorCode, phát đúng 1 GET mới',
-      async (_label, staleUser, forbiddenText) => {
-        const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
-        const { getSession } = await bootIntoAuthenticatedBootError(queue);
+      'GET cũ ở màn lỗi khởi động đang chờ clearScope (%s) -> cổng tự bật che trước patch, GET mới xác nhận lại A giữ đúng CSRF của A (M1, M13)',
+      async (_label, staleUser) => {
+        const userA = makeMe();
+        let capturedWriteCsrf: string | null = null;
+        const queue = setupMeQueue(() => HttpResponse.json(userA));
+        server.use(
+          mswHttp.post('*/api/v1/csrf-check', ({ request }) => {
+            capturedWriteCsrf = request.headers.get('x-csrf-token');
+            return HttpResponse.json({ ok: true });
+          }),
+        );
+
+        let confirmed = true;
+        const { getSession, hasUnverifiedRender } = await bootIntoAuthenticatedBootError(
+          queue,
+          () => confirmed,
+        );
         const otherTab = new BroadcastChannel('vpm-session');
 
         const cancelStarted = createDeferred<void>();
@@ -1631,7 +1844,7 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           await origCancel(...args);
         });
 
-        const leak = watchDomLeak(forbiddenText);
+        const leakStale = watchDomLeak('ID:78');
         try {
           const get3 = queue.ensure(3);
           act(() => {
@@ -1639,11 +1852,10 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           });
           await get3.started.promise;
 
-          // GET #3 trả 200 trước khi pagehide và dừng trong clearScope
           get3.response.resolve(HttpResponse.json(staleUser));
           await cancelStarted.promise;
 
-          // pagehide + pageshow trong khi apply của GET #3 đang chờ clearScope -> bỏ che màn lỗi khởi động
+          confirmed = false;
           act(() => {
             dispatchPageHide(true);
             dispatchPageShow(true);
@@ -1651,7 +1863,7 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           await waitFor(() => expect(isCoverActive()).toBe(false));
           expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy();
 
-          // Nhả clearScope -> apply phải bỏ kết quả GET #3, giữ bootErrorCode, và phát ĐÚNG 1 GET #4 mới
+          // Nhả clearScope -> cổng bật lại thuộc tính che TRƯỚC patch, phát đúng 1 GET #4
           const get4 = queue.ensure(4);
           await act(async () => {
             cancelGate.resolve();
@@ -1659,18 +1871,114 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           });
           await get4.started.promise;
           expect(queue.getCount()).toBe(4);
-          expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy();
-          leak.checkNow();
-          expect(leak.hasLeaked()).toBe(false);
+          expect(isCoverActive()).toBe(true);
+          expect(hasUnverifiedRender()).toBe(false);
+          leakStale.checkNow();
+          expect(leakStale.hasLeaked()).toBe(false);
 
-          // GET #4 trả về người thật hiện tại (ID:91) -> chỉ lúc này mới dựng màn xác thực
-          const freshUser = makeMe({ id: 91, csrf_token: 'csrf-fresh-91' });
+          // GET #4 xác nhận lại chính userA -> bỏ che và lệnh ghi kế tiếp phải gửi đúng CSRF của A
+          confirmed = true;
           await act(async () => {
-            await queue.settleEntry(4, HttpResponse.json(freshUser));
+            await queue.settleEntry(4, HttpResponse.json(userA));
           });
-          await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:91'));
+          await waitFor(() => expect(isCoverActive()).toBe(false));
           expect(queue.getCount()).toBe(4);
-          expectSessionMatches(getSession(), freshUser);
+          assertMeEqual(getSession(), userA);
+          expect(hasUnverifiedRender()).toBe(false);
+          expect(leakStale.hasLeaked()).toBe(false);
+
+          await http.request('POST', '/csrf-check', { body: { ok: true } });
+          expectSafe(
+            capturedWriteCsrf === userA.csrf_token,
+            'Header X-CSRF-Token của lệnh ghi kế tiếp phải thuộc người A sau khi GET xác nhận lại A',
+          );
+        } finally {
+          cancelGate.resolve();
+          queue.releaseAll();
+          otherTab.close();
+          leakStale.disconnect();
+        }
+      },
+    );
+
+    it('GET cũ đang chờ clearScope ở màn lỗi khởi động -> GET sau cổng trả 401 và 500 đều an toàn, không lộ dữ liệu cũ', async () => {
+      for (const outcome of ['401', '500'] as const) {
+        server.resetHandlers();
+        queryClient.clear();
+        http.setCsrfToken(null);
+        delete document.documentElement.dataset.vpmCovered;
+        vi.restoreAllMocks();
+
+        let confirmed = true;
+        const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+        const { view, getSession, hasUnverifiedRender } = await bootIntoAuthenticatedBootError(
+          queue,
+          () => confirmed,
+        );
+        const otherTab = new BroadcastChannel('vpm-session');
+
+        const cancelStarted = createDeferred<void>();
+        const cancelGate = createDeferred<void>();
+        let pausedOnce = false;
+        const origCancel = queryClient.cancelQueries.bind(queryClient);
+        vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            cancelStarted.resolve();
+            await cancelGate.promise;
+          }
+          await origCancel(...args);
+        });
+
+        const leak = watchDomLeak('ID:79');
+        try {
+          const get3 = queue.ensure(3);
+          act(() => {
+            otherTab.postMessage({ type: 'refresh' });
+          });
+          await get3.started.promise;
+          get3.response.resolve(HttpResponse.json(makeMe({ id: 79, csrf_token: 'csrf-79' })));
+          await cancelStarted.promise;
+
+          confirmed = false;
+          act(() => {
+            dispatchPageHide(true);
+            dispatchPageShow(true);
+          });
+          await waitFor(() => expect(isCoverActive()).toBe(false));
+
+          const get4 = queue.ensure(4);
+          await act(async () => {
+            cancelGate.resolve();
+            await cancelGate.promise;
+          });
+          await get4.started.promise;
+          expect(isCoverActive()).toBe(true);
+
+          if (outcome === '401') {
+            await act(async () => {
+              await queue.settleEntry(
+                4,
+                HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Revoked' }, { status: 401 }),
+              );
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            expect(screen.getByTestId('anon-screen')).toBeTruthy();
+            expectSafe(getSession().status === 'anonymous', '401 phải đưa về anonymous');
+          } else {
+            await act(async () => {
+              await queue.settleEntry(
+                4,
+                HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 }),
+              );
+            });
+            await waitFor(() =>
+              expect(screen.getByText('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBeTruthy(),
+            );
+            expect(isCoverActive()).toBe(true);
+            expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+          }
+          expect(hasUnverifiedRender()).toBe(false);
           leak.checkNow();
           expect(leak.hasLeaked()).toBe(false);
         } finally {
@@ -1678,22 +1986,151 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           queue.releaseAll();
           otherTab.close();
           leak.disconnect();
+          view.unmount();
+        }
+      }
+    });
+  });
+
+  describe('Nguồn login: trước khi POST về, POST giữa pagehide/pageshow, trong clearScope, che lần hai lúc GET xác nhận, và current(owner)', () => {
+    it.each(['same', 'other', '401', '500'] as const)(
+      'che trước khi POST về -> cổng bật che trước patch, GET xác nhận trả %s quyết định, không lộ người chưa xác nhận, đúng 1 signInSeq',
+      async (outcome) => {
+        const postUser = makeMe({ id: 50, csrf_token: 'csrf-post-50', full_name: 'Post User 50' });
+        const freshOther = makeMe({
+          id: 51,
+          csrf_token: 'csrf-fresh-51',
+          full_name: 'Fresh User 51',
+        });
+
+        const queue = setupMeQueue(() =>
+          HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+        );
+        const loginStarted = createDeferred<void>();
+        const loginDeferred = createDeferred<Response>();
+        server.use(
+          mswHttp.post('*/api/v1/auth/login', async () => {
+            loginStarted.resolve();
+            return loginDeferred.promise;
+          }),
+        );
+
+        let confirmed = false;
+        const { getSession, hasUnverifiedRender } = renderAuthHarness({
+          isConfirmed: () => confirmed,
+        });
+        await waitFor(() => expect(screen.getByTestId('anon-screen')).toBeTruthy());
+        const leakPost = watchDomLeak('ID:50');
+
+        try {
+          let signInPromise!: Promise<void>;
+          act(() => {
+            signInPromise = getSession().signIn({
+              username: 'tester',
+              password: 'test-password',
+            });
+          });
+          await loginStarted.promise;
+
+          act(() => {
+            dispatchPageHide(true);
+            dispatchPageShow(true);
+          });
+          await waitFor(() => expect(isCoverActive()).toBe(false));
+          expect(queue.getCount()).toBe(1);
+
+          // POST về sau khi đã bỏ che màn đăng nhập -> cổng tự bật che TRƯỚC patch và phát GET #2
+          const get2 = queue.ensure(2);
+          await act(async () => {
+            loginDeferred.resolve(HttpResponse.json({ user: postUser }));
+            await signInPromise;
+          });
+          await get2.started.promise;
+          expect(isCoverActive()).toBe(true);
+          expect(queue.getCount()).toBe(2);
+          expect(hasUnverifiedRender()).toBe(false);
+          if (outcome !== 'same') {
+            leakPost.checkNow();
+            expect(leakPost.hasLeaked()).toBe(false);
+          }
+
+          if (outcome === 'same') {
+            confirmed = true;
+            await act(async () => {
+              await queue.settleEntry(2, HttpResponse.json(postUser));
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            assertMeEqual(getSession(), postUser);
+            expect(getSession().signInSeq).toBe(1);
+          } else if (outcome === 'other') {
+            confirmed = true;
+            await act(async () => {
+              await queue.settleEntry(2, HttpResponse.json(freshOther));
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            assertMeEqual(getSession(), freshOther);
+            expect(getSession().signInSeq).toBe(1);
+            leakPost.checkNow();
+            expect(leakPost.hasLeaked()).toBe(false);
+          } else if (outcome === '401') {
+            await act(async () => {
+              await queue.settleEntry(
+                2,
+                HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Revoked' }, { status: 401 }),
+              );
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            expect(screen.getByTestId('anon-screen')).toBeTruthy();
+            expect(getSession().endReason).toBe('expired');
+            leakPost.checkNow();
+            expect(leakPost.hasLeaked()).toBe(false);
+          } else {
+            await act(async () => {
+              await queue.settleEntry(
+                2,
+                HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 }),
+              );
+            });
+            await waitFor(() =>
+              expect(screen.getByText('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBeTruthy(),
+            );
+            expect(isCoverActive()).toBe(true);
+
+            // Thử lại đạt -> bỏ che
+            const get3 = queue.ensure(3);
+            act(() => {
+              screen.getByRole('button', { name: 'Thử lại' }).click();
+            });
+            await get3.started.promise;
+            confirmed = true;
+            await act(async () => {
+              await queue.settleEntry(3, HttpResponse.json(freshOther));
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            assertMeEqual(getSession(), freshOther);
+            expect(getSession().signInSeq).toBe(1);
+            leakPost.checkNow();
+            expect(leakPost.hasLeaked()).toBe(false);
+          }
+          expect(hasUnverifiedRender()).toBe(false);
+        } finally {
+          loginDeferred.resolve(HttpResponse.json({ user: postUser }));
+          queue.releaseAll();
+          leakPost.disconnect();
         }
       },
     );
-  });
 
-  describe('Dòng 4 (A1): màn đăng nhập có POST đăng nhập đang gửi', () => {
     it.each([
-      ['sau khi React bỏ che', 'after'] as const,
-      ['trước khi React bỏ che', 'before'] as const,
+      ['POST về TRƯỚC pageshow', 'beforeShow'] as const,
+      ['POST về SAU pageshow', 'afterShow'] as const,
     ])(
-      'POST về sau khi che (%s) -> không dựng kết quả POST, gửi GET mới quyết định (200 người khác, 401, 500) và vẫn đúng 1 signInSeq',
-      async (_timingLabel, timing) => {
-        const postUser = makeMe({ id: 50, csrf_token: 'csrf-post-50' });
-        const freshUser = makeMe({ id: 51, csrf_token: 'csrf-fresh-51' });
+      'POST gửi giữa pagehide và pageshow (%s) -> không dựng không che, GET sau pageshow quyết định (khác người / 401)',
+      async (_label, timing) => {
+        const postUser = makeMe({ id: 52, csrf_token: 'csrf-post-52' });
+        const freshUser = makeMe({ id: 54, csrf_token: 'csrf-fresh-54' });
 
-        for (const outcome of ['200', '401', '500'] as const) {
+        for (const outcome of ['other', '401'] as const) {
           server.resetHandlers();
           queryClient.clear();
           http.setCsrfToken(null);
@@ -1712,9 +2149,221 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
             }),
           );
 
-          const { view, getSession } = renderAuthHarness();
+          let confirmed = false;
+          const { view, getSession, hasUnverifiedRender } = renderAuthHarness({
+            isConfirmed: () => confirmed,
+          });
           await waitFor(() => expect(screen.getByTestId('anon-screen')).toBeTruthy());
-          const leak = watchDomLeak('ID:50');
+          const leakPost = watchDomLeak('ID:52');
+
+          try {
+            // pagehide trước -> trang đang che (coverSeq=1, restoredSeq=0) -> gửi POST
+            act(() => {
+              dispatchPageHide(true);
+            });
+            expect(isCoverActive()).toBe(true);
+
+            let signInPromise!: Promise<void>;
+            act(() => {
+              signInPromise = getSession().signIn({
+                username: 'tester',
+                password: 'test-password',
+              });
+            });
+            await loginStarted.promise;
+
+            const get2 = queue.ensure(2);
+            if (timing === 'beforeShow') {
+              await act(async () => {
+                loginDeferred.resolve(HttpResponse.json({ user: postUser }));
+                await signInPromise;
+              });
+              // Trang chưa phục hồi -> vẫn che, chưa gọi GET
+              expect(isCoverActive()).toBe(true);
+              expect(queue.getCount()).toBe(1);
+
+              act(() => {
+                dispatchPageShow(true);
+              });
+            } else {
+              act(() => {
+                dispatchPageShow(true);
+              });
+              await waitFor(() => expect(isCoverActive()).toBe(false));
+              await act(async () => {
+                loginDeferred.resolve(HttpResponse.json({ user: postUser }));
+                await signInPromise;
+              });
+            }
+
+            await get2.started.promise;
+            expect(isCoverActive()).toBe(true);
+            expect(queue.getCount()).toBe(2);
+            expect(hasUnverifiedRender()).toBe(false);
+
+            if (outcome === 'other') {
+              confirmed = true;
+              await act(async () => {
+                await queue.settleEntry(2, HttpResponse.json(freshUser));
+              });
+              await waitFor(() => expect(isCoverActive()).toBe(false));
+              assertMeEqual(getSession(), freshUser);
+              expect(getSession().signInSeq).toBe(1);
+            } else {
+              await act(async () => {
+                await queue.settleEntry(
+                  2,
+                  HttpResponse.json(
+                    { code: 'UNAUTHENTICATED', message: 'Revoked' },
+                    { status: 401 },
+                  ),
+                );
+              });
+              await waitFor(() => expect(isCoverActive()).toBe(false));
+              expect(screen.getByTestId('anon-screen')).toBeTruthy();
+            }
+            expect(hasUnverifiedRender()).toBe(false);
+            leakPost.checkNow();
+            expect(leakPost.hasLeaked()).toBe(false);
+          } finally {
+            loginDeferred.resolve(HttpResponse.json({ user: postUser }));
+            queue.releaseAll();
+            leakPost.disconnect();
+            view.unmount();
+          }
+        }
+      },
+    );
+
+    it('che trong lúc chờ clearScope của login (đã có phiên A ở màn lỗi khởi động -> đăng nhập B) -> cổng bật che trước patch, GET mới quyết định (401 và người khác) (A1)', async () => {
+      const loginB = makeMe({ id: 55, csrf_token: 'csrf-login-55', full_name: 'Login B' });
+      const freshC = makeMe({ id: 56, csrf_token: 'csrf-fresh-56', full_name: 'Fresh C' });
+
+      for (const outcome of ['401', 'other'] as const) {
+        server.resetHandlers();
+        queryClient.clear();
+        http.setCsrfToken(null);
+        delete document.documentElement.dataset.vpmCovered;
+        vi.restoreAllMocks();
+
+        let confirmed = true;
+        const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+        server.use(mswHttp.post('*/api/v1/auth/login', () => HttpResponse.json({ user: loginB })));
+
+        const { view, getSession, hasUnverifiedRender } = await bootIntoAuthenticatedBootError(
+          queue,
+          () => confirmed,
+        );
+
+        const cancelStarted = createDeferred<void>();
+        const cancelGate = createDeferred<void>();
+        let pausedOnce = false;
+        const origCancel = queryClient.cancelQueries.bind(queryClient);
+        vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            cancelStarted.resolve();
+            await cancelGate.promise;
+          }
+          await origCancel(...args);
+        });
+
+        const leakB = watchDomLeak('ID:55');
+        try {
+          let signInPromise!: Promise<void>;
+          act(() => {
+            signInPromise = getSession().signIn({
+              username: 'tester',
+              password: 'test-password',
+            });
+          });
+          await cancelStarted.promise;
+
+          // Đang dừng trong clearScope của login B thì pagehide + pageshow -> màn lỗi khởi động bỏ che
+          confirmed = false;
+          act(() => {
+            dispatchPageHide(true);
+            dispatchPageShow(true);
+          });
+          await waitFor(() => expect(isCoverActive()).toBe(false));
+
+          // Nhả clearScope -> cổng phải tự bật che TRƯỚC patch và phát GET #3
+          const get3 = queue.ensure(3);
+          await act(async () => {
+            cancelGate.resolve();
+            await signInPromise;
+          });
+          await get3.started.promise;
+          expect(isCoverActive()).toBe(true);
+          expect(queue.getCount()).toBe(3);
+          expect(hasUnverifiedRender()).toBe(false);
+          leakB.checkNow();
+          expect(leakB.hasLeaked()).toBe(false);
+
+          if (outcome === '401') {
+            await act(async () => {
+              await queue.settleEntry(
+                3,
+                HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Revoked' }, { status: 401 }),
+              );
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            expect(screen.getByTestId('anon-screen')).toBeTruthy();
+          } else {
+            confirmed = true;
+            await act(async () => {
+              await queue.settleEntry(3, HttpResponse.json(freshC));
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            assertMeEqual(getSession(), freshC);
+            expect(getSession().signInSeq).toBe(1);
+          }
+          expect(hasUnverifiedRender()).toBe(false);
+          leakB.checkNow();
+          expect(leakB.hasLeaked()).toBe(false);
+        } finally {
+          cancelGate.resolve();
+          queue.releaseAll();
+          leakB.disconnect();
+          view.unmount();
+        }
+      }
+    });
+
+    it.each([
+      ['nhả GET #1 TRƯỚC pageshow #2', 'beforeShow2'] as const,
+      ['nhả GET #1 SAU pageshow #2', 'afterShow2'] as const,
+    ])(
+      'che lần hai trong lúc GET xác nhận sau login đang bay (%s) -> kiểm đủ 200, 401, 500 không lộ người cũ và không kẹt (M14)',
+      async (_label, timing) => {
+        const postUser = makeMe({ id: 57, csrf_token: 'csrf-post-57' });
+        const freshFinal = makeMe({ id: 58, csrf_token: 'csrf-fresh-58' });
+
+        for (const staleOutcome of ['200', '401', '500'] as const) {
+          server.resetHandlers();
+          queryClient.clear();
+          http.setCsrfToken(null);
+          delete document.documentElement.dataset.vpmCovered;
+          vi.restoreAllMocks();
+
+          const queue = setupMeQueue(() =>
+            HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+          );
+          const loginStarted = createDeferred<void>();
+          const loginDeferred = createDeferred<Response>();
+          server.use(
+            mswHttp.post('*/api/v1/auth/login', async () => {
+              loginStarted.resolve();
+              return loginDeferred.promise;
+            }),
+          );
+
+          let confirmed = false;
+          const { view, getSession, hasUnverifiedRender } = renderAuthHarness({
+            isConfirmed: () => confirmed,
+          });
+          await waitFor(() => expect(screen.getByTestId('anon-screen')).toBeTruthy());
+          const leakPost = watchDomLeak('ID:57');
 
           try {
             let signInPromise!: Promise<void>;
@@ -1726,188 +2375,188 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
             });
             await loginStarted.promise;
 
-            const get2 = queue.ensure(2);
-            if (timing === 'after') {
-              act(() => {
-                dispatchPageHide(true);
-                dispatchPageShow(true);
-              });
-              await waitFor(() => expect(isCoverActive()).toBe(false));
-              expect(queue.getCount()).toBe(1);
-
-              loginDeferred.resolve(HttpResponse.json({ user: postUser }));
-            } else {
+            // Lần che #1
+            act(() => {
               dispatchPageHide(true);
               dispatchPageShow(true);
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+
+            const get2 = queue.ensure(2);
+            await act(async () => {
               loginDeferred.resolve(HttpResponse.json({ user: postUser }));
-              await get2.started.promise;
-              // Cho React dựng bỏ che màn đăng nhập trong khi GET #2 đang trên mạng
-              await waitFor(() => expect(isCoverActive()).toBe(false));
-            }
-
+              await signInPromise;
+            });
             await get2.started.promise;
-            expect(queue.getCount()).toBe(2);
-            leak.checkNow();
-            expect(leak.hasLeaked()).toBe(false);
+            expect(isCoverActive()).toBe(true);
 
-            if (outcome === '200') {
+            // Lần che #2 trong lúc GET #2 đang bay
+            act(() => {
+              dispatchPageHide(true);
+            });
+            expect(isCoverActive()).toBe(true);
+
+            const staleResp =
+              staleOutcome === '200'
+                ? HttpResponse.json(postUser)
+                : HttpResponse.json(
+                    { code: staleOutcome === '401' ? 'UNAUTHENTICATED' : 'INTERNAL_ERROR' },
+                    { status: staleOutcome === '401' ? 401 : 500 },
+                  );
+
+            if (timing === 'beforeShow2') {
+              // GET #2 về TRƯỚC pageshow #2 -> vẫn che!
               await act(async () => {
-                await queue.settleEntry(2, HttpResponse.json(freshUser));
-                await signInPromise;
+                await queue.settleEntry(2, staleResp);
               });
-              await waitFor(() => expect(isCoverActive()).toBe(false));
-              expectSessionMatches(getSession(), freshUser);
-              expect(getSession().signInSeq).toBe(1);
-            } else {
-              const errStatus = outcome === '401' ? 401 : 500;
-              const errCode = outcome === '401' ? 'UNAUTHENTICATED' : 'INTERNAL_ERROR';
-              let caught: unknown = null;
-              await act(async () => {
-                const handled = signInPromise.catch((err: unknown) => {
-                  caught = err;
+              expect(isCoverActive()).toBe(true);
+              expect(hasUnverifiedRender()).toBe(false);
+
+              if (staleOutcome === '401') {
+                // Đã về anonymous dưới màn che -> pageshow #2 bỏ che ra màn đăng nhập (0 GET thêm)
+                act(() => {
+                  dispatchPageShow(true);
                 });
-                await queue.settleEntry(
-                  2,
-                  HttpResponse.json({ code: errCode, message: 'Fail' }, { status: errStatus }),
-                );
-                await handled;
+                await waitFor(() => expect(isCoverActive()).toBe(false));
+                expect(screen.getByTestId('anon-screen')).toBeTruthy();
+                expect(queue.getCount()).toBe(2);
+              } else {
+                // 200 hoặc 500: pageshow #2 phải hỏi GET #3 mới quyết định
+                const get3 = queue.ensure(3);
+                act(() => {
+                  dispatchPageShow(true);
+                });
+                await get3.started.promise;
+                expect(isCoverActive()).toBe(true);
+                confirmed = true;
+                await act(async () => {
+                  await queue.settleEntry(3, HttpResponse.json(freshFinal));
+                });
+                await waitFor(() => expect(isCoverActive()).toBe(false));
+                assertMeEqual(getSession(), freshFinal);
+                expect(getSession().signInSeq).toBe(1);
+              }
+            } else {
+              // pageshow #2 chạy khi GET #2 vẫn đang bay -> hủy GET #2, mở GET #3
+              const get3 = queue.ensure(3);
+              act(() => {
+                dispatchPageShow(true);
               });
-              expect(caught).toBeInstanceOf(ApiRequestError);
-              expectSafe(
-                (caught as ApiRequestError).status === errStatus,
-                'signIn phải ném đúng mã lỗi từ GET /me',
-              );
+              await get3.started.promise;
+              expect(get2.signal?.aborted).toBe(true);
+              expect(isCoverActive()).toBe(true);
+
+              await act(async () => {
+                await queue.settleEntry(2, staleResp);
+              });
+              expect(isCoverActive()).toBe(true);
+
+              confirmed = true;
+              await act(async () => {
+                await queue.settleEntry(3, HttpResponse.json(freshFinal));
+              });
               await waitFor(() => expect(isCoverActive()).toBe(false));
-              expect(screen.getByTestId('anon-screen')).toBeTruthy();
-              expect(getSession().signInSeq).toBe(0);
+              assertMeEqual(getSession(), freshFinal);
+              expect(getSession().signInSeq).toBe(1);
             }
-            leak.checkNow();
-            expect(leak.hasLeaked()).toBe(false);
+
+            expect(hasUnverifiedRender()).toBe(false);
+            leakPost.checkNow();
+            expect(leakPost.hasLeaked()).toBe(false);
           } finally {
             loginDeferred.resolve(HttpResponse.json({ user: postUser }));
             queue.releaseAll();
-            leak.disconnect();
+            leakPost.disconnect();
             view.unmount();
           }
         }
       },
     );
 
-    it('POST về giữa pagehide và pageshow -> GET bắt đầu trước pageshow bị bỏ (cả 200 lẫn lỗi), GET sau pageshow quyết định với đúng 1 signInSeq', async () => {
-      const postUser = makeMe({ id: 52, csrf_token: 'csrf-post-52' });
-      const staleGetUser = makeMe({ id: 53, csrf_token: 'csrf-stale-53' });
-      const freshUser = makeMe({ id: 54, csrf_token: 'csrf-fresh-54' });
+    it('current(owner) sau POST đăng nhập: tab khác phát logout lúc POST đang chờ -> bỏ qua kết quả POST, signInSeq giữ 0, không phát login', async () => {
+      const postUser = makeMe({ id: 59, csrf_token: 'csrf-post-59' });
+      const queue = setupMeQueue(() =>
+        HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+      );
+      const loginStarted = createDeferred<void>();
+      const loginDeferred = createDeferred<Response>();
+      server.use(
+        mswHttp.post('*/api/v1/auth/login', async () => {
+          loginStarted.resolve();
+          return loginDeferred.promise;
+        }),
+      );
 
-      for (const staleGetOutcome of ['200', '401', '500'] as const) {
-        server.resetHandlers();
-        queryClient.clear();
-        http.setCsrfToken(null);
-        delete document.documentElement.dataset.vpmCovered;
-        vi.restoreAllMocks();
+      const { getSession } = renderAuthHarness();
+      await waitFor(() => expect(screen.getByTestId('anon-screen')).toBeTruthy());
 
-        const queue = setupMeQueue(() =>
-          HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
-        );
-        const loginStarted = createDeferred<void>();
-        const loginDeferred = createDeferred<Response>();
-        server.use(
-          mswHttp.post('*/api/v1/auth/login', async () => {
-            loginStarted.resolve();
-            return loginDeferred.promise;
-          }),
-        );
+      const otherTab = new BroadcastChannel('vpm-session');
+      const receivedEvents: string[] = [];
+      otherTab.addEventListener('message', (event: MessageEvent<{ type?: string }>) => {
+        if (event.data?.type) receivedEvents.push(event.data.type);
+      });
 
-        const { view, getSession } = renderAuthHarness();
-        await waitFor(() => expect(screen.getByTestId('anon-screen')).toBeTruthy());
-        const leakPost = watchDomLeak('ID:52');
-        const leakStale = watchDomLeak('ID:53');
-
-        try {
-          let signInPromise!: Promise<void>;
-          act(() => {
-            signInPromise = getSession().signIn({
-              username: 'tester',
-              password: 'test-password',
-            });
+      try {
+        let signInPromise!: Promise<void>;
+        act(() => {
+          signInPromise = getSession().signIn({
+            username: 'tester',
+            password: 'test-password',
           });
-          await loginStarted.promise;
+        });
+        await loginStarted.promise;
 
-          // pagehide nhưng CHƯA pageshow -> POST trả về -> signIn gửi GET #2 trước pageshow
-          const get2 = queue.ensure(2);
-          act(() => {
-            dispatchPageHide(true);
-          });
+        const get2 = queue.ensure(2);
+        act(() => {
+          otherTab.postMessage({ type: 'logout' });
+        });
+        await get2.started.promise;
+        await act(async () => {
+          await queue.settleEntry(
+            2,
+            HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Out' }, { status: 401 }),
+          );
+        });
+
+        await act(async () => {
           loginDeferred.resolve(HttpResponse.json({ user: postUser }));
-          await get2.started.promise;
+          await signInPromise;
+        });
 
-          // Bây giờ pageshow chạy -> bỏ che màn đăng nhập
-          act(() => {
-            dispatchPageShow(true);
-          });
-          await waitFor(() => expect(isCoverActive()).toBe(false));
-
-          // GET #2 (bắt đầu trước pageshow) về -> phải bị bỏ và tự gửi GET #3 mới
-          const get3 = queue.ensure(3);
-          const staleResp =
-            staleGetOutcome === '200'
-              ? HttpResponse.json(staleGetUser)
-              : HttpResponse.json(
-                  { code: staleGetOutcome === '401' ? 'UNAUTHENTICATED' : 'INTERNAL_ERROR' },
-                  { status: staleGetOutcome === '401' ? 401 : 500 },
-                );
-          await act(async () => {
-            await queue.settleEntry(2, staleResp);
-          });
-          await get3.started.promise;
-          expect(queue.getCount()).toBe(3);
-
-          // Trong lúc chờ GET #3 lại có pagehide #2 + pageshow #2 -> GET #3 cũng bị bỏ, gửi GET #4
-          act(() => {
-            dispatchPageHide(true);
-            dispatchPageShow(true);
-          });
-          await waitFor(() => expect(isCoverActive()).toBe(false));
-          const get4 = queue.ensure(4);
-          await act(async () => {
-            await queue.settleEntry(3, HttpResponse.json(staleGetUser));
-          });
-          await get4.started.promise;
-          expect(queue.getCount()).toBe(4);
-
-          // GET #4 (sau pageshow #2) trả người thật -> dựng màn và đúng 1 signInSeq
-          await act(async () => {
-            await queue.settleEntry(4, HttpResponse.json(freshUser));
-            await signInPromise;
-          });
-          await waitFor(() => expect(isCoverActive()).toBe(false));
-          expectSessionMatches(getSession(), freshUser);
-          expect(getSession().signInSeq).toBe(1);
-          leakPost.checkNow();
-          leakStale.checkNow();
-          expect(leakPost.hasLeaked()).toBe(false);
-          expect(leakStale.hasLeaked()).toBe(false);
-        } finally {
-          loginDeferred.resolve(HttpResponse.json({ user: postUser }));
-          queue.releaseAll();
-          leakPost.disconnect();
-          leakStale.disconnect();
-          view.unmount();
-        }
+        expect(screen.getByTestId('anon-screen')).toBeTruthy();
+        expect(getSession().signInSeq).toBe(0);
+        expect(receivedEvents).toEqual([]);
+      } finally {
+        loginDeferred.resolve(HttpResponse.json({ user: postUser }));
+        queue.releaseAll();
+        otherTab.close();
       }
     });
   });
 
-  describe('Dòng 5 (M2): GET vừa về mà replaceSession(B) chen trước khi React bỏ che', () => {
+  describe('Nguồn replace & put: trước React bỏ che, trong clearScope, và clearScope hỏng (M2, M13, A3)', () => {
     it.each([
-      ['đổi người', makeMe({ id: 61, csrf_token: 'csrf-61' })],
-      ['cùng người đổi phạm vi', makeMe({ permissions: ['equipment.view'] })],
+      [
+        'đổi người',
+        makeMe({ id: 61, csrf_token: 'csrf-61', full_name: 'Replaced B' }),
+        makeMe({ id: 61, csrf_token: 'csrf-61', full_name: 'Confirmed B From GET' }),
+      ],
+      [
+        'cùng người đổi phạm vi',
+        makeMe({ permissions: ['equipment.view'], full_name: 'Replaced Scope' }),
+        makeMe({ permissions: ['equipment.view'], full_name: 'Confirmed Scope From GET' }),
+      ],
     ])(
       'GET A vừa về, replaceSession(%s) chen trước lần dựng React -> giữ che qua cả clearScope tới khi GET B xác nhận',
-      async (_label, userB) => {
+      async (_label, userB, confirmedB) => {
         const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
 
-        const { getSession } = renderAuthHarness();
+        let confirmed = true;
+        const { getSession, hasUnverifiedRender } = renderAuthHarness({
+          isConfirmed: () => confirmed,
+        });
         await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+        expect(getSession().scopeSeq).toBe(0);
         fireEvent.change(screen.getByLabelText('session-draft'), {
           target: { value: 'OLD_SESSION_DRAFT' },
         });
@@ -1923,6 +2572,7 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
 
         const leakOld = watchDomLeak('OLD_SESSION_DRAFT');
         try {
+          confirmed = false;
           const get2 = queue.ensure(2);
           act(() => {
             dispatchPageHide(true);
@@ -1930,24 +2580,21 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           });
           await get2.started.promise;
 
-          // Cho GET #2 (người A) về bên ngoài act để apply đặt verifiedCover = 1
-          // nhưng React CHƯA commit (thuộc tính che vẫn còn trên DOM).
           get2.response.resolve(HttpResponse.json(makeMe()));
           await get2.settled.promise;
           await Promise.resolve();
           expect(isCoverActive()).toBe(true);
 
-          // Trước lần React commit tiếp theo, replaceSession(B) chen vào
           getSession().replaceSession(userB);
           await cancelStarted.promise;
 
-          // Ép React commit trong khi clearScope của B đang chạy -> VẪN PHẢI CHE (không xóa data-vpm-covered)
+          // Ép React commit trong lúc clearScope đang chạy -> KHÔNG được gỡ thuộc tính che
           await act(async () => {
-            await Promise.resolve();
+            await flushTurn();
           });
           expect(isCoverActive()).toBe(true);
+          expect(hasUnverifiedRender()).toBe(false);
 
-          // Xong clearScope của B -> tự phát GET #3 xác nhận B, vẫn che khi GET #3 chưa về
           const get3 = queue.ensure(3);
           await act(async () => {
             cancelGate.resolve();
@@ -1957,14 +2604,16 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
           expect(queue.getCount()).toBe(3);
           expect(isCoverActive()).toBe(true);
 
-          // GET #3 xác nhận B -> mới bỏ che và dựng màn B
+          confirmed = true;
           await act(async () => {
-            await queue.settleEntry(3, HttpResponse.json(userB));
+            await queue.settleEntry(3, HttpResponse.json(confirmedB));
           });
           await waitFor(() => expect(isCoverActive()).toBe(false));
           expect(queue.getCount()).toBe(3);
-          expectSessionMatches(getSession(), userB);
+          expect(getSession().scopeSeq).toBe(1);
+          assertMeEqual(getSession(), confirmedB);
           expect(screen.getByTestId('auth-draft-text').textContent).toBe('');
+          expect(hasUnverifiedRender()).toBe(false);
           leakOld.checkNow();
           expect(leakOld.hasLeaked()).toBe(false);
         } finally {
@@ -1975,9 +2624,212 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
       },
     );
 
+    it('replaceSession cùng người cùng phạm vi chen trước React bỏ che -> đặt verifiedCover=-1 ở cổng cuối, giữ che tới đúng 1 GET xác nhận (M2)', async () => {
+      const updatedSameScope = makeMe({ full_name: 'Same Scope Replaced' });
+      const confirmedSameScope = makeMe({ full_name: 'Same Scope Confirmed' });
+      const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+
+      let confirmed = true;
+      const { getSession, hasUnverifiedRender } = renderAuthHarness({
+        isConfirmed: () => confirmed,
+      });
+      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      try {
+        confirmed = false;
+        const get2 = queue.ensure(2);
+        act(() => {
+          dispatchPageHide(true);
+          dispatchPageShow(true);
+        });
+        await get2.started.promise;
+
+        // GET #2 trả A nhưng chưa React commit -> thuộc tính che vẫn trên DOM
+        get2.response.resolve(HttpResponse.json(makeMe()));
+        await get2.settled.promise;
+        await Promise.resolve();
+        expect(isCoverActive()).toBe(true);
+
+        // replaceSession cùng người cùng phạm vi (KHÔNG qua clearScope) chen vào trước commit
+        const get3 = queue.ensure(3);
+        act(() => {
+          getSession().replaceSession(updatedSameScope);
+        });
+        await get3.started.promise;
+        expect(isCoverActive()).toBe(true);
+        expect(queue.getCount()).toBe(3);
+        expect(hasUnverifiedRender()).toBe(false);
+
+        confirmed = true;
+        await act(async () => {
+          await queue.settleEntry(3, HttpResponse.json(confirmedSameScope));
+        });
+        await waitFor(() => expect(isCoverActive()).toBe(false));
+        expect(queue.getCount()).toBe(3);
+        assertMeEqual(getSession(), confirmedSameScope);
+        expect(hasUnverifiedRender()).toBe(false);
+      } finally {
+        queue.releaseAll();
+      }
+    });
+
+    it('PUT hồ sơ cùng phạm vi về đúng lúc chờ React bỏ che -> giữ che tới khi xác nhận xong (tối đa 2 GET sau PUT, đúng số 4 tổng) (M2)', async () => {
+      const putUpdated = makeMe({ full_name: 'Profile Updated Name' });
+      const putDeferred = createDeferred<Response>();
+      const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+      server.use(mswHttp.put('*/api/v1/me', () => putDeferred.promise));
+
+      let confirmed = true;
+      const { getSession, hasUnverifiedRender } = renderAuthHarness({
+        isConfirmed: () => confirmed,
+      });
+      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      try {
+        let putPromise!: Promise<MeDto | null>;
+        act(() => {
+          putPromise = getSession().updateProfile({
+            full_name: 'Profile Updated Name',
+            email: 'restore@example.com',
+            phone: null,
+            locale: 'vi',
+          });
+        });
+
+        confirmed = false;
+        const get2 = queue.ensure(2);
+        act(() => {
+          dispatchPageHide(true);
+          dispatchPageShow(true);
+        });
+        await get2.started.promise;
+
+        // GET #2 trả A (chưa React commit -> thuộc tính che vẫn còn trên DOM)
+        get2.response.resolve(HttpResponse.json(makeMe()));
+        await get2.settled.promise;
+        await Promise.resolve();
+        expect(isCoverActive()).toBe(true);
+
+        // PUT về ngay trước React commit -> cổng đặt verifiedCover=-1 và gọi restore, afterWrite nối thêm lượt write
+        const get3 = queue.ensure(3);
+        const get4 = queue.ensure(4);
+        putDeferred.resolve(HttpResponse.json(putUpdated));
+        await get3.started.promise;
+        expect(isCoverActive()).toBe(true);
+        expect(hasUnverifiedRender()).toBe(false);
+
+        await act(async () => {
+          await queue.settleEntry(3, HttpResponse.json(putUpdated));
+        });
+        await get4.started.promise;
+        expect(isCoverActive()).toBe(true);
+        expect(hasUnverifiedRender()).toBe(false);
+
+        confirmed = true;
+        await act(async () => {
+          await queue.settleEntry(4, HttpResponse.json(putUpdated));
+          await putPromise;
+        });
+        await waitFor(() => expect(isCoverActive()).toBe(false));
+        // 1 boot + 1 restore đầu + 2 GET sau PUT (restore + write) = 4
+        expect(queue.getCount()).toBe(4);
+        assertMeEqual(getSession(), putUpdated);
+        expect(hasUnverifiedRender()).toBe(false);
+      } finally {
+        putDeferred.resolve(HttpResponse.json(putUpdated));
+        queue.releaseAll();
+      }
+    });
+
+    it('che trong lúc chờ clearScope của replaceSession (lúc bắt đầu đang không che) -> cổng bật che và phát GET xác nhận (khác người / 401)', async () => {
+      const userB = makeMe({ id: 65, csrf_token: 'csrf-65', full_name: 'Replaced B65' });
+      const userC = makeMe({ id: 66, csrf_token: 'csrf-66', full_name: 'Confirmed C66' });
+
+      for (const outcome of ['other', '401'] as const) {
+        server.resetHandlers();
+        queryClient.clear();
+        http.setCsrfToken(null);
+        delete document.documentElement.dataset.vpmCovered;
+        vi.restoreAllMocks();
+
+        let confirmed = true;
+        const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+        const { view, getSession, hasUnverifiedRender } = renderAuthHarness({
+          isConfirmed: () => confirmed,
+        });
+        await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+        const cancelStarted = createDeferred<void>();
+        const cancelGate = createDeferred<void>();
+        let pausedOnce = false;
+        const origCancel = queryClient.cancelQueries.bind(queryClient);
+        vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            cancelStarted.resolve();
+            await cancelGate.promise;
+          }
+          await origCancel(...args);
+        });
+
+        const leakB = watchDomLeak('ID:65');
+        try {
+          act(() => {
+            getSession().replaceSession(userB);
+          });
+          await cancelStarted.promise;
+
+          // pagehide + pageshow xảy ra TRONG lúc clearScope của replaceSession(B) đang chạy
+          confirmed = false;
+          act(() => {
+            dispatchPageHide(true);
+            dispatchPageShow(true);
+          });
+          expect(isCoverActive()).toBe(true);
+
+          const get2 = queue.ensure(2);
+          await act(async () => {
+            cancelGate.resolve();
+            await cancelGate.promise;
+          });
+          await get2.started.promise;
+          expect(isCoverActive()).toBe(true);
+          expect(queue.getCount()).toBe(2);
+          expect(hasUnverifiedRender()).toBe(false);
+
+          if (outcome === 'other') {
+            confirmed = true;
+            await act(async () => {
+              await queue.settleEntry(2, HttpResponse.json(userC));
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            assertMeEqual(getSession(), userC);
+          } else {
+            await act(async () => {
+              await queue.settleEntry(
+                2,
+                HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Revoked' }, { status: 401 }),
+              );
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            expect(screen.getByTestId('anon-screen')).toBeTruthy();
+          }
+          expect(hasUnverifiedRender()).toBe(false);
+          leakB.checkNow();
+          expect(leakB.hasLeaked()).toBe(false);
+        } finally {
+          cancelGate.resolve();
+          queue.releaseAll();
+          leakB.disconnect();
+          view.unmount();
+        }
+      }
+    });
+
     it('replaceSession(B) đặt verifiedCover=-1 rồi bị replaceSession(C) thay giữa chừng trong clearScope -> dẫn tới đúng 1 GET restore cho C, không kẹt che', async () => {
       const userB = makeMe({ id: 62, csrf_token: 'csrf-62' });
-      const userC = makeMe({ id: 63, csrf_token: 'csrf-63' });
+      const userC = makeMe({ id: 63, csrf_token: 'csrf-63', full_name: 'Replaced C' });
+      const confirmedC = makeMe({ id: 63, csrf_token: 'csrf-63', full_name: 'Confirmed C' });
       const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
 
       const { getSession } = renderAuthHarness();
@@ -2010,23 +2862,19 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
         });
         await get2.started.promise;
 
-        // GET #2 trả A (chưa React commit)
         get2.response.resolve(HttpResponse.json(makeMe()));
         await get2.settled.promise;
         await Promise.resolve();
         expect(isCoverActive()).toBe(true);
 
-        // replaceSession(B) chen trước commit -> dừng trong clearScope
         getSession().replaceSession(userB);
         await firstCancelStarted.promise;
         expect(isCoverActive()).toBe(true);
 
-        // Trong lúc B đang chờ clearScope, replaceSession(C) thay thế B (đổi epoch)
         getSession().replaceSession(userC);
         await secondCancelStarted.promise;
         expect(isCoverActive()).toBe(true);
 
-        // Nhả cả hai clearScope -> chỉ phát đúng 1 GET #3 xác nhận C
         const get3 = queue.ensure(3);
         await act(async () => {
           firstCancelGate.resolve();
@@ -2038,11 +2886,11 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
         expect(isCoverActive()).toBe(true);
 
         await act(async () => {
-          await queue.settleEntry(3, HttpResponse.json(userC));
+          await queue.settleEntry(3, HttpResponse.json(confirmedC));
         });
         await waitFor(() => expect(isCoverActive()).toBe(false));
         expect(queue.getCount()).toBe(3);
-        expectSessionMatches(getSession(), userC);
+        assertMeEqual(getSession(), confirmedC);
         leakB.checkNow();
         expect(leakB.hasLeaked()).toBe(false);
       } finally {
@@ -2053,9 +2901,132 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
       }
     });
 
-    it('replaceSession(B) đặt verifiedCover=-1 rồi clearScope ném lỗi -> vẫn phát đúng 1 GET restore để thoát màn che, không kẹt', async () => {
-      const userB = makeMe({ id: 64, csrf_token: 'csrf-64' });
-      const queue = setupMeQueue(() => HttpResponse.json(makeMe()));
+    it.each(['200', '500'] as const)(
+      'clearScope hỏng trong lúc có lượt dò drain đang chờ owner.clearing (M2 0 GET / A3 / M13) -> drain không thoát im lặng, phát đúng 1 GET, trả %s xử lý đúng và giữ CSRF của A',
+      async (getOutcome) => {
+        const userA = makeMe();
+        const userB = makeMe({ id: 64, csrf_token: 'csrf-64' });
+        let capturedWriteCsrf: string | null = null;
+        const queue = setupMeQueue(() => HttpResponse.json(userA));
+        server.use(
+          mswHttp.post('*/api/v1/csrf-check', ({ request }) => {
+            capturedWriteCsrf = request.headers.get('x-csrf-token');
+            return HttpResponse.json({ ok: true });
+          }),
+        );
+
+        const { getSession } = renderAuthHarness();
+        await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+        const cancelStarted = createDeferred<void>();
+        const cancelGate = createDeferred<void>();
+        let failFirst = true;
+        const origCancel = queryClient.cancelQueries.bind(queryClient);
+        vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+          if (failFirst) {
+            failFirst = false;
+            cancelStarted.resolve();
+            await cancelGate.promise;
+            throw new Error('cancelQueries failed');
+          }
+          await origCancel(...args);
+        });
+
+        try {
+          const get2 = queue.ensure(2);
+          act(() => {
+            dispatchPageHide(true);
+            dispatchPageShow(true);
+          });
+          await get2.started.promise;
+
+          // GET #2 trả A (chưa React commit)
+          get2.response.resolve(HttpResponse.json(userA));
+          await get2.settled.promise;
+          await Promise.resolve();
+          expect(isCoverActive()).toBe(true);
+
+          // replaceSession(B) đặt verifiedCover=-1, đổi CSRF sang B rồi dừng trong clearScope
+          getSession().replaceSession(userB);
+          await cancelStarted.promise;
+
+          // pagehide #2 + pageshow #2 tạo lượt dò drain chờ đúng owner.clearing này
+          act(() => {
+            dispatchPageHide(true);
+            dispatchPageShow(true);
+          });
+          expect(queue.getCount()).toBe(2);
+
+          // Cho clearScope ném lỗi -> drain KHÔNG được thoát im lặng mà phải phát đúng 1 GET #3
+          const get3 = queue.ensure(3);
+          cancelGate.resolve();
+          await get3.started.promise;
+          expect(queue.getCount()).toBe(3);
+          expect(isCoverActive()).toBe(true);
+
+          if (getOutcome === '200') {
+            await act(async () => {
+              await queue.settleEntry(3, HttpResponse.json(userA));
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            expect(queue.getCount()).toBe(3);
+            assertMeEqual(getSession(), userA);
+
+            // Lệnh ghi kế tiếp PHẢI gửi đúng CSRF của A (không bị dính token của B)
+            await http.request('POST', '/csrf-check', { body: { ok: true } });
+            expectSafe(
+              capturedWriteCsrf === userA.csrf_token,
+              'Header X-CSRF-Token phải được trả về mã của A sau khi clearScope(B) lỗi và GET xác nhận lại A',
+            );
+          } else {
+            await act(async () => {
+              await queue.settleEntry(
+                3,
+                HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 }),
+              );
+            });
+            await waitFor(() =>
+              expect(screen.getByText('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBeTruthy(),
+            );
+            expect(isCoverActive()).toBe(true);
+            expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+
+            // Bấm Thử lại -> GET #4 xác nhận A -> thoát màn che và CSRF đúng của A
+            const get4 = queue.ensure(4);
+            act(() => {
+              screen.getByRole('button', { name: 'Thử lại' }).click();
+            });
+            await get4.started.promise;
+            await act(async () => {
+              await queue.settleEntry(4, HttpResponse.json(userA));
+            });
+            await waitFor(() => expect(isCoverActive()).toBe(false));
+            assertMeEqual(getSession(), userA);
+
+            await http.request('POST', '/csrf-check', { body: { ok: true } });
+            expectSafe(
+              capturedWriteCsrf === userA.csrf_token,
+              'Header X-CSRF-Token phải đúng mã của A sau khi thử lại thành công',
+            );
+          }
+        } finally {
+          cancelGate.resolve();
+          queue.releaseAll();
+        }
+      },
+    );
+
+    it('clearScope hỏng khi KHÔNG có lượt dò chờ sẵn -> vẫn phát 1 GET restore và giữ đúng CSRF của A (M13)', async () => {
+      const userA = makeMe();
+      const userB = makeMe({ id: 67, csrf_token: 'csrf-67' });
+      let capturedWriteCsrf: string | null = null;
+      const queue = setupMeQueue(() => HttpResponse.json(userA));
+      server.use(
+        mswHttp.post('*/api/v1/csrf-check', ({ request }) => {
+          capturedWriteCsrf = request.headers.get('x-csrf-token');
+          return HttpResponse.json({ ok: true });
+        }),
+      );
 
       const { getSession } = renderAuthHarness();
       await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
@@ -2078,13 +3049,11 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
         });
         await get2.started.promise;
 
-        // GET #2 trả A (chưa React commit)
-        get2.response.resolve(HttpResponse.json(makeMe()));
+        get2.response.resolve(HttpResponse.json(userA));
         await get2.settled.promise;
         await Promise.resolve();
         expect(isCoverActive()).toBe(true);
 
-        // replaceSession(B) gặp lỗi trong clearScope -> vẫn phải phát đúng 1 GET #3
         const get3 = queue.ensure(3);
         getSession().replaceSession(userB);
         await get3.started.promise;
@@ -2092,11 +3061,17 @@ describe('T11-13 & M1/M2/A1: phục hồi trên màn lỗi khởi động, màn 
         expect(isCoverActive()).toBe(true);
 
         await act(async () => {
-          await queue.settleEntry(3, HttpResponse.json(makeMe()));
+          await queue.settleEntry(3, HttpResponse.json(userA));
         });
         await waitFor(() => expect(isCoverActive()).toBe(false));
         expect(queue.getCount()).toBe(3);
-        expectSessionMatches(getSession(), makeMe());
+        assertMeEqual(getSession(), userA);
+
+        await http.request('POST', '/csrf-check', { body: { ok: true } });
+        expectSafe(
+          capturedWriteCsrf === userA.csrf_token,
+          'Header X-CSRF-Token phải là mã của A sau khi clearScope(B) lỗi',
+        );
       } finally {
         queue.releaseAll();
       }
