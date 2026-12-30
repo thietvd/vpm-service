@@ -65,6 +65,25 @@ export class StaleScopeError extends Error {
   }
 }
 
+/**
+ * Lệnh hỏng sau khi phạm vi đã đổi cũng là kết quả quá phạm vi: nơi gọi nhận lỗi gốc thì có thể đọc lại
+ * bằng khóa của phạm vi cũ. Còn đúng phạm vi thì trả nguyên lỗi.
+ */
+export function rejectStaleError<TVariables, TData>(
+  getScopeGeneration: () => number,
+  mutationFn: (variables: TVariables) => Promise<TData>,
+): (variables: TVariables) => Promise<TData> {
+  return async (variables) => {
+    const scopeAtSend = getScopeGeneration();
+    try {
+      return await mutationFn(variables);
+    } catch (error) {
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+      throw error;
+    }
+  };
+}
+
 const IDLE_SYNC_STATE: ScopedSyncState = { phase: 'idle' };
 
 const activeLocks = new Map<string, symbol>();

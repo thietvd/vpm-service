@@ -2,11 +2,12 @@ import { MantineProvider } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import type { BankTicketView, TicketDetail } from '@vpm/api-client';
+import { ApiRequestError, type BankTicketView, type TicketDetail } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { Activity, useEffect, type ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
@@ -108,20 +109,26 @@ afterEach(() => {
 function setupHttp(detail: TicketDetail | BankTicketView) {
   const meGates: ReturnType<typeof createDeferred<MeDto>>[] = [];
   const writes: string[] = [];
+  let detailReads = 0;
   const writeGates: ReturnType<typeof createDeferred<unknown>>[] = [];
-  vi.spyOn(http, 'request').mockImplementation((method, path) => {
+  vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
     if (method === 'GET' && path === '/me') {
       const gate = createDeferred<MeDto>();
       meGates.push(gate);
       return gate.promise;
     }
     if (method === 'GET' && path === '/tickets/301') {
+      detailReads += 1;
       return Promise.resolve(detail);
     }
     if (method === 'GET') {
       return Promise.reject(new Error('GET ngoài dự kiến'));
     }
-    writes.push(`${method} ${path}`);
+    // Lệnh chuyển trạng thái dùng chung một đường dẫn, nên phải ghi cả trạng thái đích.
+    const target = path.endsWith('/transition')
+      ? ` -> ${String((opts?.body as { to?: unknown } | undefined)?.to)}`
+      : '';
+    writes.push(`${method} ${path}${target}`);
     const gate = createDeferred<unknown>();
     writeGates.push(gate);
     return gate.promise;
@@ -129,6 +136,14 @@ function setupHttp(detail: TicketDetail | BankTicketView) {
   return {
     meGates,
     writes,
+    detailReads: () => detailReads,
+    async failWrite(n: number, error: Error) {
+      await act(async () => {
+        writeGates[n - 1]!.reject(error);
+        await flushTurn();
+        await flushTurn();
+      });
+    },
     async answerMe(n: number, me: MeDto) {
       await waitFor(() => expect(meGates.length).toBe(n));
       await act(async () => {
@@ -205,6 +220,15 @@ function renderApp(page: ReactElement) {
       view.rerender(tree('visible'));
     },
   };
+}
+
+type DemoEvents = readonly (DemoActionEvent | null)[];
+
+/** So đủ trường, không phụ thuộc thứ tự trường, và không in tên người khi đỏ. */
+function expectEvents(actual: DemoEvents, expected: DemoEvents) {
+  const flat = (events: DemoEvents) =>
+    JSON.stringify(events.map((event) => event && Object.entries(event).sort()));
+  expectSafe(flat(actual) === flat(expected), 'Phải có đúng các sự kiện demo mong đợi');
 }
 
 function drawSignature() {
@@ -306,11 +330,11 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
     app.reconnect();
     await waitFor(() => expect(net.meGates.length).toBe(2));
     await net.answerWrite(1, row.result);
-    expect(app.demoEvents).toEqual([null]);
+    expectEvents(app.demoEvents, [null]);
 
     await net.answerMe(2, userD);
     expect(screen.getByTestId('screen').textContent).toBe('user-d');
-    expect(app.demoEvents).toEqual([null]);
+    expectEvents(app.demoEvents, [null]);
     expect(notifications.show).toHaveBeenCalledTimes(0);
     expect(net.writes).toEqual([row.sent]);
   });
@@ -321,7 +345,7 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
     await net.answerMe(2, userD);
     expect(screen.getByTestId('screen').textContent).toBe('user-d');
     await net.answerWrite(1, row.result);
-    expect(app.demoEvents).toEqual([null]);
+    expectEvents(app.demoEvents, [null]);
     expect(notifications.show).toHaveBeenCalledTimes(0);
     expect(net.writes).toEqual([row.sent]);
   });
@@ -329,7 +353,7 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
   it('phạm vi không đổi -> đúng một sự kiện', async () => {
     const { net, app } = await submitAsA();
     await net.answerWrite(1, row.result);
-    await waitFor(() => expect(app.demoEvents).toEqual([null, row.event]));
+    await waitFor(() => expectEvents(app.demoEvents, [null, row.event]));
     expect(notifications.show).toHaveBeenCalledTimes(row.notified);
     expect(net.writes).toEqual([row.sent]);
   });
@@ -337,7 +361,7 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
 
 describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi còn đúng phạm vi', () => {
   const PUT = 'PUT /tickets/301';
-  const SOLVED = 'POST /tickets/301/transition';
+  const SOLVED = 'POST /tickets/301/transition -> SOLVED';
 
   async function completeAsA() {
     const net = setupHttp(solvingDetail);
@@ -370,6 +394,28 @@ describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi c�
       expect(queryClient.getQueryCache().findAll({ queryKey: ['tickets'] }).length).toBe(0);
     },
   );
+
+  it('gỡ provider cũ, SOLVED cũ báo thiếu trường trước khi boot xong -> không đọc lại phiếu bằng khóa cũ', async () => {
+    const { net, app } = await completeAsA();
+    await net.answerWrite(1, solvingDetail);
+    await waitFor(() => expect(net.writes).toEqual([PUT, SOLVED]));
+    app.view.unmount();
+    renderApp(<>station-page</>);
+    await waitFor(() => expect(net.meGates.length).toBe(2));
+    const readsBefore = net.detailReads();
+    await net.failWrite(2, new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
+    expect(net.detailReads()).toBe(readsBefore);
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['tickets'] }).length).toBe(0);
+  });
+
+  it('phạm vi không đổi, SOLVED báo thiếu trường -> vẫn đọc lại phiếu một lần', async () => {
+    const { net } = await completeAsA();
+    await net.answerWrite(1, solvingDetail);
+    await waitFor(() => expect(net.writes).toEqual([PUT, SOLVED]));
+    const readsBefore = net.detailReads();
+    await net.failWrite(2, new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
+    await waitFor(() => expect(net.detailReads()).toBe(readsBefore + 1));
+  });
 
   it('phạm vi không đổi -> gửi tiếp SOLVED đúng một lần', async () => {
     const { net } = await completeAsA();

@@ -20,7 +20,7 @@ import {
 import type { Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
-import { StaleScopeError } from './scoped-write';
+import { rejectStaleError, StaleScopeError } from './scoped-write';
 
 /**
  * Mọi lệnh duyệt trả về chi tiết phiếu: ghi chi tiết vào cache rồi làm mới các danh sách.
@@ -34,7 +34,7 @@ function useApprovalWrite<TVariables>(
   const { me, getScopeGeneration } = useSession();
   const userId = me?.id ?? null;
   return useMutation<TicketDetail, Error, TVariables, number>({
-    mutationFn,
+    mutationFn: rejectStaleError(getScopeGeneration, mutationFn),
     onMutate: () => getScopeGeneration(),
     onSuccess: async (detail, _variables, scopeAtSend) => {
       if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
@@ -73,7 +73,7 @@ function useBankWrite<TVariables extends { id: number }>(
   const { me, getScopeGeneration } = useSession();
   const userId = me?.id ?? null;
   return useMutation<BankTicketView, Error, TVariables, number>({
-    mutationFn,
+    mutationFn: rejectStaleError(getScopeGeneration, mutationFn),
     onMutate: () => getScopeGeneration(),
     onSuccess: async (_view, { id }, scopeAtSend) => {
       if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();

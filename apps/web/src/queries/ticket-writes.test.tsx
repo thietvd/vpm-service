@@ -1,10 +1,11 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import type { TicketDetail } from '@vpm/api-client';
+import { ApiRequestError, type TicketDetail } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { Activity, useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
@@ -201,8 +202,70 @@ const ROWS: WriteRow[] = [
 
 const atStation = (id: number): MeDto => makeMe({ id: 94, stations: { all: false, ids: [id] } });
 
-/** Bản cũ mang dấu `station-1`, để biết cache có bị ghi lại bằng kết quả của phạm vi cũ hay không. */
-const oldDetail = { id: 301, marker: 'station-1' } as unknown as TicketDetail;
+/** Đủ mọi trường của `TicketDetail` (thiếu thì sai kiểu), mỗi trường một giá trị, để lẫn hai trường là thấy. */
+const DETAIL_FIELDS: Record<Exclude<keyof TicketDetail, 'id'>, true> = {
+  ticket_no: true,
+  status: true,
+  source: true,
+  ticket_type: true,
+  customer_id: true,
+  customer_name: true,
+  station_id: true,
+  branch_id: true,
+  branch_name: true,
+  equipment_id: true,
+  equipment_type: true,
+  terminal_no: true,
+  serial_no: true,
+  engineer_id: true,
+  engineer_name: true,
+  tms_closed_at: true,
+  call_in_time: true,
+  slm_appointment_time: true,
+  due_at: true,
+  is_overtime: true,
+  signature_stage: true,
+  submission_no: true,
+  reference_no: true,
+  branch_address: true,
+  contact_name: true,
+  contact_phone: true,
+  tower: true,
+  warranty_end: true,
+  fault_level: true,
+  fault_description: true,
+  cit_appointment_time: true,
+  email_message_id: true,
+  assigned_at: true,
+  receiving_time: true,
+  setoff_time: true,
+  arrive_time: true,
+  start_time: true,
+  completion_time: true,
+  submitted_at: true,
+  approved_at: true,
+  problem_description: true,
+  service_details: true,
+  fault_cause: true,
+  solution_status: true,
+  pauses: true,
+  parts: true,
+  files: true,
+  signs: true,
+  satisfaction: true,
+  customer_review_comment: true,
+  review_comment: true,
+  history: true,
+  steps: true,
+  log: true,
+  appointments: true,
+  notes: true,
+  sla: true,
+};
+const writeDetail = {
+  id: 301,
+  ...Object.fromEntries(Object.keys(DETAIL_FIELDS).map((field) => [field, `value of ${field}`])),
+} as unknown as TicketDetail;
 
 beforeEach(() => {
   queryClient.clear();
@@ -279,11 +342,17 @@ function setup(row: WriteRow) {
       setData.mock.calls
         .filter(([key]) => key[0] === 'tickets' && key[1] === 'getTicket')
         .map(([key, data]) => [key, data]),
-    /** Giữ các lời hứa làm mới, trả hàm thả. */
+    /** Giữ riêng từng lời hứa làm mới, trả hàm thả lần thứ `n` (đếm từ 0), bỏ trống thì thả hết. */
     holdInvalidations() {
-      const gate = createDeferred<void>();
-      invalidate.mockImplementation(() => gate.promise);
-      return () => gate.resolve();
+      const gates: ReturnType<typeof createDeferred<void>>[] = [];
+      invalidate.mockImplementation(() => {
+        const gate = createDeferred<void>();
+        gates.push(gate);
+        return gate.promise;
+      });
+      return (n?: number) => {
+        for (const gate of n === undefined ? gates : [gates[n]!]) gate.resolve();
+      };
     },
     /** Đổi phạm vi của chính người đang đăng nhập, không ngắt provider. */
     async refreshTo(n: number, stationId: number) {
@@ -292,6 +361,7 @@ function setup(row: WriteRow) {
       });
       await this.answerMe(n, stationId);
     },
+    unmount: view.unmount,
     reconnect: () => {
       view.rerender(tree('hidden'));
       view.rerender(tree('visible'));
@@ -317,9 +387,15 @@ function setup(row: WriteRow) {
       });
       return outcome;
     },
+    async failWrite(error: Error) {
+      await act(async () => {
+        writeResult.reject(error);
+        await flushTurn();
+      });
+    },
     async releaseWrite() {
       await act(async () => {
-        writeResult.resolve(oldDetail);
+        writeResult.resolve(writeDetail);
         await flushTurn();
       });
     },
@@ -343,8 +419,12 @@ function flushTurn(): Promise<void> {
   });
 }
 
+const DETAIL_KEY = ['tickets', 'getTicket', 94, 301];
 const cachedDetails = () =>
-  queryClient.getQueryCache().findAll({ queryKey: ['tickets', 'getTicket'] }).length;
+  queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['tickets', 'getTicket'] })
+    .map(({ queryKey, state }) => [queryKey, state.data]);
 
 const BANK_KEY = ['tickets', 'getBankTicket', 94, 301];
 /** Chi tiết ngân hàng do phạm vi đang hiện hành tải, lệnh của phạm vi cũ không được xóa. */
@@ -355,10 +435,17 @@ function expectStale(outcome: Outcome) {
   expect(outcome.value).toBeInstanceOf(StaleScopeError);
 }
 
+/** So mà không in chi tiết phiếu khi đỏ. */
+const sameJson = (actual: unknown, expected: unknown): boolean =>
+  JSON.stringify(actual) === JSON.stringify(expected);
+
+function expectResolved(outcome: Outcome) {
+  expect(outcome.state).toBe('resolved');
+  expectSafe(sameJson(outcome.value, writeDetail), 'Kết quả phải đủ mọi trường của lệnh');
+}
+
 describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi hook', (row) => {
-  const expectedDetailWrites = row.bank
-    ? []
-    : [[['tickets', 'getTicket', 94, 301], { id: 301, marker: 'station-1' }]];
+  const expectedDetails = row.bank ? [] : [[DETAIL_KEY, writeDetail]];
 
   it('ngắt provider, lệnh cũ trả 200 trước khi boot xong -> bị từ chối, cache trống khi vào trạm mới', async () => {
     const t = setup(row);
@@ -374,7 +461,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     expect(screen.getByTestId('screen').textContent).toBe('loading');
 
     await t.answerMe(2, 2);
-    expect(cachedDetails()).toBe(0);
+    expect(cachedDetails()).toEqual([]);
     expect(t.detailWrites()).toEqual([]);
     expect(t.invalidatedKeys()).toEqual([]);
     expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
@@ -392,7 +479,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     seedBankDetail();
     await t.releaseWrite();
     expectStale(outcome);
-    expect(cachedDetails()).toBe(0);
+    expect(cachedDetails()).toEqual([]);
     expect(t.detailWrites()).toEqual([]);
     expect(t.invalidatedKeys()).toEqual([]);
     expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
@@ -409,7 +496,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     seedBankDetail();
     await t.releaseWrite();
     expectStale(outcome);
-    expect(cachedDetails()).toBe(0);
+    expect(cachedDetails()).toEqual([]);
     expect(t.detailWrites()).toEqual([]);
     expect(t.invalidatedKeys()).toEqual([]);
     expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
@@ -433,8 +520,11 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       await flushTurn();
     });
     expectStale(outcome);
-    expect(cachedDetails()).toBe(0);
-    expect(t.detailWrites()).toEqual(expectedDetailWrites);
+    expect(cachedDetails()).toEqual([]);
+    expectSafe(
+      sameJson(t.detailWrites(), expectedDetails),
+      'Phải ghi chi tiết đúng một lần, đủ trường',
+    );
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
   });
@@ -456,14 +546,69 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       release();
       await flushTurn();
     });
-    expect(outcome).toEqual({ state: 'resolved', value: { id: 301, marker: 'station-1' } });
-    expect(t.detailWrites()).toEqual(expectedDetailWrites);
-    expect(cachedDetails()).toBe(row.bank ? 0 : 1);
+    expectResolved(outcome);
+    expectSafe(
+      sameJson(t.detailWrites(), expectedDetails),
+      'Phải ghi chi tiết đúng một lần, đủ trường',
+    );
+    expectSafe(sameJson(cachedDetails(), expectedDetails), 'Cache phải có đúng chi tiết phiếu');
     expect(queryClient.getQueryData(BANK_KEY)).toEqual(
       row.bank ? undefined : { id: 301, marker: 'current' },
     );
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
+  });
+
+  it.each(row.invalidated.map((key, last) => [key.join('/'), last] as const))(
+    'làm mới %s xong sau cùng -> tới lúc đó mới trả kết quả',
+    async (_key, last) => {
+      const t = setup(row);
+      await t.answerMe(1, 1);
+      const release = t.holdInvalidations();
+      const outcome = t.send();
+      await waitFor(() => expect(t.writes).toEqual([row.sent]));
+      await t.releaseWrite();
+      await act(async () => {
+        row.invalidated.forEach((_, n) => {
+          if (n !== last) release(n);
+        });
+        await flushTurn();
+      });
+      expect(outcome.state).toBe('pending');
+
+      await act(async () => {
+        release(last);
+        await flushTurn();
+      });
+      expectResolved(outcome);
+    },
+  );
+
+  it('lệnh cũ báo lỗi sau khi ngắt, trước hoặc sau khi boot xong -> nơi gọi không nhận được lỗi gốc', async () => {
+    for (const when of ['trước', 'sau']) {
+      const t = setup(row);
+      await t.answerMe(1, 1);
+      const outcome = t.send();
+      await waitFor(() => expect(t.writes).toEqual([row.sent]));
+      t.reconnect();
+      if (when === 'sau') await t.answerMe(2, 2);
+      await t.failWrite(new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
+      expectStale(outcome);
+      t.unmount();
+      queryClient.clear();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('lệnh báo lỗi khi còn đúng phạm vi -> trả nguyên lỗi', async () => {
+    const t = setup(row);
+    await t.answerMe(1, 1);
+    const outcome = t.send();
+    await waitFor(() => expect(t.writes).toEqual([row.sent]));
+    const error = new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS');
+    await t.failWrite(error);
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBe(error);
   });
 
   it('phạm vi không đổi, kể cả khi vừa hỏi lại phiên -> ghi chi tiết và làm mới đủ các danh sách', async () => {
@@ -474,9 +619,12 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
 
     await t.refreshTo(2, 1);
     await t.releaseWrite();
-    expect(outcome).toEqual({ state: 'resolved', value: { id: 301, marker: 'station-1' } });
-    expect(t.detailWrites()).toEqual(expectedDetailWrites);
-    expect(cachedDetails()).toBe(row.bank ? 0 : 1);
+    expectResolved(outcome);
+    expectSafe(
+      sameJson(t.detailWrites(), expectedDetails),
+      'Phải ghi chi tiết đúng một lần, đủ trường',
+    );
+    expectSafe(sameJson(cachedDetails(), expectedDetails), 'Cache phải có đúng chi tiết phiếu');
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
   });
