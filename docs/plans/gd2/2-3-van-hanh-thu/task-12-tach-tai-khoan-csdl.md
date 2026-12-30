@@ -89,11 +89,11 @@ export const APP_ROLE = 'vpm_app';
 export const APPEND_ONLY_TABLES = ['audit_log'] as const;
 export class AppRoleError extends Error {} // message = 'APP_ROLE_MISSING' | 'APP_ROLE_UNSAFE'
 /** Vai trò phải có, không phải superuser, không createdb, createrole, replication, bypassrls, không là thành viên của vai trò nào. */
-export async function assertAppRole(db: Db): Promise<void>;
+export async function assertAppRole(db: Db, appRole?: string): Promise<void>;
 /** Thu quyền đọc `drizzle.__drizzle_migrations`. Bảng chưa có thì không làm gì. */
-export async function markNotReady(db: Db): Promise<void>;
+export async function markNotReady(db: Db, appRole?: string): Promise<void>;
 /** Một giao dịch: `assertAppRole`, thu hết quyền cũ, cấp lại. Chạy lại bao nhiêu lần cũng ra cùng kết quả. */
-export async function applyAppGrants(db: Db): Promise<void>;
+export async function applyAppGrants(db: Db, appRole?: string): Promise<void>;
 ```
 
 | Đối tượng | Quyền |
@@ -107,6 +107,8 @@ export async function applyAppGrants(db: Db): Promise<void>;
 | Hàm | Không cấp thêm, dùng quyền mặc định của PostgreSQL |
 | Database | Không cấp thẳng quyền nào |
 
+`appRole` bỏ trống là `APP_ROLE`; chỉ kiểm thử mới truyền tên khác, lệnh `migrate` và `createTestDb` không truyền. Tên phải khớp `^[a-z_][a-z0-9_]{0,62}$`, sai thì ném `TypeError`; ghép vào câu lệnh bằng `sql.identifier`.
+
 Không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`. Không cho `vpm_app` làm thành viên của `vpm`. Vai trò chưa có thì dừng với mã `APP_ROLE_MISSING`, có quyền thừa thì `APP_ROLE_UNSAFE`; không tự tạo hay tự sửa, vì `vpm` không có quyền đó.
 
 - "Thu hết quyền cũ" gồm quyền cấp thẳng cho `vpm_app` trên: database hiện tại, ba schema, mọi bảng, sequence, hàm trong ba schema (có cả `drizzle.__drizzle_migrations_id_seq`). Không đụng quyền của `PUBLIC`.
@@ -118,7 +120,11 @@ Không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`. Không cho `vpm_app` làm thà
 ```ts
 // cli/migrate.ts
 /** Dùng chung cho lệnh và cho kiểm thử. Ném `MigrateError` khi hỏng. */
-export async function migrateDatabase(opts: { url: string; migrationsDir?: string }): Promise<void>;
+export async function migrateDatabase(opts: {
+  url: string;
+  migrationsDir?: string;
+  appRole?: string;
+}): Promise<void>;
 export class MigrateError extends Error {
   // message = '<BƯỚC> <MÃ>', ví dụ 'MIGRATE 42501', 'BOSS_MIGRATE EXIT_1', 'BOSS_DOCTOR DRIFT', 'ROLE APP_ROLE_MISSING'
   constructor(step: 'ROLE' | 'MIGRATE' | 'BOSS_MIGRATE' | 'BOSS_DOCTOR' | 'GRANTS' | 'VERIFY', code: string);
@@ -192,6 +198,7 @@ Thứ tự, hỏng ở đâu thì dừng và thoát 1 ở đó:
 - Ca nào đỏ vì `42501` thì xét từng ca: câu lệnh của **ứng dụng** thì dừng và báo trưởng nhóm, không tự thêm quyền; câu lệnh **dựng dữ liệu** của kiểm thử (tắt trigger, đổi cấu trúc, dọn bảng) thì chuyển sang `owner`. Liệt kê đủ trong PR. Không sửa khẳng định nào.
 - Bảng giả của hạ tầng kiểm thử (`test_job` ở `helpers/email-module.ts`): `owner` tạo bảng rồi cấp `SELECT, INSERT, UPDATE, DELETE` trên **riêng bảng đó** cho `vpm_app`. Không áp dụng cho bảng thật.
 - Ca kiểm chính trigger hay quyền của chủ bảng (`audit.test.ts`, ba câu sửa, xóa, làm rỗng `audit_log` đợi lỗi `append-only`) chạy trên `owner`. Phía `vpm_app` đã có ca riêng ở bảng dưới.
+- Vai trò PostgreSQL dùng chung cho cả cụm, còn Vitest chạy các tệp song song. Vì vậy các ca có chữ P ở bảng dưới cần vai trò ứng dụng (`T12-03` đến `T12-08`, `T12-10`, `T12-16`, `T12-17`) **không được sửa, khóa hay xóa `vpm_app`**. Mỗi tệp kiểm thử tự tạo vai trò `vpm_app_test_<12 ký tự hex ngẫu nhiên>` kèm mật khẩu ngẫu nhiên, truyền qua `appRole`, và nối bằng vai trò đó. Dọn ở `afterAll` theo thứ tự: đóng kết nối, xóa CSDL của tệp, rồi xóa vai trò (còn CSDL thì PostgreSQL chặn xóa vai trò, mã `2BP01`).
 - Tệp kiểm thử tự mở kết nối bằng `TEST_DATABASE_URL`, không qua `createTestDb`, giữ nguyên và được liệt kê trong PR.
 - CI: bước "Số đo" của job `docker` đổi `psql -U vpm` thành `-U postgres`, vì `vpm` không xem được phiên của `vpm_app`. Job `api-postgres` thêm một bước tạo vai trò `vpm_app` với mật khẩu giả, và một bước chạy lại kèm `TEST_APP_ROLE_URL`.
 
@@ -207,7 +214,7 @@ Ca `P` chạy trên PostgreSQL thật (job `api-postgres`); ca `D` ở `smoke.sh
 | T12-04 P | Nối bằng `vpm_app`: `update`, `delete`, `truncate`, tắt trigger trên `audit_log`; tạo, sửa, xóa bảng; `set role vpm` đều bị từ chối, mã `42501`; `insert` vào `audit_log` được | Thêm quyền tương ứng |
 | T12-05 P | Cấp dư cho `vpm_app` rồi chạy lại: về đúng danh sách của T12-03. Chạy hai lần liền ra cùng kết quả | Phần thu quyền cũ |
 | T12-06 P | Tạo thêm một bảng rồi chạy lại: `vpm_app` đọc, ghi được | Bỏ phần cấp cho bảng mới |
-| T12-07 P | Trên CSDL mà `vpm_app` đang có đủ quyền và còn một migration chưa chạy, gọi `migrateDatabase` lần lượt khi: thiếu vai trò (`APP_ROLE_MISSING`); có từng cờ `superuser`, `createdb`, `createrole`, `replication`, `bypassrls`; là thành viên của chủ CSDL; là thành viên của một vai trò khác (`APP_ROLE_UNSAFE`). Ca nào cũng: không đổi quyền, không chạy migration | Từng vế của phép kiểm vai trò; đưa `markNotReady` lên trước `assertAppRole` |
+| T12-07 P | Trên CSDL mà `vpm_app` đang có đủ quyền và còn một migration chưa chạy, gọi `migrateDatabase` lần lượt khi: thiếu vai trò (`APP_ROLE_MISSING`; đổi tên vai trò của ca bằng `alter role … rename to`, xong đổi lại để so quyền); có từng cờ `superuser`, `createdb`, `createrole`, `replication`, `bypassrls`; là thành viên của chủ CSDL; là thành viên của một vai trò khác (`APP_ROLE_UNSAFE`). Ca nào cũng: không đổi quyền, không chạy migration | Từng vế của phép kiểm vai trò; đưa `markNotReady` lên trước `assertAppRole` |
 | T12-08 P | `worker` thật nối bằng `vpm_app`, `bossMigrate: false`: gửi, nhận, lịch, dọn của `pg-boss` chạy hết, không có lỗi `42501` | Quyền ở `pgboss` |
 | T12-09 P | Nối bằng **tài khoản chủ** để tách cờ khỏi quyền, `bossMigrate: false`: (a) chưa có `pgboss`: dừng, không tạo schema; (b) `pgboss` ở phiên bản 48: dừng, phiên bản vẫn là 48 | `migrate: false` (cả hai nhánh đều đỏ) |
 | T12-10 P | Nâng `pg-boss` từ phiên bản 48 lên 49 (bậc này có một chỉ mục tạo ngoài giao dịch): không còn việc chờ ở `pgboss.bam`, `doctor` thoát 0. Xóa chỉ mục đó khi phiên bản đã là 49 rồi chạy lại: dừng `BOSS_DOCTOR DRIFT`, không cấp quyền | Dùng `Contractor.migrate` của `boss.start()` thay lệnh của gói; bỏ bước 4 |
