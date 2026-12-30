@@ -31,7 +31,7 @@ import { useSessionReady } from '../session/useSessionReady';
 import { equipmentKeys } from './equipment';
 import { markMailHidden, markMailOutdated } from './mail-marks';
 import { discardQuery, emptyQuery, evictQuery } from './evict-query';
-import { forgetReviewedMail } from './review-cache';
+import { evictReviews, forgetReviewedMail } from './review-cache';
 import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import {
   acknowledgeScopedReload,
@@ -189,9 +189,10 @@ function findUserQueueQueries(queryClient: QueryClient, userId: number | null): 
 /**
  * Dọn dứt điểm khi hàng đợi nhận 403:
  * (1) Tắt ngay mọi observer của các khóa `queue`/`queueAlert` thuộc người dùng (kể cả `triggerQuery`
- *     nếu `useDeniedQuery` vừa gỡ trước đó) để hủy `refetchInterval` trước khi React chạy passive effect;
+ *     đã rời cache mà còn nơi xem) để hủy `refetchInterval` trước khi React chạy passive effect;
  * (2) Quét lại cache và gỡ hẳn khóa bằng `discardQuery`, gồm cả khóa rỗng mà bước (1) dựng lại nếu có;
- * (3) Gọi `purgeMails` và `dropEquipmentSearches`. Trả về mã lượt mới.
+ * (3) Gọi `purgeMails`, `dropEquipmentSearches` và `evictReviews`, vì `EM-03` cùng cần `email.handle`.
+ *     Trả về mã lượt mới.
  */
 export function forbidMails(
   queryClient: QueryClient,
@@ -216,6 +217,7 @@ export function forbidMails(
 
   purgeMails(queryClient, userId);
   dropEquipmentSearches(queryClient, userId);
+  evictReviews(queryClient, userId);
   return nextEpoch;
 }
 
@@ -349,7 +351,11 @@ export function useEmailActions(id: number): EmailActionsHandle {
       };
       const hide = (error: ApiRequestError | null) => {
         markMailHidden(userId, expectedScope, id, error);
-        forgetReviewedMail(queryClient, userId, id);
+        if (error?.status === 403) {
+          evictReviews(queryClient, userId);
+        } else {
+          forgetReviewedMail(queryClient, userId, id);
+        }
         dropCopies(id);
       };
       const handleError = async (error: unknown) => {

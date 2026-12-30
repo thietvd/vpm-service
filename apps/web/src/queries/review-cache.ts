@@ -41,3 +41,16 @@ export function forgetReviewedMail(
     evictQuery(queryClient, query);
   }
 }
+
+/**
+ * Drops every cached review list and summary of `userId` when the right to read mail is gone, not just
+ * one mail. Without a watcher nothing is read; a screen still open reads again and the server decides.
+ */
+export function evictReviews(queryClient: QueryClient, userId: number | null): void {
+  for (const query of queryClient.getQueryCache().findAll({
+    queryKey: ['emailReviews'],
+    predicate: (q) => q.queryKey[2] === userId,
+  })) {
+    evictQuery(queryClient, query);
+  }
+}

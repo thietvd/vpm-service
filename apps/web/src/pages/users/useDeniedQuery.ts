@@ -1,6 +1,13 @@
-import { hashKey, useQueryClient, type QueryKey, type UseQueryResult } from '@tanstack/react-query';
+import {
+  hashKey,
+  useQueryClient,
+  type Query,
+  type QueryKey,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
 import { useCallback, useEffect, useState } from 'react';
+import { discardQuery } from '../../queries/evict-query';
 
 export interface DeniedQueryHandle {
   deniedError: ApiRequestError | null;
@@ -8,8 +15,8 @@ export interface DeniedQueryHandle {
 }
 
 /**
- * GET trả 403 hoặc 404 thì hủy và xóa đúng khóa đó. Màn dùng `deniedError` để tắt truy vấn
- * cho đến khi người dùng bấm thử lại.
+ * GET trả 403 hoặc 404 thì hủy, xóa đúng khóa đó và làm trống ngay mọi nơi đang xem. Màn dùng
+ * `deniedError` để tắt truy vấn cho đến khi người dùng bấm thử lại.
  */
 export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): DeniedQueryHandle {
   const queryClient = useQueryClient();
@@ -35,7 +42,7 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
         setDenied({ keyHash, error });
         onDenied?.();
         void queryClient.cancelQueries({ queryKey: deniedKey, exact: true });
-        queryClient.removeQueries({ queryKey: deniedKey, exact: true });
+        discardQuery(queryClient, event.query as Query);
       }
     });
   }, [queryClient, keyHash, onDenied]);

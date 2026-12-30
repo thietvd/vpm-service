@@ -43,6 +43,7 @@ import {
   useEmailActions,
   useEmailMessage,
 } from '../../queries/mailbox';
+import { evictReviews } from '../../queries/review-cache';
 import type { ScopedWriteResult } from '../../queries/scoped-write';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
@@ -130,6 +131,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const isMailAllowedNow = () => getRevocations(userId).mails === seenMailsRevoked;
   /** Màn chỉ tắt truy vấn ở lần dựng sau, nên lượt đọc phải tự xem dấu ngay trước khi gửi. */
   const isMailShownNow = () => !isMailHiddenSince(userId, scopeGenAtRender, emailId, openSeq);
+  /** Chi tiết có thể vừa bị dọn vì một thư khác, nên thư gốc phải chờ chi tiết mới. */
+  const hasDetailNow = () => queryClient.getQueryData(detailKey) !== undefined;
 
   const [isSourceOpen, setIsSourceOpen] = useState(false);
   const [modal, setModal] = useState<EmailModal | null>(null);
@@ -242,6 +245,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
     if (isReadDenied) {
       purgeMails(queryClient, userId);
       dropEquipmentSearches(queryClient, userId);
+      evictReviews(queryClient, userId);
       refreshMails(queryClient);
     }
   }, [isReadDenied, queryClient, userId]);
@@ -602,7 +606,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
         {email.has_source && isSourceOpen ? (
           <EmailSourcePanel
             emailId={emailId}
-            isAllowedNow={() => isMailAllowedNow() && isMailShownNow()}
+            isAllowedNow={() => isMailAllowedNow() && isMailShownNow() && hasDetailNow()}
           />
         ) : (
           <Text size="sm" c={tokens.colors.muted}>

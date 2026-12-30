@@ -7,8 +7,9 @@ import type { Query, QueryClient } from '@tanstack/react-query';
  * `src/` never calls `getCurrentResult` and never uses `Activity`. `useQuery` applies its options before
  * it subscribes, which moves the observer to the query then in the cache.
  *
- * Called with a query that already left the cache while a newer one holds the same key, all of them
- * leave the newer query and its data alone, and observers of the old query move to the newer one.
+ * When another query holds the same key, whether it was there before the call or a cache listener put it
+ * there during the call, all of them leave that query and its data alone, and observers of the old query
+ * move to it.
  */
 
 /**
@@ -54,18 +55,28 @@ export function evictQuery(queryClient: QueryClient, query: Query): void {
  * An observer still points at the last query that had data, but only hands it to `placeholderData`,
  * which nothing in this app uses. A query read through one of these functions must not start using it.
  * An observer rebuilds its `refetchInterval` the next time the query under it changes.
+ *
+ * Returns the empty query it created. Removing a query tells every cache listener at once, and one of
+ * them may put its own query under the key: the observers move to that one, and nothing is returned.
  */
-function detachObservers(queryClient: QueryClient, query: Query): void {
+function detachObservers(queryClient: QueryClient, query: Query): Query | undefined {
   const observers = query.observers.slice();
-  queryClient.getQueryCache().remove(query);
+  const cache = queryClient.getQueryCache();
+  let replacement: Query | undefined;
+  cache.remove(query);
   for (const observer of observers) {
     const { options } = observer;
+    const isKeyFree = cache.get(query.queryHash) === undefined;
     // Gắn sang truy vấn mới khi đang tắt thì không GET. Trả lại đúng tùy chọn cũ để lần làm mới sau vẫn tính nơi này.
     observer.setOptions({ ...options, enabled: false });
+    if (isKeyFree) {
+      replacement = observer.getCurrentQuery();
+    }
     observer.options = options;
     // Kết quả tức thời phải khớp tùy chọn vừa trả lại. Bước này không GET.
     observer.updateResult();
   }
+  return replacement;
 }
 
 /** Empties a query and keeps its key for whoever watches it. Nothing is read: the caller refreshes. */
@@ -81,15 +92,9 @@ export function emptyQuery(queryClient: QueryClient, query: Query): void {
  * a hidden mail by its mark, the queue by its epoch, EM-03 by its view.
  */
 export function discardQuery(queryClient: QueryClient, query: Query): void {
-  const cache = queryClient.getQueryCache();
-  const current = cache.get(query.queryHash);
-  detachObservers(queryClient, query);
-  // Khóa đã thuộc về một truy vấn mới hơn thì bản đó không phải do lần gọi này tạo ra.
-  if (current !== undefined && current !== query) {
-    return;
-  }
-  const replacement = cache.get(query.queryHash);
+  const replacement = detachObservers(queryClient, query);
   if (replacement !== undefined) {
-    cache.remove(replacement);
+    // `remove` bỏ qua khi khóa đã thuộc về một truy vấn khác.
+    queryClient.getQueryCache().remove(replacement);
   }
 }
