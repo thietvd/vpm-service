@@ -791,7 +791,7 @@
       },
       {
         "id": "FR-M1-08.every-list",
-        "text": "Các màn danh sách của GĐ1 có lưu và khôi phục tùy chọn: người dùng, vai trò, nhật ký, danh mục, khách hàng, thiết bị",
+        "text": "Các màn danh sách của GĐ1 có lưu và khôi phục tùy chọn: người dùng, vai trò, nhật ký, danh mục, khách hàng (lưu cột và lọc, khôi phục lọc), thiết bị",
         "tests": [
           {
             "file": "apps/web/e2e/real/users.spec.ts",
@@ -822,6 +822,11 @@
             "title": "12-E5: lưu cột và lọc thì tải lại chỉ còn sáu lọc được phép lưu"
           }
         ]
+      },
+      {
+        "id": "FR-M1-08.every-list-customers-columns",
+        "text": "Màn danh sách khách hàng mở lại thì hiện đúng cột đã lưu",
+        "gap": "#345"
       },
       {
         "id": "FR-M1-08.every-list-teams",

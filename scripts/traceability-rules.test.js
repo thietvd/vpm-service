@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -644,6 +644,12 @@ describe('T06-02 checkTraceability & summarize', () => {
         condition: "process.platform==='win32'||process.platform!=='win32'",
       },
       { title: 'c7', line: 7, state: 'conditional', condition: '!(HAS_POSTGRES&&!HAS_POSTGRES)' },
+      {
+        title: 'c8',
+        line: 8,
+        state: 'conditional',
+        condition: "HAS_POSTGRES&&!process.env['TEST_DATABASE_URL']",
+      },
     ];
     const red = checkTraceability({
       requirements: ['FR-M1-01'],
@@ -882,7 +888,7 @@ describe('T06-04 readCases — trạng thái off, only, conditional, mảng rỗ
         title: 'two layers %s',
         line: 2,
         state: 'conditional',
-        condition: "!HAS_POSTGRES&&process.platform!=='win32'",
+        condition: "(!(!HAS_POSTGRES))&&(process.platform!=='win32')",
       },
       { title: 'off wins', line: 3, state: 'off' },
       {
@@ -892,6 +898,62 @@ describe('T06-04 readCases — trạng thái off, only, conditional, mảng rỗ
         condition: "process.env['TEST_DATABASE_URL']",
       },
     ]);
+  });
+
+  it('T06-04h: điều kiện chạy tính theo nghĩa của skipIf, runIf, if và test.skip trong thân ca', () => {
+    const src = [
+      "describe.skipIf(!HAS_POSTGRES)('a', () => {",
+      "  it.runIf(HAS_POSTGRES)('ok same', () => {});",
+      "  it.skipIf(HAS_POSTGRES)('never nested', () => {});",
+      '});',
+      "describe.skipIf(HAS_POSTGRES)('b', () => {",
+      "  it.runIf(process.env['TEST_DATABASE_URL'])('never env', () => {});",
+      '});',
+      'if (HAS_POSTGRES) {',
+      "  it.skipIf(HAS_POSTGRES)('never in if', () => {});",
+      '} else {',
+      "  it.skipIf(HAS_POSTGRES)('ok in else', () => {});",
+      '}',
+      "it.runIf(HAS_POSTGRES)('never body', () => {",
+      "  if (HAS_POSTGRES || process.platform === 'win32') test.skip(true);",
+      '});',
+      "it.runIf(HAS_POSTGRES)('ok body', () => {",
+      "  if (process.platform === 'win32') test.skip(HAS_POSTGRES);",
+      '});',
+    ].join('\n');
+    const cases = readCases(src);
+    const errors = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: {
+        m1: {
+          'FR-M1-01': {
+            status: 'due',
+            conditions: cases.map(({ title, line }) => ({
+              id: `FR-M1-01.l${line}`,
+              text: title,
+              tests: [{ file: 'a.test.ts', title }],
+            })),
+          },
+        },
+      },
+      casesOf: () => cases,
+    });
+    assert.deepEqual(
+      cases.map(({ title, line }) => [title, line]),
+      [
+        ['ok same', 2],
+        ['never nested', 3],
+        ['never env', 6],
+        ['never in if', 9],
+        ['ok in else', 11],
+        ['never body', 13],
+        ['ok body', 16],
+      ],
+    );
+    assert.deepEqual(
+      ruleIds(errors),
+      [3, 6, 9, 13].map((line) => ({ rule: 'test-condition', id: `FR-M1-01.l${line}` })),
+    );
   });
 
   it('T06-04f: .each([]) và .for([]) mảng rỗng viết thẳng -> off, đứng cạnh ca thường run', () => {
@@ -954,13 +1016,13 @@ describe('T06-04 readCases — trạng thái off, only, conditional, mảng rỗ
         title: 'body skip allowed cond',
         line: 6,
         state: 'conditional',
-        condition: "process.platform==='win32'",
+        condition: "!(process.platform==='win32')",
       },
       {
         title: 'body skip unknown cond',
         line: 7,
         state: 'conditional',
-        condition: 'customFlag',
+        condition: '!(customFlag)',
       },
     ]);
 
@@ -1013,7 +1075,7 @@ describe('T06-05 readCases — chỉ nhận ca được đăng ký, bỏ chú th
       "  for (const x of ['a']) {",
       "    it('in if-for', () => {});",
       '  }',
-      '}',
+      "} else { it('in dead else', () => {}); }",
       "['x'].forEach(() => {",
       "  it('in forEach', () => {});",
       '});',
@@ -1031,6 +1093,7 @@ describe('T06-05 readCases — chỉ nhận ca được đăng ký, bỏ chú th
     assert.deepEqual(parsed, [
       { title: 'top level', line: 1, state: 'run' },
       { title: 'in if-for', line: 4, state: 'run' },
+      { title: 'in dead else', line: 6, state: 'off' },
       { title: 'in forEach', line: 8, state: 'run' },
       { title: 'outer test', line: 17, state: 'run' },
     ]);
@@ -1078,6 +1141,14 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
       writeFileSync(path.join(workDir, 'plain.ts'), "it('looks like test', () => {});\n");
       mkdirSync(path.join(workDir, 'dir.test.ts'));
       mkdirSync(path.join(workDir, 'some-dir'));
+      // Liên kết trong kho: ra ngoài kho, vào thư mục bị bỏ qua, và tới thư mục hợp lệ.
+      mkdirSync(path.join(workDir, 'node_modules'));
+      writeFileSync(path.join(workDir, 'node_modules', 'pkg.test.ts'), "it('in pkg', () => {});\n");
+      mkdirSync(path.join(workDir, 'inside'));
+      writeFileSync(path.join(workDir, 'inside', 'in.test.ts'), "it('linked ok', () => {});\n");
+      symlinkSync(parentDir, path.join(workDir, 'link-out'), 'junction');
+      symlinkSync(path.join(workDir, 'node_modules'), path.join(workDir, 'link-pkg'), 'junction');
+      symlinkSync(path.join(workDir, 'inside'), path.join(workDir, 'link-in'), 'junction');
 
       const dataDir = path.join(workDir, 'traceability');
       mkdirSync(dataDir);
@@ -1114,6 +1185,21 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
                   tests: [{ file: '../escape.test.ts', title: 'escaped' }],
                 },
                 {
+                  id: 'FR-M1-01.link-out',
+                  text: 'Qua liên kết ra ngoài kho',
+                  tests: [{ file: 'link-out/escape.test.ts', title: 'escaped' }],
+                },
+                {
+                  id: 'FR-M1-01.link-pkg',
+                  text: 'Qua liên kết vào thư mục bị bỏ qua',
+                  tests: [{ file: 'link-pkg/pkg.test.ts', title: 'in pkg' }],
+                },
+                {
+                  id: 'FR-M1-01.link-in',
+                  text: 'Qua liên kết tới tệp hợp lệ',
+                  tests: [{ file: 'link-in/in.test.ts', title: 'linked ok' }],
+                },
+                {
                   id: 'FR-M1-01.missing',
                   text: 'Trỏ tệp không tồn tại',
                   tests: [{ file: 'missing.test.ts', title: 'anything' }],
@@ -1137,6 +1223,8 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
         'FR-M1-01.dir-named-test test-missing',
         'FR-M1-01.nontest test-missing',
         'FR-M1-01.outside test-missing',
+        'FR-M1-01.link-out test-missing',
+        'FR-M1-01.link-pkg test-missing',
         'FR-M1-01.missing test-missing',
       ]);
 

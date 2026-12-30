@@ -29,13 +29,23 @@ const PARAM_MODIFIERS = new Set(['each', 'for']);
 const EXEC_MODIFIERS = new Set(['concurrent', 'sequential', 'serial', 'parallel']);
 const BODY_SKIP_METHODS = new Set(['skip', 'fixme', 'fail']);
 
-/** Chuẩn hóa từng nguyên tử điều kiện về (khóa gốc, đã phủ định hay chưa). */
+const PG_ATOM = 'postgres';
+const WIN_ATOM = 'win32';
+/** `HAS_POSTGRES` là `Boolean(process.env['TEST_DATABASE_URL'])`, nên hai cách viết là cùng một điều kiện. */
 const ALLOWED_CONDITION_ATOMS = new Map([
-  ['HAS_POSTGRES', { atom: 'HAS_POSTGRES', negated: false }],
-  ["process.env['TEST_DATABASE_URL']", { atom: "process.env['TEST_DATABASE_URL']", negated: false }],
-  ["process.platform==='win32'", { atom: "process.platform==='win32'", negated: false }],
-  ["process.platform!=='win32'", { atom: "process.platform==='win32'", negated: true }],
+  ['HAS_POSTGRES', { atom: PG_ATOM, value: true }],
+  ["process.env['TEST_DATABASE_URL']", { atom: PG_ATOM, value: true }],
+  ["process.platform==='win32'", { atom: WIN_ATOM, value: true }],
+  ["process.platform!=='win32'", { atom: WIN_ATOM, value: false }],
 ]);
+/** Mọi môi trường chạy kiểm thử có thể có. */
+const CONDITION_ENVS = [true, false].flatMap((postgres) =>
+  [true, false].map((win32) => ({ [PG_ATOM]: postgres, [WIN_ATOM]: win32 })),
+);
+
+const notExpr = (expr) => `!(${expr})`;
+const andExpr = (parts) =>
+  parts.length === 1 ? parts[0] : parts.map((part) => `(${part})`).join('&&');
 
 /** @returns {string[]} mã yêu cầu theo thứ tự, giữ cả mã lặp, dừng ở tiêu đề Phụ lục B */
 export function readRequirements(specText) {
@@ -208,7 +218,8 @@ function parseTestOrDescribeCall(callExpr, sf, sourceText) {
     } else if (step.type === 'callMod') {
       if (CONDITIONAL_MODIFIERS.has(step.name)) {
         if (step.args.length === 0) return null;
-        conditions.push(compactExpr(step.args[0], sf, sourceText));
+        const expr = compactExpr(step.args[0], sf, sourceText);
+        conditions.push(step.name === 'skipIf' ? notExpr(expr) : expr);
       } else if (PARAM_MODIFIERS.has(step.name)) {
         if (step.args.length === 0) return null;
         if (isLiteralEmptyArray(step.args[0])) off = true;
@@ -230,7 +241,7 @@ function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
   let bodyOff = false;
   const bodyConditions = [];
 
-  function walk(node, insideBranch) {
+  function walk(node, branches) {
     if (!node) return;
     if (
       ts.isFunctionDeclaration(node) ||
@@ -247,22 +258,19 @@ function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
       const method = node.expression.name.text;
       if (ts.isIdentifier(recv) && recv.text === 'test') {
         if (BODY_SKIP_METHODS.has(method)) {
-          if (node.arguments.length === 0) {
-            if (insideBranch) bodyConditions.push(insideBranch);
-            else bodyOff = true;
-          } else {
-            const first = unwrapExpr(node.arguments[0]);
-            if (first?.kind === ts.SyntaxKind.TrueKeyword) {
-              bodyOff = true;
-            } else {
-              bodyConditions.push(compactExpr(node.arguments[0], sf, sourceText));
-            }
-          }
+          const first = unwrapExpr(node.arguments[0]);
+          const isAlways = !first || first.kind === ts.SyntaxKind.TrueKeyword;
+          const skipParts = [
+            ...branches,
+            ...(isAlways ? [] : [compactExpr(node.arguments[0], sf, sourceText)]),
+          ];
+          if (skipParts.length === 0) bodyOff = true;
+          else bodyConditions.push(notExpr(andExpr(skipParts)));
           return;
         }
         if (method === 'step') {
           const stepFn = findCallbackArg(node.arguments);
-          if (stepFn) walk(stepFn.body, insideBranch);
+          if (stepFn) walk(stepFn.body, branches);
           return;
         }
       }
@@ -270,17 +278,15 @@ function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
 
     if (ts.isIfStatement(node)) {
       const condText = compactExpr(node.expression, sf, sourceText);
-      const thenBranch = insideBranch ? `${insideBranch}&&${condText}` : condText;
-      const elseBranch = insideBranch ? `${insideBranch}&&!(${condText})` : `!(${condText})`;
-      walk(node.thenStatement, thenBranch);
-      if (node.elseStatement) walk(node.elseStatement, elseBranch);
+      walk(node.thenStatement, [...branches, condText]);
+      if (node.elseStatement) walk(node.elseStatement, [...branches, notExpr(condText)]);
       return;
     }
 
-    ts.forEachChild(node, (child) => walk(child, insideBranch));
+    ts.forEachChild(node, (child) => walk(child, branches));
   }
 
-  walk(bodyNode, null);
+  walk(bodyNode, []);
   return { bodyOff, bodyConditions };
 }
 
@@ -292,7 +298,7 @@ function scriptKindOf(fileName) {
 }
 
 /**
- * condition: biểu thức trong skipIf, runIf hoặc test.skip/fixme/fail(cond); có hai lớp thì nối bằng "&&". Chỉ có khi state là 'conditional'.
+ * condition: điều kiện để ca **được chạy**, gộp mọi lớp bao ngoài, `if` lúc đăng ký và test.skip/fixme/fail trong thân. Chỉ có khi state là 'conditional'.
  * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
  */
 export function readCases(sourceText, fileName = 'test.ts') {
@@ -314,8 +320,19 @@ export function readCases(sourceText, fileName = 'test.ts') {
       return;
     }
     if (ts.isIfStatement(stmt)) {
-      visitStatement(stmt.thenStatement, scopes);
-      if (stmt.elseStatement) visitStatement(stmt.elseStatement, scopes);
+      const expr = compactExpr(stmt.expression, sf, normalized);
+      const constant = expr === 'true' ? true : expr === 'false' ? false : null;
+      const branch = (isThen) =>
+        constant === isThen
+          ? scopes
+          : [
+              ...scopes,
+              constant === null
+                ? { off: false, only: false, conditions: [isThen ? expr : notExpr(expr)] }
+                : { off: true, only: false, conditions: [] },
+            ];
+      visitStatement(stmt.thenStatement, branch(true));
+      if (stmt.elseStatement) visitStatement(stmt.elseStatement, branch(false));
       return;
     }
     if (
@@ -423,7 +440,7 @@ export function readCases(sourceText, fileName = 'test.ts') {
       return { title, line, state: 'off' };
     }
     if (conditions.length > 0) {
-      return { title, line, state: 'conditional', condition: conditions.join('&&') };
+      return { title, line, state: 'conditional', condition: andExpr(conditions) };
     }
     return { title, line, state: 'run' };
   });
@@ -490,105 +507,33 @@ export function orderedGroupNames(groups) {
   });
 }
 
-function wrapsWholeExpr(expr) {
-  let depth = 0;
-  let quote = null;
-  for (let i = 0; i < expr.length; i++) {
-    const ch = expr[i];
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-    } else if (ch === '(') {
-      depth++;
-    } else if (ch === ')') {
-      depth--;
-      if (depth === 0 && i < expr.length - 1) return false;
+/** @returns {boolean | null} null khi có phần ngoài danh sách cho phép */
+function evalCondition(node, sf, env) {
+  const inner = unwrapExpr(node);
+  if (ts.isPrefixUnaryExpression(inner) && inner.operator === ts.SyntaxKind.ExclamationToken) {
+    const value = evalCondition(inner.operand, sf, env);
+    return value === null ? null : !value;
+  }
+  if (ts.isBinaryExpression(inner)) {
+    const isAnd = inner.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+    if (isAnd || inner.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+      const left = evalCondition(inner.left, sf, env);
+      const right = evalCondition(inner.right, sf, env);
+      if (left === null || right === null) return null;
+      return isAnd ? left && right : left || right;
     }
   }
-  return depth === 0;
+  const spec = ALLOWED_CONDITION_ATOMS.get(compactExpr(inner, sf, sf.text));
+  return spec ? env[spec.atom] === spec.value : null;
 }
 
-function splitTopLevelLogical(expr) {
-  const parts = [];
-  let depth = 0;
-  let quote = null;
-  let start = 0;
-  for (let i = 0; i < expr.length; i++) {
-    const ch = expr[i];
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-    } else if (ch === '(' || ch === '[' || ch === '{') {
-      depth++;
-    } else if (ch === ')' || ch === ']' || ch === '}') {
-      depth--;
-    } else if (
-      depth === 0 &&
-      ((ch === '&' && expr[i + 1] === '&') || (ch === '|' && expr[i + 1] === '|'))
-    ) {
-      parts.push(expr.slice(start, i));
-      start = i + 2;
-      i++;
-    }
-  }
-  parts.push(expr.slice(start));
-  return parts;
-}
-
-function collectConditionAtoms(expr, flip, polarities) {
-  let s = expr.trim();
-  if (!s) return false;
-  let negated = flip;
-  for (;;) {
-    if (s.startsWith('!')) {
-      negated = !negated;
-      s = s.slice(1);
-      continue;
-    }
-    if (s.startsWith('(') && s.endsWith(')') && wrapsWholeExpr(s)) {
-      s = s.slice(1, -1);
-      continue;
-    }
-    break;
-  }
-  if (!s) return false;
-  const parts = splitTopLevelLogical(s);
-  if (parts.length > 1) {
-    return parts.every((part) => collectConditionAtoms(part, negated, polarities));
-  }
-  const spec = ALLOWED_CONDITION_ATOMS.get(s);
-  if (!spec) return false;
-  const finalNegated = spec.negated ? !negated : negated;
-  let seen = polarities.get(spec.atom);
-  if (!seen) {
-    seen = new Set();
-    polarities.set(spec.atom, seen);
-  }
-  seen.add(finalNegated);
-  return true;
-}
-
+/** Được khi chỉ gồm điều kiện cho phép, có môi trường chạy và có môi trường không chạy ca. */
 function isAllowedCondition(expr) {
-  const polarities = new Map();
-  if (!collectConditionAtoms(expr, false, polarities)) return false;
-  for (const seen of polarities.values()) {
-    if (seen.size > 1) return false;
-  }
-  return polarities.size > 0;
+  const sf = ts.createSourceFile('condition.ts', `(${expr})`, ts.ScriptTarget.Latest, true);
+  const [stmt] = sf.statements;
+  if (sf.statements.length !== 1 || !ts.isExpressionStatement(stmt)) return false;
+  const values = CONDITION_ENVS.map((env) => evalCondition(stmt.expression, sf, env));
+  return values.includes(true) && values.includes(false) && !values.includes(null);
 }
 
 function levenshtein(a, b) {
