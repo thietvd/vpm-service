@@ -8528,10 +8528,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       const writes: (() => void)[] = [];
       for (const query of queries) {
         const spy = vi.spyOn(query, 'setData').mockImplementation((data, options) => {
-          writes.push(() => {
-            spy.mockRestore();
-            query.setData(data, options);
-          });
+          spy.mockRestore();
+          writes.push(() => void query.setData(data, options));
           return data;
         });
         refetchInBackground(queryClient, query.queryKey);

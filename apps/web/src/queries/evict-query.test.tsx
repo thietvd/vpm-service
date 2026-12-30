@@ -42,10 +42,9 @@ import { clearScopedWriteState } from './scoped-write';
 function holdWrite(query: Query): { isHeld: () => boolean; write: () => void } {
   let write: (() => void) | undefined;
   const spy = vi.spyOn(query, 'setData').mockImplementation((data, options) => {
-    write = () => {
-      spy.mockRestore();
-      query.setData(data, options);
-    };
+    // Chỉ giữ lần ghi của GET này.
+    spy.mockRestore();
+    write = () => void query.setData(data, options);
     return data;
   });
   return {
@@ -445,6 +444,61 @@ describe('E-11: danh sách EM-03 đã xong ở mạng, rời màn, rồi thư A 
     expect(otherKeys.map((key) => client.getQueryData(key) !== undefined)).toEqual([true, true]);
     expect(gets.length).toBe(4);
   });
+
+  it('EM-03 còn mở: danh sách chỉ còn bản đã lọc A, tổng hợp trống, mỗi khóa GET lại đúng một lần', async () => {
+    const { gets, since } = serveMail();
+    const client = createTestQueryClient();
+    const session = sessionOf();
+    const view = nextReviewView();
+    const listKey = emailReviewKeys.list(ME_ID, view, REVIEW_QUERY);
+    const summaryKey = emailReviewKeys.summary(ME_ID, view, SUMMARY_QUERY);
+    const screen = renderHook(
+      () => ({
+        list: useListEmailReviews(view, REVIEW_QUERY).data,
+        summary: useEmailReviewSummary(view, SUMMARY_QUERY).data,
+      }),
+      { wrapper: session.createWrapper(client) },
+    );
+    await settle();
+    const { queries, watched, writeAll } = await refetchAndHold(client, [listKey, summaryKey]);
+    expect(gets.length).toBe(4);
+
+    /** Số thư và số dòng của danh sách, có bản của GET cũ không, có tổng hợp không. */
+    const read = (list: unknown, summary: unknown) => {
+      const page = list as { total: number; items: unknown[] } | undefined;
+      return {
+        total: page?.total,
+        rows: page?.items.length,
+        hasLateCopy: (JSON.stringify([list, summary]) ?? '').includes(LATE_COPY),
+        hasSummary: summary !== undefined,
+      };
+    };
+    const CLEAN = { total: 0, rows: 0, hasLateCopy: false, hasSummary: false };
+    const expectClean = () => {
+      expect(read(client.getQueryData(listKey), client.getQueryData(summaryKey))).toEqual(CLEAN);
+      const [list, summary] = watched.map((observer): unknown => observer.getCurrentResult().data);
+      expect(read(list, summary)).toEqual(CLEAN);
+    };
+    act(() => {
+      dropReviewedMail(
+        client,
+        ME_ID,
+        501,
+        session.getScopeGeneration(),
+        apiError(404, 'NOT_FOUND'),
+      );
+      writeAll();
+      expectClean();
+    });
+    expectSafe(
+      queries.every((query) => hasCopy(query.state.data)),
+      'Đối chứng: GET cũ vẫn ghi, nhưng chỉ vào Query đã gỡ',
+    );
+    await settle();
+    expectClean();
+    expect(read(screen.result.current.list, screen.result.current.summary)).toEqual(CLEAN);
+    expect(since(4)).toEqual(['/emails/reviews', '/emails/reviews/summary']);
+  });
 });
 
 describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi bị thu hồi, GET mới lỗi 500', () => {
@@ -521,12 +575,15 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
       session,
       handles,
       since: () => server.since(keys.length * 2),
-      expectClean: () => {
-        expect(keys.map((key) => hasCopy(client.getQueryData(key)))).toEqual(keys.map(() => false));
-        expect(held.watched.map((observer) => hasCopy(observer.getCurrentResult().data))).toEqual(
-          keys.map(() => false),
-        );
-      },
+      /** Khóa còn dữ liệu ở cache hoặc ở observer có từ trước lượt thu hồi. */
+      dirty: () => ({
+        cache: keys.filter((key) => hasCopy(client.getQueryData(key))).map((key) => key[1]),
+        observers: held.watched
+          .map((observer, index) =>
+            hasCopy(observer.getCurrentResult().data) ? keys[index]![1] : null,
+          )
+          .filter((kind) => kind !== null),
+      }),
       expectScreenClean: () => expect(hasCopy(container.textContent)).toBe(false),
     };
   }
@@ -535,6 +592,8 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
     label: string;
     hasReviews: boolean;
     reply?: () => unknown;
+    /** Lượt thu hồi chạy sau khi máy chủ trả lời, không phải ngay lúc gọi. */
+    isAsync?: boolean;
     revoke: (page: Awaited<ReturnType<typeof openAll>>) => unknown;
     /** Đúng các GET được phép gửi sau khi thu hồi. */
     expected: string[];
@@ -556,6 +615,7 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
       label: 'lệnh trên chính thư đang mở trả 404',
       hasReviews: false,
       reply: () => Promise.reject(apiError(404, 'NOT_FOUND')),
+      isAsync: true,
       revoke: ({ handles, session }) =>
         handles.actions!.reprocess({ expectedScope: session.getScopeGeneration() }),
       expected: [PATHS.list, PATHS.queue, PATHS.queueAlert, PATHS.equipment],
@@ -575,21 +635,39 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
     },
   ];
 
-  it.each(TRIGGERS)('$label', async ({ hasReviews, reply, revoke, expected }) => {
+  it.each(TRIGGERS)('$label', async ({ hasReviews, reply, isAsync, revoke, expected }) => {
     const page = await openAll(hasReviews, reply);
-    await act(async () => {
-      await revoke(page);
-      // Các GET cũ ghi ngay sau lượt thu hồi, trước khi màn dựng lại.
+    const CLEAN = { cache: [], observers: [] };
+    let dirtyAtRevoke: unknown;
+    // Các GET cũ ghi ngay sau lượt thu hồi. Phải sạch từ trước khi màn dựng lại: lần dựng lại gắn
+    // observer sang Query mới nên sẽ che mất chỗ còn bám Query cũ.
+    const writeAndRead = () => {
       page.writeAll();
+      dirtyAtRevoke = page.dirty();
+    };
+    await act(async () => {
+      if (isAsync === true) {
+        // Lệnh dọn xong thì làm mới ngay trong cùng nhịp, nên lần làm mới đầu tiên là mốc sát nhất.
+        const invalidate = page.client.invalidateQueries.bind(page.client);
+        const spy = vi.spyOn(page.client, 'invalidateQueries').mockImplementation((...args) => {
+          spy.mockRestore();
+          writeAndRead();
+          return invalidate(...args);
+        });
+        await revoke(page);
+      } else {
+        void revoke(page);
+        writeAndRead();
+      }
     });
+    expect(dirtyAtRevoke).toEqual(CLEAN);
     expectSafe(
       page.queries.every((query) => hasCopy(query.state.data)),
       'Đối chứng: GET cũ vẫn ghi, nhưng chỉ vào Query đã gỡ',
     );
-    page.expectClean();
     // Màn dựng lại ở nhịp báo kế tiếp của thư viện.
     await settle();
-    page.expectClean();
+    expect(page.dirty()).toEqual(CLEAN);
     page.expectScreenClean();
     expectSafeEqual(page.since(), [...expected].sort(), 'Phải GET đúng các khóa được làm mới');
   });
