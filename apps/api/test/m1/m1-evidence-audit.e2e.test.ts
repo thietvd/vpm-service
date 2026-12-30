@@ -5,7 +5,7 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import type { Db } from '../../src/db/client.js';
 import { extractRows } from '../../src/db/pg-utils.js';
-import { catalogs } from '../../src/modules/m1-platform/schema.js';
+import { catalogs, teams, users } from '../../src/modules/m1-platform/schema.js';
 import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
@@ -96,14 +96,17 @@ function keptBySave(use: CatalogUse, record: Record<string, unknown>): Record<st
   );
 }
 
-/** An update that leaves these out must keep what is stored (#166). */
-const KEPT_WHEN_NOT_SENT: readonly string[] = [
-  'bios_password',
-  'list_price',
-  'sales_price',
-  'settlement_price',
-  'cost_price',
-];
+/**
+ * New values for the fields that an update keeps when it leaves them out (#166). Each one differs
+ * from the others and from the value sent on create.
+ */
+const KEPT_WHEN_NOT_SENT: Record<string, unknown> = {
+  bios_password: 'EvidenceBios#2027',
+  list_price: 201,
+  sales_price: 202,
+  settlement_price: 203,
+  cost_price: 204,
+};
 
 /** Every field of a record that takes a code from a catalog group. */
 const CATALOG_USES: CatalogUse[] = [
@@ -256,8 +259,13 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       });
     const leadA = await person('ev.lead.a', 'TEAM_LEAD');
     const leadB = await person('ev.lead.b', 'TEAM_LEAD');
-    const member = await person('ev.member', 'ENG');
-    const newMember = await person('ev.member.b', 'ENG');
+    const leaves = await person('ev.member.a', 'ENG');
+    const stays = await person('ev.member.b', 'ENG');
+    const leavesToo = await person('ev.member.c', 'ENG');
+    const joins = await person('ev.member.d', 'ENG');
+    // The service stores the ids in ascending order; these four are created in that order.
+    const first = `[${leaves.id},${stays.id},${leavesToo.id}]`;
+    const second = `[${stays.id},${joins.id}]`;
 
     const createStart = await getMaxAuditId(testApp.db);
     const created = await sendJson(server, admin, 'post', '/teams', {
@@ -286,7 +294,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       name: 'EV Team Renamed',
       lead_user_id: leadB.id,
       active: false,
-      member_ids: [member.id],
+      member_ids: [leaves.id, stays.id, leavesToo.id],
       base_version: 1,
     });
     expect(updated.status).toBe(200);
@@ -298,19 +306,28 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
         ['team', id, 'name', 'EV Team', 'EV Team Renamed'],
         ['team', id, 'lead_user_id', String(leadA.id), String(leadB.id)],
         ['team', id, 'active', 'true', 'false'],
-        ['team', id, 'member_ids', '[]', `[${member.id}]`],
-        ['user', member.id, 'team_id', null, String(id)],
+        ['team', id, 'member_ids', '[]', first],
+        ['user', leaves.id, 'team_id', null, String(id)],
+        ['user', stays.id, 'team_id', null, String(id)],
+        ['user', leavesToo.id, 'team_id', null, String(id)],
       ],
       'edit team',
     );
 
-    // One member leaves and another joins; nothing else of the team changes.
+    // The one who joins still belongs to a closed team, so its old value is an id, not null.
+    const [closedTeam] = await testApp.db
+      .insert(teams)
+      .values({ station_id: stationId, name: 'EV Closed', lead_user_id: leadA.id, active: false })
+      .returning({ id: teams.id });
+    await testApp.db.update(users).set({ team_id: closedTeam!.id }).where(eq(users.id, joins.id));
+
+    // Two members leave, one stays and one joins; nothing else of the team changes.
     const swapStart = await getMaxAuditId(testApp.db);
     const swapped = await sendJson(server, admin, 'put', `/teams/${id}`, {
       name: 'EV Team Renamed',
       lead_user_id: leadB.id,
       active: false,
-      member_ids: [newMember.id],
+      member_ids: [stays.id, joins.id],
       base_version: 2,
     });
     expect(swapped.status).toBe(200);
@@ -319,11 +336,12 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       swapStart,
       admin.id,
       [
-        ['team', id, 'member_ids', `[${member.id}]`, `[${newMember.id}]`],
-        ['user', member.id, 'team_id', String(id), null],
-        ['user', newMember.id, 'team_id', null, String(id)],
+        ['team', id, 'member_ids', first, second],
+        ['user', leaves.id, 'team_id', String(id), null],
+        ['user', leavesToo.id, 'team_id', String(id), null],
+        ['user', joins.id, 'team_id', String(closedTeam!.id), String(id)],
       ],
-      'swap a member',
+      'swap members',
     );
 
     const emptyStart = await getMaxAuditId(testApp.db);
@@ -340,10 +358,11 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       emptyStart,
       admin.id,
       [
-        ['team', id, 'member_ids', `[${newMember.id}]`, '[]'],
-        ['user', newMember.id, 'team_id', String(id), null],
+        ['team', id, 'member_ids', second, '[]'],
+        ['user', stays.id, 'team_id', String(id), null],
+        ['user', joins.id, 'team_id', String(id), null],
       ],
-      'remove the last member',
+      'remove every member',
     );
   });
 
@@ -491,7 +510,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       const saved = await sendJson(server, admin, 'put', `${path}/${id}`, {
         ...Object.fromEntries(
           Object.entries(recordBody(use, `EV-SAVED-${use.group}`)).filter(
-            ([key]) => !KEPT_WHEN_NOT_SENT.includes(key),
+            ([key]) => !(key in KEPT_WHEN_NOT_SENT),
           ),
         ),
         base_version: 1,
@@ -511,6 +530,20 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
         keptBySave(use, before),
         'a save of the name must keep every other field',
       );
+
+      if (use.record === 'equipment') {
+        const savedAgain = await sendJson(server, admin, 'put', `${path}/${id}`, {
+          ...recordBody(use, `EV-SAVED-${use.group}`),
+          ...KEPT_WHEN_NOT_SENT,
+          base_version: 2,
+        });
+        expect(savedAgain.status, 'the old record can be saved with new prices').toBe(200);
+        expectSafeEqual(
+          keptBySave(use, await readRecord(use, id)),
+          { ...keptBySave(use, before), ...KEPT_WHEN_NOT_SENT },
+          'prices and BIOS password that are sent must be stored, each in its own field',
+        );
+      }
     },
   );
 });
