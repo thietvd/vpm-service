@@ -142,7 +142,7 @@ export async function markNotReady(db: Db, appRole: string = APP_ROLE): Promise<
       WHERE nspname IN (${listOf(OUR_SCHEMAS, (name) => sql`${name}`)})
     `);
     await revokeDirectGrants(
-      db,
+      tx,
       role,
       extractRows<{ name: string }>(result).map(({ name }) => name),
     );

@@ -104,13 +104,7 @@ export async function migrateDatabase(opts: {
     await markNotReady(db, appRole);
 
     step = 'MIGRATE';
-    const { createDb } = await import('../db/client.js');
-    const other = await createDb({ kind: 'pg', url }, migrationsDir ? { migrationsDir } : {});
-    try {
-      await other.migrate();
-    } finally {
-      await other.close();
-    }
+    await opened.migrate();
     await assertLocked();
 
     step = 'BOSS_MIGRATE';
