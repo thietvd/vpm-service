@@ -8,6 +8,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IconUsers } from '@tabler/icons-react';
+import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { makeEmail } from '../../test/helpers/mailbox';
 import { http } from '../api/http';
@@ -2040,5 +2041,83 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     });
     expect(screen.queryByTestId('header-user-name')).toBeNull();
     unsubscribe();
+  });
+});
+
+describe('T11-14: role change triggers scope clear without affecting reorder', () => {
+  it('clears cache and increments scopeSeq when adding/removing built-in or custom roles, and preserves both on reorder only', async () => {
+    let currentMe = makeBaseMe({ roles: ['COORD'] });
+    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(currentMe)));
+
+    const { result } = renderHook(useSession, {
+      wrapper: ({ children }) => (
+        <MantineProvider theme={vpmTheme}>
+          <QueryClientProvider client={queryClient}>
+            <SessionProvider>{children}</SessionProvider>
+          </QueryClientProvider>
+        </MantineProvider>
+      ),
+    });
+
+    await waitFor(() => expect(result.current.status).toBe('authenticated'));
+    expect(result.current.scopeSeq).toBe(0);
+
+    const steps: Array<{
+      label: string;
+      roles: string[];
+      expectCleared: boolean;
+      expectedSeq: number;
+    }> = [
+      {
+        label: 'add built-in role',
+        roles: ['COORD', 'ENG'],
+        expectCleared: true,
+        expectedSeq: 1,
+      },
+      {
+        label: 'remove built-in role',
+        roles: ['COORD'],
+        expectCleared: true,
+        expectedSeq: 2,
+      },
+      {
+        label: 'add custom role',
+        roles: ['COORD', 'CUSTOM_OPS'],
+        expectCleared: true,
+        expectedSeq: 3,
+      },
+      {
+        label: 'reorder roles only',
+        roles: ['CUSTOM_OPS', 'COORD'],
+        expectCleared: false,
+        expectedSeq: 3,
+      },
+      {
+        label: 'remove custom role',
+        roles: ['COORD'],
+        expectCleared: true,
+        expectedSeq: 4,
+      },
+    ];
+
+    for (const step of steps) {
+      queryClient.setQueryData(['role-scope-cache'], { marker: step.label });
+      currentMe = makeBaseMe({ roles: step.roles });
+      await act(async () => {
+        await result.current.refreshSession();
+      });
+
+      const cached = queryClient.getQueryData<{ marker: string }>(['role-scope-cache']);
+      expect(result.current.scopeSeq, step.label).toBe(step.expectedSeq);
+      expectSafe(
+        JSON.stringify(result.current.me?.roles ?? []) === JSON.stringify(step.roles),
+        'Roles must match expected list after refreshSession',
+      );
+      if (step.expectCleared) {
+        expect(cached, step.label).toBeUndefined();
+      } else {
+        expect(cached, step.label).toEqual({ marker: step.label });
+      }
+    }
   });
 });

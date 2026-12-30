@@ -111,6 +111,9 @@ function hasScopeChanged(prev: MeDto, next: MeDto): boolean {
   if (!sameSet(prev.permissions, next.permissions)) {
     return true;
   }
+  if (!sameSet(prev.roles, next.roles)) {
+    return true;
+  }
   if (!sameSet(prev.stations.ids, next.stations.ids)) {
     return true;
   }
