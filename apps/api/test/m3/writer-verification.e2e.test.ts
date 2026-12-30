@@ -640,7 +640,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         entityId: String(eqId),
         userId: actor.id,
       });
-      expectSafeEqual([...audits, { id: 0 }], [], 'rolled back writer must not add an audit row');
+      expectSafeEqual(audits, [], 'rolled back writer must not add an audit row');
 
       const followUp = await request(server)
         .put(`/api/v1/equipment/${eqId}/contacts`)

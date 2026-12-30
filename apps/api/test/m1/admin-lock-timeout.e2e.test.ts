@@ -257,7 +257,7 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
     const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     expectSafeEqual(
       usersAfter,
-      [],
+      usersBefore,
       'users table must remain unchanged after lock timeout',
     );
     expectSafeEqual(
@@ -411,7 +411,7 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
     );
     expectSafeEqual(
       auditsAfter,
-      [{ ...auditsBefore[0], extra: 1 }],
+      auditsBefore,
       'audit_log table must remain unchanged after team lock timeout',
     );
   });

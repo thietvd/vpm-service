@@ -1311,12 +1311,10 @@ describe(
           // `vi.waitFor` retries whatever the callback throws, so a failed query is kept here and
           // rethrown after it: only "no waiter yet" is polled again.
           let pollError: Error | undefined;
-          let polls = 0;
           await vi.waitFor(
             async () => {
               let blocked: unknown;
               try {
-                if (polls++ === 0) throw new Error('DC: one failed query before the poll');
                 blocked = await tx.execute(sql`
                   SELECT 1 FROM pg_locks
                   WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
