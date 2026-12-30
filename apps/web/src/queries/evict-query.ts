@@ -37,7 +37,13 @@ export function evictQuery(queryClient: QueryClient, query: Query): void {
   }
 }
 
-/** Moves every observer to an empty query under the same key, without reading from the server. */
+/**
+ * Moves every observer to an empty query under the same key, without reading from the server.
+ *
+ * An observer still points at the last query that had data, but only hands it to `placeholderData`,
+ * which nothing in this app uses. A query read through one of these functions must not start using it.
+ * An observer rebuilds its `refetchInterval` the next time the query under it changes.
+ */
 function detachObservers(queryClient: QueryClient, query: Query): void {
   const observers = query.observers.slice();
   queryClient.getQueryCache().remove(query);

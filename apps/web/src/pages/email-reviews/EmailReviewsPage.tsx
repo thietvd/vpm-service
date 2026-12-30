@@ -108,7 +108,6 @@ function dateErrorText(
 
 export function EmailReviewsPage() {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
-  const queryClient = useQueryClient();
   const {
     ready: sessionReady,
     userId,
@@ -180,7 +179,7 @@ export function EmailReviewsPage() {
       }
       dispatch({ type: 'mailGone', id: event.emailId, seq: event.seq });
     });
-  }, [queryClient, userId, dispatch]);
+  }, [userId, dispatch]);
 
   useEffect(() => {
     if (!sessionReady && state.intent !== null) {
@@ -310,12 +309,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
     () => emailReviewKeys.list(userId, view, listQueryParams),
     [userId, view, listQueryParams],
   );
-  const summaryKey = useMemo(
-    () => emailReviewKeys.summary(userId, view, summaryQueryParams),
-    [userId, view, summaryQueryParams],
-  );
   const listKeyHash = hashKey(listKey);
-  const summaryKeyHash = hashKey(summaryKey);
 
   const listQuery = useListEmailReviews(view, listQueryParams, true);
   const summaryQuery = useEmailReviewSummary(view, summaryQueryParams, true);
@@ -334,8 +328,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
     };
   }, []);
 
-  // Listen to QueryCache directly:
-  // - `success` for current list key (non-orphan) -> `listLoaded` (fires even when data reference is shared).
+  // Listen to QueryCache directly: `success` for the current list key (non-orphan) -> `listLoaded`,
+  // which fires even when the data reference is shared. A 403 is handled where it arrives, by
+  // `useReviewForbidden`, so it still revokes after this screen is gone.
   useLayoutEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated') {
@@ -356,7 +351,6 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
             startedSeq: data.startedSeq,
           });
         }
-        return;
       }
     });
   }, [queryClient, listKeyHash, ownerKey, view, dispatch]);

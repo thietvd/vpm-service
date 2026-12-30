@@ -188,7 +188,7 @@ function findUserQueueQueries(queryClient: QueryClient, userId: number | null): 
  * Dọn dứt điểm khi hàng đợi nhận 403:
  * (1) Tắt ngay mọi observer của các khóa `queue`/`queueAlert` thuộc người dùng (kể cả `triggerQuery`
  *     nếu `useDeniedQuery` vừa gỡ trước đó) để hủy `refetchInterval` trước khi React chạy passive effect;
- * (2) Quét lại cache và `remove` hẳn (không `reset`), gỡ luôn khóa rỗng mà bước (1) dựng lại nếu có;
+ * (2) Quét lại cache và gỡ hẳn khóa bằng `discardQuery`, gồm cả khóa rỗng mà bước (1) dựng lại nếu có;
  * (3) Gọi `purgeMails` và `dropEquipmentSearches`. Trả về mã lượt mới.
  */
 export function forbidMails(
@@ -219,8 +219,8 @@ export function forbidMails(
 
 /**
  * Bỏ mọi thư của người dùng khỏi cache. Chạy hết trong một nhịp, nên phiên không đổi được ở giữa. Bỏ
- * một khóa cũng hủy GET đang chạy của nó, nên phản hồi về muộn không ghi lại được. Khóa đang có màn
- * theo dõi thì chỉ trống đi, không tự GET: nơi gọi phải làm mới sau đó.
+ * một khóa cũng tách mọi màn khỏi `Query` cũ, nên GET cũ về muộn, kể cả đã xong ở mạng, cũng không ghi
+ * lại được. Khóa đang có màn theo dõi thì chỉ trống đi, không tự GET: nơi gọi phải làm mới sau đó.
  *
  * `keepId`: giữ chi tiết và thư gốc của thư này.
  */

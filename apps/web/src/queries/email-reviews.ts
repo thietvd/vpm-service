@@ -165,8 +165,8 @@ function dropMailFromMailboxCache(
 /**
  * Single path for a PUT returning 404 (mail missing or moved out of scope).
  * Marks mail hidden (which synchronously notifies mounted EM-03 screens via `subscribeMailHidden`),
- * marks mailbox views to close open modals and reload, updates mailbox caches, and drops equipment
- * searches.
+ * scrubs EM-03 lists and summaries whether or not that screen is open, marks mailbox views to close
+ * open modals and reload, updates mailbox caches, and drops equipment searches.
  */
 export function dropReviewedMail(
   queryClient: QueryClient,

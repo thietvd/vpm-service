@@ -10,6 +10,8 @@ export type ReviewListPage = Page<EmailReviewItemDto> & { startedSeq: number };
  * and decrementing `total`, or without seed on initial load) so a resolved-before-setData GET can
  * only write to the orphan, and observed summaries are replaced without seed. Each replacement
  * automatically triggers exact 1 fresh GET via its attached observer.
+ *
+ * Every write that finds a mail gone calls this itself: EM-03 may already be closed by then.
  */
 export function forgetReviewedMail(
   queryClient: QueryClient,
