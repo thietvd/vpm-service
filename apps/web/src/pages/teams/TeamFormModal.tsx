@@ -568,9 +568,7 @@ function TeamFormBody({
               <AdminAlert
                 variant="warning"
                 action={
-                  showReloadInCreatedWithoutMembers &&
-                  onRetryTeamsList &&
-                  !isTeamsListFetching ? (
+                  showReloadInCreatedWithoutMembers && onRetryTeamsList && !isTeamsListFetching ? (
                     <Button
                       type="button"
                       variant="default"

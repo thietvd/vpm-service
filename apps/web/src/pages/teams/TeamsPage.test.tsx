@@ -6664,7 +6664,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expect(writes).toStrictEqual([{ method: 'POST', path: '/teams' }]);
       expectSafe(
         invalidateSpy.mock.calls.some((call) => {
-          const arg = call[0] as { queryKey?: readonly unknown[] } | undefined;
+          const arg = call[0];
           return Array.isArray(arg?.queryKey) && arg.queryKey[0] === 'teams';
         }),
         'M1 unmount must invoke invalidateQueries on teams key',
