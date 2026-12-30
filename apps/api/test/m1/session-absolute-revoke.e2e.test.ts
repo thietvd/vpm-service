@@ -1558,7 +1558,7 @@ describe(
                 await tx.insert(systemSettings).values([
                   {
                     key: 'auth.session_idle_minutes',
-                    value: 60,
+                    value: 30,
                     created_at: now,
                     created_by: admin.id,
                     updated_at: now,
