@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { runCreateAdminCli } from '../../src/cli/create-admin.js';
 import { ENV, loadEnv, type Env } from '../../src/config/env.js';
 import { createDb, type DbHandle } from '../../src/db/client.js';
@@ -31,6 +32,9 @@ async function errorOf(run: () => Promise<unknown>): Promise<unknown> {
   return undefined;
 }
 
+/** Everything that can go on without the migration has done so after this. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
 describe('T12-01: prepareDb', () => {
   it('true: chạy migration đúng một lần', async () => {
     const handle = fakeHandle(1);
@@ -45,8 +49,28 @@ describe('T12-01: prepareDb', () => {
     expect(handle.migrate.mock.calls.length).toBe(0);
   });
 
-  it('false và thiếu 1: ném MIGRATIONS_PENDING, không chạy migration', async () => {
-    const handle = fakeHandle(1);
+  it('true: chờ migration xong mới xong', async () => {
+    const migration = createDeferred<void>();
+    const handle = fakeHandle(0);
+    handle.migrate.mockReturnValue(migration.promise);
+    let isDone = false;
+    const run = prepareDb(handle, true).then(() => (isDone = true));
+    await settle();
+    expect(isDone).toBe(false);
+    migration.resolve();
+    await run;
+    expect(isDone).toBe(true);
+  });
+
+  it('true và migration hỏng: ném nguyên lỗi', async () => {
+    const broken = new Error('broken');
+    const handle = fakeHandle(0);
+    handle.migrate.mockRejectedValue(broken);
+    expect((await errorOf(() => prepareDb(handle, true))) === broken).toBe(true);
+  });
+
+  it.each([1, 2])('false và thiếu %i: ném MIGRATIONS_PENDING, không chạy migration', async (n) => {
+    const handle = fakeHandle(n);
     const err = await errorOf(() => prepareDb(handle, false));
     expect(err).toBeInstanceOf(MigrationsPendingError);
     expect((err as Error).message).toBe('MIGRATIONS_PENDING');
@@ -81,8 +105,8 @@ describe('T12-01: nơi gọi prepareDb', () => {
     };
   }
 
-  /** Runs `main.ts` with a fake app, up to `listen` or the exit. */
-  async function runMain(migrateOnStart: boolean, handle: DbHandle) {
+  /** Starts `main.ts` with a fake app. `finish` waits for `listen` or the exit. */
+  async function startMain(migrateOnStart: boolean, handle: DbHandle) {
     const listen = vi.fn(() => Promise.resolve());
     const env: Env = { ...loadEnv({ NODE_ENV: 'test' }), migrateOnStart };
     const app = {
@@ -106,21 +130,28 @@ describe('T12-01: nơi gọi prepareDb', () => {
     const error = vi.spyOn(ConsoleLogger.prototype, 'error').mockImplementation(() => undefined);
     vi.spyOn(ConsoleLogger.prototype, 'log').mockImplementation(() => undefined);
     await import('../../src/main.js');
-    await vi.waitFor(() =>
-      expectSafe(
-        listen.mock.calls.length + exit.mock.calls.length > 0,
-        'main.ts phải nghe cổng hoặc thoát',
-      ),
-    );
-    return {
+    const stateOf = () => ({
       created: create.mock.calls.length,
       listens: listen.mock.calls.length,
       exits: exit.mock.calls.map(([code]) => code),
       pendingLogged: error.mock.calls.some(([value]) =>
         String(value instanceof Error ? value.message : value).includes('MIGRATIONS_PENDING'),
       ),
+    });
+    const finish = async () => {
+      await vi.waitFor(() =>
+        expectSafe(
+          listen.mock.calls.length + exit.mock.calls.length > 0,
+          'main.ts phải nghe cổng hoặc thoát',
+        ),
+      );
+      return stateOf();
     };
+    return { stateOf, finish };
   }
+
+  const runMain = async (migrateOnStart: boolean, handle: DbHandle) =>
+    (await startMain(migrateOnStart, handle)).finish();
 
   it('main.ts: false và thiếu 1 thì thoát 1, không nghe cổng', async () => {
     const handle = fullHandle(1);
@@ -144,12 +175,41 @@ describe('T12-01: nơi gọi prepareDb', () => {
     expect(handle.migrate.mock.calls.length).toBe(1);
   });
 
-  async function runCreateAdmin(migrateOnStart: string, handle: DbHandle) {
-    let stdout = '';
-    let stderr = '';
-    const createAdmin = vi.fn(() =>
+  it('main.ts: migration chưa xong thì chưa nghe cổng', async () => {
+    const migration = createDeferred<void>();
+    const handle = fullHandle(0);
+    handle.migrate.mockReturnValue(migration.promise);
+    const main = await startMain(true, handle);
+    await vi.waitFor(() => expect(handle.migrate.mock.calls.length).toBe(1));
+    await settle();
+    expect(main.stateOf()).toEqual({ created: 1, listens: 0, exits: [], pendingLogged: false });
+    migration.resolve();
+    expect((await main.finish()).listens).toBe(1);
+  });
+
+  it('main.ts: migration hỏng thì thoát 1, không nghe cổng', async () => {
+    const handle = fullHandle(0);
+    handle.migrate.mockRejectedValue(new Error('broken'));
+    expect(await runMain(true, handle)).toEqual({
+      created: 1,
+      listens: 0,
+      exits: [1],
+      pendingLogged: false,
+    });
+  });
+
+  const newCreateAdmin = () =>
+    vi.fn(() =>
       Promise.resolve({ userId: 1, username: 'cli.t12', fullName: 'CLI T12', tempPassword: 'x' }),
     );
+
+  async function runCreateAdmin(
+    migrateOnStart: string,
+    handle: DbHandle,
+    createAdmin = newCreateAdmin(),
+  ) {
+    let stdout = '';
+    let stderr = '';
     const code = await runCreateAdminCli(
       ['--username', 'cli.t12', '--full-name', 'CLI T12'],
       { NODE_ENV: 'test', PGLITE_DIR: 'unused', MIGRATE_ON_START: migrateOnStart },
@@ -183,6 +243,26 @@ describe('T12-01: nơi gọi prepareDb', () => {
       created: 1,
     });
     expect(handle.migrate.mock.calls.length).toBe(1);
+  });
+
+  it('create-admin: migration chưa xong thì chưa tạo người dùng', async () => {
+    const migration = createDeferred<void>();
+    const handle = fullHandle(0);
+    handle.migrate.mockReturnValue(migration.promise);
+    const createAdmin = newCreateAdmin();
+    const run = runCreateAdmin('true', handle, createAdmin);
+    await vi.waitFor(() => expect(handle.migrate.mock.calls.length).toBe(1));
+    await settle();
+    expect(createAdmin.mock.calls.length).toBe(0);
+    migration.resolve();
+    expect((await run).created).toBe(1);
+  });
+
+  it('create-admin: migration hỏng thì thoát 1, không tạo người dùng', async () => {
+    const handle = fullHandle(0);
+    handle.migrate.mockRejectedValue(new Error('broken'));
+    const { code, printed, created } = await runCreateAdmin('true', handle);
+    expect({ code, printed, created }).toEqual({ code: 1, printed: false, created: 0 });
   });
 });
 

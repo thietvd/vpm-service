@@ -492,6 +492,11 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       ['làm chủ một bảng', 'ALTER TABLE audit_log OWNER TO :app'],
       ['làm chủ một schema', 'CREATE SCHEMA t12_other AUTHORIZATION :app'],
       ['làm chủ CSDL', 'ALTER DATABASE :db OWNER TO :app'],
+      [
+        'làm chủ một hàm',
+        `CREATE FUNCTION t12_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
+        'ALTER FUNCTION t12_fn() OWNER TO :app',
+      ],
       ['được cấp thẳng một hàm hệ thống', 'GRANT EXECUTE ON FUNCTION pg_read_file(text) TO :app'],
       ['được cấp thẳng một cột', 'GRANT SELECT (id) ON "user" TO :app'],
       [
@@ -533,6 +538,21 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     ])('%s: APP_ROLE_UNSAFE', async (_name, ...texts) => {
       await withStatements(texts, async (tx) => {
         expect(await codeOf(() => assertNoExtraRights(tx, testDb.role))).toBe('APP_ROLE_UNSAFE');
+      });
+    });
+
+    // The command itself stops at `markNotReady` too when the role is a member of the owner.
+    it.each([
+      ['không có gì', null, 'SELECT 1'],
+      ['thiếu vai trò', 'APP_ROLE_MISSING', 'ALTER ROLE :app RENAME TO t12_away'],
+      ...['SUPERUSER', 'CREATEDB', 'CREATEROLE', 'REPLICATION', 'BYPASSRLS'].map(
+        (flag): [string, string, string] => [flag, 'APP_ROLE_UNSAFE', `ALTER ROLE :app ${flag}`],
+      ),
+      ['thành viên của chủ CSDL', 'APP_ROLE_UNSAFE', 'GRANT :owner TO :app'],
+      ['thành viên của vai trò khác', 'APP_ROLE_UNSAFE', 'GRANT pg_read_all_data TO :app'],
+    ])('T12-07: assertAppRole gọi thẳng, %s: %s', async (_name, expected, text) => {
+      await withStatements([text], async (tx) => {
+        expect(await codeOf(() => assertAppRole(tx, testDb.role))).toBe(expected);
       });
     });
 
@@ -610,7 +630,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       }
     });
 
-    it('applyAppGrants: phép kiểm cuối thấy quyền mới, và hỏng thì mọi quyền y như trước', async () => {
+    it('S1-8: applyAppGrants: phép kiểm cuối thấy quyền mới, và hỏng thì mọi quyền y như trước', async () => {
       const { db } = testDb.owner;
       await markNotReady(db, testDb.role);
       const before = await accessListsOf(db);

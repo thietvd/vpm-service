@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { getRollbackPlans } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
-import { migrateDatabase, runMigrateCli } from '../../src/cli/migrate.js';
+import { migrateDatabase } from '../../src/cli/migrate.js';
 import type { DbHandle } from '../../src/db/client.js';
 import { prepareDb } from '../../src/db/prepare-db.js';
 import {
@@ -14,6 +14,7 @@ import {
   sqlCodeOf,
   type AppRoleDb,
 } from '../helpers/app-role.js';
+import { failureOf, runCommand } from '../helpers/run-migrate.js';
 
 const WAITING_BAM = sql`SELECT name, status FROM pgboss.bam WHERE status <> 'completed'`;
 const BOSS_VERSION = sql`SELECT version FROM pgboss.version`;
@@ -22,44 +23,6 @@ const GROUP_INDEX = sql`
   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
   WHERE c.relnamespace = 'pgboss'::regnamespace AND c.relname LIKE '%\\_i18'
 `;
-
-/** The message of the error, which holds a step and a code only. */
-async function failureOf(run: () => Promise<void>): Promise<string | null> {
-  try {
-    await run();
-    return null;
-  } catch (err) {
-    return (err as Error).message;
-  }
-}
-
-/**
- * Runs the command as a person would, and collects everything the process writes, also what goes
- * around `runMigrateCli`.
- */
-async function runCommand(opts: { url: string; appRole: string; migrationsDir?: string }) {
-  let output = '';
-  const collect = (...parts: unknown[]) => {
-    output += parts.map(String).join(' ');
-    return true;
-  };
-  const spies = [
-    vi.spyOn(process.stdout, 'write').mockImplementation(collect),
-    vi.spyOn(process.stderr, 'write').mockImplementation(collect),
-    ...(['log', 'info', 'warn', 'error', 'debug'] as const).map((method) =>
-      vi.spyOn(console, method).mockImplementation(collect),
-    ),
-  ];
-  try {
-    const code = await runMigrateCli(
-      { DATABASE_URL: opts.url },
-      { migrateFn: ({ url }) => migrateDatabase({ ...opts, url }) },
-    );
-    return { code, output };
-  } finally {
-    spies.forEach((spy) => spy.mockRestore());
-  }
-}
 
 describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120_000 }, () => {
   let testDb: AppRoleDb;
@@ -136,6 +99,18 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
         'ROLE APP_ROLE_UNSAFE',
         () => `GRANT pg_read_all_data TO ${role()}`,
         () => `REVOKE pg_read_all_data FROM ${role()}`,
+      ],
+      [
+        'PUBLIC đọc được bảng migration',
+        'ROLE APP_ROLE_UNSAFE',
+        () => 'GRANT SELECT ON drizzle.__drizzle_migrations TO PUBLIC',
+        () => 'REVOKE SELECT ON drizzle.__drizzle_migrations FROM PUBLIC',
+      ],
+      [
+        'PUBLIC ghi được hàng đợi',
+        'ROLE APP_ROLE_UNSAFE',
+        () => 'GRANT INSERT ON pgboss.queue TO PUBLIC',
+        () => 'REVOKE INSERT ON pgboss.queue FROM PUBLIC',
       ],
     ];
 
