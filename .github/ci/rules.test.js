@@ -847,12 +847,15 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
     'chỉ câu if của khối T09 được đọc SMOKE_SKIP_RESTORE',
   );
 
-  assert.equal(
-    lines.filter(
-      (line) => isCodeLine(line) && line.includes("check_logs_have_no_secret 'cuối cùng'"),
-    ).length,
-    1,
-    'kiểm nhật ký lần cuối phải được gọi đúng một lần trong cả tệp',
+  // Mọi dòng nhắc tới hàm này, viết kiểu nào cũng tính: định nghĩa, lần giữa chừng, lần cuối.
+  assert.deepEqual(
+    lines.filter((line) => isCodeLine(line) && line.includes('check_logs_have_no_secret')),
+    [
+      'check_logs_have_no_secret() {',
+      "check_logs_have_no_secret 'trước khi dựng lại'",
+      "check_logs_have_no_secret 'cuối cùng'",
+    ],
+    'kiểm nhật ký phải được gọi đúng hai lần, lần cuối đúng một lần',
   );
 
   // Chạy thật đoạn từ khối cuối tới hết tệp, các hàm thay bằng hàm giả ghi lại lời gọi.
