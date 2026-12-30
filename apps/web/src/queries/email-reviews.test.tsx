@@ -20,7 +20,7 @@ import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../test/helpers/safe-expect';
 import { equipmentKeys } from './equipment';
-import { clearMailMarks, useMailMarks } from './mail-marks';
+import { clearMailMarks, currentMarkSeq, useMailMarks } from './mail-marks';
 import { currentQueueEpoch, mailboxKeys } from './mailbox';
 import {
   denyReviews,
@@ -683,5 +683,80 @@ describe('email review query and write hooks', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it('T05-36a: after PUT A 404 releases lock, calling captured stale save handle returns stale with 0 PUTs; B still saves; fresh A handle after return saves', async () => {
+    let putACalls = 0;
+    let putBCalls = 0;
+    let failFirstA = true;
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putACalls += 1;
+          if (failFirstA) {
+            failFirstA = false;
+            return Promise.reject(apiError(404, 'NOT_FOUND'));
+          }
+          return itemA;
+        }
+        if (req.method === 'PUT' && req.path === '/emails/502/review') {
+          putBCalls += 1;
+          return itemB;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const session = reviewSession(['email.handle']);
+    const queryClient = createTestQueryClient();
+    const wrapper = session.createWrapper(queryClient);
+
+    const view = nextReviewView();
+    const openSeqA = currentMarkSeq();
+    const openSeqB = currentMarkSeq();
+    const hookA = renderHook(({ seq }) => useEmailReviewWrite(501, view, seq), {
+      wrapper,
+      initialProps: { seq: openSeqA },
+    });
+    const hookB = renderHook(() => useEmailReviewWrite(502, view, openSeqB), { wrapper });
+    const staleHandleA = hookA.result.current;
+    const scope = staleHandleA.scopeGenAtRender;
+
+    // First PUT A returns 404 -> marks mail 501 hidden and releases write lock to idle.
+    const firstA = await staleHandleA.save({ input: INPUT, expectedScope: scope });
+    expectSafe(firstA.status === 'error', 'PUT A đầu tiên phải trả lỗi 404');
+    expect(putACalls).toBe(1);
+    expectSafe(
+      hookA.result.current.syncState.phase === 'idle',
+      'Sau 404 khóa ghi thư A phải đã nhả về idle',
+    );
+
+    // Calling the captured old handle for A after lock released MUST return stale with 0 PUTs!
+    const retryStaleA = await staleHandleA.save({ input: INPUT, expectedScope: scope });
+    expectSafeEqual(
+      retryStaleA,
+      { status: 'stale' },
+      'Tay cầm lưu cũ của thư A sau 404 phải trả stale',
+    );
+    expect(putACalls).toBe(1);
+
+    // B still saves normally.
+    const saveB = await hookB.result.current.save({ input: INPUT, expectedScope: scope });
+    expectSafe(saveB.status === 'succeeded', 'Thư B phải vẫn lưu được sau khi thư A bị 404');
+    expect(putBCalls).toBe(1);
+
+    // When A returns from a fresh GET, card remounts with a new openSeq -> A can save again!
+    const freshOpenSeqA = currentMarkSeq();
+    hookA.rerender({ seq: freshOpenSeqA });
+    const saveFreshA = await hookA.result.current.save({ input: INPUT, expectedScope: scope });
+    expectSafe(
+      saveFreshA.status === 'succeeded',
+      'Thư A quay lại với openSeq mới phải lưu thành công',
+    );
+    expect(putACalls).toBe(2);
   });
 });

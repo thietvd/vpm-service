@@ -17,7 +17,13 @@ import { useCallback } from 'react';
 import { http } from '../api/http';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
-import { markEquipmentRevoked, markMailHidden, markMailsRevoked } from './mail-marks';
+import {
+  currentMarkSeq,
+  isMailHiddenSince,
+  markEquipmentRevoked,
+  markMailHidden,
+  markMailsRevoked,
+} from './mail-marks';
 import { dropEquipmentSearches, purgeMails, refreshMails } from './mailbox';
 import { useScopedQuery } from './scoped-query';
 import {
@@ -279,7 +285,11 @@ export interface EmailReviewHandle extends CustomerWriteBase {
   }): Promise<ScopedWriteResult<EmailReviewItemDto>>;
 }
 
-export function useEmailReviewWrite(emailId: number, view: number): EmailReviewHandle {
+export function useEmailReviewWrite(
+  emailId: number,
+  view: number,
+  openSeq: number = currentMarkSeq(),
+): EmailReviewHandle {
   const { userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   const { deps, scopeGenAtRender } = useScopedWrite();
   const lockId = reviewLockId(emailId);
@@ -288,7 +298,10 @@ export function useEmailReviewWrite(emailId: number, view: number): EmailReviewH
   const save = useCallback<EmailReviewHandle['save']>(
     async ({ input, expectedScope }) => {
       const result = await runScopedWrite<EmailReviewItemDto>(deps, {
-        ready: isReadyNow() && isReviewViewCurrent(userId, view),
+        ready:
+          isReadyNow() &&
+          isReviewViewCurrent(userId, view) &&
+          !isMailHiddenSince(userId, expectedScope, emailId, openSeq),
         userId,
         expectedScope,
         lockId,
@@ -310,7 +323,7 @@ export function useEmailReviewWrite(emailId: number, view: number): EmailReviewH
       }
       return result;
     },
-    [deps, isReadyNow, userId, view, lockId, emailId],
+    [deps, isReadyNow, userId, view, openSeq, lockId, emailId],
   );
 
   const acknowledgeReload = useCallback(

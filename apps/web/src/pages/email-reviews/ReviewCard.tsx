@@ -15,7 +15,7 @@ import {
   type ReviewStatus,
 } from '@vpm/shared';
 import type { TFunction } from 'i18next';
-import { useRef, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { translateApiError } from '../../i18n/api-error';
@@ -24,6 +24,7 @@ import {
   useEmailReviewWrite,
   type EmailReviewHandle,
 } from '../../queries/email-reviews';
+import { currentMarkSeq, isMailHiddenSince } from '../../queries/mail-marks';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { EmailSourcePanel } from '../mailbox/EmailSourcePanel';
@@ -119,7 +120,8 @@ export function ReviewCard({
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const { me } = useSession();
   const userId = me?.id ?? null;
-  const write = useEmailReviewWrite(item.email.id, view);
+  const [openSeq] = useState(currentMarkSeq);
+  const write = useEmailReviewWrite(item.email.id, view, openSeq);
   const radioRefs = useRef<
     Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>
   >({});
@@ -225,7 +227,10 @@ export function ReviewCard({
           >
             <EmailSourcePanel
               emailId={item.email.id}
-              isAllowedNow={() => isReviewViewCurrent(userId, view)}
+              isAllowedNow={() =>
+                isReviewViewCurrent(userId, view) &&
+                !isMailHiddenSince(userId, write.scopeGenAtRender, item.email.id, openSeq)
+              }
             />
           </Box>
         ) : null}

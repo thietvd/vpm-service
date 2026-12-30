@@ -777,7 +777,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
                     : (state.missing[id] ?? []);
                 return (
                   <ReviewCard
-                    key={id}
+                    key={`${id}:${state.goneGen[id] ?? 0}`}
                     item={item}
                     view={view}
                     status={applied.status}

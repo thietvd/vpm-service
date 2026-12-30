@@ -62,6 +62,8 @@ export interface ReviewState {
   saving: Record<number, number>;
   saved: Record<number, SavedMark>;
   hidden: Record<number, true>;
+  /** Số lần thư bị báo mất, dùng làm phần khóa dựng lại thẻ khi thư quay lại sau 404/422. */
+  goneGen: Record<number, number>;
   missing: Record<number, ReviewField[]>;
   openSource: Record<number, true>;
   intent: PendingIntent | null;
@@ -136,6 +138,7 @@ export function createInitialReviewState(ownerKey: string, view: number, now?: D
     saving: {},
     saved: {},
     hidden: {},
+    goneGen: {},
     missing: {},
     openSource: {},
     intent: null,
@@ -260,6 +263,7 @@ function resetScreenState(
     saving: {},
     saved: {},
     hidden: {},
+    goneGen: {},
     missing: {},
     openSource: {},
     intent: null,
@@ -318,6 +322,9 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       return {
         ...state,
         hidden: { ...state.hidden, [id]: true },
+        goneGen: state.hidden[id]
+          ? state.goneGen
+          : { ...state.goneGen, [id]: (state.goneGen[id] ?? 0) + 1 },
         saved: omitKey(state.saved, id),
         openSource: omitKey(state.openSource, id),
         missing: omitKey(state.missing, id),
@@ -532,6 +539,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
       let nextSaved = state.saved;
       let nextHidden = state.hidden;
+      let nextGoneGen = state.goneGen;
       let nextOpenSource = state.openSource;
       let nextMissing = state.missing;
       let nextEntries = state.entries;
@@ -548,6 +556,9 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         };
       } else if (outcome.kind === 'gone') {
         nextHidden = { ...nextHidden, [id]: true };
+        if (!state.hidden[id]) {
+          nextGoneGen = { ...nextGoneGen, [id]: (nextGoneGen[id] ?? 0) + 1 };
+        }
         nextSaved = omitKey(nextSaved, id);
         nextOpenSource = omitKey(nextOpenSource, id);
         nextMissing = omitKey(nextMissing, id);
@@ -614,6 +625,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         saving: nextSaving,
         saved: nextSaved,
         hidden: nextHidden,
+        goneGen: nextGoneGen,
         openSource: nextOpenSource,
         missing: nextMissing,
         entries: nextEntries,

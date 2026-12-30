@@ -4702,4 +4702,141 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     );
     expectSafe(screen.queryByRole('dialog') === null, 'Không được mở hộp hỏi bỏ nháp');
   });
+
+  it('T05-36b: after PUT A 404, replaying stale source observer setOptions issues 0 source GETs; B still reads source & saves; when A returns from fresh GET, A reads source & saves', async () => {
+    let sourceAGets = 0;
+    let sourceBGets = 0;
+    let putACalls = 0;
+    let putBCalls = 0;
+    let listCalls = 0;
+    const secondList = createDeferred<Page<EmailReviewItemDto>>();
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/501/source') {
+          sourceAGets += 1;
+          return DEFAULT_SOURCE;
+        }
+        if (req.method === 'GET' && req.path === '/emails/502/source') {
+          sourceBGets += 1;
+          return DEFAULT_SOURCE;
+        }
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putACalls += 1;
+          if (putACalls === 1) {
+            return Promise.reject(apiError(404, 'NOT_FOUND'));
+          }
+          return {
+            ...itemA,
+            review: {
+              version: 1,
+              stale: false,
+              correct: allCorrect(),
+              note: null,
+              reviewed_at: '2026-12-28T10:00:00.000Z',
+              reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+            },
+          };
+        }
+        if (req.method === 'PUT' && req.path === '/emails/502/review') {
+          putBCalls += 1;
+          return {
+            ...itemB,
+            review: {
+              version: 1,
+              stale: false,
+              correct: allCorrect(),
+              note: null,
+              reviewed_at: '2026-12-28T10:00:00.000Z',
+              reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+            },
+          };
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          if (listCalls === 1) {
+            return { total: 2, items: [itemA, itemB] };
+          }
+          if (listCalls === 2) {
+            return secondList.promise;
+          }
+          return { total: 1, items: [itemA] };
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient } = renderEmailReviews();
+    await waitForCards([501, 502]);
+
+    // Open source panel for A and wait for it to load.
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () => within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !== null,
+      'Khung thư gốc A phải mở xong',
+    );
+    expect(sourceAGets).toBe(1);
+
+    const sourceKeyA = mailboxKeys.source(ME_ID, 501);
+    const sourceQueryA = queryClient.getQueryCache().find({ queryKey: sourceKeyA, exact: true });
+    expectSafe(sourceQueryA !== undefined, 'Phải có khóa thư gốc A trong cache');
+    const sourceObserverA = sourceQueryA!.observers[0]!;
+    const staleOptionsA = { ...sourceObserverA.options };
+    const sourceHashA = sourceQueryA!.queryHash;
+
+    // Replay stale setOptions right when dropReviewedMail removes sourceKeyA!
+    let replayedA = false;
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (!replayedA && event.type === 'removed' && event.query.queryHash === sourceHashA) {
+        replayedA = true;
+        sourceObserverA.setOptions(staleOptionsA);
+      }
+    });
+
+    try {
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForCards([502]);
+      await settle();
+    } finally {
+      unsubscribe();
+    }
+
+    expectSafe(replayedA, 'Phải đã phát lại setOptions cũ của thư gốc A sau 404');
+    expect(sourceAGets).toBe(1);
+    expect(putACalls).toBe(1);
+
+    // B still reads source and saves normally!
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () => within(screen.getByTestId('review-card-502')).queryByTestId('email-source-content') !== null,
+      'Thư B vẫn phải đọc được thư gốc sau khi A bị 404',
+    );
+    expect(sourceBGets).toBe(1);
+
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putBCalls === 1, 'Thư B vẫn phải lưu được sau khi A bị 404');
+
+    // Fresh GET brings A back -> A remounts with fresh openSeq, can read source AND save!
+    secondList.resolve({ total: 1, items: [itemA] });
+    await waitForCards([501]);
+    await settle();
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () => within(screen.getByTestId('review-card-501')).queryByTestId('email-source-content') !== null,
+      'Thư A quay lại từ GET mới phải đọc lại được thư gốc',
+    );
+    expect(sourceAGets).toBe(2);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putACalls === 2, 'Thư A quay lại từ GET mới phải lưu thành công');
+    await waitForCards([]);
+  });
 });

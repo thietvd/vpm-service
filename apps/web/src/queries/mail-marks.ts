@@ -51,6 +51,22 @@ function patchMarks(key: string, patch: Partial<MailMarks>): void {
   notify();
 }
 
+/** Số thứ tự hiện tại; màn, thẻ, hộp chụp lại lúc được dựng. */
+export function currentMarkSeq(): number {
+  return lastSeq;
+}
+
+/** Thư bị báo mất sau số `since`. */
+export function isMailHiddenSince(
+  userId: number | null,
+  scope: number,
+  id: number,
+  since: number,
+): boolean {
+  const hidden = mailMarks.get(keyOf(userId, scope, id))?.hidden ?? null;
+  return hidden !== null && hidden.seq > since;
+}
+
 /** Chỉ giữ mã HTTP và mã lỗi, đủ để dịch câu báo. Lời và chi tiết của lỗi có thể chứa dữ liệu. */
 export function markMailHidden(
   userId: number | null,
