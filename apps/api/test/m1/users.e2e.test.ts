@@ -996,8 +996,9 @@ describe(
           base_version: await versionOf(testApp.db, 'user', inScopeEng.id),
         });
       expect(validInScopePut.status).toBe(200);
-      expect((validInScopePut.body as { full_name: string }).full_name).toBe(
-        'KTV Chi Nhánh 1a Updated',
+      expectSafe(
+        (validInScopePut.body as { full_name: string }).full_name === 'KTV Chi Nhánh 1a Updated',
+        'PUT /users response must return the updated full_name',
       );
 
       // A13 + A5: Every 403 branch of narrow-scope caller (all_stations: true, ADMIN, CUSTOMER_SIGNER) + out-of-scope station 404
@@ -1533,7 +1534,10 @@ describe(
         .from(users)
         .where(eq(users.id, victim.id))
         .limit(1);
-      expect(dbVictim?.full_name).toBe('C2 Victim Original');
+      expectSafe(
+        dbVictim?.full_name === 'C2 Victim Original',
+        'refused PUT /users must leave full_name unchanged',
+      );
     });
 
     it('locks led, existing, and target teams in one ascending FOR SHARE query on PUT /users and enforces detach rules (#53 item 4)', async () => {
@@ -1833,7 +1837,7 @@ describe(
         username: '  CLI.Admin ',
         fullName: 'Quản Trị CLI',
       });
-      expect(created.username).toBe('cli.admin');
+      expectSafe(created.username === 'cli.admin', 'CLI must store the trimmed lowercase username');
       expect(typeof created.tempPassword === 'string' && created.tempPassword.length === 16).toBe(
         true,
       );
