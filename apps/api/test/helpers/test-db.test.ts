@@ -97,11 +97,23 @@ describe('Lượt chạy bằng vai trò ứng dụng ở ci.yml', () => {
   /** These two use the application role, and are left out for the reason given in `ci.yml`. */
   const LEFT_OUT_ON_PURPOSE = ['test/jobs/worker.test.ts', 'test/m1/login-timing.e2e.test.ts'];
 
-  it('chỉ bỏ qua tệp không dùng CSDL của vai trò ứng dụng', () => {
-    const workflow = readFileSync(
-      path.resolve(import.meta.dirname, '../../../../.github/workflows/ci.yml'),
-      'utf8',
+  const workflow = readFileSync(
+    path.resolve(import.meta.dirname, '../../../../.github/workflows/ci.yml'),
+    'utf8',
+  );
+
+  it('K8: lượt có TEST_APP_ROLE_URL cũng có TEST_REQUIRE_APP_ROLE', () => {
+    const lines = workflow.split(/\r?\n/).map((line) => line.trim());
+    const isSet = (name: string) => (line: string) => line.startsWith(`${name}:`);
+    expect(lines.filter(isSet('TEST_APP_ROLE_URL')).length).toBe(1);
+    expect(lines.filter(isSet('TEST_REQUIRE_APP_ROLE'))).toEqual([`TEST_REQUIRE_APP_ROLE: '1'`]);
+    // Next to each other, so in the environment of the same step.
+    expect(lines.findIndex(isSet('TEST_REQUIRE_APP_ROLE'))).toBe(
+      lines.findIndex(isSet('TEST_APP_ROLE_URL')) + 1,
     );
+  });
+
+  it('chỉ bỏ qua tệp không dùng CSDL của vai trò ứng dụng', () => {
     const excluded = [...workflow.matchAll(/--exclude '([^']+)'/g)].map((match) => match[1]!);
     expect(excluded).toEqual(expect.arrayContaining([...LEFT_OUT_ON_PURPOSE, 'test/db/**']));
 

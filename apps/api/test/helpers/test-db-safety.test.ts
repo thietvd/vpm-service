@@ -1,0 +1,359 @@
+import { createHash, createHmac } from 'node:crypto';
+import net, { type AddressInfo } from 'node:net';
+import { inspect } from 'node:util';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { migrateDatabase, runMigrateCli } from '../../src/cli/migrate.js';
+import { assertConnectedAs, createAppRoleDb, sqlCodeOf } from './app-role.js';
+import setup from './app-template.js';
+import { scramVerifier } from './scram.js';
+import {
+  APP_TEMPLATE_VARIABLE,
+  createTestDb,
+  newTemplateName,
+  withAdminClient,
+} from './test-db.js';
+
+/** Stands for everything that must never be printed. */
+const HIDDEN = 'an-khong-duoc-in';
+const WRONG_URLS = [
+  HIDDEN,
+  `postgres://vpm:${HIDDEN}@[bad/vpm`,
+  `postgres://vpm:${HIDDEN}@127.0.0.1:99999/vpm`,
+  `https://vpm:${HIDDEN}@127.0.0.1/vpm`,
+];
+const NOT_A_URL = 'The address of the test server is not a PostgreSQL URL';
+
+async function errorOf(run: () => Promise<unknown>): Promise<Error> {
+  const result = await run().then(
+    () => null,
+    (err: unknown) => err,
+  );
+  expectSafe(result instanceof Error, 'phải ném lỗi');
+  return result as Error;
+}
+
+/** Everything that Vitest could print of an error: hidden fields and the causes too. */
+function expectNothingHidden(err: Error): void {
+  const text = inspect(err, { depth: null, showHidden: true });
+  expectSafe(!text.includes(HIDDEN), 'lỗi không được chứa phần phải giấu');
+}
+
+function message(type: string, ...parts: (string | Buffer)[]): Buffer {
+  const body = Buffer.concat(parts.map((part) => Buffer.from(part)));
+  const head = Buffer.alloc(5);
+  head.write(type);
+  head.writeInt32BE(body.length + 4, 1);
+  return Buffer.concat([head, body]);
+}
+
+const READY = message('Z', 'I');
+const errorAnswer = (code: string) =>
+  message('E', `SERROR\0VERROR\0C${code}\0M${HIDDEN}\0D${HIDDEN}\0\0`);
+
+interface FakeServer {
+  url: string;
+  connections: number;
+  statements: string[];
+  /** The password that each account has logged in with. */
+  passwords: Map<string, string>;
+}
+
+const closers: (() => Promise<void>)[] = [];
+
+/**
+ * Speaks as much of the protocol of PostgreSQL as the helpers need, and keeps what it is sent.
+ * `answer` gives the SQLSTATE with which a statement fails; `''` is the login.
+ */
+async function startServer(
+  answer: (statement: string) => string | null = () => null,
+  userOf: (account: string) => string = (account) => account,
+): Promise<FakeServer> {
+  const state: FakeServer = { url: '', connections: 0, statements: [], passwords: new Map() };
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    state.connections += 1;
+    sockets.add(socket);
+    socket.on('error', () => undefined);
+    let input = Buffer.alloc(0);
+    let account: string | null = null;
+    let parsed = '';
+
+    const reply = (statement: string) => {
+      state.statements.push(statement);
+      const code = answer(statement);
+      if (code !== null) {
+        socket.write(Buffer.concat([errorAnswer(code), READY]));
+        return;
+      }
+      const name = Buffer.from(userOf(account!));
+      const size = Buffer.alloc(6);
+      size.writeInt16BE(1);
+      size.writeInt32BE(name.length, 2);
+      // One column of type `text`, as for `SELECT current_user AS name`.
+      const column = Buffer.from('000000000000000000190000ffffffff0000', 'hex');
+      const row = statement.startsWith('SELECT current_user')
+        ? [message('T', Buffer.from([0, 1]), 'name\0', column), message('D', size, name)]
+        : [];
+      socket.write(Buffer.concat([...row, message('C', 'OK\0'), READY]));
+    };
+
+    socket.on('data', (chunk) => {
+      input = Buffer.concat([input, chunk]);
+      for (;;) {
+        // The first message has no type.
+        const start = account === null ? 0 : 1;
+        if (input.length < start + 4 || input.length < start + input.readInt32BE(start)) {
+          return;
+        }
+        const end = start + input.readInt32BE(start);
+        const type = start === 0 ? 'startup' : String.fromCharCode(input[0]!);
+        const body = input.subarray(start + 4, end);
+        input = input.subarray(end);
+        if (type === 'startup') {
+          const fields = body.subarray(4).toString().split('\0');
+          account = fields[fields.indexOf('user') + 1]!;
+          socket.write(message('R', Buffer.from([0, 0, 0, 3])));
+        } else if (type === 'p') {
+          state.passwords.set(account!, body.subarray(0, -1).toString());
+          const code = answer('');
+          if (code !== null) {
+            // Not closed here: on Windows the client can then miss the answer.
+            socket.write(errorAnswer(code));
+          } else {
+            socket.write(Buffer.concat([message('R', Buffer.alloc(4)), READY]));
+          }
+        } else if (type === 'Q') {
+          reply(body.subarray(0, -1).toString());
+        } else if (type === 'P') {
+          parsed = body.toString().split('\0')[1]!;
+        } else if (type === 'S') {
+          reply(parsed);
+        } else if (type === 'X') {
+          socket.end();
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  closers.push(async () => {
+    sockets.forEach((socket) => socket.destroy());
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const { port } = server.address() as AddressInfo;
+  state.url = `postgres://admin:${HIDDEN}@127.0.0.1:${port}/postgres`;
+  return state;
+}
+
+function setEnv(values: {
+  database?: string;
+  appRole?: string;
+  template?: string;
+  required?: string;
+}): void {
+  vi.stubEnv('TEST_DATABASE_URL', values.database);
+  vi.stubEnv('TEST_APP_ROLE_URL', values.appRole);
+  vi.stubEnv(APP_TEMPLATE_VARIABLE, values.template);
+  vi.stubEnv('TEST_REQUIRE_APP_ROLE', values.required);
+}
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(closers.splice(0).map((close) => close()));
+});
+
+describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () => {
+  it('TEST_DATABASE_URL sai: mọi helper chỉ ném câu cố định', async () => {
+    for (const database of WRONG_URLS) {
+      setEnv({ database, appRole: 'postgres://a:b@127.0.0.1:1/x', template: newTemplateName() });
+      for (const run of [createTestDb, createAppRoleDb, setup]) {
+        const err = await errorOf(run);
+        expectNothingHidden(err);
+        expect(err.message).toBe(NOT_A_URL);
+      }
+    }
+  });
+
+  it('TEST_APP_ROLE_URL sai: câu cố định, chưa nối tới máy chủ', async () => {
+    const server = await startServer();
+    for (const appRole of WRONG_URLS) {
+      setEnv({ database: server.url, appRole, template: newTemplateName() });
+      const err = await errorOf(createTestDb);
+      expectNothingHidden(err);
+      expect(err.message).toBe(NOT_A_URL);
+    }
+    expect(server.connections).toBe(0);
+  });
+
+  it('DATABASE_URL sai: lệnh migrate chỉ in và ném tên bước với mã', async () => {
+    // `pg` reads the other two as the name of a server, and would look for it.
+    for (const url of WRONG_URLS.slice(1, 3)) {
+      const err = await errorOf(() => migrateDatabase({ url }));
+      expectNothingHidden(err);
+      expectSafe(/^ROLE [A-Z0-9_]+$/.test(err.message), 'lỗi chỉ được có tên bước và mã');
+      let output = '';
+      const print = (chunk: string) => (output += chunk);
+      const code = await runMigrateCli({ DATABASE_URL: url }, { stdout: print, stderr: print });
+      expectSafe(code === 1 && output === `${err.message}\n`, 'chỉ được in tên bước và mã');
+    }
+  });
+
+  it('máy chủ từ chối đăng nhập: chỉ giữ SQLSTATE của lỗi', async () => {
+    const server = await startServer((statement) => (statement === '' ? '28P01' : null));
+    setEnv({ database: server.url });
+    for (const run of [createTestDb, () => withAdminClient(server.url, () => Promise.resolve())]) {
+      const err = await errorOf(run);
+      expectNothingHidden(err);
+      expect(err.message).toBe('Cannot connect to the test server (code=28P01)');
+      expect(Object.getOwnPropertyNames(err).sort()).toEqual(['message', 'stack']);
+    }
+    const err = await errorOf(createAppRoleDb);
+    expectNothingHidden(err);
+    expect(err.message).toBe('Cannot create the roles and the database of the test');
+  });
+
+  it('createTestDb: lỗi dọn dẹp không che lỗi đầu', async () => {
+    const server = await startServer((statement) =>
+      statement.startsWith('DROP')
+        ? 'XX000'
+        : statement === '' || statement.startsWith('CREATE DATABASE')
+          ? null
+          : 'P0001',
+    );
+    setEnv({ database: server.url });
+    expect(await sqlCodeOf(createTestDb)).toBe('P0001');
+    expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
+  });
+
+  it('createAppRoleDb: tạo hỏng và dọn cũng hỏng thì vẫn là câu cố định', async () => {
+    const server = await startServer((statement) =>
+      /^(DROP|CREATE DATABASE)/.test(statement) ? 'XX000' : null,
+    );
+    setEnv({ database: server.url });
+    const err = await errorOf(createAppRoleDb);
+    expectNothingHidden(err);
+    expect(err.message).toBe('Cannot create the roles and the database of the test');
+    expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(1);
+  });
+
+  it('nối nhầm tài khoản thì dừng: assertConnectedAs, và từng kết nối của createAppRoleDb', async () => {
+    const client = { query: () => Promise.resolve({ rows: [{ name: HIDDEN }] }) };
+    const asClient = client as unknown as Parameters<typeof assertConnectedAs>[0];
+    const err = await errorOf(() => assertConnectedAs(asClient, 'vpm_app'));
+    expectNothingHidden(err);
+    expect(err.message).toBe('The test is connected as another account');
+    await assertConnectedAs(asClient, HIDDEN);
+
+    for (const wrong of ['vpm_owner_test_', 'vpm_app_test_']) {
+      const server = await startServer(undefined, (account) =>
+        account.startsWith(wrong) ? 'admin' : account,
+      );
+      setEnv({ database: server.url });
+      expect((await errorOf(createAppRoleDb)).message).toBe(
+        'Cannot create the roles and the database of the test',
+      );
+      expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(3);
+    }
+  });
+});
+
+describe('K2: mật khẩu của vai trò thử', () => {
+  it('scramVerifier khớp ví dụ của RFC 7677', () => {
+    const salt = Buffer.from('W22ZaJ0SNY7soEsUEjb6gQ==', 'base64');
+    const parts = /^SCRAM-SHA-256\$4096:([^$]+)\$([^:]+):(.+)$/.exec(
+      scramVerifier('pencil', salt),
+    )!;
+    expect(parts[1]).toBe('W22ZaJ0SNY7soEsUEjb6gQ==');
+    const storedKey = Buffer.from(parts[2]!, 'base64');
+    const serverKey = Buffer.from(parts[3]!, 'base64');
+
+    // The exchange printed in the RFC. The server proves itself with one key, the client with the other.
+    const nonce = 'rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0';
+    const exchange = `n=user,r=rOprNGfwEbeRWgbNEkqO,r=${nonce},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,c=biws,r=${nonce}`;
+    expect(createHmac('sha256', serverKey).update(exchange).digest('base64')).toBe(
+      '6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=',
+    );
+    const proof = Buffer.from('dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=', 'base64');
+    const signature = createHmac('sha256', storedKey).update(exchange).digest();
+    const clientKey = proof.map((byte, index) => byte ^ signature[index]!);
+    expect(createHash('sha256').update(clientKey).digest('base64')).toBe(parts[2]);
+  });
+
+  it('không câu lệnh nào chứa mật khẩu, mật khẩu đăng nhập khớp với chuỗi đã gửi', async () => {
+    const server = await startServer();
+    setEnv({ database: server.url });
+    const testDb = await createAppRoleDb();
+    await testDb.cleanup();
+
+    for (const role of [testDb.ownerRole, testDb.role]) {
+      const password = server.passwords.get(role) ?? '';
+      expectSafe(
+        /^[0-9a-f]{36}$/.test(password),
+        'vai trò phải đăng nhập bằng mật khẩu ngẫu nhiên',
+      );
+      expectSafe(
+        server.statements.every((text) => !text.includes(password)),
+        'không câu lệnh nào được chứa mật khẩu',
+      );
+      const created = server.statements.filter((text) => text.startsWith(`CREATE ROLE "${role}" `));
+      expect(created.length).toBe(1);
+      const verifier = / PASSWORD '([^']+)'$/.exec(created[0]!)?.[1] ?? '';
+      const salt = Buffer.from(
+        /^SCRAM-SHA-256\$4096:([^$]+)\$/.exec(verifier)?.[1] ?? '',
+        'base64',
+      );
+      expectSafe(salt.length === 16, 'phải có muối 16 byte');
+      expectSafe(scramVerifier(password, salt) === verifier, 'chuỗi đã gửi phải khớp mật khẩu');
+    }
+    expect(server.passwords.size).toBe(3);
+  });
+});
+
+describe('K3: tên CSDL mẫu', () => {
+  it('sai dạng thì từ chối, chưa nối tới máy chủ', async () => {
+    const server = await startServer();
+    const good = newTemplateName();
+    for (const template of [
+      'postgres',
+      good.toUpperCase(),
+      good.slice(0, -1),
+      `${good}0`,
+      `x${good}`,
+      `${good}\n`,
+      `${good.slice(0, -1)}g`,
+      `${good}" OWNER "postgres`,
+    ]) {
+      setEnv({ database: server.url, appRole: server.url, template });
+      expect((await errorOf(createTestDb)).message).toBe(
+        'The name of the template database is not one of app-template.ts',
+      );
+    }
+    expect(server.connections).toBe(0);
+  });
+
+  it('đúng dạng thì chép từ đúng mẫu đó', async () => {
+    const server = await startServer();
+    const template = newTemplateName();
+    setEnv({ database: server.url, appRole: server.url, template });
+    await (await createTestDb()).close();
+    const created = server.statements.filter((text) => text.startsWith('CREATE'));
+    expect(created.length).toBe(1);
+    expect(created[0]).toMatch(
+      new RegExp(`^CREATE DATABASE "vpm_test_[0-9a-f]{32}" TEMPLATE "${template}"$`),
+    );
+  });
+});
+
+describe('K8: TEST_REQUIRE_APP_ROLE', () => {
+  it('bắt buộc mà thiếu TEST_APP_ROLE_URL thì global setup ném lỗi', async () => {
+    for (const appRole of [undefined, '']) {
+      setEnv({ required: '1', ...(appRole === undefined ? {} : { appRole }) });
+      expect((await errorOf(setup)).message).toBe('TEST_REQUIRE_APP_ROLE needs TEST_APP_ROLE_URL');
+    }
+  });
+
+  it('không có biến nào thì global setup không làm gì', async () => {
+    setEnv({});
+    expect(await setup()).toBe(undefined);
+  });
+});
