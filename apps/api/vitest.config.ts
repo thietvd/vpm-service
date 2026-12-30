@@ -18,9 +18,6 @@ export default defineConfig({
       },
     }),
   ],
-  test: {
-    globalSetup: ['./test/helpers/app-template.ts'],
-  },
   resolve: {
     alias: {
       '@vpm/shared': path.resolve(import.meta.dirname, '../../packages/shared/src/index.ts'),
@@ -36,6 +33,7 @@ export default defineConfig({
     conditions: ['@vpm/source'],
   },
   test: {
+    globalSetup: ['./test/helpers/app-template.ts'],
     setupFiles: [path.resolve(import.meta.dirname, './test/setup/safe-request.ts')],
   },
 });

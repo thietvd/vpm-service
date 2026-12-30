@@ -136,7 +136,7 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
     server = testApp.app.getHttpServer();
     // Every id that a record stores comes from its own range, so one saved as another shows.
     for (const [index, table] of ['station', 'customer', 'branch', 'sla_level'].entries()) {
-      await testApp.db.execute(
+      await testApp.owner!.db.execute(
         sql`SELECT setval(pg_get_serial_sequence(${table}, 'id'), ${(index + 1) * 1000}::int)`,
       );
     }
