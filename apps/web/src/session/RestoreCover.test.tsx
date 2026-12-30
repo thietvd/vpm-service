@@ -4627,7 +4627,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
       },
     );
 
-    it('StrictMode lúc chưa có phiên: truy vấn vừa bắt đầu không bị xóa khỏi cache, chỉ gọi 1 lần', async () => {
+    it('StrictMode lúc chưa có phiên: truy vấn vừa bắt đầu không bị xóa khỏi cache, chỉ gọi 1 lần, scopeSeq vẫn 0', async () => {
       // Giữ GET boot: boot trả 401 thì reset cũng dọn cache, không phân biệt được với lần ngắt.
       const queue = setupMeQueue();
       const pending = createDeferred<string>();
@@ -4645,7 +4645,9 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         useEffect(() => {
           connects += 1;
         }, []);
-        return <div data-testid="public-info">{`${session.status}:${data ?? 'none'}`}</div>;
+        return (
+          <div data-testid="public-info">{`${session.status}:${session.scopeSeq}:${data ?? 'none'}`}</div>
+        );
       }
       render(
         <StrictMode>
@@ -4659,7 +4661,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         </StrictMode>,
       );
       await waitFor(() =>
-        expect(screen.getByTestId('public-info').textContent).toBe('loading:none'),
+        expect(screen.getByTestId('public-info').textContent).toBe('loading:0:none'),
       );
       expect(connects).toBe(2);
       await queue.ensure(1).started.promise;
@@ -4668,7 +4670,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         await flushTurn();
       });
       await waitFor(() =>
-        expect(screen.getByTestId('public-info').textContent).toBe('loading:ready'),
+        expect(screen.getByTestId('public-info').textContent).toBe('loading:0:ready'),
       );
       expect(queryClient.getQueryData(['public-info'])).toBe('ready');
       expect(fetches).toBe(1);
