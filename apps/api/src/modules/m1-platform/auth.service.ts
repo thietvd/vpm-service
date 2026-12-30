@@ -131,7 +131,7 @@ export class AuthService implements OnModuleInit {
           if (!fresh) {
             return;
           }
-          const txNow = new Date();
+          const txNow = fresh.updated_at;
           if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
             return;
           }
@@ -212,7 +212,6 @@ export class AuthService implements OnModuleInit {
           .set({
             failed_login_count: 0,
             locked_until: null,
-            last_login_at: txNow,
             updated_at: txNow,
             updated_by: fresh.id,
           })
