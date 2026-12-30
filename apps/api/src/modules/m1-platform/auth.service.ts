@@ -143,7 +143,7 @@ export class AuthService implements OnModuleInit {
               .update(users)
               .set({
                 failed_login_count: 0,
-                locked_until: txNow,
+                locked_until: lockedUntil,
                 updated_at: txNow,
                 updated_by: null,
               })
@@ -231,7 +231,7 @@ export class AuthService implements OnModuleInit {
           tx,
         );
 
-        await this.auditService.write(this.db, { userId: fresh.id, source: meta.source }, [
+        await this.auditService.write(tx, { userId: fresh.id, source: meta.source }, [
           {
             entity: 'auth',
             entity_id: String(fresh.id),
