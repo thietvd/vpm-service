@@ -7,6 +7,7 @@ import { auditLog, userPreferences } from '../../src/modules/m1-platform/schema.
 import { raceFirstSaves } from '../helpers/first-save.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie, insertTestUser } from '../helpers/test-user.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
   let testApp: TestApp;
@@ -47,11 +48,15 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       .get('/api/v1/me/preferences?screen_code=EQ-01')
       .set('Cookie', cookie1.cookiePair);
     expect(emptyPref.status).toBe(200);
-    expect(emptyPref.body).toEqual({
-      screen_code: 'EQ-01',
-      columns_json: null,
-      filters_json: null,
-    });
+    expectSafeEqual(
+      emptyPref.body,
+      {
+        screen_code: 'EQ-01',
+        columns_json: null,
+        filters_json: null,
+      },
+      'emptyPref body must equal the expected value (body withheld)',
+    );
 
     // Save EQ-01 preference -> 200 and GET returns saved values
     const putPref1 = await request(testApp.app.getHttpServer())
@@ -64,21 +69,29 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         filters_json: { equipment_status: 'IN_USE', page_size: 100 },
       });
     expect(putPref1.status).toBe(200);
-    expect(putPref1.body).toEqual({
-      screen_code: 'EQ-01',
-      columns_json: ['serial_no', 'terminal_no', 'station_id'],
-      filters_json: { equipment_status: 'IN_USE', page_size: 100 },
-    });
+    expectSafeEqual(
+      putPref1.body,
+      {
+        screen_code: 'EQ-01',
+        columns_json: ['serial_no', 'terminal_no', 'station_id'],
+        filters_json: { equipment_status: 'IN_USE', page_size: 100 },
+      },
+      'putPref1 body must equal the expected value (body withheld)',
+    );
 
     const getPref1 = await request(testApp.app.getHttpServer())
       .get('/api/v1/me/preferences?screen_code=EQ-01')
       .set('Cookie', cookie1.cookiePair);
     expect(getPref1.status).toBe(200);
-    expect(getPref1.body).toEqual({
-      screen_code: 'EQ-01',
-      columns_json: ['serial_no', 'terminal_no', 'station_id'],
-      filters_json: { equipment_status: 'IN_USE', page_size: 100 },
-    });
+    expectSafeEqual(
+      getPref1.body,
+      {
+        screen_code: 'EQ-01',
+        columns_json: ['serial_no', 'terminal_no', 'station_id'],
+        filters_json: { equipment_status: 'IN_USE', page_size: 100 },
+      },
+      'getPref1 body must equal the expected value (body withheld)',
+    );
 
     // Updating same screen_code upserts cleanly without affecting other users
     const putPref1Updated = await request(testApp.app.getHttpServer())
@@ -91,21 +104,29 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         filters_json: {},
       });
     expect(putPref1Updated.status).toBe(200);
-    expect(putPref1Updated.body).toEqual({
-      screen_code: 'EQ-01',
-      columns_json: ['serial_no'],
-      filters_json: {},
-    });
+    expectSafeEqual(
+      putPref1Updated.body,
+      {
+        screen_code: 'EQ-01',
+        columns_json: ['serial_no'],
+        filters_json: {},
+      },
+      'putPref1Updated body must equal the expected value (body withheld)',
+    );
 
     const user2Pref = await request(testApp.app.getHttpServer())
       .get('/api/v1/me/preferences?screen_code=EQ-01')
       .set('Cookie', cookie2.cookiePair);
     expect(user2Pref.status).toBe(200);
-    expect(user2Pref.body).toEqual({
-      screen_code: 'EQ-01',
-      columns_json: null,
-      filters_json: null,
-    });
+    expectSafeEqual(
+      user2Pref.body,
+      {
+        screen_code: 'EQ-01',
+        columns_json: null,
+        filters_json: null,
+      },
+      'user2Pref body must equal the expected value (body withheld)',
+    );
 
     // Preference create (4 fields) + update (2 changed fields) wrote 6 audit_log entries in order
     const prefAudits = await testApp.db
@@ -134,13 +155,21 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         filters_json: {},
       });
     expect(badScreenPut.status).toBe(400);
-    expect(badScreenPut.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      badScreenPut.body,
+      { code: 'VALIDATION_FAILED' },
+      'badScreenPut body must match the expected value (body withheld)',
+    );
 
     const badScreenGet = await request(testApp.app.getHttpServer())
       .get('/api/v1/me/preferences?screen_code=eq01')
       .set('Cookie', cookie1.cookiePair);
     expect(badScreenGet.status).toBe(400);
-    expect(badScreenGet.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      badScreenGet.body,
+      { code: 'VALIDATION_FAILED' },
+      'badScreenGet body must match the expected value (body withheld)',
+    );
 
     // > 100 columns -> 400 VALIDATION_FAILED
     const tooManyCols = await request(testApp.app.getHttpServer())
@@ -153,7 +182,11 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         filters_json: {},
       });
     expect(tooManyCols.status).toBe(400);
-    expect(tooManyCols.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      tooManyCols.body,
+      { code: 'VALIDATION_FAILED' },
+      'tooManyCols body must match the expected value (body withheld)',
+    );
 
     // > 10 KB filters_json -> 400 VALIDATION_FAILED
     const hugeFilter = await request(testApp.app.getHttpServer())
@@ -166,7 +199,11 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         filters_json: { text: 'x'.repeat(10 * 1024 + 10) },
       });
     expect(hugeFilter.status).toBe(400);
-    expect(hugeFilter.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      hugeFilter.body,
+      { code: 'VALIDATION_FAILED' },
+      'hugeFilter body must match the expected value (body withheld)',
+    );
   });
 
   it('updates personal profile via PUT /me and records exact field changes (e.g. locale="en") in audit_log', async () => {
@@ -257,7 +294,11 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
         locale: 'vi',
       });
     expect(missingEmailRes.status).toBe(400);
-    expect(missingEmailRes.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      missingEmailRes.body,
+      { code: 'VALIDATION_FAILED' },
+      'missingEmailRes body must match the expected value (body withheld)',
+    );
 
     const meAfterInvalid = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')

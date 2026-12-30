@@ -93,15 +93,19 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
       .get(`/api/v1/customers/${customerId}/sla-config`)
       .set('Cookie', adminUser.cookie);
     expect(defaultRes.status).toBe(200);
-    expect(defaultRes.body).toEqual({
-      customer_id: customerId,
-      feedback_threshold_minutes: 30,
-      early_arrival_warn_minutes: 180,
-      subtract_pause: false,
-      running_hours_per_day: 13,
-      rule_version: null,
-      is_default: true,
-    });
+    expectSafeEqual(
+      defaultRes.body,
+      {
+        customer_id: customerId,
+        feedback_threshold_minutes: 30,
+        early_arrival_warn_minutes: 180,
+        subtract_pause: false,
+        running_hours_per_day: 13,
+        rule_version: null,
+        is_default: true,
+      },
+      'defaultRes body must equal the expected value (body withheld)',
+    );
 
     // SlaConfigService.current also returns default
     expect(await slaConfigService.current(customerId)).toEqual(defaultRes.body);

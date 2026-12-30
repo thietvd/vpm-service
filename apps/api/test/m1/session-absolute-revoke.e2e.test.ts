@@ -22,7 +22,11 @@ import { SettingsService } from '../../src/modules/m1-platform/core/settings.ser
 import { systemSettings, userSessions, users } from '../../src/modules/m1-platform/schema.js';
 import { SETTINGS_TX_TIMEOUT_MS } from '../../src/modules/m1-platform/settings-write.service.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
-import { expectSafeErrorCode, isExactErrorBody } from '../helpers/auth-assertions.js';
+import {
+  expectSafeErrorCode,
+  isExactErrorBody,
+  expectSafeMatch,
+} from '../helpers/auth-assertions.js';
 import { assignRolesToUser, createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -707,9 +711,13 @@ describe(
 
       const saveRes = await putSettings(selfAdmin, { 'auth.session_absolute_hours': 4 });
       expect(saveRes.status).toBe(200);
-      expect(saveRes.body).toMatchObject({
-        'auth.session_absolute_hours': { value: 4, default: 12 },
-      });
+      expectSafeMatch(
+        saveRes.body,
+        {
+          'auth.session_absolute_hours': { value: 4, default: 12 },
+        },
+        'saveRes body must match the expected value (body withheld)',
+      );
 
       expect((await getRevokedAt(selfAdmin.sessionId))?.getTime()).toBe(nowMs);
       const nextRes = await getMe(selfAdmin.cookie);
@@ -781,10 +789,14 @@ describe(
       // Verify BOTH setting values were persisted by reading GET /api/v1/settings back
       const readBack = await getSettings(dualAdmin);
       expect(readBack.status).toBe(200);
-      expect(readBack.body).toMatchObject({
-        'auth.session_idle_minutes': { value: 60, default: 30 },
-        'auth.session_absolute_hours': { value: 4, default: 12 },
-      });
+      expectSafeMatch(
+        readBack.body,
+        {
+          'auth.session_idle_minutes': { value: 60, default: 30 },
+          'auth.session_absolute_hours': { value: 4, default: 12 },
+        },
+        'readBack body must match the expected value (body withheld)',
+      );
     });
 
     it('S1 & S2 (SQL order & READ COMMITTED): first query sets transaction_timeout=60000ms, then lock_timeout, M1_SETTINGS_WRITE, verifyWriterInTx, and FOR UPDATE SKIP LOCKED', async () => {
@@ -1038,10 +1050,14 @@ describe(
             timeoutApp,
           );
           expect(res.status).toBe(429);
-          expect(res.body).toMatchObject({
-            code: 'RATE_LIMITED',
-            details: { reason: 'LOCK_TIMEOUT' },
-          });
+          expectSafeMatch(
+            res.body,
+            {
+              code: 'RATE_LIMITED',
+              details: { reason: 'LOCK_TIMEOUT' },
+            },
+            'res body must match the expected value (body withheld)',
+          );
         } finally {
           txSpy.mockRestore();
         }
@@ -1049,9 +1065,13 @@ describe(
         // Setting change and revocation must both be rolled back!
         const readBack = await getSettings(timeoutAdmin, timeoutApp);
         expect(readBack.status).toBe(200);
-        expect(readBack.body).toMatchObject({
-          'auth.session_absolute_hours': { value: 12, default: 12 },
-        });
+        expectSafeMatch(
+          readBack.body,
+          {
+            'auth.session_absolute_hours': { value: 12, default: 12 },
+          },
+          'readBack body must match the expected value (body withheld)',
+        );
         expect(await getRevokedAt(expired.sessionId, timeoutApp)).toBeNull();
       } finally {
         await timeoutApp.close();
@@ -1322,9 +1342,13 @@ describe(
 
           const readBack = await getSettings(timeoutAdmin, timeoutApp);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_absolute_hours': { value: 4, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_absolute_hours': { value: 4, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
           expect((await getRevokedAt(absExpired.sessionId, timeoutApp))?.getTime()).toBe(nowMs);
         } finally {
           await timeoutApp.close();
@@ -1375,10 +1399,14 @@ describe(
               timeoutApp,
             );
             expect(res.status).toBe(429);
-            expect(res.body).toMatchObject({
-              code: 'RATE_LIMITED',
-              details: { reason: 'LOCK_TIMEOUT' },
-            });
+            expectSafeMatch(
+              res.body,
+              {
+                code: 'RATE_LIMITED',
+                details: { reason: 'LOCK_TIMEOUT' },
+              },
+              'res body must match the expected value (body withheld)',
+            );
             expect(passSpy.getCalls()).toBe(2);
           } finally {
             passSpy.restore();
@@ -1387,9 +1415,13 @@ describe(
 
           const readBack = await getSettings(timeoutAdmin, timeoutApp);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_absolute_hours': { value: 12, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_absolute_hours': { value: 12, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
           expect(await getRevokedAt(absExpired.sessionId, timeoutApp)).toBeNull();
         } finally {
           await timeoutApp.close();
@@ -1504,10 +1536,14 @@ describe(
               timeoutApp,
             );
             expect(res.status).toBe(429);
-            expect(res.body).toMatchObject({
-              code: 'RATE_LIMITED',
-              details: { reason: 'LOCK_TIMEOUT' },
-            });
+            expectSafeMatch(
+              res.body,
+              {
+                code: 'RATE_LIMITED',
+                details: { reason: 'LOCK_TIMEOUT' },
+              },
+              'res body must match the expected value (body withheld)',
+            );
             expect(inTxIdleVerified).toBe(true);
             expect(lockInvocation).toBe(2);
             expect(passSpy.getCalls()).toBe(3);
@@ -1523,10 +1559,14 @@ describe(
           expectSafeEqual(committedSettings, [], 'rolled back settings must not be committed');
           const readBack = await getSettings(timeoutAdmin, timeoutApp);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_idle_minutes': { value: 30, default: 30 },
-            'auth.session_absolute_hours': { value: 12, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_idle_minutes': { value: 30, default: 30 },
+              'auth.session_absolute_hours': { value: 12, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
           expect(await getRevokedAt(idleExpired.sessionId, timeoutApp)).toBeNull();
           expect(await getRevokedAt(absExpired.sessionId, timeoutApp)).toBeNull();
         } finally {
@@ -1845,9 +1885,13 @@ describe(
 
           const readBack = await getSettings(waiterAdmin);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_absolute_hours': { value: 6, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_absolute_hours': { value: 6, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
         });
 
         it('S12 PG: bounds waiting on M1_SETTINGS_WRITE with ADMIN_LOCK_TIMEOUT_MS and returns 429 LOCK_TIMEOUT', async () => {
@@ -1913,10 +1957,14 @@ describe(
               }
               expect(hung).toBe(false);
               expect(res?.status).toBe(429);
-              expect(res?.body).toMatchObject({
-                code: 'RATE_LIMITED',
-                details: { reason: 'LOCK_TIMEOUT' },
-              });
+              expectSafeMatch(
+                res?.body,
+                {
+                  code: 'RATE_LIMITED',
+                  details: { reason: 'LOCK_TIMEOUT' },
+                },
+                'response body must match the expected value (body withheld)',
+              );
             } finally {
               releaseLock.resolve();
               await holder;
@@ -2036,17 +2084,25 @@ describe(
               expect(readBack.status).toBe(200);
               if (settingsRes.status === 429) {
                 expect(await getRevokedAt(s2.sessionId, raceApp)).toBeNull();
-                expect(readBack.body).toMatchObject({
-                  'auth.session_absolute_hours': { value: 12, default: 12 },
-                });
+                expectSafeMatch(
+                  readBack.body,
+                  {
+                    'auth.session_absolute_hours': { value: 12, default: 12 },
+                  },
+                  'readBack body must match the expected value (body withheld)',
+                );
               } else {
                 expectSafe(
                   (await getRevokedAt(s2.sessionId, raceApp)) !== null,
                   's2 must be revoked when settings update succeeds',
                 );
-                expect(readBack.body).toMatchObject({
-                  'auth.session_absolute_hours': { value: 4, default: 12 },
-                });
+                expectSafeMatch(
+                  readBack.body,
+                  {
+                    'auth.session_absolute_hours': { value: 4, default: 12 },
+                  },
+                  'readBack body must match the expected value (body withheld)',
+                );
               }
             } finally {
               skipSpy.restore();
@@ -2254,12 +2310,16 @@ describe(
 
               const readBack = await getSettings(settingsAdmin, raceApp);
               expect(readBack.status).toBe(200);
-              expect(readBack.body).toMatchObject({
-                'auth.session_absolute_hours': {
-                  value: settingsRes.status === 200 ? 4 : 12,
-                  default: 12,
+              expectSafeMatch(
+                readBack.body,
+                {
+                  'auth.session_absolute_hours': {
+                    value: settingsRes.status === 200 ? 4 : 12,
+                    default: 12,
+                  },
                 },
-              });
+                'readBack body must match the expected value (body withheld)',
+              );
 
               const [finalUser] = await raceApp.db
                 .select({
@@ -2476,9 +2536,13 @@ describe(
 
               const readBack = await getSettings(settingsAdmin, raceApp);
               expect(readBack.status).toBe(200);
-              expect(readBack.body).toMatchObject({
-                'auth.session_idle_minutes': { value: 30, default: 30 },
-              });
+              expectSafeMatch(
+                readBack.body,
+                {
+                  'auth.session_idle_minutes': { value: 30, default: 30 },
+                },
+                'readBack body must match the expected value (body withheld)',
+              );
             } finally {
               commitLate.resolve();
               proceedUpdate.resolve();

@@ -12,6 +12,7 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 interface HolidayResponse {
   id: number;
@@ -310,7 +311,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .get(`/api/v1/sla/holidays?calendar_id=${v1.id}`)
       .set('Cookie', adminUser.cookie);
     expect(holV1Get.status).toBe(200);
-    expect(holV1Get.body).toEqual([]);
+    expectSafeEqual(
+      holV1Get.body,
+      [],
+      'holV1Get body must equal the expected value (body withheld)',
+    );
 
     const holV2Get = await request(server)
       .get(`/api/v1/sla/holidays?calendar_id=${v2.id}`)
@@ -392,10 +397,14 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       holidays: [{ date: '2027-04-30', name: '30/4' }],
     });
     expect(staleHolRes.status).toBe(409);
-    expect(staleHolRes.body).toMatchObject({
-      code: 'STALE_VERSION',
-      details: { current_version: 2 },
-    });
+    expectSafeMatch(
+      staleHolRes.body,
+      {
+        code: 'STALE_VERSION',
+        details: { current_version: 2 },
+      },
+      'staleHolRes body must match the expected value (body withheld)',
+    );
 
     // 6. No-op PUT with identical hours & normalized holidays (no effective_from) -> no new version, no audit rows
     const auditBeforeNoop = await testApp.db
@@ -457,10 +466,14 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       base_version: 3,
     });
     expect(fromV2Res.status).toBe(409);
-    expect(fromV2Res.body).toMatchObject({
-      code: 'STALE_VERSION',
-      details: { current_version: 3 },
-    });
+    expectSafeMatch(
+      fromV2Res.body,
+      {
+        code: 'STALE_VERSION',
+        details: { current_version: 3 },
+      },
+      'fromV2Res body must match the expected value (body withheld)',
+    );
 
     const v4Res = await request(server)
       .put(`/api/v1/sla/calendars/${v3.id}`)
@@ -1317,7 +1330,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     });
 
     expect(res.status).toBe(409);
-    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expectSafeMatch(
+      res.body,
+      { code: 'STALE_VERSION', details: { current_version: 2 } },
+      'res body must match the expected value (body withheld)',
+    );
     expectSafeEqual(
       await calendarState(customerId),
       before,
@@ -1336,7 +1353,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     });
 
     expect(res.status).toBe(409);
-    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expectSafeMatch(
+      res.body,
+      { code: 'STALE_VERSION', details: { current_version: 2 } },
+      'res body must match the expected value (body withheld)',
+    );
     expectSafeEqual(
       await calendarState(customerId),
       before,
@@ -1356,7 +1377,11 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     });
 
     expect(res.status).toBe(409);
-    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expectSafeMatch(
+      res.body,
+      { code: 'STALE_VERSION', details: { current_version: 2 } },
+      'res body must match the expected value (body withheld)',
+    );
     expectSafeEqual(
       await calendarState(customerId),
       before,
@@ -1387,8 +1412,16 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       calendar: 409,
       holidays: 409,
     });
-    expect(calRes.body).toMatchObject(stale);
-    expect(holRes.body).toMatchObject(stale);
+    expectSafeMatch(
+      calRes.body,
+      stale,
+      'calRes body must match the expected value (body withheld)',
+    );
+    expectSafeMatch(
+      holRes.body,
+      stale,
+      'holRes body must match the expected value (body withheld)',
+    );
     expectSafeEqual(
       calAfter,
       calBefore,

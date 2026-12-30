@@ -10,6 +10,7 @@ import { auditLog, catalogs } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitWithTimeout } from '../helpers/writer-verification.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -155,7 +156,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       .get('/api/v1/catalog/UNKNOWN_GROUP')
       .set('Cookie', adminUser.cookie);
     expect(getUnknown.status).toBe(404);
-    expect(getUnknown.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      getUnknown.body,
+      { code: 'NOT_FOUND' },
+      'getUnknown body must match the expected value (body withheld)',
+    );
 
     const putUnknown = await request(server)
       .put('/api/v1/catalog/UNKNOWN_GROUP')
@@ -165,7 +170,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         items: [{ code: 'X', label_vi: 'X', label_en: 'X', sort: 1, active: true }],
       });
     expect(putUnknown.status).toBe(404);
-    expect(putUnknown.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      putUnknown.body,
+      { code: 'NOT_FOUND' },
+      'putUnknown body must match the expected value (body withheld)',
+    );
 
     const engPut = await request(server)
       .put('/api/v1/catalog/OS')
@@ -177,7 +186,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(engPut.status).toBe(403);
-    expect(engPut.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      engPut.body,
+      { code: 'FORBIDDEN' },
+      'engPut body must match the expected value (body withheld)',
+    );
   });
 
   it('adds WIN_11 to extensible OS group, rejects case-insensitive duplicate win_xp with 409, and preserves unmentioned codes', async () => {
@@ -232,10 +245,14 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(dupRes.status).toBe(409);
-    expect(dupRes.body).toMatchObject({
-      code: 'CONFLICT',
-      details: { field: 'code' },
-    });
+    expectSafeMatch(
+      dupRes.body,
+      {
+        code: 'CONFLICT',
+        details: { field: 'code' },
+      },
+      'dupRes body must match the expected value (body withheld)',
+    );
 
     // Duplicate case-insensitively within the same PUT payload -> 409 CONFLICT
     const dupInPayload = await request(server)
@@ -249,10 +266,14 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(dupInPayload.status).toBe(409);
-    expect(dupInPayload.body).toMatchObject({
-      code: 'CONFLICT',
-      details: { field: 'code' },
-    });
+    expectSafeMatch(
+      dupInPayload.body,
+      {
+        code: 'CONFLICT',
+        details: { field: 'code' },
+      },
+      'dupInPayload body must match the expected value (body withheld)',
+    );
 
     // Failed writes did not write audit_log
     const auditsAfterConflict = await testApp.db
@@ -289,7 +310,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(res.status).toBe(422);
-    expect(res.body).toMatchObject({ code: 'CATALOG_NOT_EXTENSIBLE' });
+    expectSafeMatch(
+      res.body,
+      { code: 'CATALOG_NOT_EXTENSIBLE' },
+      'res body must match the expected value (body withheld)',
+    );
 
     const auditsAfter = await testApp.db
       .select()
@@ -436,10 +461,14 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(badParent.status).toBe(422);
-    expect(badParent.body).toMatchObject({
-      code: 'CATALOG_PARENT_INVALID',
-      details: { field: 'parent_code' },
-    });
+    expectSafeMatch(
+      badParent.body,
+      {
+        code: 'CATALOG_PARENT_INVALID',
+        details: { field: 'parent_code' },
+      },
+      'badParent body must match the expected value (body withheld)',
+    );
 
     // Deactivate ATM line -> assigning ATM as parent_code must also fail with 422 CATALOG_PARENT_INVALID
     const deactivateAtm = await request(server)
@@ -476,10 +505,14 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(inactiveParent.status).toBe(422);
-    expect(inactiveParent.body).toMatchObject({
-      code: 'CATALOG_PARENT_INVALID',
-      details: { field: 'parent_code' },
-    });
+    expectSafeMatch(
+      inactiveParent.body,
+      {
+        code: 'CATALOG_PARENT_INVALID',
+        details: { field: 'parent_code' },
+      },
+      'inactiveParent body must match the expected value (body withheld)',
+    );
 
     // parent_code: null is allowed
     const nullParent = await request(server)
@@ -811,10 +844,14 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         expect([res1.status, res2.status]).not.toContain(500);
         expect(res1.status).toBe(200);
         expect(res2.status).toBe(409);
-        expect(res2.body).toMatchObject({
-          code: 'CONFLICT',
-          details: { field: 'code' },
-        });
+        expectSafeMatch(
+          res2.body,
+          {
+            code: 'CONFLICT',
+            details: { field: 'code' },
+          },
+          'res2 body must match the expected value (body withheld)',
+        );
 
         // Exactly two unique codes persisted.
         const persisted = await testApp.db

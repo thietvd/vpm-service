@@ -24,6 +24,7 @@ import {
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 interface SimpleAuditRow {
   entity: string;
@@ -214,7 +215,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         station_id: stationHnId,
       });
     expect(missingSn.status).toBe(400);
-    expect(missingSn.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      missingSn.body,
+      { code: 'VALIDATION_FAILED' },
+      'missingSn body must match the expected value (body withheld)',
+    );
 
     // Missing station_id -> 400
     const missingStation = await request(server)
@@ -227,7 +232,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         customer_id: customerAId,
       });
     expect(missingStation.status).toBe(400);
-    expect(missingStation.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      missingStation.body,
+      { code: 'VALIDATION_FAILED' },
+      'missingStation body must match the expected value (body withheld)',
+    );
 
     // Unknown extra field -> 400 (strictObject)
     const extraField = await request(server)
@@ -242,7 +251,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         unknown_field: 'boom',
       });
     expect(extraField.status).toBe(400);
-    expect(extraField.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      extraField.body,
+      { code: 'VALIDATION_FAILED' },
+      'extraField body must match the expected value (body withheld)',
+    );
 
     // Nonexistent station -> 404 (checked before customer/branch/catalog)
     const badStation = await request(server)
@@ -256,7 +269,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         station_id: 999_999,
       });
     expect(badStation.status).toBe(404);
-    expect(badStation.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      badStation.body,
+      { code: 'NOT_FOUND' },
+      'badStation body must match the expected value (body withheld)',
+    );
 
     // Nonexistent customer -> 422 CUSTOMER_NOT_FOUND
     const badCustomer = await request(server)
@@ -270,7 +287,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         station_id: stationHnId,
       });
     expect(badCustomer.status).toBe(422);
-    expect(badCustomer.body).toMatchObject({ code: 'CUSTOMER_NOT_FOUND' });
+    expectSafeMatch(
+      badCustomer.body,
+      { code: 'CUSTOMER_NOT_FOUND' },
+      'badCustomer body must match the expected value (body withheld)',
+    );
 
     // Branch of another customer -> 422 BRANCH_NOT_OF_CUSTOMER
     const wrongBranch = await request(server)
@@ -285,7 +306,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         station_id: stationHnId,
       });
     expect(wrongBranch.status).toBe(422);
-    expect(wrongBranch.body).toMatchObject({ code: 'BRANCH_NOT_OF_CUSTOMER' });
+    expectSafeMatch(
+      wrongBranch.body,
+      { code: 'BRANCH_NOT_OF_CUSTOMER' },
+      'wrongBranch body must match the expected value (body withheld)',
+    );
 
     // Inactive SLA level -> 422 SLA_LEVEL_INVALID
     const badSla = await request(server)
@@ -300,7 +325,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         sla_level_id: slaInactiveId,
       });
     expect(badSla.status).toBe(422);
-    expect(badSla.body).toMatchObject({ code: 'SLA_LEVEL_INVALID' });
+    expectSafeMatch(
+      badSla.body,
+      { code: 'SLA_LEVEL_INVALID' },
+      'badSla body must match the expected value (body withheld)',
+    );
 
     // Unknown equipment_status -> 422 CATALOG_CODE_UNKNOWN
     const badStatus = await request(server)
@@ -315,10 +344,14 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         equipment_status: 'XYZ',
       });
     expect(badStatus.status).toBe(422);
-    expect(badStatus.body).toMatchObject({
-      code: 'CATALOG_CODE_UNKNOWN',
-      details: { field: 'equipment_status' },
-    });
+    expectSafeMatch(
+      badStatus.body,
+      {
+        code: 'CATALOG_CODE_UNKNOWN',
+        details: { field: 'equipment_status' },
+      },
+      'badStatus body must match the expected value (body withheld)',
+    );
 
     // Valid create: nullable branch_id & sla_level_id, blank terminal_no -> null, lowercase i60xl -> I60XL
     const createdRes = await request(server)
@@ -372,10 +405,14 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         station_id: stationHnId,
       });
     expect(dupRes.status).toBe(409);
-    expect(dupRes.body).toMatchObject({
-      code: 'CONFLICT',
-      details: { field: 'serial_no' },
-    });
+    expectSafeMatch(
+      dupRes.body,
+      {
+        code: 'CONFLICT',
+        details: { field: 'serial_no' },
+      },
+      'dupRes body must match the expected value (body withheld)',
+    );
   });
 
   it('handles concurrent duplicate POST /equipment with same serial_no: one 201 and one 409', async () => {
@@ -405,10 +442,14 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(statuses).toEqual([201, 409]);
 
     const conflict = r1.status === 409 ? r1 : r2;
-    expect(conflict.body).toMatchObject({
-      code: 'CONFLICT',
-      details: { field: 'serial_no' },
-    });
+    expectSafeMatch(
+      conflict.body,
+      {
+        code: 'CONFLICT',
+        details: { field: 'serial_no' },
+      },
+      'conflict body must match the expected value (body withheld)',
+    );
   });
 
   it('PUT /equipment/{id} does full replacement, writes exact audit_log rows, and skips audit when unchanged', async () => {
@@ -460,7 +501,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(extraPut.status).toBe(400);
-    expect(extraPut.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      extraPut.body,
+      { code: 'VALIDATION_FAILED' },
+      'extraPut body must match the expected value (body withheld)',
+    );
 
     // Full replacement: omit contract_no and branch_id -> both become null; update model
     const maxBeforePut = await getMaxAuditId(testApp.db);
@@ -481,14 +526,18 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(putRes.status).toBe(200);
-    expect(putRes.body).toMatchObject({
-      id,
-      model: 'CDM New',
-      contract_no: null,
-      branch_id: null,
-      branch: null,
-      equipment_line: 'CDM',
-    });
+    expectSafeMatch(
+      putRes.body,
+      {
+        id,
+        model: 'CDM New',
+        contract_no: null,
+        branch_id: null,
+        branch: null,
+        equipment_line: 'CDM',
+      },
+      'putRes body must match the expected value (body withheld)',
+    );
 
     // Unfiltered audit_log capture (id > maxBeforePut) catches any extra row on any entity/entity_id
     const addedAfterPut = await getAuditRowsAfter(testApp.db, maxBeforePut);
@@ -744,7 +793,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .get(`/api/v1/equipment/${eqVtm1.id}/tickets`)
       .set('Cookie', adminUser.cookie);
     expect(ticketsRes.status).toBe(200);
-    expect(ticketsRes.body).toEqual({ total: 0, items: [] });
+    expectSafeEqual(
+      ticketsRes.body,
+      { total: 0, items: [] },
+      'ticketsRes body must equal the expected value (body withheld)',
+    );
 
     // GET/PUT /equipment/{id}/contacts + separate attach/detach unfiltered audit assertions + cross-customer rejection
     const maxBeforeBadContact = await getMaxAuditId(testApp.db);
@@ -754,7 +807,11 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ contact_ids: [contactA1Id, contactB1Id], base_contact_ids: [] });
     expect(badContactRes.status).toBe(422);
-    expect(badContactRes.body).toMatchObject({ code: 'CONTACT_NOT_OF_CUSTOMER' });
+    expectSafeMatch(
+      badContactRes.body,
+      { code: 'CONTACT_NOT_OF_CUSTOMER' },
+      'badContactRes body must match the expected value (body withheld)',
+    );
     expectSafeEqual(
       await getAuditRowsAfter(testApp.db, maxBeforeBadContact),
       [],
@@ -917,11 +974,15 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(sameCustPut.status).toBe(200);
-    expect(sameCustPut.body).toMatchObject({
-      id,
-      customer_id: customerAId,
-      model: 'Same Customer Update',
-    });
+    expectSafeMatch(
+      sameCustPut.body,
+      {
+        id,
+        customer_id: customerAId,
+        model: 'Same Customer Update',
+      },
+      'sameCustPut body must match the expected value (body withheld)',
+    );
     expect((sameCustPut.body as EquipmentDetailDto).contacts.map((c) => c.id)).toEqual([
       contactA1Id,
     ]);
@@ -956,10 +1017,14 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(blockedChange.status).toBe(422);
-    expect(blockedChange.body).toMatchObject({
-      code: 'EQUIPMENT_HAS_CONTACTS',
-      details: { field: 'customer_id' },
-    });
+    expectSafeMatch(
+      blockedChange.body,
+      {
+        code: 'EQUIPMENT_HAS_CONTACTS',
+        details: { field: 'customer_id' },
+      },
+      'blockedChange body must match the expected value (body withheld)',
+    );
 
     // Contacts, equipment customer_id, and entire audit_log are completely unchanged
     const remainingLinks = await testApp.db
@@ -1084,23 +1149,35 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     // Keeping the assigned level while editing another field -> 200
     const kept = await putWithSla('New Model', currentSlaId);
     expect(kept.status).toBe(200);
-    expect(kept.body).toMatchObject({
-      model: 'New Model',
-      sla_level_id: currentSlaId,
-      sla_level: { id: currentSlaId, name: 'SLA To Deactivate 1' },
-    });
+    expectSafeMatch(
+      kept.body,
+      {
+        model: 'New Model',
+        sla_level_id: currentSlaId,
+        sla_level: { id: currentSlaId, name: 'SLA To Deactivate 1' },
+      },
+      'kept body must match the expected value (body withheld)',
+    );
 
     // Switching to another inactive or unknown level -> 422
     for (const invalidId of [otherSlaId, 999_999]) {
       const rejected = await putWithSla('Newer Model', invalidId);
       expect(rejected.status).toBe(422);
-      expect(rejected.body).toMatchObject({ code: 'SLA_LEVEL_INVALID' });
+      expectSafeMatch(
+        rejected.body,
+        { code: 'SLA_LEVEL_INVALID' },
+        'rejected body must match the expected value (body withheld)',
+      );
     }
 
     // Once removed, the inactive level cannot be assigned again -> 422
     expect((await putWithSla('New Model', null)).status).toBe(200);
     const reassigned = await putWithSla('New Model', currentSlaId);
     expect(reassigned.status).toBe(422);
-    expect(reassigned.body).toMatchObject({ code: 'SLA_LEVEL_INVALID' });
+    expectSafeMatch(
+      reassigned.body,
+      { code: 'SLA_LEVEL_INVALID' },
+      'reassigned body must match the expected value (body withheld)',
+    );
   });
 });

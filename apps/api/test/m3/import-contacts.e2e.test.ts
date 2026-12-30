@@ -339,16 +339,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     const snapBeforeDry = await snapshotAllTables(testApp);
     const dryRes = await postContactsImport(testApp, admin, buf1, 'VALID_ONLY', 'true');
     expect(dryRes.status).toBe(200);
-    expect(dryRes.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      dryRes.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'dryRes body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       snapBeforeDry,
@@ -358,16 +362,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeReal = await getMaxAuditId(testApp);
     const realRes = await postContactsImport(testApp, admin, buf1, 'VALID_ONLY', 'false');
     expect(realRes.status).toBe(200);
-    expect(realRes.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 2,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      realRes.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 2,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'realRes body must equal the expected value (body withheld)',
+    );
 
     const allContacts = await testApp.db.select().from(contacts).orderBy(asc(contacts.id));
     expect(allContacts.map((c) => c.name)).toEqual(['C0', 'C1', 'C2']);
@@ -439,9 +447,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     );
     const badRes = await postContactsImport(testApp, admin, badPhoneBuf, 'VALID_ONLY', 'false');
     expect(badRes.status).toBe(200);
-    expect((badRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'mobile_phone', code: 'VALIDATION_FAILED' }),
-    ]);
+    expectSafeEqual(
+      (badRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'mobile_phone', code: 'VALIDATION_FAILED' })],
+      'badRes body must equal the expected value (body withheld)',
+    );
     expectSafe(
       (await testApp.db.select().from(contacts)).length === 3,
       'invalid contact import must not add a contact',
@@ -475,9 +485,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(exactAmbigRes.status).toBe(200);
-    expect((exactAmbigRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
-    ]);
+    expectSafeEqual(
+      (exactAmbigRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' })],
+      'exactAmbigRes body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       snapBeforeExactAmbig,
@@ -505,9 +517,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(caseAmbigRes.status).toBe(200);
-    expect((caseAmbigRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
-    ]);
+    expectSafeEqual(
+      (caseAmbigRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' })],
+      'caseAmbigRes body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       snapBeforeCaseAmbig,
@@ -547,9 +561,17 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(numContactRes.status).toBe(200);
-    expect((numContactRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'CELL_MUST_BE_TEXT' }),
-    ]);
+    expectSafeEqual(
+      (numContactRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'CELL_MUST_BE_TEXT',
+        }),
+      ],
+      'numContactRes body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       snapBeforeNum,
@@ -572,16 +594,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(zerosRes.status).toBe(200);
-    expect(zerosRes.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 2,
-      created: 2,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      zerosRes.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 2,
+        created: 2,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'zerosRes body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await testApp.db
         .select()
@@ -689,9 +715,17 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(quoteContactRes.status).toBe(200);
-    expect((quoteContactRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'VALIDATION_FAILED' }),
-    ]);
+    expectSafeEqual(
+      (quoteContactRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'VALIDATION_FAILED',
+        }),
+      ],
+      'quoteContactRes body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await getAuditAfter(testApp, auditBeforeQuote),
       [],
@@ -757,16 +791,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeLimit = await getMaxAuditId(testApp);
     const res = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      total_rows: 2,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [expect.objectContaining({ row: 3, column: null, code: 'VALIDATION_FAILED' })],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res.body,
+      {
+        total_rows: 2,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [expect.objectContaining({ row: 3, column: null, code: 'VALIDATION_FAILED' })],
+        warnings: [],
+      },
+      'res body must equal the expected value (body withheld)',
+    );
     const finalLinks = await testApp.db
       .select()
       .from(equipmentContacts)
@@ -992,13 +1030,17 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
           // Must return 200 REF_NOT_FOUND immediately (NOT 429 LOCK_TIMEOUT, NOT waiting on blocker!)
           expect(res.status).toBe(200);
           expect(elapsedMs).toBeLessThan(3_000);
-          expect((res.body as ImportResult).errors).toEqual([
-            expect.objectContaining({
-              row: 2,
-              column: 'equipment_serial_no',
-              code: 'REF_NOT_FOUND',
-            }),
-          ]);
+          expectSafeEqual(
+            (res.body as ImportResult).errors,
+            [
+              expect.objectContaining({
+                row: 2,
+                column: 'equipment_serial_no',
+                code: 'REF_NOT_FOUND',
+              }),
+            ],
+            'res body must equal the expected value (body withheld)',
+          );
         } finally {
           releaseBlocker.resolve();
           await blocker;

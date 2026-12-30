@@ -18,6 +18,7 @@ import {
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 function textCell(
   v: string | null,
@@ -312,9 +313,17 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const numRes = await postModulesImport(testApp, admin, numBuf, 'VALID_ONLY', 'false');
     expect(numRes.status).toBe(200);
-    expect((numRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'CELL_MUST_BE_TEXT' }),
-    ]);
+    expectSafeEqual(
+      (numRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'CELL_MUST_BE_TEXT',
+        }),
+      ],
+      'numRes body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await testApp.db
         .select()
@@ -357,16 +366,20 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeOk = await getMaxAuditId(testApp);
     const res = await postModulesImport(testApp, admin, okBuf, 'VALID_ONLY', 'false');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res body must equal the expected value (body withheld)',
+    );
 
     const mods = await testApp.db
       .select()
@@ -432,9 +445,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const badRes = await postModulesImport(testApp, admin, badBuf, 'VALID_ONLY', 'false');
     expect(badRes.status).toBe(200);
-    expect((badRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 3, column: 'equipment_serial_no', code: 'REF_NOT_FOUND' }),
-    ]);
+    expectSafeEqual(
+      (badRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 3, column: 'equipment_serial_no', code: 'REF_NOT_FOUND' })],
+      'badRes body must equal the expected value (body withheld)',
+    );
 
     // Item 9 (Astra 7): uniform 1,000-char limit for all module text fields (800 OK, 1,001 -> VALIDATION_FAILED)
     const long800 = 'M'.repeat(800);
@@ -452,7 +467,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeLong = await getMaxAuditId(testApp);
     const longModRes = await postModulesImport(testApp, admin, longModBuf, 'VALID_ONLY', 'false');
     expect(longModRes.status).toBe(200);
-    expect(longModRes.body).toMatchObject({ imported_rows: 1, created: 1, errors: [] });
+    expectSafeMatch(
+      longModRes.body,
+      { imported_rows: 1, created: 1, errors: [] },
+      'longModRes body must match the expected value (body withheld)',
+    );
     // Item 3: full 5-field audit_log assertion (remove 0012345 + add long800)
     expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeLong)).map((a) => ({
@@ -497,9 +516,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(tooLongModRes.status).toBe(200);
-    expect((tooLongModRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'description', code: 'VALIDATION_FAILED' }),
-    ]);
+    expectSafeEqual(
+      (tooLongModRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'description', code: 'VALIDATION_FAILED' })],
+      'tooLongModRes body must equal the expected value (body withheld)',
+    );
 
     // Item 10 (Astra 4): "' 'SN01" still starts with "'" after normalizeText -> VALIDATION_FAILED (no lookup)
     const leadingQuoteModBuf = await buildRawXlsx([
@@ -514,9 +535,17 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(quoteModRes.status).toBe(200);
-    expect((quoteModRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'VALIDATION_FAILED' }),
-    ]);
+    expectSafeEqual(
+      (quoteModRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'VALIDATION_FAILED',
+        }),
+      ],
+      'quoteModRes body must equal the expected value (body withheld)',
+    );
   });
 
   it('replaces all modules per equipment, writes exact remove/add audit_log rows, supports >50 modules, and skips whole equipment on VALID_ONLY errors', async () => {
@@ -570,16 +599,20 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const res1 = await postModulesImport(testApp, admin, buf1, 'VALID_ONLY', 'false');
     expect(res1.status).toBe(200);
-    expect(res1.body).toEqual({
-      total_rows: 3,
-      valid_rows: 3,
-      imported_rows: 3,
-      created: 3,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res1.body,
+      {
+        total_rows: 3,
+        valid_rows: 3,
+        imported_rows: 3,
+        created: 3,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res1 body must equal the expected value (body withheld)',
+    );
 
     const m1Mods1 = await testApp.db
       .select()
@@ -644,16 +677,20 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const res2 = await postModulesImport(testApp, admin, buf2, 'VALID_ONLY', 'false');
     expect(res2.status).toBe(200);
-    expect(res2.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res2.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res2 body must equal the expected value (body withheld)',
+    );
 
     // Item 14: directly query equipment_module after P4 import
     const m1ModsAfterP4 = await testApp.db
@@ -720,16 +757,20 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
 
     const dry51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'true');
     expect(dry51.status).toBe(200);
-    expect(dry51.body).toEqual({
-      total_rows: 51,
-      valid_rows: 51,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      dry51.body,
+      {
+        total_rows: 51,
+        valid_rows: 51,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'dry51 body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       snapBefore51Dry,
@@ -747,16 +788,20 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBefore51Real = await getMaxAuditId(testApp);
     const real51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'false');
     expect(real51.status).toBe(200);
-    expect(real51.body).toEqual({
-      total_rows: 51,
-      valid_rows: 51,
-      imported_rows: 51,
-      created: 51,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      real51.body,
+      {
+        total_rows: 51,
+        valid_rows: 51,
+        imported_rows: 51,
+        created: 51,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'real51 body must equal the expected value (body withheld)',
+    );
     const m1Mods51 = await testApp.db
       .select()
       .from(equipmentModules)
@@ -806,19 +851,23 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeAllBad = await getMaxAuditId(testApp);
     const resAllBad = await postModulesImport(testApp, admin, allBadBuf, 'VALID_ONLY', 'false');
     expect(resAllBad.status).toBe(200);
-    expect(resAllBad.body).toEqual({
-      total_rows: 2,
-      valid_rows: 0,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [
-        expect.objectContaining({ row: 2, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
-        expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'CELL_MUST_BE_TEXT' }),
-      ],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resAllBad.body,
+      {
+        total_rows: 2,
+        valid_rows: 0,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [
+          expect.objectContaining({ row: 2, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
+          expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'CELL_MUST_BE_TEXT' }),
+        ],
+        warnings: [],
+      },
+      'resAllBad body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await getAuditAfter(testApp, auditBeforeAllBad),
       [],
@@ -837,18 +886,22 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const snapBeforeAon = await snapshotAllTables(testApp);
     const resAon = await postModulesImport(testApp, admin, mixedBuf, 'ALL_OR_NOTHING', 'false');
     expect(resAon.status).toBe(200);
-    expect(resAon.body).toEqual({
-      total_rows: 3,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [
-        expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
-      ],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resAon.body,
+      {
+        total_rows: 3,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [
+          expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
+        ],
+        warnings: [],
+      },
+      'resAon body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await snapshotAllTables(testApp),
       snapBeforeAon,
@@ -859,19 +912,23 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeVo = await getMaxAuditId(testApp);
     const resVo = await postModulesImport(testApp, admin, mixedBuf, 'VALID_ONLY', 'false');
     expect(resVo.status).toBe(200);
-    expect(resVo.body).toEqual({
-      total_rows: 3,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [
-        expect.objectContaining({ row: 2, column: null, code: 'EQUIPMENT_HAS_ERRORS' }),
-        expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
-      ],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resVo.body,
+      {
+        total_rows: 3,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [
+          expect.objectContaining({ row: 2, column: null, code: 'EQUIPMENT_HAS_ERRORS' }),
+          expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
+        ],
+        warnings: [],
+      },
+      'resVo body must equal the expected value (body withheld)',
+    );
 
     const m1Final = await testApp.db
       .select()
@@ -1066,16 +1123,20 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       const auditBefore = await getMaxAuditId(testApp);
       const res = await postModulesImport(testApp, admin, buf4k, 'VALID_ONLY', 'false');
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({
-        total_rows: 4_000,
-        valid_rows: 4_000,
-        imported_rows: 4_000,
-        created: 4_000,
-        updated: 0,
-        branches_created: [],
-        errors: [],
-        warnings: [],
-      });
+      expectSafeEqual(
+        res.body,
+        {
+          total_rows: 4_000,
+          valid_rows: 4_000,
+          imported_rows: 4_000,
+          created: 4_000,
+          updated: 0,
+          branches_created: [],
+          errors: [],
+          warnings: [],
+        },
+        'res body must equal the expected value (body withheld)',
+      );
 
       const inserted4k = await testApp.db
         .select({ sparepart_code: equipmentModules.sparepart_code })
@@ -1169,13 +1230,17 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
           // Must return 200 REF_NOT_FOUND immediately (NOT 429 LOCK_TIMEOUT, NOT waiting on blocker!)
           expect(res.status).toBe(200);
           expect(elapsedMs).toBeLessThan(3_000);
-          expect((res.body as ImportResult).errors).toEqual([
-            expect.objectContaining({
-              row: 2,
-              column: 'equipment_serial_no',
-              code: 'REF_NOT_FOUND',
-            }),
-          ]);
+          expectSafeEqual(
+            (res.body as ImportResult).errors,
+            [
+              expect.objectContaining({
+                row: 2,
+                column: 'equipment_serial_no',
+                code: 'REF_NOT_FOUND',
+              }),
+            ],
+            'res body must equal the expected value (body withheld)',
+          );
         } finally {
           releaseBlocker.resolve();
           await blocker;

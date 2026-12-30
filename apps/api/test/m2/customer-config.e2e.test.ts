@@ -6,6 +6,7 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { configVersionOf, errorOf, staleVersion } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 
 describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -392,7 +393,11 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
     // Approved behaviour change (#153): the second first save is stale instead of overwriting.
     expect([resA.status, resB.status].sort()).toEqual([200, 409]);
     const [winner, loser] = resA.status === 200 ? [payloadA, resB] : [payloadB, resA];
-    expect(errorOf({ status: loser.status, body: loser.body as unknown })).toEqual(staleVersion(1));
+    expectSafeEqual(
+      errorOf({ status: loser.status, body: loser.body as unknown }),
+      staleVersion(1),
+      'loser body must equal the expected value (body withheld)',
+    );
 
     const finalGet = await request(server)
       .get(`/api/v1/customers/${freshId}/config`)

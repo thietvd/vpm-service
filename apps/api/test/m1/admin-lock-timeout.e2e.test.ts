@@ -7,6 +7,7 @@ import { auditLog, teams, users } from '../../src/modules/m1-platform/schema.js'
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 
@@ -245,10 +246,14 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
     expect(waiter).not.toBeNull();
     expect(waiter!.pid).not.toBe(blockerPid);
     expect(res.status).toBe(429);
-    expect(res.body).toMatchObject({
-      code: 'RATE_LIMITED',
-      details: { reason: 'LOCK_TIMEOUT' },
-    });
+    expectSafeMatch(
+      res.body,
+      {
+        code: 'RATE_LIMITED',
+        details: { reason: 'LOCK_TIMEOUT' },
+      },
+      'res body must match the expected value (body withheld)',
+    );
     expect(typeof (res.body as { message?: unknown }).message).toBe('string');
     expect(responseAt).toBeLessThan(blockerReleasedAt);
     expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
@@ -323,10 +328,14 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
     expect(waiter).not.toBeNull();
     expect(waiter!.pid).not.toBe(blockerPid);
     expect(res.status).toBe(429);
-    expect(res.body).toMatchObject({
-      code: 'RATE_LIMITED',
-      details: { reason: 'LOCK_TIMEOUT' },
-    });
+    expectSafeMatch(
+      res.body,
+      {
+        code: 'RATE_LIMITED',
+        details: { reason: 'LOCK_TIMEOUT' },
+      },
+      'res body must match the expected value (body withheld)',
+    );
     expect(responseAt).toBeLessThan(blockerReleasedAt);
     expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
@@ -395,10 +404,14 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
     expect(waiter).not.toBeNull();
     expect(waiter!.pid).not.toBe(blockerPid);
     expect(res.status).toBe(429);
-    expect(res.body).toMatchObject({
-      code: 'RATE_LIMITED',
-      details: { reason: 'LOCK_TIMEOUT' },
-    });
+    expectSafeMatch(
+      res.body,
+      {
+        code: 'RATE_LIMITED',
+        details: { reason: 'LOCK_TIMEOUT' },
+      },
+      'res body must match the expected value (body withheld)',
+    );
     expect(responseAt).toBeLessThan(blockerReleasedAt);
     expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 

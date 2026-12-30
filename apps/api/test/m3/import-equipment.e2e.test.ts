@@ -23,6 +23,7 @@ import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '..
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 async function buildXlsx(headers: string[], dataRows: Row[]): Promise<Buffer> {
   const headerRow: Row = headers.map((h) => ({ value: h, type: String }));
@@ -311,10 +312,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .field('f5', 'b')
       .field('f6', 'c');
     expect(tooManyFieldsRes.status).toBe(400);
-    expect(tooManyFieldsRes.body).toEqual({
-      code: 'VALIDATION_FAILED',
-      message: 'Too many fields',
-    });
+    expectSafeEqual(
+      tooManyFieldsRes.body,
+      {
+        code: 'VALIDATION_FAILED',
+        message: 'Too many fields',
+      },
+      'tooManyFieldsRes body must equal the expected value (body withheld)',
+    );
 
     // 6b. parts > 6 (1 valid file + 2 valid fields + 4 non-form-data parts = 7 parts; files=1 <= 1, fields=2 <= 5, ONLY parts exceeds 6!)
     // If parts: 6 is removed, busboy skips non-form-data parts and this request returns 200 -> test goes RED!
@@ -342,10 +347,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .set('Content-Type', `multipart/form-data; boundary=${boundary}`)
       .send(rawPartsBody);
     expect(tooManyPartsRes.status).toBe(400);
-    expect(tooManyPartsRes.body).toEqual({
-      code: 'VALIDATION_FAILED',
-      message: 'Too many parts',
-    });
+    expectSafeEqual(
+      tooManyPartsRes.body,
+      {
+        code: 'VALIDATION_FAILED',
+        message: 'Too many parts',
+      },
+      'tooManyPartsRes body must equal the expected value (body withheld)',
+    );
 
     // 6c. fieldSize > 1024 on valid 'mode' field (all other parts valid -> hits Multer fieldSize limit, NOT Zod!)
     const bigFieldRes = await request(f.testApp.app.getHttpServer())
@@ -356,10 +365,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .field('dry_run', 'false')
       .attach('file', validBuf, 'equipment.xlsx');
     expect(bigFieldRes.status).toBe(400);
-    expect(bigFieldRes.body).toEqual({
-      code: 'VALIDATION_FAILED',
-      message: 'Field value too long - mode',
-    });
+    expectSafeEqual(
+      bigFieldRes.body,
+      {
+        code: 'VALIDATION_FAILED',
+        message: 'Field value too long - mode',
+      },
+      'bigFieldRes body must equal the expected value (body withheld)',
+    );
 
     // 6d. files > 1 (2 valid files on 'file', only 2 fields -> parts=4 <= 6, ONLY files exceeds 1)
     const twoFilesRes = await request(f.testApp.app.getHttpServer())
@@ -371,10 +384,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .attach('file', validBuf, 'a.xlsx')
       .attach('file', validBuf, 'b.xlsx');
     expect(twoFilesRes.status).toBe(400);
-    expect(twoFilesRes.body).toEqual({
-      code: 'VALIDATION_FAILED',
-      message: 'Too many files',
-    });
+    expectSafeEqual(
+      twoFilesRes.body,
+      {
+        code: 'VALIDATION_FAILED',
+        message: 'Too many files',
+      },
+      'twoFilesRes body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Tệp không hợp lệ', await countRows(f.testApp), before);
 
     // 7. Sensitive column check runs BEFORE 20,000-row limit (Astra 3): 20,001 rows + sales_price without view_sensitive -> 403 (NOT 400)
@@ -435,7 +452,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(longLabelRes.status).toBe(200);
-    expect(longLabelRes.body).toMatchObject({ created: 1, errors: [] });
+    expectSafeMatch(
+      longLabelRes.body,
+      { created: 1, errors: [] },
+      'longLabelRes body must match the expected value (body withheld)',
+    );
     const [longEq] = await f.testApp.db
       .select()
       .from(equipment)
@@ -644,16 +665,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(dryNewRes.status).toBe(200);
-    expect(dryNewRes.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN Mới' }],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      dryNewRes.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN Mới' }],
+        errors: [],
+        warnings: [],
+      },
+      'dryNewRes body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử tạo chi nhánh', await countRows(f.testApp), beforeDry);
 
     const auditBeforeNewBr = await getMaxAuditId(f.testApp);
@@ -663,16 +688,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(realNewRes.status).toBe(200);
-    expect(realNewRes.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN Mới' }],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      realNewRes.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN Mới' }],
+        errors: [],
+        warnings: [],
+      },
+      'realNewRes body must equal the expected value (body withheld)',
+    );
     const [cnMoi] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN Mới'));
     const [mPerm2] = await f.testApp.db
       .select()
@@ -779,16 +808,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(res1Dry.status).toBe(200);
-    expect(res1Dry.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res1Dry.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res1Dry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử tạo thiết bị', await countRows(f.testApp), beforeCreateDry);
 
     const auditBeforeCreate = await getMaxAuditId(f.testApp);
@@ -798,16 +831,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(res1.status).toBe(200);
-    expect(res1.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res1.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res1 body must equal the expected value (body withheld)',
+    );
 
     const [m1] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'M1'));
     expect(m1?.equipment_status).toBeNull();
@@ -866,16 +903,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(res2Dry.status).toBe(200);
-    expect(res2Dry.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res2Dry.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res2Dry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử cập nhật', await countRows(f.testApp), beforeUpdateDry);
 
     const auditBeforeUpdate = await getMaxAuditId(f.testApp);
@@ -885,16 +926,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(res2.status).toBe(200);
-    expect(res2.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 0,
-      updated: 1,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res2.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 0,
+        updated: 1,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res2 body must equal the expected value (body withheld)',
+    );
 
     const [m1After] = await f.testApp.db.select().from(equipment).where(eq(equipment.id, m1!.id));
     expect(m1After?.branch_id).toBe(oldBranch!.id);
@@ -1105,9 +1150,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(numSnRes.status).toBe(200);
-    expect((numSnRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'serial_no', code: 'CELL_MUST_BE_TEXT' }),
-    ]);
+    expectSafeEqual(
+      (numSnRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'serial_no', code: 'CELL_MUST_BE_TEXT' })],
+      'numSnRes body must equal the expected value (body withheld)',
+    );
     expect(isDeepStrictEqual(await countRows(f.testApp), beforeNumSn)).toBe(true);
 
     const auditBeforeText00123 = await getMaxAuditId(f.testApp);
@@ -1120,7 +1167,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(text00123Res.status).toBe(200);
-    expect(text00123Res.body).toMatchObject({ updated: 1, created: 0, errors: [] });
+    expectSafeMatch(
+      text00123Res.body,
+      { updated: 1, created: 0, errors: [] },
+      'text00123Res body must match the expected value (body withheld)',
+    );
     const [sn123After] = await f.testApp.db
       .select()
       .from(equipment)
@@ -1172,18 +1223,26 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(res1.status).toBe(200);
-    expect(res1.body).toMatchObject({
-      total_rows: 2,
-      valid_rows: 0,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-    });
-    expect((res1.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_type', code: 'VALIDATION_FAILED' }),
-      expect.objectContaining({ row: 3, column: 'branch_name', code: 'VALIDATION_FAILED' }),
-    ]);
+    expectSafeMatch(
+      res1.body,
+      {
+        total_rows: 2,
+        valid_rows: 0,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+      },
+      'res1 body must match the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      (res1.body as ImportResult).errors,
+      [
+        expect.objectContaining({ row: 2, column: 'equipment_type', code: 'VALIDATION_FAILED' }),
+        expect.objectContaining({ row: 3, column: 'branch_name', code: 'VALIDATION_FAILED' }),
+      ],
+      'res1 body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Dữ liệu tạo không hợp lệ', await countRows(f.testApp), before1);
 
     // 2. Duplicate S/N in file (rows 2 & 3) + unknown customer (row 4)
@@ -1200,11 +1259,15 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(res2.status).toBe(200);
-    expect((res2.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'serial_no', code: 'DUPLICATE_IN_FILE' }),
-      expect.objectContaining({ row: 3, column: 'serial_no', code: 'DUPLICATE_IN_FILE' }),
-      expect.objectContaining({ row: 4, column: 'customer_name', code: 'REF_NOT_FOUND' }),
-    ]);
+    expectSafeEqual(
+      (res2.body as ImportResult).errors,
+      [
+        expect.objectContaining({ row: 2, column: 'serial_no', code: 'DUPLICATE_IN_FILE' }),
+        expect.objectContaining({ row: 3, column: 'serial_no', code: 'DUPLICATE_IN_FILE' }),
+        expect.objectContaining({ row: 4, column: 'customer_name', code: 'REF_NOT_FOUND' }),
+      ],
+      'res2 body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Trùng số sê-ri', await countRows(f.testApp), before1);
 
     // 3. Scope (HN manager importing HCM machine / moving HN machine to HCM) + inactive SLA S1 + EQUIPMENT_HAS_CONTACTS + BRANCH_NOT_OF_CUSTOMER
@@ -1319,17 +1382,25 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       expect(res.status).toBe(200);
       expect((res.body as ImportResult).valid_rows).toBe(0);
       expect((res.body as ImportResult).imported_rows).toBe(0);
-      expect((res.body as ImportResult).errors).toEqual([
-        expect.objectContaining({ row: 2, column: 'serial_no', code: 'OUT_OF_SCOPE' }),
-        expect.objectContaining({ row: 3, column: 'station_name', code: 'OUT_OF_SCOPE' }),
-        expect.objectContaining({ row: 4, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
-        expect.objectContaining({
-          row: 5,
-          column: 'customer_name',
-          code: 'EQUIPMENT_HAS_CONTACTS',
-        }),
-        expect.objectContaining({ row: 6, column: 'branch_name', code: 'BRANCH_NOT_OF_CUSTOMER' }),
-      ]);
+      expectSafeEqual(
+        (res.body as ImportResult).errors,
+        [
+          expect.objectContaining({ row: 2, column: 'serial_no', code: 'OUT_OF_SCOPE' }),
+          expect.objectContaining({ row: 3, column: 'station_name', code: 'OUT_OF_SCOPE' }),
+          expect.objectContaining({ row: 4, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
+          expect.objectContaining({
+            row: 5,
+            column: 'customer_name',
+            code: 'EQUIPMENT_HAS_CONTACTS',
+          }),
+          expect.objectContaining({
+            row: 6,
+            column: 'branch_name',
+            code: 'BRANCH_NOT_OF_CUSTOMER',
+          }),
+        ],
+        'res body must equal the expected value (body withheld)',
+      );
     }
     expectSameSnapshot('Lỗi phạm vi và liên kết', await countRows(f.testApp), beforeScope);
   });
@@ -1394,7 +1465,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         dry_run: 'true',
       });
       expect(dry.status).toBe(200);
-      expect((dry.body as ImportResult).errors).toEqual([]);
+      expectSafeEqual(
+        (dry.body as ImportResult).errors,
+        [],
+        'dry body must equal the expected value (body withheld)',
+      );
       expectSameSnapshot('Chạy thử không được ghi', await countRows(f.testApp), before);
 
       const real = await postEquipmentImport(f.testApp, f.admin, buf, {
@@ -1402,7 +1477,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         dry_run: 'false',
       });
       expect(real.status).toBe(200);
-      expect(real.body).toMatchObject({ errors: [], imported_rows: 1, created: 0, updated: 1 });
+      expectSafeMatch(
+        real.body,
+        { errors: [], imported_rows: 1, created: 0, updated: 1 },
+        'real body must match the expected value (body withheld)',
+      );
 
       const [after] = await f.testApp.db
         .select()
@@ -1452,10 +1531,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'false',
     });
     expect(res.status).toBe(200);
-    expect((res.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
-      expect.objectContaining({ row: 3, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
-    ]);
+    expectSafeEqual(
+      (res.body as ImportResult).errors,
+      [
+        expect.objectContaining({ row: 2, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
+        expect.objectContaining({ row: 3, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
+      ],
+      'res body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Gán mức SLA đã ngừng', await countRows(f.testApp), before);
   });
 
@@ -1501,16 +1584,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(res1Dry.status).toBe(200);
-    expect(res1Dry.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res1Dry.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res1Dry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử khớp chi nhánh', await countRows(f.testApp), beforeRes1Dry);
 
     const auditBeforeHs1 = await getMaxAuditId(f.testApp);
@@ -1520,16 +1607,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(res1.status).toBe(200);
-    expect(res1.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res1.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res1 body must equal the expected value (body withheld)',
+    );
     const [mHs1] = await f.testApp.db
       .select()
       .from(equipment)
@@ -1596,9 +1687,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         create_missing_branches: 'true',
       });
       expect(resAmbig.status).toBe(200);
-      expect((resAmbig.body as ImportResult).errors).toEqual([
-        expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_AMBIGUOUS' }),
-      ]);
+      expectSafeEqual(
+        (resAmbig.body as ImportResult).errors,
+        [expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_AMBIGUOUS' })],
+        'resAmbig body must equal the expected value (body withheld)',
+      );
       expectSameSnapshot('Chi nhánh trùng tên', await countRows(f.testApp), beforeAmbig);
     }
 
@@ -1639,10 +1732,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         create_missing_branches: 'false',
       });
       expect(resOff.status).toBe(200);
-      expect((resOff.body as ImportResult).errors).toEqual([
-        expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_NOT_FOUND' }),
-        expect.objectContaining({ row: 3, column: 'branch_name', code: 'REF_NOT_FOUND' }),
-      ]);
+      expectSafeEqual(
+        (resOff.body as ImportResult).errors,
+        [
+          expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_NOT_FOUND' }),
+          expect.objectContaining({ row: 3, column: 'branch_name', code: 'REF_NOT_FOUND' }),
+        ],
+        'resOff body must equal the expected value (body withheld)',
+      );
       expectSameSnapshot('Tắt tạo chi nhánh', await countRows(f.testApp), beforeOff);
     }
 
@@ -1653,16 +1750,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resOnDry.status).toBe(200);
-    expect(resOnDry.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resOnDry.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [],
+        warnings: [],
+      },
+      'resOnDry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử tạo chi nhánh mới', await countRows(f.testApp), beforeOnDry);
 
     const auditBeforeOn = await getMaxAuditId(f.testApp);
@@ -1672,16 +1773,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resOn.status).toBe(200);
-    expect(resOn.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 2,
-      created: 2,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resOn.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 2,
+        created: 2,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [],
+        warnings: [],
+      },
+      'resOn body must equal the expected value (body withheld)',
+    );
 
     const [mCna1] = await f.testApp.db
       .select()
@@ -1821,19 +1926,23 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resTwoCustDry.status).toBe(200);
-    expect(resTwoCustDry.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [
-        { customer_name: 'KH A', branch_name: 'CN Chung' },
-        { customer_name: 'KH B', branch_name: 'CN Chung' },
-      ],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resTwoCustDry.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [
+          { customer_name: 'KH A', branch_name: 'CN Chung' },
+          { customer_name: 'KH B', branch_name: 'CN Chung' },
+        ],
+        errors: [],
+        warnings: [],
+      },
+      'resTwoCustDry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử hai khách hàng', await countRows(f.testApp), beforeTwoCustDry);
 
     const auditBeforeTwoCust = await getMaxAuditId(f.testApp);
@@ -1843,10 +1952,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resTwoCust.status).toBe(200);
-    expect((resTwoCust.body as ImportResult).branches_created).toEqual([
-      { customer_name: 'KH A', branch_name: 'CN Chung' },
-      { customer_name: 'KH B', branch_name: 'CN Chung' },
-    ]);
+    expectSafeEqual(
+      (resTwoCust.body as ImportResult).branches_created,
+      [
+        { customer_name: 'KH A', branch_name: 'CN Chung' },
+        { customer_name: 'KH B', branch_name: 'CN Chung' },
+      ],
+      'resTwoCust body must equal the expected value (body withheld)',
+    );
     const [mChungA] = await f.testApp.db
       .select()
       .from(equipment)
@@ -2024,19 +2137,23 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resBtDry.status).toBe(200);
-    expect(resBtDry.body).toEqual({
-      total_rows: 3,
-      valid_rows: 1,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN TypeErr' }],
-      errors: [
-        expect.objectContaining({ row: 2, column: 'branch_type', code: 'CATALOG_CODE_UNKNOWN' }),
-        expect.objectContaining({ row: 3, column: 'branch_type', code: 'CATALOG_CODE_INACTIVE' }),
-      ],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resBtDry.body,
+      {
+        total_rows: 3,
+        valid_rows: 1,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN TypeErr' }],
+        errors: [
+          expect.objectContaining({ row: 2, column: 'branch_type', code: 'CATALOG_CODE_UNKNOWN' }),
+          expect.objectContaining({ row: 3, column: 'branch_type', code: 'CATALOG_CODE_INACTIVE' }),
+        ],
+        warnings: [],
+      },
+      'resBtDry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử sai loại chi nhánh', await countRows(f.testApp), beforeBtDry);
 
     const auditBeforeBt = await getMaxAuditId(f.testApp);
@@ -2046,19 +2163,27 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resBt.status).toBe(200);
-    expect(resBt.body).toMatchObject({
-      total_rows: 3,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN TypeErr' }],
-      warnings: [],
-    });
-    expect((resBt.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'branch_type', code: 'CATALOG_CODE_UNKNOWN' }),
-      expect.objectContaining({ row: 3, column: 'branch_type', code: 'CATALOG_CODE_INACTIVE' }),
-    ]);
+    expectSafeMatch(
+      resBt.body,
+      {
+        total_rows: 3,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN TypeErr' }],
+        warnings: [],
+      },
+      'resBt body must match the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      (resBt.body as ImportResult).errors,
+      [
+        expect.objectContaining({ row: 2, column: 'branch_type', code: 'CATALOG_CODE_UNKNOWN' }),
+        expect.objectContaining({ row: 3, column: 'branch_type', code: 'CATALOG_CODE_INACTIVE' }),
+      ],
+      'resBt body must equal the expected value (body withheld)',
+    );
     const [createdBt] = await f.testApp.db
       .select()
       .from(branches)
@@ -2178,20 +2303,24 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resBtOkDry.status).toBe(200);
-    expect(resBtOkDry.body).toEqual({
-      total_rows: 3,
-      valid_rows: 3,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [
-        { customer_name: 'KH A', branch_name: 'CN T1' },
-        { customer_name: 'KH A', branch_name: 'CN T2' },
-        { customer_name: 'KH A', branch_name: 'CN T3' },
-      ],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resBtOkDry.body,
+      {
+        total_rows: 3,
+        valid_rows: 3,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [
+          { customer_name: 'KH A', branch_name: 'CN T1' },
+          { customer_name: 'KH A', branch_name: 'CN T2' },
+          { customer_name: 'KH A', branch_name: 'CN T3' },
+        ],
+        errors: [],
+        warnings: [],
+      },
+      'resBtOkDry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử đúng loại chi nhánh', await countRows(f.testApp), beforeBtOkDry);
 
     const auditBeforeBtOk = await getMaxAuditId(f.testApp);
@@ -2201,7 +2330,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(resBtOk.status).toBe(200);
-    expect((resBtOk.body as ImportResult).errors).toEqual([]);
+    expectSafeEqual(
+      (resBtOk.body as ImportResult).errors,
+      [],
+      'resBtOk body must equal the expected value (body withheld)',
+    );
     const [b1] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T1'));
     const [b2] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T2'));
     const [b3] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T3'));
@@ -2359,23 +2492,27 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(dryRes.status).toBe(200);
-    expect(dryRes.body).toEqual({
-      total_rows: 4,
-      valid_rows: 4,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [],
-      warnings: [
-        expect.objectContaining({
-          row: 5,
-          column: 'branch_address',
-          code: 'BRANCH_VALUE_MISMATCH',
-        }),
-        expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
-      ],
-    });
+    expectSafeEqual(
+      dryRes.body,
+      {
+        total_rows: 4,
+        valid_rows: 4,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [],
+        warnings: [
+          expect.objectContaining({
+            row: 5,
+            column: 'branch_address',
+            code: 'BRANCH_VALUE_MISMATCH',
+          }),
+          expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+        ],
+      },
+      'dryRes body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử gộp dòng', await countRows(f1.testApp), beforeDry);
 
     const auditBeforeReal1 = await getMaxAuditId(f1.testApp);
@@ -2385,23 +2522,27 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(realRes.status).toBe(200);
-    expect(realRes.body).toEqual({
-      total_rows: 4,
-      valid_rows: 4,
-      imported_rows: 4,
-      created: 4,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [],
-      warnings: [
-        expect.objectContaining({
-          row: 5,
-          column: 'branch_address',
-          code: 'BRANCH_VALUE_MISMATCH',
-        }),
-        expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
-      ],
-    });
+    expectSafeEqual(
+      realRes.body,
+      {
+        total_rows: 4,
+        valid_rows: 4,
+        imported_rows: 4,
+        created: 4,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [],
+        warnings: [
+          expect.objectContaining({
+            row: 5,
+            column: 'branch_address',
+            code: 'BRANCH_VALUE_MISMATCH',
+          }),
+          expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+        ],
+      },
+      'realRes body must equal the expected value (body withheld)',
+    );
     const [br1] = await f1.testApp.db.select().from(branches).where(eq(branches.name, 'CN A'));
     expect(br1?.address).toBe('Phố A');
     expect(br1?.type).toBe('ONSITE');
@@ -2542,29 +2683,33 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(swappedDryRes.status).toBe(200);
-    expect(swappedDryRes.body).toEqual({
-      total_rows: 4,
-      valid_rows: 4,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [],
-      warnings: [
-        expect.objectContaining({
-          row: 3,
-          column: 'branch_address',
-          code: 'BRANCH_VALUE_MISMATCH',
-        }),
-        expect.objectContaining({
-          row: 4,
-          column: 'branch_address',
-          code: 'BRANCH_VALUE_MISMATCH',
-        }),
-        expect.objectContaining({ row: 4, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
-        expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
-      ],
-    });
+    expectSafeEqual(
+      swappedDryRes.body,
+      {
+        total_rows: 4,
+        valid_rows: 4,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [],
+        warnings: [
+          expect.objectContaining({
+            row: 3,
+            column: 'branch_address',
+            code: 'BRANCH_VALUE_MISMATCH',
+          }),
+          expect.objectContaining({
+            row: 4,
+            column: 'branch_address',
+            code: 'BRANCH_VALUE_MISMATCH',
+          }),
+          expect.objectContaining({ row: 4, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+          expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+        ],
+      },
+      'swappedDryRes body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử đảo dòng', await countRows(f2.testApp), beforeSwappedDry);
 
     const auditBeforeSwapped = await getMaxAuditId(f2.testApp);
@@ -2574,29 +2719,33 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(swappedRes.status).toBe(200);
-    expect(swappedRes.body).toEqual({
-      total_rows: 4,
-      valid_rows: 4,
-      imported_rows: 4,
-      created: 4,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [],
-      warnings: [
-        expect.objectContaining({
-          row: 3,
-          column: 'branch_address',
-          code: 'BRANCH_VALUE_MISMATCH',
-        }),
-        expect.objectContaining({
-          row: 4,
-          column: 'branch_address',
-          code: 'BRANCH_VALUE_MISMATCH',
-        }),
-        expect.objectContaining({ row: 4, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
-        expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
-      ],
-    });
+    expectSafeEqual(
+      swappedRes.body,
+      {
+        total_rows: 4,
+        valid_rows: 4,
+        imported_rows: 4,
+        created: 4,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [],
+        warnings: [
+          expect.objectContaining({
+            row: 3,
+            column: 'branch_address',
+            code: 'BRANCH_VALUE_MISMATCH',
+          }),
+          expect.objectContaining({
+            row: 4,
+            column: 'branch_address',
+            code: 'BRANCH_VALUE_MISMATCH',
+          }),
+          expect.objectContaining({ row: 4, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+          expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+        ],
+      },
+      'swappedRes body must equal the expected value (body withheld)',
+    );
     const [br2] = await f2.testApp.db.select().from(branches).where(eq(branches.name, 'CN A'));
     expect(br2?.address).toBe('Phố B');
     expect(br2?.type).toBe('OFFSITE');
@@ -2699,16 +2848,22 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(aonDry.status).toBe(200);
-    expect(aonDry.body).toEqual({
-      total_rows: 3,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
-      warnings: [],
-    });
+    expectSafeEqual(
+      aonDry.body,
+      {
+        total_rows: 3,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [
+          expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' }),
+        ],
+        warnings: [],
+      },
+      'aonDry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('ALL_OR_NOTHING chạy thử', await countRows(f.testApp), baseline);
 
     // 2. ALL_OR_NOTHING + dry_run=false -> 0/0/0, branches_created: [], zero DB/audit writes
@@ -2718,7 +2873,11 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(aonReal.status).toBe(200);
-    expect(aonReal.body).toEqual(aonDry.body);
+    expectSafeEqual(
+      aonReal.body,
+      aonDry.body,
+      'aonReal body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('ALL_OR_NOTHING có lỗi', await countRows(f.testApp), baseline);
 
     // 3. VALID_ONLY + dry_run=true -> 0/0/0, lists CN A only, zero DB/audit writes
@@ -2728,16 +2887,22 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(voDry.status).toBe(200);
-    expect(voDry.body).toEqual({
-      total_rows: 3,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
-      warnings: [],
-    });
+    expectSafeEqual(
+      voDry.body,
+      {
+        total_rows: 3,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [
+          expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' }),
+        ],
+        warnings: [],
+      },
+      'voDry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('VALID_ONLY chạy thử', await countRows(f.testApp), baseline);
 
     // 4. Simulate 500 error & unexpected ApiError(422) on M2 after CN A and M1 are written -> full rollback of branches, equipment, audit_log!
@@ -2809,16 +2974,22 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(voReal.status).toBe(200);
     expect(eqLegacySpy).not.toHaveBeenCalled();
     eqLegacySpy.mockRestore();
-    expect(voReal.body).toEqual({
-      total_rows: 3,
-      valid_rows: 2,
-      imported_rows: 2,
-      created: 2,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
-      errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
-      warnings: [],
-    });
+    expectSafeEqual(
+      voReal.body,
+      {
+        total_rows: 3,
+        valid_rows: 2,
+        imported_rows: 2,
+        created: 2,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+        errors: [
+          expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' }),
+        ],
+        warnings: [],
+      },
+      'voReal body must equal the expected value (body withheld)',
+    );
     expectSafeEqual(
       await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN B')),
       [],
@@ -2901,16 +3072,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(aonOkDry.status).toBe(200);
-    expect(aonOkDry.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN C' }],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      aonOkDry.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN C' }],
+        errors: [],
+        warnings: [],
+      },
+      'aonOkDry body must equal the expected value (body withheld)',
+    );
     expectSameSnapshot('Chạy thử tệp hợp lệ', await countRows(f.testApp), beforeAonCleanDry);
 
     const auditBeforeAonOk = await getMaxAuditId(f.testApp);
@@ -2920,16 +3095,20 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       create_missing_branches: 'true',
     });
     expect(aonOk.status).toBe(200);
-    expect(aonOk.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 2,
-      created: 2,
-      updated: 0,
-      branches_created: [{ customer_name: 'KH A', branch_name: 'CN C' }],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      aonOk.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 2,
+        created: 2,
+        updated: 0,
+        branches_created: [{ customer_name: 'KH A', branch_name: 'CN C' }],
+        errors: [],
+        warnings: [],
+      },
+      'aonOk body must equal the expected value (body withheld)',
+    );
     const [cnC] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN C'));
     const [eqC4] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C4'));
     const [eqC5] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C5'));

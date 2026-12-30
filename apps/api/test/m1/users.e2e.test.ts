@@ -33,6 +33,7 @@ import {
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 function hasNoPasswordHash(value: unknown): boolean {
   return value !== null && value !== undefined && !('password_hash' in Object(value));
@@ -221,7 +222,11 @@ describe(
           all_stations: false,
         });
       expect(dupRes.status).toBe(409);
-      expect(dupRes.body).toMatchObject({ code: 'CONFLICT', details: { field: 'username' } });
+      expectSafeMatch(
+        dupRes.body,
+        { code: 'CONFLICT', details: { field: 'username' } },
+        'dupRes body must match the expected value (body withheld)',
+      );
 
       // A7: Internal user without CUSTOMER_SIGNER with all_stations=false and station_ids=[] -> 400 on POST and PUT
       const postNoStations = await request(server)
@@ -237,7 +242,11 @@ describe(
           all_stations: false,
         });
       expect(postNoStations.status).toBe(400);
-      expect(postNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      expectSafeMatch(
+        postNoStations.body,
+        { code: 'VALIDATION_FAILED' },
+        'postNoStations body must match the expected value (body withheld)',
+      );
 
       const putNoStations = await request(server)
         .put(`/api/v1/users/${body.user.id}`)
@@ -253,7 +262,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', body.user.id),
         });
       expect(putNoStations.status).toBe(400);
-      expect(putNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      expectSafeMatch(
+        putNoStations.body,
+        { code: 'VALIDATION_FAILED' },
+        'putNoStations body must match the expected value (body withheld)',
+      );
     });
 
     it('requires all_stations=true for every user holding ADMIN (422 ADMIN_REQUIRES_ALL_STATIONS)', async () => {
@@ -274,7 +287,11 @@ describe(
           all_stations: false,
         });
       expect(createLimited.status).toBe(422);
-      expect(createLimited.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      expectSafeMatch(
+        createLimited.body,
+        { code: 'ADMIN_REQUIRES_ALL_STATIONS' },
+        'createLimited body must match the expected value (body withheld)',
+      );
       const notCreated = await testApp.db
         .select({ id: users.id })
         .from(users)
@@ -312,7 +329,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', adminId),
         });
       expect(dropAll.status).toBe(422);
-      expect(dropAll.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      expectSafeMatch(
+        dropAll.body,
+        { code: 'ADMIN_REQUIRES_ALL_STATIONS' },
+        'dropAll body must match the expected value (body withheld)',
+      );
       const [still] = await testApp.db
         .select({ all_stations: users.all_stations })
         .from(users)
@@ -348,7 +369,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', engId),
         });
       expect(promote.status).toBe(422);
-      expect(promote.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      expectSafeMatch(
+        promote.body,
+        { code: 'ADMIN_REQUIRES_ALL_STATIONS' },
+        'promote body must match the expected value (body withheld)',
+      );
 
       const promoteOk = await request(server)
         .put(`/api/v1/users/${engId}`)
@@ -400,7 +425,11 @@ describe(
           all_stations: false,
         });
       expect(missingCustomer.status).toBe(422);
-      expect(missingCustomer.body).toMatchObject({ code: 'SIGNER_CUSTOMER_REQUIRED' });
+      expectSafeMatch(
+        missingCustomer.body,
+        { code: 'SIGNER_CUSTOMER_REQUIRED' },
+        'missingCustomer body must match the expected value (body withheld)',
+      );
 
       const withStations = await request(server)
         .post('/api/v1/users')
@@ -416,7 +445,11 @@ describe(
           customer_id: 10,
         });
       expect(withStations.status).toBe(422);
-      expect(withStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
+      expectSafeMatch(
+        withStations.body,
+        { code: 'SIGNER_NO_STATIONS' },
+        'withStations body must match the expected value (body withheld)',
+      );
 
       const withAllStations = await request(server)
         .post('/api/v1/users')
@@ -432,7 +465,11 @@ describe(
           customer_id: 10,
         });
       expect(withAllStations.status).toBe(422);
-      expect(withAllStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
+      expectSafeMatch(
+        withAllStations.body,
+        { code: 'SIGNER_NO_STATIONS' },
+        'withAllStations body must match the expected value (body withheld)',
+      );
 
       const multiRole = await request(server)
         .post('/api/v1/users')
@@ -448,7 +485,11 @@ describe(
           customer_id: 10,
         });
       expect(multiRole.status).toBe(422);
-      expect(multiRole.body).toMatchObject({ code: 'SIGNER_ROLE_EXCLUSIVE' });
+      expectSafeMatch(
+        multiRole.body,
+        { code: 'SIGNER_ROLE_EXCLUSIVE' },
+        'multiRole body must match the expected value (body withheld)',
+      );
 
       const coordWithCust = await request(server)
         .post('/api/v1/users')
@@ -464,7 +505,11 @@ describe(
           customer_id: 10,
         });
       expect(coordWithCust.status).toBe(422);
-      expect(coordWithCust.body).toMatchObject({ code: 'CUSTOMER_ONLY_FOR_SIGNER' });
+      expectSafeMatch(
+        coordWithCust.body,
+        { code: 'CUSTOMER_ONLY_FOR_SIGNER' },
+        'coordWithCust body must match the expected value (body withheld)',
+      );
 
       const signerCust = await insertTestCustomer(testApp.db, { name: 'Signer Bank' });
       const validSigner = await request(server)
@@ -481,12 +526,16 @@ describe(
           customer_id: signerCust.id,
         });
       expect(validSigner.status).toBe(201);
-      expect((validSigner.body as { user: Record<string, unknown> }).user).toMatchObject({
-        roles: ['CUSTOMER_SIGNER'],
-        customer_id: signerCust.id,
-        station_ids: [],
-        all_stations: false,
-      });
+      expectSafeMatch(
+        (validSigner.body as { user: Record<string, unknown> }).user,
+        {
+          roles: ['CUSTOMER_SIGNER'],
+          customer_id: signerCust.id,
+          station_ids: [],
+          all_stations: false,
+        },
+        'validSigner body must match the expected value (body withheld)',
+      );
     });
 
     it('revokes sessions on reset-password (with strict empty body A9) and lock, masks password_hash, and never leaks temp_password', async () => {
@@ -506,7 +555,11 @@ describe(
         .set('X-CSRF-Token', adminUser.csrfToken)
         .send({ extra: 1 });
       expect(badBodyReset.status).toBe(400);
-      expect(badBodyReset.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      expectSafeMatch(
+        badBodyReset.body,
+        { code: 'VALIDATION_FAILED' },
+        'badBodyReset body must match the expected value (body withheld)',
+      );
 
       // Target's session is still valid after rejected reset
       expect((await request(server).get('/api/v1/me').set('Cookie', target.cookie)).status).toBe(
@@ -535,7 +588,11 @@ describe(
       // Old session immediately gets 401
       const oldSessionRes = await request(server).get('/api/v1/me').set('Cookie', target.cookie);
       expect(oldSessionRes.status).toBe(401);
-      expect(oldSessionRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      expectSafeMatch(
+        oldSessionRes.body,
+        { code: 'UNAUTHENTICATED' },
+        'oldSessionRes body must match the expected value (body withheld)',
+      );
 
       // DB flags updated and audit_log masked
       const [dbTarget] = await testApp.db
@@ -609,7 +666,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', adminUser.id),
         });
       expect(removeRoleRes.status).toBe(422);
-      expect(removeRoleRes.body).toMatchObject({ code: 'LAST_ADMIN' });
+      expectSafeMatch(
+        removeRoleRes.body,
+        { code: 'LAST_ADMIN' },
+        'removeRoleRes body must match the expected value (body withheld)',
+      );
 
       const lockLastRes = await request(server)
         .put(`/api/v1/users/${adminUser.id}`)
@@ -625,7 +686,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', adminUser.id),
         });
       expect(lockLastRes.status).toBe(422);
-      expect(lockLastRes.body).toMatchObject({ code: 'LAST_ADMIN' });
+      expectSafeMatch(
+        lockLastRes.body,
+        { code: 'LAST_ADMIN' },
+        'lockLastRes body must match the expected value (body withheld)',
+      );
 
       // Create a second real ADMIN; both concurrently attempt to self-demote so neither revokes the other's
       // permission before entering the transaction. Advisory lock serializes them: one gets 200, one gets 422.
@@ -679,7 +744,11 @@ describe(
         const statuses = [res1.status, res2.status].sort((a, b) => a - b);
         expect(statuses).toEqual([200, 422]);
         const rejected = res1.status === 422 ? res1 : res2;
-        expect(rejected.body).toMatchObject({ code: 'LAST_ADMIN' });
+        expectSafeMatch(
+          rejected.body,
+          { code: 'LAST_ADMIN' },
+          'rejected body must match the expected value (body withheld)',
+        );
         survivingAdmin = res1.status === 422 ? adminUser : secondAdmin;
 
         const [adminRole] = await testApp.db
@@ -741,7 +810,11 @@ describe(
       // COORD cannot access /users
       const coordGet = await request(server).get('/api/v1/users').set('Cookie', coordUser.cookie);
       expect(coordGet.status).toBe(403);
-      expect(coordGet.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        coordGet.body,
+        { code: 'FORBIDDEN' },
+        'coordGet body must match the expected value (body withheld)',
+      );
 
       // Create custom roles:
       // - USER_MGR_LOCAL (user.manage only)
@@ -1074,7 +1147,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', globalNonAdminMgr.id),
         });
       expect(selfAddAdmin.status).toBe(403);
-      expect(selfAddAdmin.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        selfAddAdmin.body,
+        { code: 'FORBIDDEN' },
+        'selfAddAdmin body must match the expected value (body withheld)',
+      );
 
       // A2 + A5: Non-ADMIN manager trying to assign SETTINGS_ROLE (has settings.manage which caller lacks) -> 403 without Argon2
       const postEscalateRole = await request(server)
@@ -1090,7 +1167,11 @@ describe(
           all_stations: false,
         });
       expect(postEscalateRole.status).toBe(403);
-      expect(postEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        postEscalateRole.body,
+        { code: 'FORBIDDEN' },
+        'postEscalateRole body must match the expected value (body withheld)',
+      );
       expect(hashSpy.mock.calls.length).toBe(0);
 
       const putEscalateRole = await request(server)
@@ -1107,7 +1188,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', inScopeEng.id),
         });
       expect(putEscalateRole.status).toBe(403);
-      expect(putEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        putEscalateRole.body,
+        { code: 'FORBIDDEN' },
+        'putEscalateRole body must match the expected value (body withheld)',
+      );
 
       // B2: GET /users?station_id=X with out-of-scope or non-existent station -> 404
       expect(
@@ -1259,7 +1344,11 @@ describe(
         : await reset();
       expect(hashSpy.mock.calls.length).toBe(1);
       expect(response.status).toBe(404);
-      expect(response.body).toMatchObject({ code: 'NOT_FOUND' });
+      expectSafeMatch(
+        response.body,
+        { code: 'NOT_FOUND' },
+        'response body must match the expected value (body withheld)',
+      );
       expect((await readPassword()) === before).toBe(true);
       const audit = await testApp.db
         .select({ field: auditLog.field })
@@ -1339,7 +1428,11 @@ describe(
         });
         const response = await pending.response;
         expect(response.status).toBe(401);
-        expect(response.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+        expectSafeMatch(
+          response.body,
+          { code: 'UNAUTHENTICATED' },
+          'response body must match the expected value (body withheld)',
+        );
         const [state] = await testApp.db
           .select({
             locked: users.locked,
@@ -1440,7 +1533,11 @@ describe(
       );
       expect(c1Race.blockerResult.status).toBe(200);
       expect(c1Race.waiterResult.status).toBe(403);
-      expect(c1Race.waiterResult.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        c1Race.waiterResult.body,
+        { code: 'FORBIDDEN' },
+        'waiterResult body must match the expected value (body withheld)',
+      );
       const [shouldNotExist] = await testApp.db
         .select({ id: users.id })
         .from(users)
@@ -1483,7 +1580,11 @@ describe(
       );
       expect(lockRace.blockerResult.status).toBe(200);
       expect(lockRace.waiterResult.status).toBe(401);
-      expect(lockRace.waiterResult.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      expectSafeMatch(
+        lockRace.waiterResult.body,
+        { code: 'UNAUTHENTICATED' },
+        'waiterResult body must match the expected value (body withheld)',
+      );
       const [dbMgr1] = await testApp.db
         .select({ locked: users.locked, full_name: users.full_name })
         .from(users)
@@ -1528,7 +1629,11 @@ describe(
       );
       expect(permRace.blockerResult.status).toBe(200);
       expect(permRace.waiterResult.status).toBe(403);
-      expect(permRace.waiterResult.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        permRace.waiterResult.body,
+        { code: 'FORBIDDEN' },
+        'waiterResult body must match the expected value (body withheld)',
+      );
       const [dbVictim] = await testApp.db
         .select({ full_name: users.full_name })
         .from(users)
@@ -1673,10 +1778,14 @@ describe(
           base_version: await versionOf(testApp.db, 'user', subjectUser.id),
         });
       expect(leadRuleFirst.status).toBe(422);
-      expect(leadRuleFirst.body).toMatchObject({
-        code: 'TEAM_LEAD_NOT_ELIGIBLE',
-        details: { team_ids: [ledTeamId] },
-      });
+      expectSafeMatch(
+        leadRuleFirst.body,
+        {
+          code: 'TEAM_LEAD_NOT_ELIGIBLE',
+          details: { team_ids: [ledTeamId] },
+        },
+        'leadRuleFirst body must match the expected value (body withheld)',
+      );
 
       // 3. Omitting team_id keeps existing targetTeamId; passing team_id: null detaches
       //    and still locks existing team in the single FOR SHARE query.
@@ -1788,10 +1897,14 @@ describe(
           }),
       );
       expect(outScopeDetach.result.status).toBe(422);
-      expect(outScopeDetach.result.body).toMatchObject({
-        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
-        details: { user_ids: [attachedEng.id] },
-      });
+      expectSafeMatch(
+        outScopeDetach.result.body,
+        {
+          code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+          details: { user_ids: [attachedEng.id] },
+        },
+        'result body must match the expected value (body withheld)',
+      );
       const outScopeLockQueries = outScopeDetach.queries.filter((q) =>
         /\bfor\s+share\b/i.test(q.sql),
       );

@@ -469,15 +469,17 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .get(`/api/v1/customers/${d54CustomerId}/branches`)
       .set('Cookie', adminUser.cookie);
     expect(list1.status).toBe(200);
-    expect(
+    expectSafeEqual(
       (list1.body as Array<{ name: string; type: string | null }>).map((b) => ({
         name: b.name,
         type: b.type,
       })),
-    ).toEqual([
-      { name: 'CN A', type: null },
-      { name: 'CN B', type: null },
-    ]);
+      [
+        { name: 'CN A', type: null },
+        { name: 'CN B', type: null },
+      ],
+      'list1 branches must equal the expected name and type (body withheld)',
+    );
 
     // Update both to ONSITE
     const upA1 = await request(server)
@@ -543,15 +545,17 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .get(`/api/v1/customers/${d54CustomerId}/branches`)
       .set('Cookie', adminUser.cookie);
     expect(list2.status).toBe(200);
-    expect(
+    expectSafeEqual(
       (list2.body as Array<{ name: string; type: string | null }>).map((b) => ({
         name: b.name,
         type: b.type,
       })),
-    ).toEqual([
-      { name: 'CN A', type: null },
-      { name: 'CN B', type: null },
-    ]);
+      [
+        { name: 'CN A', type: null },
+        { name: 'CN B', type: null },
+      ],
+      'list2 branches must equal the expected name and type (body withheld)',
+    );
 
     const [dbACleared] = await testApp.db
       .select()

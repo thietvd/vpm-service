@@ -16,6 +16,7 @@ import {
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
   let testApp: TestApp;
@@ -162,7 +163,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     ]) {
       const res = await request(server).get(url).set('Cookie', coordHn.cookie);
       expect(res.status).toBe(404);
-      expect(res.body).toMatchObject({ code: 'NOT_FOUND' });
+      expectSafeMatch(
+        res.body,
+        { code: 'NOT_FOUND' },
+        'res body must match the expected value (body withheld)',
+      );
     }
 
     // Lookup for HCM machine -> KHONG_TIM_THAY
@@ -170,14 +175,22 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .get('/api/v1/equipment/lookup?no_type=1&code=SN-SCOPE-HCM')
       .set('Cookie', coordHn.cookie);
     expect(lkHcm.status).toBe(200);
-    expect(lkHcm.body).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
+    expectSafeEqual(
+      lkHcm.body,
+      { result: 'KHONG_TIM_THAY', items: [] },
+      'lkHcm body must equal the expected value (body withheld)',
+    );
 
     // Lookup for HN-1 machine -> TIM_THAY
     const lkHn1 = await request(server)
       .get('/api/v1/equipment/lookup?no_type=1&code=SN-SCOPE-HN1')
       .set('Cookie', coordHn.cookie);
     expect(lkHn1.status).toBe(200);
-    expect(lkHn1.body).toMatchObject({ result: 'TIM_THAY' });
+    expectSafeMatch(
+      lkHn1.body,
+      { result: 'TIM_THAY' },
+      'lkHn1 body must match the expected value (body withheld)',
+    );
 
     // COORD POST /equipment -> 403
     const coordPost = await request(server)
@@ -252,7 +265,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         station_id: stationHcmId,
       });
     expect(createHcm.status).toBe(404);
-    expect(createHcm.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      createHcm.body,
+      { code: 'NOT_FOUND' },
+      'createHcm body must match the expected value (body withheld)',
+    );
 
     // Move HN-1 machine to HCM -> 404
     const moveToHcm = await request(server)
@@ -269,7 +286,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         base_version: await versionOf(testApp.db, 'equipment', eqHn1Id),
       });
     expect(moveToHcm.status).toBe(404);
-    expect(moveToHcm.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      moveToHcm.body,
+      { code: 'NOT_FOUND' },
+      'moveToHcm body must match the expected value (body withheld)',
+    );
 
     // Update HCM machine -> 404
     const updateHcm = await request(server)

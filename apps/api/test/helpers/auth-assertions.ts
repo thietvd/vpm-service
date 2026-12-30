@@ -40,3 +40,12 @@ export function expectUnifiedInvalidCredentials(res: request.Response): void {
     'login failure must return exactly the unified INVALID_CREDENTIALS body (body withheld)',
   );
 }
+
+/** `toMatchObject` on a response body. A failure prints only `fixedMessage`, never the body. */
+export function expectSafeMatch(actual: unknown, shape: object, fixedMessage: string): void {
+  try {
+    expect(actual).toMatchObject(shape);
+  } catch {
+    throw new Error(fixedMessage);
+  }
+}

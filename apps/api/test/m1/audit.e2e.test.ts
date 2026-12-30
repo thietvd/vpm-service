@@ -21,6 +21,7 @@ import { versionOf } from '../helpers/record-version.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verification.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -105,20 +106,32 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     for (const denied of [engUser, teamLeadUser]) {
       const res = await request(server).get('/api/v1/audit').set('Cookie', denied.cookie);
       expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        res.body,
+        { code: 'FORBIDDEN' },
+        'res body must match the expected value (body withheld)',
+      );
     }
 
     const tooBig = await request(server)
       .get('/api/v1/audit?page_size=201')
       .set('Cookie', adminUser.cookie);
     expect(tooBig.status).toBe(400);
-    expect(tooBig.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      tooBig.body,
+      { code: 'VALIDATION_FAILED' },
+      'tooBig body must match the expected value (body withheld)',
+    );
 
     const badDate = await request(server)
       .get('/api/v1/audit?from=not-a-date')
       .set('Cookie', adminUser.cookie);
     expect(badDate.status).toBe(400);
-    expect(badDate.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      badDate.body,
+      { code: 'VALIDATION_FAILED' },
+      'badDate body must match the expected value (body withheld)',
+    );
   });
 
   it('returns station audit diffs filtered by entity/entity_id/user_id/from/to sorted by at DESC, id DESC', async () => {
@@ -713,20 +726,28 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         .get('/api/v1/audit?from=2026-01-01&to=2027-01-02')
         .set('Cookie', clockAdmin.cookie);
       expect(err367.status).toBe(422);
-      expect(err367.body).toMatchObject({
-        code: 'AUDIT_RANGE_INVALID',
-        details: { field: 'to' },
-      });
+      expectSafeMatch(
+        err367.body,
+        {
+          code: 'AUDIT_RANGE_INVALID',
+          details: { field: 'to' },
+        },
+        'err367 body must match the expected value (body withheld)',
+      );
 
       // +07:00 midnight crossover: 366 UTC days but 367 VN calendar days -> 422
       const errVn367 = await request(server)
         .get('/api/v1/audit?from=2026-01-01T16:59:59Z&to=2027-01-01T17:00:00Z')
         .set('Cookie', clockAdmin.cookie);
       expect(errVn367.status).toBe(422);
-      expect(errVn367.body).toMatchObject({
-        code: 'AUDIT_RANGE_INVALID',
-        details: { field: 'to' },
-      });
+      expectSafeMatch(
+        errVn367.body,
+        {
+          code: 'AUDIT_RANGE_INVALID',
+          details: { field: 'to' },
+        },
+        'errVn367 body must match the expected value (body withheld)',
+      );
 
       // 4. Inverted bounds -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
       for (const qs of [
@@ -738,10 +759,14 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           .get(`/api/v1/audit?${qs}`)
           .set('Cookie', clockAdmin.cookie);
         expect(res.status, `expected 422 for ${qs}`).toBe(422);
-        expect(res.body).toMatchObject({
-          code: 'AUDIT_RANGE_INVALID',
-          details: { field: 'to' },
-        });
+        expectSafeMatch(
+          res.body,
+          {
+            code: 'AUDIT_RANGE_INVALID',
+            details: { field: 'to' },
+          },
+          'res body must match the expected value (body withheld)',
+        );
       }
 
       // 5. Invalid syntax / calendar date / pagination remain 400 VALIDATION_FAILED
@@ -750,7 +775,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           .get(`/api/v1/audit?${qs}`)
           .set('Cookie', clockAdmin.cookie);
         expect(res.status, `expected 400 for ${qs}`).toBe(400);
-        expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+        expectSafeMatch(
+          res.body,
+          { code: 'VALIDATION_FAILED' },
+          'res body must match the expected value (body withheld)',
+        );
       }
 
       // 6. GET /equipment/:id/log is NOT restricted by the 30-day default window
