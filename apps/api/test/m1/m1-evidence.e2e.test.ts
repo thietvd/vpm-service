@@ -31,26 +31,21 @@ async function storedUser(db: Db, id: number) {
       .where(eq(userStations.user_id, id))
       .orderBy(asc(userStations.station_id)),
   );
-  expect(rows).toHaveLength(1);
+  expect(rows.length).toBe(1);
   return { row: rows[0]!, roleRows, stationRows };
 }
 
 /** Uses the Argon2 library directly, so a broken `password.ts` cannot vouch for itself. */
-async function expectStoredAsArgon2id(
-  db: Db,
-  userId: number,
-  plain: string,
-  path: string,
-): Promise<string> {
+async function expectStoredAsArgon2id(db: Db, userId: number, plain: string): Promise<string> {
   const { row } = await storedUser(db, userId);
   const stored = row.password_hash;
-  expectSafe(stored.startsWith('$argon2id$v=19$'), `${path}: password_hash must be Argon2id`);
-  expectSafe(!stored.includes(plain), `${path}: password_hash must not hold the password`);
+  expectSafe(stored.startsWith('$argon2id$v=19$'), 'password_hash must be Argon2id');
+  expectSafe(!stored.includes(plain), 'password_hash must not hold the password');
   expectSafe(
     await verify(stored, plain).catch(() => false),
-    `${path}: password_hash must verify with the password`,
+    'password_hash must verify with the password',
   );
-  expectSafe(!JSON.stringify(row).includes(plain), `${path}: no column may hold the password`);
+  expectSafe(!JSON.stringify(row).includes(plain), 'no column may hold the password');
   return stored;
 }
 
@@ -101,7 +96,7 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
     expect(res.status).toBe(201);
     const { id } = (res.body as { user: { id: number } }).user;
     const plain = tempPasswordOf(res.body, 'POST /users');
-    await expectStoredAsArgon2id(testApp.db, id, plain, 'POST /users');
+    await expectStoredAsArgon2id(testApp.db, id, plain);
   });
 
   it('EV-01b: POST /auth/password stores the new password as an Argon2id hash', async () => {
@@ -113,7 +108,7 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
       new_password: plain,
     });
     expect(res.status).toBe(204);
-    const after = await expectStoredAsArgon2id(testApp.db, user.id, plain, 'POST /auth/password');
+    const after = await expectStoredAsArgon2id(testApp.db, user.id, plain);
     expectSafe(after !== before, 'POST /auth/password: password_hash must change');
   });
 
@@ -127,12 +122,7 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
     const res = await sendJson(server, admin, 'post', `/users/${user.id}/reset-password`, {});
     expect(res.status).toBe(200);
     const plain = tempPasswordOf(res.body, 'POST /users/:id/reset-password');
-    const after = await expectStoredAsArgon2id(
-      testApp.db,
-      user.id,
-      plain,
-      'POST /users/:id/reset-password',
-    );
+    const after = await expectStoredAsArgon2id(testApp.db, user.id, plain);
     expectSafe(after !== before, 'POST /users/:id/reset-password: password_hash must change');
   });
 
@@ -185,7 +175,7 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
       expectSafeEqual(
         await storedUser(testApp.db, target.id),
         before,
-        `${label}: a rejected PUT must not change the user or the stations`,
+        'a rejected PUT must not change the user or the stations',
       );
       expect(await getMaxAuditId(testApp.db), label).toBe(auditStart);
     }
@@ -303,7 +293,7 @@ describe('M1 evidence: accounts, profile and preferences (#345)', { timeout: 20_
       expectSafeEqual(
         await storedUser(testApp.db, user.id),
         before,
-        `${field}: a rejected PUT /me must not change the user, roles or stations`,
+        'a rejected PUT /me must not change the user, roles or stations',
       );
       expect(await getMaxAuditId(testApp.db), field).toBe(auditStart);
     }

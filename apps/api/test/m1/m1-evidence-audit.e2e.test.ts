@@ -51,7 +51,7 @@ async function expectAuditRows(
     JSON.stringify([entity, String(entityId), field, oldValue, newValue, userId, 'WEB']),
   );
   expect(rows.length, `${label}: number of audit rows`).toBe(expected.length);
-  expectSafeEqual(actual.sort(), wanted.sort(), `${label}: audit rows differ (values withheld)`);
+  expectSafeEqual(actual.sort(), wanted.sort(), 'audit rows differ (values withheld)');
 }
 
 /** Now by the clock of the database, cut to the millisecond like the stored `at`. */
