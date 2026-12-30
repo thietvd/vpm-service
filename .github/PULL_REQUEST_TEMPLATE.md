@@ -6,6 +6,10 @@ Closes #
 ## Căn cứ đặc tả
 -
 
+## Quyết định tự chọn
+<!-- Chỗ kế hoạch không chốt mà người làm tự chọn. Không có thì ghi "Không". -->
+- Chọn gì; phương án khác; vì sao:
+
 ## Kiểm thử (dán kết quả lệnh)
 - [ ] lint
 - [ ] typecheck
