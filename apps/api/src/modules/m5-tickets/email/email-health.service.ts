@@ -20,6 +20,7 @@ import type { WriteCaller } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { PermissionService } from '../../m1-platform/core/permission.service.js';
+import { SessionService } from '../../m1-platform/core/session.service.js';
 import { EmailAlertService } from './email-alert.service.js';
 import { withSafeErrors } from './email-template.service.js';
 import { MailSourceStateService } from './mail-source-state.service.js';
@@ -70,6 +71,7 @@ const toNullableIso = (date: Date | null): string | null => (date === null ? nul
 export class EmailHealthService {
   constructor(
     @Inject(DB) private readonly db: Db,
+    private readonly sessionService: SessionService,
     private readonly permissionService: PermissionService,
     private readonly alerts: EmailAlertService,
     private readonly mailSourceState: MailSourceStateService,
@@ -81,7 +83,10 @@ export class EmailHealthService {
     return withSafeErrors(() =>
       this.db.transaction(
         async (tx) => {
-          // In the same snapshot as the numbers: the right may be gone since the guard ran.
+          // In the same snapshot as the numbers: the session or right may be gone since the guard ran.
+          if (!(await this.sessionService.isLiveById(caller.sessionId, caller.userId, tx))) {
+            throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+          }
           const permissions = await this.permissionService.permissionsOf(caller.userId, tx);
           if (!permissions.includes('email_template.manage')) {
             throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');

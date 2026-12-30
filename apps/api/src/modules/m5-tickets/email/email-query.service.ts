@@ -41,6 +41,7 @@ import { escapeLikePattern } from '../../../db/pg-utils.js';
 import { EML_STORE, isEmlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { PermissionService } from '../../m1-platform/core/permission.service.js';
 import { inScope, ScopeService, type UserScope } from '../../m1-platform/core/scope.service.js';
+import { SessionService } from '../../m1-platform/core/session.service.js';
 import { UsersService } from '../../m1-platform/users.service.js';
 import { CustomersService } from '../../m2-customers/customers.service.js';
 import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.service.js';
@@ -160,6 +161,7 @@ export class EmailQueryService {
 
   constructor(
     @Inject(DB) private readonly db: Db,
+    private readonly sessionService: SessionService,
     private readonly permissionService: PermissionService,
     private readonly scopeService: ScopeService,
     private readonly visibility: EmailVisibilityService,
@@ -335,13 +337,16 @@ export class EmailQueryService {
     return mail.template_id === null ? null : this.templates.getById(mail.template_id, tx);
   }
 
-  /** Runs with the rights and the scope as they are now; 403 without `email.handle`. */
+  /** Runs with the live session, rights and scope as they are now; 401 -> 403. */
   async inReadTx<T>(
     caller: WriteCaller,
     run: (tx: Db, scope: UserScope) => Promise<T>,
   ): Promise<T> {
     return this.db.transaction(
       async (tx) => {
+        if (!(await this.sessionService.isLiveById(caller.sessionId, caller.userId, tx))) {
+          throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+        }
         const permissions = await this.permissionService.permissionsOf(caller.userId, tx);
         if (!permissions.includes('email.handle')) {
           throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');

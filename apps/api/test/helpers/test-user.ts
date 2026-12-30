@@ -112,6 +112,61 @@ export async function insertTestUser(
   };
 }
 
+export interface BulkTestUserInput {
+  username: string;
+  passwordHash: string;
+  full_name?: string;
+  locale?: UserLocale;
+  must_change_password?: boolean;
+  all_stations?: boolean;
+  locked?: boolean;
+  failed_login_count?: number;
+  locked_until?: Date | null;
+}
+
+/** Inserts multiple test users sharing a pre-computed password hash, stripping Drizzle params on error. */
+export async function insertTestUsersBulk(
+  db: Db,
+  items: readonly BulkTestUserInput[],
+): Promise<Array<{ id: number; username: string }>> {
+  if (items.length === 0) {
+    return [];
+  }
+  const now = new Date();
+  const rows = items.map((item) => {
+    const normalizedUsername = item.username.normalize('NFC').trim().toLowerCase();
+    return {
+      username: normalizedUsername,
+      full_name: item.full_name ?? `User ${normalizedUsername}`,
+      email: null,
+      phone: null,
+      password_hash: item.passwordHash,
+      must_change_password: item.must_change_password ?? false,
+      all_stations: item.all_stations ?? false,
+      team_id: null,
+      customer_id: null,
+      locked: item.locked ?? false,
+      failed_login_count: item.failed_login_count ?? 0,
+      locked_until: item.locked_until ?? null,
+      locale: item.locale ?? ('vi' as const),
+      created_at: now,
+      created_by: null,
+      updated_at: now,
+      updated_by: null,
+    };
+  });
+
+  try {
+    return await db
+      .insert(users)
+      .values(rows)
+      .returning({ id: users.id, username: users.username });
+  } catch (err) {
+    // eslint-disable-next-line preserve-caught-error -- intentionally omit cause so Drizzle bind values (password_hash) are never printed
+    throw new Error(`insertTestUsersBulk: insert failed${safePgErrorCode(err)}`);
+  }
+}
+
 export function extractSessionCookie(setCookieHeader: string | string[] | undefined): {
   rawHeader: string;
   cookiePair: string;
