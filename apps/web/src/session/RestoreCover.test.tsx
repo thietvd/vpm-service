@@ -3076,5 +3076,47 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         queue.releaseAll();
       }
     });
+
+    it('clearScope hỏng khi KHÔNG che (không có GET sau đó) -> vẫn trả CSRF ngay về mã của A (M13)', async () => {
+      const userA = makeMe();
+      const userB = makeMe({ id: 68, csrf_token: 'csrf-68' });
+      let capturedWriteCsrf: string | null = null;
+      const queue = setupMeQueue(() => HttpResponse.json(userA));
+      server.use(
+        mswHttp.post('*/api/v1/csrf-check', ({ request }) => {
+          capturedWriteCsrf = request.headers.get('x-csrf-token');
+          return HttpResponse.json({ ok: true });
+        }),
+      );
+
+      const { getSession } = renderAuthHarness();
+      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:10'));
+
+      let shouldFailCancel = true;
+      const origCancel = queryClient.cancelQueries.bind(queryClient);
+      vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+        if (shouldFailCancel) {
+          shouldFailCancel = false;
+          throw new Error('cancelQueries failed uncovered');
+        }
+        await origCancel(...args);
+      });
+
+      try {
+        act(() => {
+          getSession().replaceSession(userB);
+        });
+        await waitFor(() => expect(screen.getByText('Không thể kết nối máy chủ')).toBeTruthy());
+        expect(queue.getCount()).toBe(1);
+
+        await http.request('POST', '/csrf-check', { body: { ok: true } });
+        expectSafe(
+          capturedWriteCsrf === userA.csrf_token,
+          'Header X-CSRF-Token phải được trả ngay về mã của A khi clearScope(B) ném lỗi lúc không che',
+        );
+      } finally {
+        queue.releaseAll();
+      }
+    });
   });
 });
