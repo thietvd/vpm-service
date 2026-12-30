@@ -2111,7 +2111,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
               await Promise.race([held.asked, swept]);
               // Only the sweep holds this lock now.
               ended = extractRows(
-                await testDb.db.execute(sql`
+                await testDb.owner!.db.execute(sql`
                   SELECT pg_terminate_backend(pid) AS ended FROM pg_locks
                   WHERE granted AND ${isLock(ADVISORY_LOCKS.M5_EMAIL_FILES)}`),
               );

@@ -235,24 +235,34 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
   };
 
   it('T04-02: the API runs while pg-boss has no schema, and only the reprocess route needs it', async () => {
-    // Only the command `migrate` has made it, see `createTestDb`.
-    await testApp.owner!.db.execute(sql`DROP SCHEMA IF EXISTS pgboss CASCADE`);
-    const [found] = extractRows<{ schema: string | null }>(
-      await db.execute(sql`SELECT to_regnamespace('pgboss')::text AS schema`),
-    );
-    expect(found?.schema).toBeNull();
-    const health = await sendJson(testApp.app.getHttpServer(), admin, 'get', '/health');
-    expect(health.status).toBe(200);
-    expect(answerOf(await call(admin, 'get', ''))).toBe('200');
-    expect(answerOf(await call(admin, 'get', '/queue'))).toBe('200');
+    const schemaOf = async (name: string) =>
+      extractRows<{ schema: string | null }>(
+        await db.execute(sql`SELECT to_regnamespace(${name})::text AS schema`),
+      )[0]?.schema;
+    // The command `migrate` has made it, see `createTestDb`. The cases below need it again.
+    const isInstalled = (await schemaOf('pgboss')) === 'pgboss';
+    if (isInstalled) {
+      await testApp.owner!.db.execute(sql`ALTER SCHEMA pgboss RENAME TO pgboss_away`);
+    }
+    try {
+      expect(await schemaOf('pgboss')).toBeNull();
+      const health = await sendJson(testApp.app.getHttpServer(), admin, 'get', '/health');
+      expect(health.status).toBe(200);
+      expect(answerOf(await call(admin, 'get', ''))).toBe('200');
+      expect(answerOf(await call(admin, 'get', '/queue'))).toBe('200');
 
-    const { id } = await addTemplate('t02', { mode: 'CHAY_THU' });
-    const before = await snapshot(id);
-    const days = { from: '2026-12-21', to: '2026-12-21' };
-    expect(answerOf(await call(admin, 'post', `/templates/${id}/reprocess`, days))).toBe(
-      '503 JOB_QUEUE_UNAVAILABLE',
-    );
-    await expectNothingWritten(before);
+      const { id } = await addTemplate('t02', { mode: 'CHAY_THU' });
+      const before = await snapshot(id);
+      const days = { from: '2026-12-21', to: '2026-12-21' };
+      expect(answerOf(await call(admin, 'post', `/templates/${id}/reprocess`, days))).toBe(
+        '503 JOB_QUEUE_UNAVAILABLE',
+      );
+      await expectNothingWritten(before);
+    } finally {
+      if (isInstalled) {
+        await testApp.owner!.db.execute(sql`ALTER SCHEMA pgboss_away RENAME TO pgboss`);
+      }
+    }
   });
 
   it('lists the templates by id and shows one with exactly the agreed fields', async () => {
