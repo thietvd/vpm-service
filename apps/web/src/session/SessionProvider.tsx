@@ -285,21 +285,21 @@ function createSession(publish: (state: typeof initialState) => void) {
   async function apply(
     next: MeDto,
     source: 'login' | 'replace' | 'probe' | 'put',
-    coverAtRequest?: number,
+    startGen = restoredSeq,
   ) {
     const prev = state.me;
     const changed = source === 'login' || (prev !== null && !sameIdentity(prev, next));
     const owner = changed ? advanceEpoch() : epoch;
     const scopeChanged = prev !== null && (source === 'login' || hasScopeChanged(prev, next));
-    const needsRestore = source !== 'probe' && hasDomCover() && restoredSeq === coverSeq;
+    const needsEarlyCover = source !== 'probe' && hasDomCover() && restoredSeq === coverSeq;
     if (changed) {
       patch({
         isLoggingOut: false,
         logoutErrorCode: null,
         isRevalidating: true,
-        ...(needsRestore ? { verifiedCover: -1 } : {}),
+        ...(needsEarlyCover ? { verifiedCover: -1 } : {}),
       });
-    } else if (needsRestore && scopeChanged) {
+    } else if (needsEarlyCover && scopeChanged) {
       patch({ verifiedCover: -1 });
     }
     if (next.must_change_password) owner.lock = 'required';
@@ -310,35 +310,28 @@ function createSession(publish: (state: typeof initialState) => void) {
         if (!(await clearing) || !current(owner) || owner.clearing !== clearing) return null;
       } catch (error) {
         if (owner.clearing === clearing) owner.clearing = undefined;
-        if (needsRestore && current(owner) && restoredSeq === coverSeq) {
-          background('restore');
+        if (current(owner)) {
+          http.setCsrfToken(state.me?.csrf_token ?? null);
+          if (needsEarlyCover && restoredSeq === coverSeq) {
+            background('restore');
+          }
         }
         throw error;
       } finally {
         if (owner.clearing === clearing) owner.clearing = undefined;
       }
-      if (
-        source === 'probe' &&
-        coverAtRequest !== undefined &&
-        restoredSeq === coverSeq &&
-        coverAtRequest !== coverSeq
-      ) {
-        http.setCsrfToken(state.me?.csrf_token ?? null);
-        if (changed) {
-          background('restore');
-        }
-        return null;
-      }
-    } else if (!prev) {
-      http.setCsrfToken(next.csrf_token);
     }
 
     // Chỉ GET bắt đầu sau khi khóa mới có thể mở lại nghiệp vụ.
     if (source === 'probe' && !next.must_change_password && !owner.batch?.again) {
       owner.lock = undefined;
     }
-    const mustReverify =
-      needsRestore || (source !== 'probe' && hasDomCover() && restoredSeq === coverSeq);
+    // Cổng công bố duy nhất: mọi đường đưa status thành authenticated đều đi qua đây.
+    const fresh = startGen === coverSeq && (source === 'probe' || !hasDomCover());
+    if (!fresh && restoredSeq === coverSeq) {
+      document.documentElement.dataset.vpmCovered = '';
+    }
+    http.setCsrfToken(next.csrf_token);
     lastVerifiedAt = Date.now();
     patch({
       me: next,
@@ -347,14 +340,16 @@ function createSession(publish: (state: typeof initialState) => void) {
       bootErrorCode: null,
       signInSeq: state.signInSeq + Number(source === 'login'),
       isRevalidating: Boolean(owner.lock && !next.must_change_password),
-      ...(source === 'probe' && coverAtRequest !== undefined
-        ? { verifiedCover: coverAtRequest, restoreErrorCode: null }
-        : mustReverify
-          ? { verifiedCover: -1 }
+      ...(fresh
+        ? source === 'probe'
+          ? { verifiedCover: coverSeq, restoreErrorCode: null }
+          : {}
+        : restoredSeq === coverSeq
+          ? { verifiedCover: -1, restoreErrorCode: null }
           : {}),
     });
     syncRealSessionLocale(next);
-    if (mustReverify && restoredSeq === coverSeq) {
+    if (!fresh && restoredSeq === coverSeq) {
       background('restore');
     }
     return next;
@@ -389,7 +384,12 @@ function createSession(publish: (state: typeof initialState) => void) {
       try {
         while (current(owner)) {
           if (owner.clearing) {
-            await owner.clearing;
+            const pendingClear = owner.clearing;
+            try {
+              await pendingClear;
+            } catch {
+              if (owner.clearing === pendingClear) owner.clearing = undefined;
+            }
             continue;
           }
           batch.again = false;
@@ -579,7 +579,7 @@ function createSession(publish: (state: typeof initialState) => void) {
 
   async function signIn(input: LoginInput) {
     const owner = epoch;
-    const coverAtSend = coverSeq;
+    const startGen = restoredSeq;
     let user: MeDto;
     try {
       user = (await login(http, input)).user;
@@ -588,22 +588,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       throw error;
     }
     if (!current(owner)) return;
-    if (coverSeq !== coverAtSend) {
-      while (true) {
-        const coverAtGet = restoredSeq;
-        try {
-          user = await http.request<MeDto>('GET', '/me', { authProbe: true });
-        } catch (error) {
-          if (!current(owner)) return;
-          if (restoredSeq === coverSeq && coverAtGet !== coverSeq) continue;
-          throw error;
-        }
-        if (!current(owner)) return;
-        if (restoredSeq === coverSeq && coverAtGet !== coverSeq) continue;
-        break;
-      }
-    }
-    const applied = await apply(user, 'login');
+    const applied = await apply(user, 'login', startGen);
     if (applied && state.me === applied) postSessionEvent(channel, 'login');
   }
 
@@ -651,7 +636,7 @@ function createSession(publish: (state: typeof initialState) => void) {
         }
       })
       .catch((error: unknown) => {
-        if (current(owner)) patch({ bootErrorCode: errorCode(error) });
+        if (current(owner) && !isCovered()) patch({ bootErrorCode: errorCode(error) });
       });
   }
 
