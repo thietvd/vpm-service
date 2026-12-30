@@ -209,6 +209,7 @@ describe('reviewReducer (pure state machine)', () => {
           ownerKey: OWNER,
           view: VIEW,
           items: pCase.reloadItems,
+          startedSeq: 0,
         });
 
         // While A is saving: A is ALWAYS visible with its snapshot H1, and both A & B keep full drafts!
@@ -244,6 +245,7 @@ describe('reviewReducer (pure state machine)', () => {
           view: VIEW,
           id: 501,
           seq: seqA,
+          markSeq: 0,
           outcome: oCase.outcome,
         });
 
@@ -365,6 +367,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 501,
       seq,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: v2, focus: null },
     });
 
@@ -379,6 +382,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [v1],
+      startedSeq: 0,
     });
     expectSafe(
       afterV1.saved[501]?.version === 2 && afterV1.saved[501]?.item === v2,
@@ -395,6 +399,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [v2],
+      startedSeq: 0,
     });
     expectSafe(
       afterV2.saved[501] === undefined,
@@ -407,6 +412,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [v3],
+      startedSeq: 0,
     });
     expectSafe(
       afterV3.saved[501] === undefined,
@@ -430,32 +436,34 @@ describe('reviewReducer (pure state machine)', () => {
 
     // Even if A was discarded before 404 arrives -> hidden[A] MUST still be set, with NO notice!
     state = reviewReducer(state, { type: 'draftsDiscarded' });
-    state = reviewReducer(state, { type: 'mailGone', id: 501 });
+    state = reviewReducer(state, { type: 'mailGone', id: 501, seq: 11 });
     state = reviewReducer(state, {
       type: 'saveFinished',
       ownerKey: OWNER,
       view: VIEW,
       id: 501,
       seq: seqA,
+      markSeq: 11,
       outcome: { kind: 'gone', error: apiError(404, 'NOT_FOUND') },
     });
-    expectSafe(state.hidden[501] === true, 'Đã bỏ nháp trước khi 404 vẫn phải ẩn A');
+    expectSafe(state.hidden[501] === 11, 'Đã bỏ nháp trước khi 404 vẫn phải ẩn A với đúng số dấu');
     expectSafe(state.openSource[501] === undefined, '404 phải đóng thư gốc của A');
     expectSafe(state.notice === null, 'Đã bỏ nháp trước khi 404 thì không hiện câu báo');
 
     // Second interleaved 404 on B -> BOTH A and B are hidden!
-    state = reviewReducer(state, { type: 'mailGone', id: 502 });
+    state = reviewReducer(state, { type: 'mailGone', id: 502, seq: 12 });
     state = reviewReducer(state, {
       type: 'saveFinished',
       ownerKey: OWNER,
       view: VIEW,
       id: 502,
       seq: seqB,
+      markSeq: 12,
       outcome: { kind: 'gone', error: apiError(404, 'NOT_FOUND') },
     });
     expectSafe(
-      state.hidden[501] === true && state.hidden[502] === true,
-      'Hai PUT 404 xen kẽ phải ẩn cả hai',
+      state.hidden[501] === 11 && state.hidden[502] === 12,
+      'Hai PUT 404 xen kẽ phải ẩn cả hai với đúng số dấu',
     );
 
     const visibleBeforeReload = visibleReviewCards(state, [itemA, itemB, itemC]);
@@ -465,14 +473,19 @@ describe('reviewReducer (pure state machine)', () => {
       'Chỉ còn thư C trước khi lượt đọc mới về',
     );
 
-    // Fresh listLoaded clears hidden, so if server still returns A it reappears.
+    // Fresh listLoaded with A and C un-hides A (startedSeq >= 11) while keeping B hidden (not in list).
     state = reviewReducer(state, {
       type: 'listLoaded',
       ownerKey: OWNER,
       view: VIEW,
       items: [itemA, itemC],
+      startedSeq: 12,
     });
-    expectSafe(Object.keys(state.hidden).length === 0, 'listLoaded mới phải xóa hidden');
+    expectSafeEqual(
+      state.hidden,
+      { 502: 12 },
+      'listLoaded mới chỉ có A, C thì gỡ ẩn A và vẫn giữ đúng B trong hidden',
+    );
     expectExactIdSet(
       visibleReviewCards(state, [itemA, itemC]).map((c) => c.email.id),
       [501, 503],
@@ -503,6 +516,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 501,
       seq: seq1,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: makeReviewedItem(itemA, 1), focus: null },
     });
     expectSafe(s1.intent === null, 'Nháp cuối mất do PUT xong phải đóng hộp hỏi');
@@ -520,7 +534,13 @@ describe('reviewReducer (pure state machine)', () => {
       type: 'intentRequested',
       intent: { kind: 'dates', from: '2026-12-01', to: '2026-12-10' },
     });
-    s2 = reviewReducer(s2, { type: 'listLoaded', ownerKey: OWNER, view: VIEW, items: [] });
+    s2 = reviewReducer(s2, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [],
+      startedSeq: 0,
+    });
     expectSafe(s2.intent === null, 'Nháp cuối mất do tải nền phải đóng hộp hỏi');
     expectSafeEqual(
       s2.dateDraft,
@@ -533,7 +553,13 @@ describe('reviewReducer (pure state machine)', () => {
     s3 = applyEdits(s3, itemA);
     s3 = reviewReducer(s3, { type: 'dateTyped', from: '2026-12-30', to: '2026-12-20' });
     expectSafe(s3.intent === null, 'Ngày sai không được mở intent');
-    s3 = reviewReducer(s3, { type: 'listLoaded', ownerKey: OWNER, view: VIEW, items: [] });
+    s3 = reviewReducer(s3, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [],
+      startedSeq: 0,
+    });
     expectSafeEqual(
       s3.dateDraft,
       { from: '2026-12-30', to: '2026-12-20' },
@@ -554,6 +580,7 @@ describe('reviewReducer (pure state machine)', () => {
         view: VIEW,
         id,
         seq,
+        markSeq: 0,
         outcome: { kind: 'succeeded', item: makeReviewedItem(item, 1), focus: null },
       });
     }
@@ -586,6 +613,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 501,
       seq: seqDone,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: doneV2, focus: null },
     });
     expectSafe(
@@ -634,6 +662,7 @@ describe('reviewReducer (pure state machine)', () => {
         view: VIEW,
         id: 501,
         seq: seqA,
+        markSeq: 0,
         outcome,
       });
 
@@ -676,6 +705,7 @@ describe('reviewReducer (pure state machine)', () => {
         view: VIEW,
         id: 501,
         seq: seq1,
+        markSeq: 0,
         outcome,
       });
 
@@ -746,6 +776,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 502,
       seq: seqB,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: savedB, focus: null },
     });
     expectSafe(afterLateB === state, 'saveFinished khi đang denied phải trả cùng tham chiếu state');
@@ -767,7 +798,7 @@ describe('reviewReducer (pure state machine)', () => {
     state = reviewReducer(state, { type: 'denied', error: apiError(403, 'FORBIDDEN') });
 
     const blockedEvents: ReviewEvent[] = [
-      { type: 'listLoaded', ownerKey: OWNER, view: VIEW, items: [itemA] },
+      { type: 'listLoaded', ownerKey: OWNER, view: VIEW, items: [itemA], startedSeq: 0 },
       editFrom(state, itemA, { field: 'tower', value: false }),
       { type: 'saveBlocked', id: 501, missing: ['tower'] },
       { type: 'saveStarted', id: 501, seq: 1 },
@@ -777,6 +808,7 @@ describe('reviewReducer (pure state machine)', () => {
         view: VIEW,
         id: 501,
         seq: 1,
+        markSeq: 0,
         outcome: { kind: 'succeeded', item: makeReviewedItem(itemA, 1), focus: null },
       },
       { type: 'loadLatest', id: 501 },
@@ -790,7 +822,7 @@ describe('reviewReducer (pure state machine)', () => {
       { type: 'noticeClosed' },
       { type: 'focusDone' },
       { type: 'sessionNotReady' },
-      { type: 'mailGone', id: 501 },
+      { type: 'mailGone', id: 501, seq: 1 },
     ];
 
     for (const event of blockedEvents) {
@@ -823,6 +855,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 502,
       seq: seqB,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: savedB, focus: null },
     });
 
@@ -845,6 +878,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemB],
+      startedSeq: 0,
     });
     state = reviewReducer(state, editFrom(state, itemB, { field: 'tower', value: false }));
     const renderedBeforeReload = state;
@@ -854,6 +888,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 })],
+      startedSeq: 0,
     });
     state = reviewReducer(state, editFrom(renderedBeforeReload, itemB, { note: 'Ghi chú mới' }));
 
@@ -877,6 +912,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemB],
+      startedSeq: 0,
     });
     const renderedBeforeReload = state;
 
@@ -885,6 +921,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_1 })],
+      startedSeq: 0,
     });
     state = reviewReducer(
       state,
@@ -911,16 +948,17 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemA, itemB],
+      startedSeq: 0,
     });
     const renderedBeforeGone = state;
 
-    state = reviewReducer(state, { type: 'mailGone', id: 501 });
+    state = reviewReducer(state, { type: 'mailGone', id: 501, seq: 7 });
     state = reviewReducer(
       state,
       editFrom(renderedBeforeGone, itemB, { field: 'tower', value: false }),
     );
 
-    expectSafe(state.hidden[501] === true, 'Thư A phải bị đánh dấu hidden');
+    expectSafe(state.hidden[501] === 7, 'Thư A phải bị đánh dấu hidden với đúng số dấu');
     expectEntrySnapshot(state.entries[502], {
       seq: 1,
       correct: nullCorrect({ tower: false }),
@@ -940,6 +978,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemB],
+      startedSeq: 0,
     });
     const rendered = state;
 
@@ -978,6 +1017,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemH1],
+      startedSeq: 0,
     });
     state = reviewReducer(state, editFrom(state, itemH1, { field: 'tower', value: false }));
     const renderedH1 = state;
@@ -987,6 +1027,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemH2],
+      startedSeq: 0,
     });
     expectSafe(state.entries[502] === undefined, 'listLoaded H2 phải xóa nháp H1');
     expectSafeEqual(
@@ -1018,6 +1059,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [bV1],
+      startedSeq: 0,
     });
     const renderedV1 = state;
 
@@ -1026,6 +1068,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [bV2],
+      startedSeq: 0,
     });
     const afterLate = reviewReducer(
       state,
@@ -1043,6 +1086,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemB],
+      startedSeq: 0,
     });
     const rendered = state;
 
@@ -1051,6 +1095,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [],
+      startedSeq: 0,
     });
     const afterLate = reviewReducer(
       state,
@@ -1072,6 +1117,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [baseB],
+      startedSeq: 0,
     });
     const renderedTodo = todo;
     todo = applyEdits(todo, baseB);
@@ -1083,6 +1129,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 502,
       seq: seqTodo,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: bV1, focus: null },
     });
     const afterStaleTodoEdit = reviewReducer(
@@ -1105,6 +1152,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [bV1],
+      startedSeq: 0,
     });
     done = reviewReducer(done, editFrom(done, bV1, { field: 'tower', value: false }));
     const seqDone = done.entries[502]!.seq;
@@ -1115,6 +1163,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 502,
       seq: seqDone,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: bV2, focus: null },
     });
     // Reject branch A: saved.item has H1 v2, but edited item has DIFFERENT hash (H2) at v2 -> MUST be rejected!
@@ -1168,6 +1217,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemB],
+      startedSeq: 0,
     });
     const beforePage = sPage;
     sPage = reviewReducer(sPage, { type: 'intentRequested', intent: { kind: 'page', page: 2 } });
@@ -1215,9 +1265,10 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemB],
+      startedSeq: 0,
     });
     const rendered = state;
-    state = reviewReducer(state, { type: 'mailGone', id: 502 });
+    state = reviewReducer(state, { type: 'mailGone', id: 502, seq: 9 });
     const afterGoneEdit = reviewReducer(
       state,
       editFrom(rendered, itemB, { field: 'tower', value: false }),
@@ -1294,6 +1345,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [bV1],
+      startedSeq: 0,
     });
     state = reviewReducer(state, editFrom(state, bV1, { field: 'tower', value: false }));
     const seq = state.entries[502]!.seq;
@@ -1304,6 +1356,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 502,
       seq,
+      markSeq: 0,
       outcome: { kind: 'succeeded', item: bV2, focus: null },
     });
     const renderedBeforeLeave = state;
@@ -1314,6 +1367,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [],
+      startedSeq: 0,
     });
     expectSafe(
       visibleReviewCards(state, []).length === 0,
@@ -1370,6 +1424,7 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 501,
       seq: seq1,
+      markSeq: 0,
       outcome: { kind: 'staleVersion' },
     });
     const blockedWhileConflict = reviewReducer(
@@ -1390,6 +1445,7 @@ describe('reviewReducer (pure state machine)', () => {
       ownerKey: OWNER,
       view: VIEW,
       items: [itemA],
+      startedSeq: 0,
     });
     state = applyEdits(state, itemA, { note: 'Nháp A' });
     const seq = state.entries[501]!.seq;
@@ -1402,17 +1458,231 @@ describe('reviewReducer (pure state machine)', () => {
       view: VIEW,
       id: 501,
       seq,
+      markSeq: 4,
       outcome: { kind: 'gone', error: apiError(422, 'EMAIL_STATE_NOT_ALLOWED') },
     });
-    expectSafe(state.hidden[501] === true, 'saveFinished(gone) phải ẩn thư A');
+    expectSafe(state.hidden[501] === 4, 'saveFinished(gone) phải ẩn thư A với đúng markSeq 4');
     expect(state.goneGen[501]).toBeUndefined();
 
-    // mailGone arriving while hidden[501] is already true MUST still increment goneGen!
-    state = reviewReducer(state, { type: 'mailGone', id: 501 });
+    // mailGone arriving while hidden[501] is already set MUST still increment goneGen!
+    state = reviewReducer(state, { type: 'mailGone', id: 501, seq: 5 });
     expect(state.goneGen[501]).toBe(1);
+    expectSafe(state.hidden[501] === 5, 'mailGone phải cập nhật hidden[501] sang seq 5');
 
     // A second mailGone while still hidden MUST increment goneGen again!
-    state = reviewReducer(state, { type: 'mailGone', id: 501 });
+    state = reviewReducer(state, { type: 'mailGone', id: 501, seq: 6 });
     expect(state.goneGen[501]).toBe(2);
+    expectSafe(state.hidden[501] === 6, 'mailGone lần 2 phải cập nhật hidden[501] sang seq 6');
+  });
+
+  it('T05-44c (reducer): listLoaded containing A with startedSeq < mark keeps A hidden and rejects edits; startedSeq === mark and > mark both un-hide A', () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    let base = initState();
+    base = reviewReducer(base, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemA, itemB],
+      startedSeq: 1,
+    });
+    const renderedBeforeGone = base;
+    base = reviewReducer(base, { type: 'mailGone', id: 501, seq: 10 });
+    expectSafe(base.hidden[501] === 10, 'mailGone phải lưu hidden[501] = 10');
+
+    // Case 1: startedSeq < hidden[501] (9 < 10) -> A MUST stay hidden and MUST NOT build a draft!
+    const afterOlder = reviewReducer(base, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemA, itemB],
+      startedSeq: 9,
+    });
+    expectSafe(afterOlder.hidden[501] === 10, 'startedSeq < dấu phải giữ nguyên hidden[501] = 10');
+    expectExactIdSet(
+      visibleReviewCards(afterOlder, [itemA, itemB]).map((c) => c.email.id),
+      [502],
+      'Danh sách cũ (startedSeq < dấu) vẫn phải ẩn A',
+    );
+    const editWhileStillHidden = reviewReducer(
+      afterOlder,
+      editFrom(renderedBeforeGone, itemA, { field: 'tower', value: false }),
+    );
+    expectSafe(
+      editWhileStillHidden === afterOlder && editWhileStillHidden.entries[501] === undefined,
+      'Danh sách cũ có A cũng không được dựng lại nháp cho A',
+    );
+
+    // Case 2: startedSeq === hidden[501] (10 === 10) -> A MUST un-hide!
+    const afterEqual = reviewReducer(base, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemA, itemB],
+      startedSeq: 10,
+    });
+    expectSafe(afterEqual.hidden[501] === undefined, 'startedSeq === dấu phải gỡ ẩn A');
+    expectExactIdSet(
+      visibleReviewCards(afterEqual, [itemA, itemB]).map((c) => c.email.id),
+      [501, 502],
+      'startedSeq === dấu phải hiện lại A',
+    );
+
+    // Case 3: startedSeq > hidden[501] (11 > 10) -> A MUST un-hide!
+    const afterNewer = reviewReducer(base, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemA, itemB],
+      startedSeq: 11,
+    });
+    expectSafe(afterNewer.hidden[501] === undefined, 'startedSeq > dấu phải gỡ ẩn A');
+    expectExactIdSet(
+      visibleReviewCards(afterNewer, [itemA, itemB]).map((c) => c.email.id),
+      [501, 502],
+      'startedSeq > dấu phải hiện lại A',
+    );
+  });
+
+  it('T05-44b/d (reducer): mailGone always drops draft and records cut; repeated mailGone & filter change keep cut; resetScreenState clears cut; saveFinished obeys cut table', () => {
+    const baseA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const aV1 = makeReviewedItem(baseA, 1, { tower: true, note: 'Bản 1' });
+    const aV2 = makeReviewedItem(baseA, 2, { tower: false, note: 'Bản 2' });
+
+    const prepareCut = () => {
+      let s = initState();
+      s = reviewReducer(s, {
+        type: 'intentRequested',
+        intent: { kind: 'status', status: 'DONE' },
+      });
+      s = reviewReducer(s, {
+        type: 'listLoaded',
+        ownerKey: OWNER,
+        view: VIEW,
+        items: [aV1],
+        startedSeq: 1,
+      });
+      s = reviewReducer(s, editFrom(s, aV1, { field: 'tower', value: false }));
+      const seq = s.entries[501]!.seq;
+      s = reviewReducer(s, { type: 'saveStarted', id: 501, seq });
+      s = reviewReducer(s, { type: 'mailGone', id: 501, seq: 10 });
+      expectSafe(s.entries[501] === undefined, 'mailGone phải luôn bỏ nháp kể cả khi đang lưu');
+      expectSafe(s.saving[501] === seq, 'mailGone giữ saving cho đến khi saveFinished về');
+      expectSafe(s.cut[501] === seq, 'mailGone khi đang lưu phải ghi cut[501] = seq');
+      return { state: s, seq };
+    };
+
+    // Repeated mailGone MUST NOT clear cut!
+    {
+      const { state, seq } = prepareCut();
+      const afterSecondGone = reviewReducer(state, { type: 'mailGone', id: 501, seq: 11 });
+      expectSafe(afterSecondGone.cut[501] === seq, 'mailGone lặp lại không được xóa cut có sẵn');
+      expectSafe(afterSecondGone.hidden[501] === 11, 'mailGone lặp lại phải cập nhật số dấu ẩn');
+    }
+
+    // Filter/page change keeps cut along with saving; resetScreenState (denied / ownerChanged) clears cut.
+    {
+      const { state, seq } = prepareCut();
+      const afterTab = reviewReducer(state, {
+        type: 'intentRequested',
+        intent: { kind: 'status', status: 'TODO' },
+      });
+      expectSafe(
+        afterTab.cut[501] === seq && afterTab.saving[501] === seq,
+        'Đổi thẻ giữ cut cùng saving',
+      );
+      const afterPage = reviewReducer(afterTab, { type: 'pageClamped', page: 2 });
+      expectSafe(
+        afterPage.cut[501] === seq && afterPage.saving[501] === seq,
+        'Đổi trang giữ cut cùng saving',
+      );
+      const afterDenied = reviewReducer(afterPage, {
+        type: 'denied',
+        error: apiError(403, 'FORBIDDEN'),
+      });
+      expectSafe(Object.keys(afterDenied.cut).length === 0, 'denied phải xóa sạch cut');
+      const afterOwner = reviewReducer(afterPage, {
+        type: 'ownerChanged',
+        ownerKey: '9:2',
+        view: VIEW + 1,
+      });
+      expectSafe(Object.keys(afterOwner.cut).length === 0, 'ownerChanged phải xóa sạch cut');
+    }
+
+    // All 6 outcomes under cut: release saving, clear cut, never touch saved/entries/focus; notice per table!
+    const errGone = apiError(404, 'NOT_FOUND');
+    const errReading = apiError(409, 'EMAIL_READING_CHANGED');
+    const errFailed = apiError(500, 'INTERNAL_ERROR');
+    const outcomes: Array<{
+      outcome: SaveOutcome;
+      expectedNotice: { kind: 'error'; error: unknown } | null;
+    }> = [
+      {
+        outcome: { kind: 'gone', error: errGone },
+        expectedNotice: { kind: 'error', error: errGone },
+      },
+      {
+        outcome: { kind: 'readingChanged', error: errReading },
+        expectedNotice: { kind: 'error', error: errReading },
+      },
+      {
+        outcome: { kind: 'failed', error: errFailed },
+        expectedNotice: { kind: 'error', error: errFailed },
+      },
+      {
+        outcome: { kind: 'succeeded', item: aV2, focus: { kind: 'card', id: 501 } },
+        expectedNotice: null,
+      },
+      { outcome: { kind: 'staleVersion' }, expectedNotice: null },
+      { outcome: { kind: 'dropped' }, expectedNotice: null },
+    ];
+
+    for (const { outcome, expectedNotice } of outcomes) {
+      const { state, seq } = prepareCut();
+      // Even if a fresh GET already brought A v1 back before PUT returns (T05-44d scenario):
+      const withFreshGet =
+        outcome.kind === 'succeeded'
+          ? reviewReducer(state, {
+              type: 'listLoaded',
+              ownerKey: OWNER,
+              view: VIEW,
+              items: [aV1],
+              startedSeq: 10,
+            })
+          : state;
+      const after = reviewReducer(withFreshGet, {
+        type: 'saveFinished',
+        ownerKey: OWNER,
+        view: VIEW,
+        id: 501,
+        seq,
+        markSeq: 10,
+        outcome,
+      });
+
+      expectSafe(after.saving[501] === undefined, 'saveFinished của lượt bị cắt phải nhả saving');
+      expectSafe(after.cut[501] === undefined, 'saveFinished của lượt bị cắt phải xóa cut');
+      expectSafe(
+        after.saved[501] === undefined,
+        'saveFinished của lượt bị cắt không được ghi saved',
+      );
+      expectSafe(
+        after.entries[501] === undefined,
+        'saveFinished của lượt bị cắt không được đụng entries',
+      );
+      expectSafe(after.focus === null, 'saveFinished của lượt bị cắt không được đặt focus');
+      expectSafeEqual(
+        after.notice,
+        expectedNotice,
+        'Thông báo của lượt bị cắt phải khớp đúng bảng',
+      );
+      if (outcome.kind === 'succeeded') {
+        expectSafe(
+          visibleReviewCards(after, [aV1])[0]?.review?.version === 1,
+          'T05-44d: thẻ phải giữ bản GET v1, không bị bản PUT v2 đè',
+        );
+      }
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import type { EmailReviewItemDto, Page, SaveEmailReviewInput } from '@vpm/shared';
+import type { EmailDetailDto, EmailReviewItemDto, Page, SaveEmailReviewInput } from '@vpm/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
@@ -23,13 +23,14 @@ import { equipmentKeys } from './equipment';
 import {
   clearMailMarks,
   currentMarkSeq,
+  getRevocations,
   isMailHiddenSince,
   markMailHidden,
   subscribeMailHidden,
   useMailMarks,
   type MailHiddenEvent,
 } from './mail-marks';
-import { currentQueueEpoch, mailboxKeys } from './mailbox';
+import { currentQueueEpoch, mailboxKeys, useEmailMessage } from './mailbox';
 import {
   denyReviews,
   dropReviewedMail,
@@ -42,6 +43,7 @@ import {
   useEmailReviewWrite,
   useListEmailReviews,
   type ReviewAccessEvent,
+  type ReviewListPage,
 } from './email-reviews';
 
 const INPUT: SaveEmailReviewInput = {
@@ -152,7 +154,7 @@ describe('email review query and write hooks', () => {
 
     // Seed real data into the new scope's list key and snapshot invalidateQueries count before old PUT returns.
     const scope2Key = emailReviewKeys.list(ME_ID, v2, { line: 'CRS' });
-    const seededPage: Page<EmailReviewItemDto> = { total: 1, items: [seededItem] };
+    const seededPage: ReviewListPage = { total: 1, items: [seededItem], startedSeq: 0 };
     const expectedSeededPage = structuredClone(seededPage);
     queryClient.setQueryData(scope2Key, seededPage);
     const invalidationsBeforeOldPut = invalidateSpy.mock.calls.length;
@@ -163,7 +165,7 @@ describe('email review query and write hooks', () => {
     const outcome1 = await save1;
     expectSafeEqual(outcome1, { status: 'stale' }, 'Đổi phạm vi giữa chừng phải trả về stale');
     expect(invalidateSpy.mock.calls.length).toBe(invalidationsBeforeOldPut);
-    const cachedAfter = queryClient.getQueryData<Page<EmailReviewItemDto>>(scope2Key);
+    const cachedAfter = queryClient.getQueryData<ReviewListPage>(scope2Key);
     expectSafeEqual(
       cachedAfter,
       expectedSeededPage,
@@ -411,10 +413,12 @@ describe('email review query and write hooks', () => {
     queryClient.setQueryData(emailReviewKeys.list(ME_ID, v1, { line: 'CRS' }), {
       total: 1,
       items: [makeReviewItem({ id: 501 })],
+      startedSeq: 0,
     });
     queryClient.setQueryData(emailReviewKeys.list(otherUserId, v1, { line: 'CRS' }), {
       total: 1,
       items: [makeReviewItem({ id: 601 })],
+      startedSeq: 0,
     });
     queryClient.setQueryData(mailboxKeys.list(ME_ID, { page: 1 }), { total: 1, items: [] });
     queryClient.setQueryData(mailboxKeys.queue(ME_ID, { page: 1 }, currentQueueEpoch()), {
@@ -494,12 +498,17 @@ describe('email review query and write hooks', () => {
     }
     expectSafeEqual(
       seen,
-      [{ event: { userId: ME_ID, scope: 2, emailId: 501 }, alreadyHidden: true }],
-      'markMailHidden phải đặt dấu xong rồi phát đồng bộ đúng một lần',
+      [
+        {
+          event: { userId: ME_ID, scope: 2, emailId: 501, seq: seqBefore + 1 },
+          alreadyHidden: true,
+        },
+      ],
+      'markMailHidden phải đặt dấu xong rồi phát đồng bộ đúng một lần kèm seq',
     );
   });
 
-  it('dropReviewedMail marks hidden, notifies subscribeMailHidden, preserves other mail detail, drops equipment searches; forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating', async () => {
+  it('dropReviewedMail marks hidden, bumps mails (not denied), removes inactive other mail detail, drops equipment searches; forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating', async () => {
     const firstGet = createDeferred<Page<EmailReviewItemDto>>();
     const secondGet = createDeferred<Page<EmailReviewItemDto>>();
     let listCalls = 0;
@@ -534,6 +543,8 @@ describe('email review query and write hooks', () => {
     const summaryKey = emailReviewKeys.summary(ME_ID, view, { line: 'CRS' });
     queryClient.setQueryData(summaryKey, makeSummary([itemA, itemB]));
 
+    const seqBeforeDrop = currentMarkSeq();
+    const deniedBeforeDrop = getRevocations(ME_ID).denied;
     const { result } = renderHook(
       () => ({
         list: useListEmailReviews(view, q),
@@ -560,8 +571,13 @@ describe('email review query and write hooks', () => {
 
     expectSafeEqual(
       hiddenEvents,
-      [{ userId: ME_ID, scope: 0, emailId: 501 }],
-      'dropReviewedMail phải phát sự kiện qua subscribeMailHidden đúng userId, scope, emailId',
+      [{ userId: ME_ID, scope: 0, emailId: 501, seq: seqBeforeDrop + 1 }],
+      'dropReviewedMail phải phát sự kiện qua subscribeMailHidden đúng userId, scope, emailId và seq',
+    );
+    expectSafe(
+      getRevocations(ME_ID).mails === seqBeforeDrop + 2 &&
+        getRevocations(ME_ID).denied === deniedBeforeDrop,
+      'dropReviewedMail phải tăng mails qua markMailsReloaded và giữ nguyên denied',
     );
     expectSafe(
       accessEvents.length === 0,
@@ -579,9 +595,8 @@ describe('email review query and write hooks', () => {
       'Phải gỡ hẳn chi tiết và thư gốc của thư 501',
     );
     expectSafe(
-      queryClient.getQueryData(mailboxKeys.detail(ME_ID, 502)) !== undefined &&
-        queryClient.getQueryState(mailboxKeys.detail(ME_ID, 502))?.isInvalidated === true,
-      'Chi tiết thư khác (502) phải giữ nguyên dữ liệu và chỉ đánh dấu cũ',
+      queryClient.getQueryCache().find({ queryKey: mailboxKeys.detail(ME_ID, 502) }) === undefined,
+      'Chi tiết thư khác (502) không còn màn theo dõi phải bị gỡ hẳn khỏi cache',
     );
     expectSafe(
       queryClient.getQueryCache().findAll({ queryKey: ['equipment'] }).length === 0,
@@ -613,14 +628,70 @@ describe('email review query and write hooks', () => {
       'GET đầu đã hủy về muộn không được dựng lại thư',
     );
 
-    // Resolving the second GET (started after cancel) populates the fresh page.
+    // Resolving the second GET (started after cancel) populates the fresh page with startedSeq >= seq of mark.
     secondGet.resolve({ total: 1, items: [itemB] });
     await settle();
     expectSafe(
       result.current.list.data?.items.length === 1 &&
-        result.current.list.data.items[0]?.email.id === 502,
-      'GET mới sau khi hủy phải cập nhật đúng',
+        result.current.list.data.items[0]?.email.id === 502 &&
+        result.current.list.data.startedSeq === seqBeforeDrop + 2,
+      'GET mới sau khi hủy phải cập nhật đúng và mang startedSeq đọc trước khi gửi',
     );
+  });
+
+  it('dropReviewedMail resets active other mail detail synchronously in the same tick and triggers exact 1 reload GET', async () => {
+    const secondGet = createDeferred<EmailDetailDto>();
+    let detail502Gets = 0;
+    const detail502 = { id: 502, version: 3 } as EmailDetailDto;
+
+    mockEmailReviewsApi({
+      items: [],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/502') {
+          detail502Gets += 1;
+          return detail502Gets === 1 ? detail502 : secondGet.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const session = reviewSession(['email.handle']);
+    const queryClient = createTestQueryClient();
+    const wrapper = session.createWrapper(queryClient);
+
+    const hook = renderHook(() => useEmailMessage(502, true), { wrapper });
+    await waitForSafe(() => hook.result.current.isSuccess, 'GET chi tiết 502 lần đầu phải xong');
+    expect(detail502Gets).toBe(1);
+    expectSafe(
+      queryClient.getQueryData(mailboxKeys.detail(ME_ID, 502)) !== undefined,
+      'Cache chi tiết 502 phải có dữ liệu trước khi dropReviewedMail chạy',
+    );
+
+    // Call dropReviewedMail for 501 -> 502 data MUST vanish synchronously in the same tick (without waiting for GET) and trigger exact 1 new GET!
+    let dataRightAfterDrop: unknown = 'UNSET';
+    act(() => {
+      dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+      dataRightAfterDrop = queryClient.getQueryData(mailboxKeys.detail(ME_ID, 502));
+    });
+
+    expectSafe(
+      dataRightAfterDrop === undefined,
+      'Dữ liệu cũ của chi tiết 502 có màn theo dõi phải mất ngay trong cùng nhịp',
+    );
+    await waitForSafe(() => detail502Gets === 2, 'Phải phát đúng 1 GET đọc lại chi tiết 502');
+    await settle();
+    expect(detail502Gets).toBe(2);
+    expectSafe(
+      hook.result.current.data === undefined,
+      'Trong lúc GET mới đang treo không được còn dữ liệu cũ của 502',
+    );
+
+    secondGet.resolve({ id: 502, version: 4 } as EmailDetailDto);
+    await waitForSafe(
+      () => hook.result.current.data?.version === 4,
+      'GET mới trả bản 4 phải cập nhật lại chi tiết 502',
+    );
+    expect(detail502Gets).toBe(2);
   });
 
   it('useEmailReviewWrite triggers denyReviews on 403 even after unmount, and skips when scope changed', async () => {
@@ -699,6 +770,7 @@ describe('email review query and write hooks', () => {
     const unsubscribe = subscribeMailHidden((event) => events.push(event));
 
     try {
+      const seqBeforePut1 = currentMarkSeq();
       const v1 = nextReviewView();
       const hook1 = renderHook(() => useEmailReviewWrite(501, v1), { wrapper });
       const scope1 = hook1.result.current.scopeGenAtRender;
@@ -710,7 +782,7 @@ describe('email review query and write hooks', () => {
       expectSafe(res1.status === 'error', 'PUT 404 cùng phiên phải trả error');
       expectSafeEqual(
         events,
-        [{ userId: ME_ID, scope: scope1, emailId: 501 }],
+        [{ userId: ME_ID, scope: scope1, emailId: 501, seq: seqBeforePut1 + 1 }],
         'Lớp ghi vẫn phải gọi dropReviewedMail sau khi component tháo',
       );
 

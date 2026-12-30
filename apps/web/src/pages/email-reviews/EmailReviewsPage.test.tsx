@@ -25,6 +25,7 @@ import {
   mockEmailReviewsApi,
   NOT_HANDLED,
   pickFieldAnswer,
+  refetchInBackground,
   renderEmailReviews,
   REVIEW_CANARY_NAME,
   REVIEW_CANARY_PHONE,
@@ -50,8 +51,14 @@ import i18n from '../../i18n';
 import enMailbox from '../../i18n/en/mailbox.json';
 import viMailbox from '../../i18n/vi/mailbox.json';
 import { getNavItems } from '../../layout/nav-items';
+import { dropReviewedMail, type ReviewListPage } from '../../queries/email-reviews';
 import { equipmentKeys } from '../../queries/equipment';
-import { clearMailMarks, markEquipmentRevoked, markMailHidden } from '../../queries/mail-marks';
+import {
+  clearMailMarks,
+  currentMarkSeq,
+  markMailHidden,
+  markMailsReloaded,
+} from '../../queries/mail-marks';
 import { currentQueueEpoch, mailboxKeys } from '../../queries/mailbox';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
@@ -1687,7 +1694,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       expectUserCachesClean(queryClient);
 
       // Seed stale data into BOTH old list AND old summary keys so reusing `view` on Retry fails immediately!
-      queryClient.setQueryData(oldListKey, { total: 1, items: [items[0]!] });
+      queryClient.setQueryData(oldListKey, { total: 1, items: [items[0]!], startedSeq: 0 });
       queryClient.setQueryData(oldSummaryKey, makeSummary(items));
 
       // Click Retry while new GETs are pending -> exact 2 fresh GETs and old seeded data must NEVER appear!
@@ -3057,110 +3064,6 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     );
   });
 
-  it('T05-32a: PUT A pending -> leave -> open EmailDetailPage for B & type manual edit -> PUT A 404 keeps modal open, draft intact, and B saves', async () => {
-    const putA = createDeferred<EmailReviewItemDto>();
-    let putAStarted = false;
-    let patchBody: Record<string, unknown> | null = null;
-
-    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-    const detailB: EmailDetailDto = makeQueued({
-      id: 502,
-      subject: 'Thư B đang sửa tay',
-      version: 3,
-    });
-
-    mockEmailReviewsApi({
-      items: [itemA],
-      handler: (req) => {
-        if (req.method === 'PUT' && req.path === '/emails/501/review') {
-          putAStarted = true;
-          return putA.promise;
-        }
-        if (req.method === 'GET' && req.path === '/emails/502') {
-          return detailB;
-        }
-        if (req.method === 'GET' && req.path === '/equipment') {
-          return { total: 0, items: [] };
-        }
-        if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-          patchBody = req.body;
-          return {
-            email: {
-              ...detailB,
-              version: 4,
-              manual: makeManual({ reference_no: 'INC-SUA-B-999' }),
-            },
-          };
-        }
-        return NOT_HANDLED;
-      },
-    });
-
-    const { router } = renderEmailReviews({ realMailboxRoutes: true });
-    await waitForCards([501]);
-
-    // Start PUT A, then Discard and navigate to EmailDetailPage for B.
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-    act(() => {
-      router().navigate('/hop-thu/502');
-    });
-    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-    await waitForSafe(
-      () => screen.queryByTestId('email-actions') !== null,
-      'Trang chi tiết thư B phải mở xong',
-    );
-
-    // Open manual edit modal on B and type a draft!
-    fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa tay B phải mở');
-    const dialogEl = screen.getByRole('dialog');
-    const refInput = within(dialogEl).getByLabelText<HTMLInputElement>('Mã sự cố');
-    fireEvent.change(refInput, { target: { value: 'INC-SUA-B-999' } });
-
-    // Old PUT A returns 404 -> B's modal MUST stay open and draft MUST keep exact typed text!
-    putA.reject(apiError(404, 'NOT_FOUND'));
-    await settle();
-
-    expectSafe(screen.queryByRole('dialog') !== null, 'Hộp sửa tay của thư B phải vẫn đang mở');
-    const refInputAfter = within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>(
-      'Mã sự cố',
-    );
-    expectSafe(
-      refInputAfter.value === 'INC-SUA-B-999',
-      'Nháp trong hộp sửa tay của thư B phải còn đủ chữ đã gõ',
-    );
-
-    // Saving B succeeds with full PUT body (including base_version: 3), closes dialog, and shows saved notice!
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-    await waitForSafe(() => patchBody !== null, 'Thư B phải lưu được bản sửa tay');
-    expectSafeEqual(
-      patchBody,
-      {
-        base_version: 3,
-        equipment_id: null,
-        reference_no: 'INC-SUA-B-999',
-        fault_start_time: null,
-        fault_description: null,
-        tower: null,
-        contact_name: null,
-        contact_phone: null,
-      },
-      'PUT lưu thư B phải gửi đủ toàn bộ thân gồm base_version: 3',
-    );
-    await waitForSafe(
-      () => screen.queryByRole('dialog') === null,
-      'Hộp sửa tay thư B phải đóng sau khi lưu thành công',
-    );
-    await waitForSafe(
-      () => (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
-      'Phải hiện thông báo lưu bản sửa thành công',
-    );
-  });
-
   it('T05-32b: PUT A pending -> leave -> on MailboxPage and on EmailQueuePage -> PUT A 404 hides A and triggers exact 1 reload GET', async () => {
     // Part 1: MailboxPage (/hop-thu)
     {
@@ -3896,381 +3799,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     }
   });
 
-  it('T05-32g: PUT A 404 while edit modal B picked device X clears X info, keeps all 6 other fields, shows repick error, and blocks Save (0 PUTs)', async () => {
-    const putA = createDeferred<EmailReviewItemDto>();
-    let putAStarted = false;
-    let equipGets = 0;
-    let manualPuts = 0;
-
-    const deviceX = makeEquipment({
-      id: 101,
-      serial_no: 'SN-RIENG-X',
-      terminal_no: '00908881',
-      station: { id: 11, name: 'Trạm Riêng X' },
-    });
-    const deviceY = makeEquipment({
-      id: 102,
-      serial_no: 'SN-RIENG-Y',
-      terminal_no: '00908882',
-      station: { id: 12, name: 'Trạm Riêng Y' },
-    });
-    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-    const detailB = makeQueued({ id: 502, subject: 'Thư B chọn máy X', version: 3 });
-
-    mockEmailReviewsApi({
-      items: [itemA],
-      handler: (req) => {
-        if (req.method === 'PUT' && req.path === '/emails/501/review') {
-          putAStarted = true;
-          return putA.promise;
-        }
-        if (req.method === 'GET' && req.path === '/emails/502') {
-          return detailB;
-        }
-        if (req.method === 'GET' && req.path === '/equipment') {
-          equipGets += 1;
-          return equipGets === 1 ? { total: 1, items: [deviceX] } : { total: 1, items: [deviceY] };
-        }
-        if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-          manualPuts += 1;
-          return { email: { ...detailB, version: 4 } };
-        }
-        return NOT_HANDLED;
-      },
-    });
-
-    const { router } = renderEmailReviews({
-      realMailboxRoutes: true,
-      session: reviewSession(['email.handle', 'equipment.view']),
-    });
-    await waitForCards([501]);
-
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-    act(() => {
-      router().navigate('/hop-thu/502');
-    });
-    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-    await waitForSafe(
-      () => screen.queryByTestId('email-actions') !== null,
-      'Trang chi tiết B phải mở xong',
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-    await waitForSafe(
-      () => screen.queryByRole('button', { name: 'Chọn máy SN-RIENG-X' }) !== null,
-      'Kết quả tìm máy phải hiện máy X',
-    );
-
-    // Pick device X and fill all 6 other fields!
-    fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-RIENG-X' }));
-    const dialogEl = screen.getByRole('dialog');
-    expectSafe(
-      (within(dialogEl).getByTestId('picked-equipment').textContent ?? '').includes('SN-RIENG-X'),
-      'Phải đang chọn máy X',
-    );
-
-    fireEvent.change(within(dialogEl).getByLabelText('Mã sự cố'), {
-      target: { value: 'INC-6-TRUONG' },
-    });
-    fireEvent.change(within(dialogEl).getByLabelText('Giờ lỗi'), {
-      target: { value: '2026-12-25T14:30' },
-    });
-    await pick('Tháp', 'Phải');
-    fireEvent.change(within(dialogEl).getByLabelText('Tên liên hệ'), {
-      target: { value: 'Liên Hệ Sáu Trường' },
-    });
-    fireEvent.change(within(dialogEl).getByLabelText('Điện thoại liên hệ'), {
-      target: { value: '0900000009' },
-    });
-    fireEvent.change(within(dialogEl).getByLabelText('Mô tả lỗi'), {
-      target: { value: 'Mô tả lỗi sáu trường' },
-    });
-
-    // PUT A returns 404 -> device X disappears completely, 6 fields stay, repick error shows, Save sends 0 PUTs!
-    putA.reject(apiError(404, 'NOT_FOUND'));
-    await waitForSafe(
-      () =>
-        (
-          within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ?? ''
-        ).includes('Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.'),
-      'Phải hiện câu lỗi yêu cầu chọn lại máy',
-    );
-    await waitForSafe(
-      () => screen.queryByRole('button', { name: 'Chọn máy SN-RIENG-Y' }) !== null,
-      'Kết quả tìm máy phải tải lại không còn X',
-    );
-
-    const bodyText = document.body.textContent ?? '';
-    expectSafe(!bodyText.includes('SN-RIENG-X'), 'Số máy X không được còn trên màn');
-    expectSafe(!bodyText.includes('00908881'), 'Mã đầu cuối của X không được còn trên màn');
-    expectSafe(!bodyText.includes('Trạm Riêng X'), 'Tên trạm của X không được còn trên màn');
-
-    const dlgAfter = screen.getByRole('dialog');
-    expectSafe(
-      within(dlgAfter).getByLabelText<HTMLInputElement>('Mã sự cố').value === 'INC-6-TRUONG',
-      'Mã sự cố phải còn nguyên',
-    );
-    expectSafe(
-      within(dlgAfter).getByLabelText<HTMLInputElement>('Giờ lỗi').value === '2026-12-25T14:30',
-      'Giờ lỗi phải còn nguyên',
-    );
-    expectSafe(
-      within(dlgAfter).getByLabelText<HTMLInputElement>('Tháp', { selector: 'input' }).value ===
-        'Phải',
-      'Tháp phải còn nguyên',
-    );
-    expectSafe(
-      within(dlgAfter).getByLabelText<HTMLInputElement>('Tên liên hệ').value ===
-        'Liên Hệ Sáu Trường',
-      'Tên liên hệ phải còn nguyên',
-    );
-    expectSafe(
-      within(dlgAfter).getByLabelText<HTMLInputElement>('Điện thoại liên hệ').value ===
-        '0900000009',
-      'Điện thoại liên hệ phải còn nguyên',
-    );
-    expectSafe(
-      within(dlgAfter).getByLabelText<HTMLTextAreaElement>('Mô tả lỗi').value ===
-        'Mô tả lỗi sáu trường',
-      'Mô tả lỗi phải còn nguyên',
-    );
-
-    // Clicking Save MUST send 0 PUTs while needsRepick is active!
-    fireEvent.click(within(dlgAfter).getByRole('button', { name: 'Lưu' }));
-    await settle();
-    expect(manualPuts).toBe(0);
-    expectSafe(screen.queryByRole('dialog') !== null, 'Hộp vẫn phải mở khi bị chặn lưu');
-  });
-
-  it('T05-32h: after repick error, picking device Y sends equipment_id Y; in another branch, clicking Clear sends equipment_id null', async () => {
-    for (const branch of ['pickY', 'clear'] as const) {
-      const putA = createDeferred<EmailReviewItemDto>();
-      let putAStarted = false;
-      let equipGets = 0;
-      let patchBody: Record<string, unknown> | null = null;
-
-      const deviceX = makeEquipment({
-        id: 101,
-        serial_no: 'SN-RIENG-X',
-        terminal_no: '00908881',
-        station: { id: 11, name: 'Trạm Riêng X' },
-      });
-      const deviceY = makeEquipment({
-        id: 102,
-        serial_no: 'SN-RIENG-Y',
-        terminal_no: '00908882',
-        station: { id: 12, name: 'Trạm Riêng Y' },
-      });
-      const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-      const detailB = makeQueued({ id: 502, subject: 'Thư B chọn lại', version: 3 });
-
-      mockEmailReviewsApi({
-        items: [itemA],
-        handler: (req) => {
-          if (req.method === 'PUT' && req.path === '/emails/501/review') {
-            putAStarted = true;
-            return putA.promise;
-          }
-          if (req.method === 'GET' && req.path === '/emails/502') {
-            return detailB;
-          }
-          if (req.method === 'GET' && req.path === '/equipment') {
-            equipGets += 1;
-            return equipGets === 1
-              ? { total: 1, items: [deviceX] }
-              : { total: 1, items: [deviceY] };
-          }
-          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-            patchBody = req.body;
-            return { email: { ...detailB, version: 4 } };
-          }
-          return NOT_HANDLED;
-        },
-      });
-
-      const { router, unmount } = renderEmailReviews({
-        realMailboxRoutes: true,
-        session: reviewSession(['email.handle', 'equipment.view']),
-      });
-      await waitForCards([501]);
-
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-      act(() => {
-        router().navigate('/hop-thu/502');
-      });
-      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-      await waitForSafe(
-        () => screen.queryByTestId('email-actions') !== null,
-        'Trang chi tiết B phải mở xong',
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-      await waitForSafe(
-        () => screen.queryByRole('button', { name: 'Chọn máy SN-RIENG-X' }) !== null,
-        'Phải hiện máy X',
-      );
-      fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-RIENG-X' }));
-      fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('Mã sự cố'), {
-        target: { value: 'INC-CHON-LAI' },
-      });
-
-      putA.reject(apiError(404, 'NOT_FOUND'));
-      await waitForSafe(
-        () =>
-          (
-            within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ??
-            ''
-          ).includes('Phạm vi máy vừa thay đổi. Hãy tìm và chọn lại máy, hoặc bấm bỏ chọn.'),
-        'Phải hiện lỗi chọn lại máy',
-      );
-
-      if (branch === 'pickY') {
-        await waitForSafe(
-          () => screen.queryByRole('button', { name: 'Chọn máy SN-RIENG-Y' }) !== null,
-          'Phải hiện máy Y',
-        );
-        fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-RIENG-Y' }));
-      } else {
-        fireEvent.click(
-          within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ chọn máy' }),
-        );
-      }
-
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(
-        () => patchBody !== null,
-        'Sau khi chọn lại hoặc bỏ chọn phải gửi PUT thành công',
-      );
-      expectSafeEqual(
-        patchBody,
-        {
-          base_version: 3,
-          equipment_id: branch === 'pickY' ? 102 : null,
-          reference_no: 'INC-CHON-LAI',
-          fault_start_time: null,
-          fault_description: null,
-          tower: null,
-          contact_name: null,
-          contact_phone: null,
-        },
-        'Thân PUT sau khi chọn lại hoặc bỏ chọn phải khớp đầy đủ',
-      );
-      await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng sau khi lưu');
-      unmount();
-    }
-  });
-
-  it('T05-32i: when picked device equals base.manual.equipment, PUT A 404 keeps it intact and allows saving', async () => {
-    const putA = createDeferred<EmailReviewItemDto>();
-    let putAStarted = false;
-    let patchBody: Record<string, unknown> | null = null;
-
-    const baseDevice = {
-      id: 101,
-      serial_no: 'SN-GOC-101',
-      terminal_no: '00900101',
-      equipment_type: 'I60XL',
-      station: { id: 1, name: 'Trạm Gốc' },
-    };
-    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-    const detailB = makeQueued({
-      id: 502,
-      subject: 'Thư B có sẵn máy gốc',
-      version: 3,
-      manual: makeManual({ equipment: baseDevice }),
-    });
-
-    mockEmailReviewsApi({
-      items: [itemA],
-      handler: (req) => {
-        if (req.method === 'PUT' && req.path === '/emails/501/review') {
-          putAStarted = true;
-          return putA.promise;
-        }
-        if (req.method === 'GET' && req.path === '/emails/502') {
-          return detailB;
-        }
-        if (req.method === 'GET' && req.path === '/equipment') {
-          return { total: 0, items: [] };
-        }
-        if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-          patchBody = req.body;
-          return { email: { ...detailB, version: 4 } };
-        }
-        return NOT_HANDLED;
-      },
-    });
-
-    const { router } = renderEmailReviews({
-      realMailboxRoutes: true,
-      session: reviewSession(['email.handle', 'equipment.view']),
-    });
-    await waitForCards([501]);
-
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-    act(() => {
-      router().navigate('/hop-thu/502');
-    });
-    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-    await waitForSafe(
-      () => screen.queryByTestId('email-actions') !== null,
-      'Trang chi tiết B phải mở xong',
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
-
-    // PUT A returns 404 -> base equipment MUST be kept with NO repick error!
-    putA.reject(apiError(404, 'NOT_FOUND'));
-    await settle();
-
-    const pickerText =
-      within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ?? '';
-    expectSafe(pickerText.includes('SN-GOC-101'), 'Máy của bản gốc phải được giữ nguyên');
-    expectSafe(
-      !pickerText.includes('Phạm vi máy vừa thay đổi'),
-      'Không được hiện lỗi chọn lại cho máy của bản gốc',
-    );
-
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-    await waitForSafe(() => patchBody !== null, 'Phải lưu được với máy của bản gốc');
-    expectSafeEqual(
-      patchBody,
-      {
-        base_version: 3,
-        equipment_id: 101,
-        reference_no: null,
-        fault_start_time: null,
-        fault_description: null,
-        tower: null,
-        contact_name: null,
-        contact_phone: null,
-      },
-      'PUT phải gửi đủ thân với equipment_id của bản gốc (101)',
-    );
-    await waitForSafe(
-      () => screen.queryByRole('dialog') === null,
-      'Hộp phải đóng sau khi lưu với máy của bản gốc',
-    );
-    expectSafe(
-      (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
-      'Phải hiện thông báo đã lưu sau khi lưu với máy của bản gốc',
-    );
-  });
-
-  it('T05-32j: modal opened AFTER revocation signal is neither closed (403) nor forced to repick (404)', async () => {
+  it('T05-32j: modal opened AFTER revocation signal is not closed (403 or 404) and saves with full body', async () => {
     // Part 1: after 403 (markMailsRevoked), reopening detail B and opening modal keeps modal open.
     {
       const putA = createDeferred<EmailReviewItemDto>();
@@ -4333,10 +3862,11 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       unmount();
     }
 
-    // Part 2: after 404 (markEquipmentRevoked), opening modal AFTER signal and picking X does NOT require repick.
+    // Part 2: after 404 (markMailsReloaded), opening modal AFTER signal stays open and saves exact 1 PUT with full body.
     {
       const putA = createDeferred<EmailReviewItemDto>();
       let putAStarted = false;
+      let manualPuts = 0;
       let patchBody: Record<string, unknown> | null = null;
       const deviceX = makeEquipment({
         id: 101,
@@ -4361,6 +3891,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
             return { total: 1, items: [deviceX] };
           }
           if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+            manualPuts += 1;
             patchBody = req.body;
             return { email: { ...detailB, version: 4 } };
           }
@@ -4391,6 +3922,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       // Signal 404 fires BEFORE modal is opened.
       putA.reject(apiError(404, 'NOT_FOUND'));
       await settle();
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang B đọc lại 200 phải sẵn sàng',
+      );
 
       fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
       await waitForSafe(
@@ -4400,16 +3935,17 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-SAU-404' }));
       await settle();
 
+      expectSafe(
+        screen.queryByRole('dialog') !== null,
+        'Hộp mở sau tín hiệu 404 không được bị đóng',
+      );
       const pickerText =
         within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ?? '';
       expectSafe(pickerText.includes('SN-SAU-404'), 'Máy chọn sau tín hiệu 404 phải giữ nguyên');
-      expectSafe(
-        !pickerText.includes('Phạm vi máy vừa thay đổi'),
-        'Hộp mở sau tín hiệu 404 không được đòi chọn lại',
-      );
 
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
       await waitForSafe(() => patchBody !== null, 'Phải lưu được máy chọn sau 404');
+      expect(manualPuts).toBe(1);
       expectSafeEqual(
         patchBody,
         {
@@ -5340,695 +4876,6 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
   );
 
   it(
-    'T05-38a: when base equipment X becomes Y on GET B after PUT A 404, X disappears from modal while 6 fields stay, 0 PUTs, and Load latest switches to Y and saves with new base_version; picked Z stays visible',
-    SLOW,
-    async () => {
-      const deviceX = {
-        id: 101,
-        serial_no: 'SN-GOC-X',
-        terminal_no: '00908101',
-        equipment_type: 'I60XL',
-        station: { id: 11, name: 'Trạm Gốc X' },
-      };
-      const deviceY = {
-        id: 102,
-        serial_no: 'SN-MOI-Y',
-        terminal_no: '00908102',
-        equipment_type: 'I60XL',
-        station: { id: 12, name: 'Trạm Mới Y' },
-      };
-      const deviceZ = makeEquipment({
-        id: 103,
-        serial_no: 'SN-CHON-Z',
-        terminal_no: '00908103',
-        station: { id: 13, name: 'Trạm Chọn Z' },
-      });
-
-      // Branch 1: B has base X -> user edits 6 fields -> PUT A 404 -> GET B returns Y v4 -> X gone, 6 fields kept, 0 PUTs -> Load latest -> shows Y & saves v4.
-      {
-        const putA = createDeferred<EmailReviewItemDto>();
-        let putAStarted = false;
-        let detailBGets = 0;
-        let manualPuts = 0;
-        let patchBody: Record<string, unknown> | null = null;
-
-        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-        const detailBv3 = makeQueued({
-          id: 502,
-          subject: 'Thư B máy gốc X',
-          version: 3,
-          manual: makeManual({ equipment: deviceX }),
-        });
-        const detailBv4 = makeQueued({
-          id: 502,
-          subject: 'Thư B máy gốc X',
-          version: 4,
-          manual: makeManual({ equipment: deviceY }),
-        });
-
-        mockEmailReviewsApi({
-          items: [itemA],
-          handler: (req) => {
-            if (req.method === 'PUT' && req.path === '/emails/501/review') {
-              putAStarted = true;
-              return putA.promise;
-            }
-            if (req.method === 'GET' && req.path === '/emails/502') {
-              detailBGets += 1;
-              return detailBGets === 1 ? detailBv3 : detailBv4;
-            }
-            if (req.method === 'GET' && req.path === '/equipment') {
-              return { total: 0, items: [] };
-            }
-            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-              manualPuts += 1;
-              patchBody = req.body;
-              return { email: { ...detailBv4, version: 5 } };
-            }
-            return NOT_HANDLED;
-          },
-        });
-
-        const { router, unmount } = renderEmailReviews({
-          realMailboxRoutes: true,
-          session: reviewSession(['email.handle', 'equipment.view']),
-        });
-        await waitForCards([501]);
-
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-        act(() => {
-          router().navigate('/hop-thu/502');
-        });
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-        await waitForSafe(
-          () => screen.queryByTestId('email-actions') !== null,
-          'Trang chi tiết B phải mở xong',
-        );
-
-        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
-
-        const dlg = screen.getByRole('dialog');
-        fireEvent.change(within(dlg).getByLabelText('Mã sự cố'), {
-          target: { value: 'INC-S4-6' },
-        });
-        fireEvent.change(within(dlg).getByLabelText('Giờ lỗi'), {
-          target: { value: '2026-12-25T15:45' },
-        });
-        await pick('Tháp', 'Phải');
-        fireEvent.change(within(dlg).getByLabelText('Tên liên hệ'), {
-          target: { value: 'Liên Hệ S4' },
-        });
-        fireEvent.change(within(dlg).getByLabelText('Điện thoại liên hệ'), {
-          target: { value: '0900000044' },
-        });
-        fireEvent.change(within(dlg).getByLabelText('Mô tả lỗi'), {
-          target: { value: 'Mô tả S4 sáu trường' },
-        });
-
-        // PUT A returns 404 -> GET B returns Y (v4) -> modal enters conflict and hides X completely!
-        putA.reject(apiError(404, 'NOT_FOUND'));
-        await waitForSafe(
-          () =>
-            within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
-            null,
-          'Đổi máy gốc sang Y phải hiện cảnh báo xung đột với nút Tải bản mới',
-        );
-        await settle();
-
-        const dlgAfter = screen.getByRole('dialog');
-        const bodyText = document.body.textContent ?? '';
-        expectSafe(!bodyText.includes('SN-GOC-X'), 'Không được còn số máy X ở bất cứ đâu');
-        expectSafe(!bodyText.includes('00908101'), 'Không được còn mã đầu cuối X ở bất cứ đâu');
-        expectSafe(!bodyText.includes('Trạm Gốc X'), 'Không được còn tên trạm X ở bất cứ đâu');
-
-        expectSafe(
-          within(dlgAfter).getByLabelText<HTMLInputElement>('Mã sự cố').value === 'INC-S4-6',
-          'Mã sự cố phải còn nguyên',
-        );
-        expectSafe(
-          within(dlgAfter).getByLabelText<HTMLInputElement>('Giờ lỗi').value === '2026-12-25T15:45',
-          'Giờ lỗi phải còn nguyên',
-        );
-        expectSafe(
-          within(dlgAfter).getByLabelText<HTMLInputElement>('Tháp', { selector: 'input' }).value ===
-            'Phải',
-          'Tháp phải còn nguyên',
-        );
-        expectSafe(
-          within(dlgAfter).getByLabelText<HTMLInputElement>('Tên liên hệ').value === 'Liên Hệ S4',
-          'Tên liên hệ phải còn nguyên',
-        );
-        expectSafe(
-          within(dlgAfter).getByLabelText<HTMLInputElement>('Điện thoại liên hệ').value ===
-            '0900000044',
-          'Điện thoại liên hệ phải còn nguyên',
-        );
-        expectSafe(
-          within(dlgAfter).getByLabelText<HTMLTextAreaElement>('Mô tả lỗi').value ===
-            'Mô tả S4 sáu trường',
-          'Mô tả lỗi phải còn nguyên',
-        );
-
-        const saveBtn = within(dlgAfter).getByRole('button', { name: 'Lưu' });
-        expectSafe(saveBtn.hasAttribute('disabled'), 'Lưu phải bị khóa bởi hasConflict');
-        fireEvent.click(saveBtn);
-        await settle();
-        expect(manualPuts).toBe(0);
-
-        // Click Load latest -> shows Y and allows saving with base_version 4!
-        fireEvent.click(within(dlgAfter).getByRole('button', { name: 'Tải bản mới' }));
-        await waitForSafe(
-          () =>
-            (
-              within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? ''
-            ).includes('SN-MOI-Y'),
-          'Bấm Tải bản mới phải hiện máy Y',
-        );
-        expectSafe(
-          within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) ===
-            null,
-          'Sau Tải bản mới phải gỡ cảnh báo xung đột',
-        );
-
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => manualPuts === 1, 'Sau Tải bản mới phải lưu được');
-        expectSafeEqual(
-          patchBody,
-          {
-            base_version: 4,
-            equipment_id: 102,
-            reference_no: null,
-            fault_start_time: null,
-            fault_description: null,
-            tower: null,
-            contact_name: null,
-            contact_phone: null,
-          },
-          'PUT sau Tải bản mới phải gửi base_version mới (4) và máy Y (102)',
-        );
-        await waitForSafe(
-          () => screen.queryByRole('dialog') === null,
-          'Hộp phải đóng sau khi lưu thành công',
-        );
-        expectSafe(
-          (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
-          'Phải hiện thông báo đã lưu',
-        );
-        unmount();
-      }
-
-      // Branch 2: user picked Z !== base X, then GET B refreshes with Y (no 404) -> Z stays shown, X hidden, Save locked.
-      {
-        let detailBGets = 0;
-        const detailBv3 = makeQueued({
-          id: 502,
-          subject: 'Thư B chọn Z',
-          version: 3,
-          manual: makeManual({ equipment: deviceX }),
-        });
-        const detailBv4 = makeQueued({
-          id: 502,
-          subject: 'Thư B chọn Z',
-          version: 4,
-          manual: makeManual({ equipment: deviceY }),
-        });
-
-        mockEmailReviewsApi({
-          items: [],
-          handler: (req) => {
-            if (req.method === 'GET' && req.path === '/emails/502') {
-              detailBGets += 1;
-              return detailBGets === 1 ? detailBv3 : detailBv4;
-            }
-            if (req.method === 'GET' && req.path === '/equipment') {
-              return { total: 1, items: [deviceZ] };
-            }
-            return NOT_HANDLED;
-          },
-        });
-
-        const { queryClient, unmount } = renderEmailReviews({
-          initialPath: '/hop-thu/502',
-          realMailboxRoutes: true,
-          session: reviewSession(['email.handle', 'equipment.view']),
-        });
-        await waitForSafe(
-          () => screen.queryByTestId('email-actions') !== null,
-          'Trang chi tiết B phải mở xong',
-        );
-
-        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-        await waitForSafe(
-          () => screen.queryByRole('button', { name: 'Chọn máy SN-CHON-Z' }) !== null,
-          'Phải hiện máy Z để chọn',
-        );
-        fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-CHON-Z' }));
-
-        await act(async () => {
-          await queryClient.invalidateQueries({
-            queryKey: mailboxKeys.detail(ME_ID, 502),
-            exact: true,
-          });
-        });
-        await waitForSafe(
-          () =>
-            within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
-            null,
-          'Đổi máy gốc sang Y phải bật xung đột',
-        );
-
-        const pickedText =
-          within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? '';
-        expectSafe(
-          pickedText.includes('SN-CHON-Z'),
-          'Người dùng đã chọn máy khác (Z) thì vẫn phải hiện máy Z',
-        );
-        expectSafe(
-          !(document.body.textContent ?? '').includes('SN-GOC-X'),
-          'Máy gốc X không được còn xuất hiện ở đâu',
-        );
-        unmount();
-      }
-    },
-  );
-
-  it(
-    'T05-38b: S4 boundary branches — GET returning same X keeps modal unlocked and savable; base equipment null does not conflict; hidesMore takes precedence and closes modal',
-    SLOW,
-    async () => {
-      const deviceX = {
-        id: 101,
-        serial_no: 'SN-GOC-X',
-        terminal_no: '00908101',
-        equipment_type: 'I60XL',
-        station: { id: 11, name: 'Trạm Gốc X' },
-      };
-      const deviceY = {
-        id: 102,
-        serial_no: 'SN-MOI-Y',
-        terminal_no: '00908102',
-        equipment_type: 'I60XL',
-        station: { id: 12, name: 'Trạm Mới Y' },
-      };
-
-      // Branch 1: GET B still returns X after PUT A 404 -> no conflict, X stays, saves cleanly.
-      {
-        const putA = createDeferred<EmailReviewItemDto>();
-        let putAStarted = false;
-        let patchBody: Record<string, unknown> | null = null;
-        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-        const detailB = makeQueued({
-          id: 502,
-          subject: 'Thư B giữ nguyên X',
-          version: 3,
-          manual: makeManual({ equipment: deviceX }),
-        });
-
-        mockEmailReviewsApi({
-          items: [itemA],
-          handler: (req) => {
-            if (req.method === 'PUT' && req.path === '/emails/501/review') {
-              putAStarted = true;
-              return putA.promise;
-            }
-            if (req.method === 'GET' && req.path === '/emails/502') {
-              return detailB;
-            }
-            if (req.method === 'GET' && req.path === '/equipment') {
-              return { total: 0, items: [] };
-            }
-            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-              patchBody = req.body;
-              return { email: { ...detailB, version: 4 } };
-            }
-            return NOT_HANDLED;
-          },
-        });
-
-        const { router, unmount } = renderEmailReviews({
-          realMailboxRoutes: true,
-          session: reviewSession(['email.handle', 'equipment.view']),
-        });
-        await waitForCards([501]);
-
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-        act(() => {
-          router().navigate('/hop-thu/502');
-        });
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-        await waitForSafe(
-          () => screen.queryByTestId('email-actions') !== null,
-          'Trang chi tiết B phải mở xong',
-        );
-
-        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
-        fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('Mã sự cố'), {
-          target: { value: 'INC-VAN-X' },
-        });
-
-        putA.reject(apiError(404, 'NOT_FOUND'));
-        await settle();
-
-        const dlg = screen.getByRole('dialog');
-        expectSafe(
-          within(dlg).queryByRole('button', { name: 'Tải bản mới' }) === null,
-          'GET trả vẫn X thì không được báo xung đột',
-        );
-        expectSafe(
-          (within(dlg).getByTestId('picked-equipment').textContent ?? '').includes('SN-GOC-X'),
-          'GET trả vẫn X thì phải giữ nguyên máy X',
-        );
-
-        fireEvent.click(within(dlg).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => patchBody !== null, 'GET trả vẫn X phải lưu được');
-        expectSafeEqual(
-          patchBody,
-          {
-            base_version: 3,
-            equipment_id: 101,
-            reference_no: 'INC-VAN-X',
-            fault_start_time: null,
-            fault_description: null,
-            tower: null,
-            contact_name: null,
-            contact_phone: null,
-          },
-          'PUT khi máy gốc vẫn X phải gửi đủ thân',
-        );
-        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng sau khi lưu');
-        unmount();
-      }
-
-      // Branch 2: base equipment is null -> GET B returns Y -> NO conflict!
-      {
-        const putA = createDeferred<EmailReviewItemDto>();
-        let putAStarted = false;
-        let detailBGets = 0;
-        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-        const detailBNull = makeQueued({
-          id: 502,
-          subject: 'Thư B máy gốc null',
-          version: 3,
-          manual: null,
-        });
-        const detailBWithY = makeQueued({
-          id: 502,
-          subject: 'Thư B máy gốc null',
-          version: 4,
-          manual: makeManual({ equipment: deviceY }),
-        });
-
-        mockEmailReviewsApi({
-          items: [itemA],
-          handler: (req) => {
-            if (req.method === 'PUT' && req.path === '/emails/501/review') {
-              putAStarted = true;
-              return putA.promise;
-            }
-            if (req.method === 'GET' && req.path === '/emails/502') {
-              detailBGets += 1;
-              return detailBGets === 1 ? detailBNull : detailBWithY;
-            }
-            if (req.method === 'GET' && req.path === '/equipment') {
-              return { total: 0, items: [] };
-            }
-            return NOT_HANDLED;
-          },
-        });
-
-        const { router, unmount } = renderEmailReviews({
-          realMailboxRoutes: true,
-          session: reviewSession(['email.handle', 'equipment.view']),
-        });
-        await waitForCards([501]);
-
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-        act(() => {
-          router().navigate('/hop-thu/502');
-        });
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-        await waitForSafe(
-          () => screen.queryByTestId('email-actions') !== null,
-          'Trang chi tiết B phải mở xong',
-        );
-
-        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
-
-        putA.reject(apiError(404, 'NOT_FOUND'));
-        await waitForSafe(() => detailBGets === 2, 'GET B phải tải lại bản mới');
-        await settle();
-
-        const dlg = screen.getByRole('dialog');
-        expectSafe(
-          within(dlg).queryByRole('button', { name: 'Tải bản mới' }) === null,
-          'Máy gốc là null thì không được coi là xung đột',
-        );
-        expectSafe(
-          !within(dlg).getByRole('button', { name: 'Lưu' }).hasAttribute('disabled'),
-          'Máy gốc là null thì nút Lưu không bị khóa',
-        );
-        unmount();
-      }
-
-      // Branch 3: hidesMore (equipment_hidden: true) still runs before S4 and closes modal!
-      {
-        const putA = createDeferred<EmailReviewItemDto>();
-        let putAStarted = false;
-        let detailBGets = 0;
-        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-        const detailBVisible = makeQueued({
-          id: 502,
-          subject: 'Thư B bị che máy',
-          version: 3,
-          manual: makeManual({ equipment: deviceX }),
-        });
-        const detailBHidden = makeQueued({
-          id: 502,
-          subject: 'Thư B bị che máy',
-          version: 4,
-          manual: makeManual({ equipment: null, equipment_hidden: true }),
-        });
-
-        mockEmailReviewsApi({
-          items: [itemA],
-          handler: (req) => {
-            if (req.method === 'PUT' && req.path === '/emails/501/review') {
-              putAStarted = true;
-              return putA.promise;
-            }
-            if (req.method === 'GET' && req.path === '/emails/502') {
-              detailBGets += 1;
-              return detailBGets === 1 ? detailBVisible : detailBHidden;
-            }
-            if (req.method === 'GET' && req.path === '/equipment') {
-              return { total: 0, items: [] };
-            }
-            return NOT_HANDLED;
-          },
-        });
-
-        const { router, unmount } = renderEmailReviews({
-          realMailboxRoutes: true,
-          session: reviewSession(['email.handle', 'equipment.view']),
-        });
-        await waitForCards([501]);
-
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-        act(() => {
-          router().navigate('/hop-thu/502');
-        });
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-        await waitForSafe(
-          () => screen.queryByTestId('email-actions') !== null,
-          'Trang chi tiết B phải mở xong',
-        );
-
-        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
-
-        putA.reject(apiError(404, 'NOT_FOUND'));
-        await waitForSafe(
-          () => screen.queryByRole('dialog') === null,
-          'hidesMore vẫn phải xét trước và đóng hộp khi máy bị che',
-        );
-        expectSafe(
-          !(document.body.textContent ?? '').includes('SN-GOC-X'),
-          'Không được còn chữ của máy X sau khi đóng hộp',
-        );
-        unmount();
-      }
-    },
-  );
-
-  it('T05-39: picking X != base -> PUT A 404 -> GET equipment 403 -> shows base equipment, Save sends exact 1 PUT with base equipment + all 6 edited fields, closes modal, shows saved notice', async () => {
-    const putA = createDeferred<EmailReviewItemDto>();
-    let putAStarted = false;
-    let equipGets = 0;
-    let manualPuts = 0;
-    let patchBody: Record<string, unknown> | null = null;
-
-    const baseDevice = {
-      id: 100,
-      serial_no: 'SN-GOC-100',
-      terminal_no: '00900100',
-      equipment_type: 'I60XL',
-      station: { id: 1, name: 'Trạm Gốc 100' },
-    };
-    const deviceX = makeEquipment({
-      id: 101,
-      serial_no: 'SN-CHON-101',
-      terminal_no: '00900101',
-      station: { id: 11, name: 'Trạm Chọn 101' },
-    });
-    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-    const detailB = makeQueued({
-      id: 502,
-      subject: 'Thư B mất quyền tìm máy',
-      version: 3,
-      manual: makeManual({ equipment: baseDevice }),
-    });
-
-    mockEmailReviewsApi({
-      items: [itemA],
-      handler: (req) => {
-        if (req.method === 'PUT' && req.path === '/emails/501/review') {
-          putAStarted = true;
-          return putA.promise;
-        }
-        if (req.method === 'GET' && req.path === '/emails/502') {
-          return detailB;
-        }
-        if (req.method === 'GET' && req.path === '/equipment') {
-          equipGets += 1;
-          if (equipGets === 1) {
-            return { total: 1, items: [deviceX] };
-          }
-          return Promise.reject(apiError(403, 'FORBIDDEN'));
-        }
-        if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-          manualPuts += 1;
-          patchBody = req.body;
-          return { email: { ...detailB, version: 4 } };
-        }
-        return NOT_HANDLED;
-      },
-    });
-
-    const { router } = renderEmailReviews({
-      realMailboxRoutes: true,
-      session: reviewSession(['email.handle', 'equipment.view']),
-    });
-    await waitForCards([501]);
-
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
-
-    act(() => {
-      router().navigate('/hop-thu/502');
-    });
-    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-    await waitForSafe(
-      () => screen.queryByTestId('email-actions') !== null,
-      'Trang chi tiết B phải mở xong',
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-    await waitForSafe(
-      () => screen.queryByRole('button', { name: 'Chọn máy SN-CHON-101' }) !== null,
-      'Phải hiện máy X để chọn',
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-CHON-101' }));
-
-    const dlg = screen.getByRole('dialog');
-    fireEvent.change(within(dlg).getByLabelText('Mã sự cố'), {
-      target: { value: 'INC-S5-6' },
-    });
-    fireEvent.change(within(dlg).getByLabelText('Giờ lỗi'), {
-      target: { value: '2026-12-25T16:20' },
-    });
-    await pick('Tháp', 'Phải');
-    fireEvent.change(within(dlg).getByLabelText('Tên liên hệ'), {
-      target: { value: 'Liên Hệ S5' },
-    });
-    fireEvent.change(within(dlg).getByLabelText('Điện thoại liên hệ'), {
-      target: { value: '0900000055' },
-    });
-    fireEvent.change(within(dlg).getByLabelText('Mô tả lỗi'), {
-      target: { value: 'Mô tả S5 sáu trường' },
-    });
-
-    // PUT A returns 404 -> triggers needsRepick AND GET /equipment 403 -> search.isAllowed becomes false!
-    putA.reject(apiError(404, 'NOT_FOUND'));
-    await waitForSafe(
-      () =>
-        equipGets >= 2 &&
-        (
-          within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? ''
-        ).includes('SN-GOC-100'),
-      'Mất quyền tìm máy phải quay về hiện máy gốc SN-GOC-100',
-    );
-    await settle();
-
-    const pickerText =
-      within(screen.getByRole('dialog')).getByTestId('email-equipment-picker').textContent ?? '';
-    expectSafe(
-      !pickerText.includes('Phạm vi máy vừa thay đổi'),
-      'Mất quyền tìm máy thì không được còn câu báo yêu cầu chọn lại',
-    );
-    expectSafe(
-      !(document.body.textContent ?? '').includes('SN-CHON-101'),
-      'Không được còn máy X đã chọn sau khi mất quyền tìm máy',
-    );
-
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-    await waitForSafe(() => manualPuts === 1, 'Bấm Lưu phải gửi đúng một PUT');
-    expect(manualPuts).toBe(1);
-    expectSafeEqual(
-      patchBody,
-      {
-        base_version: 3,
-        equipment_id: 100,
-        reference_no: 'INC-S5-6',
-        fault_start_time: '2026-12-25T16:20:00+07:00',
-        fault_description: 'Mô tả S5 sáu trường',
-        tower: 'RIGHT',
-        contact_name: 'Liên Hệ S5',
-        contact_phone: '0900000055',
-      },
-      'PUT phải mang đủ máy gốc và cả 6 trường đã sửa',
-    );
-    await waitForSafe(
-      () => screen.queryByRole('dialog') === null,
-      'Hộp phải đóng sau khi lưu thành công',
-    );
-    expectSafe(
-      (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
-      'Phải hiện thông báo đã lưu sau khi đóng hộp',
-    );
-  });
-
-  it(
     'T05-40a: reprocess A on detail -> switch to EM-03 while pending -> reprocess returns 404 or left-scope (email: null) hides A immediately with 0 source GET / 0 PUT from old handle; fresh GET returning A lets A read source and save',
     SLOW,
     async () => {
@@ -6217,7 +5064,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     // Mark A hidden AND deliver fresh list response [A] inside the SAME synchronous act so A never leaves DOM!
     act(() => {
       markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
-      listQuery.setData({ total: 1, items: [itemA] });
+      listQuery.setData({ total: 1, items: [itemA], startedSeq: currentMarkSeq() });
     });
     await settle();
 
@@ -6237,10 +5084,193 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     await waitForSafe(() => putACalls === 1, 'Thẻ A dựng lại trong cùng act phải lưu được');
   });
 
-  it(
-    'T05-41a: F2 unconfirmed flow — B has X -> PUT A 404 -> GET B hangs (X hidden in picked & search results, 6 fields editable, Save locked, 0 PUTs) -> GET B 500 (shows latestFailed + reload) -> reload returns X (unlocks, X back, saves full body)',
-    SLOW,
-    async () => {
+  it.each([
+    [
+      'vi',
+      'Đánh dấu đúng hết',
+      'Lưu',
+      'Bỏ',
+      'Sửa gợi ý',
+      'Đang chọn máy SN-GOC-X',
+      'Mã sự cố',
+      'Giờ lỗi',
+      'Tháp',
+      'Phải',
+      'Tên liên hệ',
+      'Điện thoại liên hệ',
+      'Mô tả lỗi',
+      'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.',
+    ],
+    [
+      'en',
+      'Mark all correct',
+      'Save',
+      'Discard',
+      'Correct suggestion',
+      'Device SN-GOC-X is chosen',
+      'Incident no.',
+      'Fault time',
+      'Tower',
+      'Right',
+      'Contact name',
+      'Contact phone',
+      'Fault description',
+      'Your email scope just changed, so the dialog was closed and the data reloaded. Open it again to continue.',
+    ],
+  ] as const)(
+    'T05-43a (%s): edit modal B open with all 6 fields and searched device X -> PUT A 404 with GET B held closes modal, shows scopeChanged notice, wipes X/station X everywhere, 0 PUTs',
+    async (
+      locale,
+      markAllLabel,
+      saveLabel,
+      discardLabel,
+      editLabel,
+      pickXLabel,
+      refLabel,
+      timeLabel,
+      towerLabel,
+      rightLabel,
+      contactNameLabel,
+      contactPhoneLabel,
+      descLabel,
+      expectedScopeChanged,
+    ) => {
+      await i18n.changeLanguage(locale);
+      try {
+        const putA = createDeferred<EmailReviewItemDto>();
+        const secondGetB = createDeferred<EmailDetailDto>();
+        let putAStarted = false;
+        let detailBGets = 0;
+        let manualPuts = 0;
+
+        const deviceX = makeEquipment({
+          id: 101,
+          serial_no: 'SN-GOC-X',
+          terminal_no: '00908881',
+          station: { id: 11, name: 'Trạm Gốc X' },
+        });
+        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+        const detailB = makeQueued({
+          id: 502,
+          subject: 'Thư B đang sửa khi 404',
+          version: 3,
+          equipment: {
+            id: 101,
+            serial_no: 'SN-GOC-X',
+            terminal_no: '00908881',
+            equipment_type: 'I60XL',
+            station: { id: 11, name: 'Trạm Gốc X' },
+          },
+          manual: makeManual({
+            equipment: {
+              id: 101,
+              serial_no: 'SN-GOC-X',
+              terminal_no: '00908881',
+              equipment_type: 'I60XL',
+              station: { id: 11, name: 'Trạm Gốc X' },
+            },
+          }),
+        });
+
+        mockEmailReviewsApi({
+          items: [itemA],
+          handler: (req) => {
+            if (req.method === 'PUT' && req.path === '/emails/501/review') {
+              putAStarted = true;
+              return putA.promise;
+            }
+            if (req.method === 'GET' && req.path === '/emails/502') {
+              detailBGets += 1;
+              return detailBGets === 1 ? detailB : secondGetB.promise;
+            }
+            if (req.method === 'GET' && req.path === '/equipment') {
+              return { total: 1, items: [deviceX] };
+            }
+            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+              manualPuts += 1;
+              return { email: { ...detailB, version: 4 } };
+            }
+            return NOT_HANDLED;
+          },
+        });
+
+        const { router } = renderEmailReviews({
+          realMailboxRoutes: true,
+          session: reviewSession(['email.handle', 'equipment.view']),
+        });
+        await waitForCards([501]);
+
+        fireEvent.click(cardScope(501).getByRole('button', { name: markAllLabel }));
+        fireEvent.click(cardScope(501).getByRole('button', { name: saveLabel }));
+        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+        act(() => {
+          router().navigate('/hop-thu/502');
+        });
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+        fireEvent.click(
+          within(screen.getByRole('dialog')).getByRole('button', { name: discardLabel }),
+        );
+        await waitForSafe(
+          () => screen.queryByTestId('email-actions') !== null,
+          'Trang chi tiết B phải mở xong',
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: editLabel }));
+        await waitForSafe(
+          () => screen.queryByRole('button', { name: pickXLabel }) !== null,
+          'Hộp sửa B phải đã tìm xong máy X',
+        );
+
+        const dlg = screen.getByRole('dialog');
+        fireEvent.change(within(dlg).getByLabelText(refLabel), {
+          target: { value: 'INC-NHAP-6' },
+        });
+        fireEvent.change(within(dlg).getByLabelText(timeLabel), {
+          target: { value: '2026-12-25T14:30' },
+        });
+        await pick(towerLabel, rightLabel);
+        fireEvent.change(within(dlg).getByLabelText(contactNameLabel), {
+          target: { value: 'Liên Hệ Nháp 6' },
+        });
+        fireEvent.change(within(dlg).getByLabelText(contactPhoneLabel), {
+          target: { value: '0900000066' },
+        });
+        fireEvent.change(within(dlg).getByLabelText(descLabel), {
+          target: { value: 'Mô tả nháp sáu trường' },
+        });
+
+        // PUT A returns 404 while GET B #2 is held!
+        putA.reject(apiError(404, 'NOT_FOUND'));
+        await waitForSafe(
+          () =>
+            screen.queryByRole('dialog') === null &&
+            (document.body.textContent ?? '').includes(expectedScopeChanged),
+          'PUT A 404 phải đóng hộp B và hiện thông báo scopeChanged đúng ngôn ngữ',
+        );
+        await settle();
+
+        const bodyText = document.body.textContent ?? '';
+        expectSafe(
+          !bodyText.includes('SN-GOC-X'),
+          'Không được còn S/N máy X ở bất cứ đâu trên màn',
+        );
+        expectSafe(!bodyText.includes('00908881'), 'Không được còn mã máy X ở bất cứ đâu trên màn');
+        expectSafe(
+          !bodyText.includes('Trạm Gốc X'),
+          'Không được còn tên trạm X ở bất cứ đâu trên màn',
+        );
+        expect(detailBGets).toBe(2);
+        expect(manualPuts).toBe(0);
+      } finally {
+        await i18n.changeLanguage('vi');
+      }
+    },
+  );
+
+  it.each(['200', '500', '404'] as const)(
+    'T05-43b (%s): after PUT A 404 closes modal B, GET B #2 returning 200(Y) / 500 / 404 updates page cleanly without X',
+    async (branch) => {
       const putA = createDeferred<EmailReviewItemDto>();
       const secondGetB = createDeferred<EmailDetailDto>();
       let putAStarted = false;
@@ -6248,24 +5278,42 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       let manualPuts = 0;
       let patchBody: Record<string, unknown> | null = null;
 
-      const deviceX = makeEquipment({
+      const deviceX = {
         id: 101,
         serial_no: 'SN-GOC-X',
-        terminal_no: '00908101',
+        terminal_no: '00908881',
+        equipment_type: 'I60XL',
         station: { id: 11, name: 'Trạm Gốc X' },
-      });
-      const deviceZ = makeEquipment({
-        id: 103,
-        serial_no: 'SN-CHON-Z',
-        terminal_no: '00908103',
-        station: { id: 13, name: 'Trạm Chọn Z' },
-      });
+      };
+      const deviceY = {
+        id: 102,
+        serial_no: 'SN-MOI-Y',
+        terminal_no: '00908882',
+        equipment_type: 'I60XL',
+        station: { id: 12, name: 'Trạm Mới Y' },
+      };
       const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-      const detailB = makeQueued({
+      const detailBX = makeQueued({
         id: 502,
-        subject: 'Thư B chờ xác nhận X',
+        subject: 'Thư B nhánh tải lại',
         version: 3,
+        equipment: deviceX,
         manual: makeManual({ equipment: deviceX }),
+      });
+      const detailBY = makeQueued({
+        id: 502,
+        subject: 'Thư B nhánh tải lại',
+        version: 4,
+        equipment: deviceY,
+        manual: makeManual({
+          equipment: deviceY,
+          reference_no: 'INC-MAY-CHU-Y',
+          fault_start_time: '2026-12-26T10:15:00+07:00',
+          fault_description: 'Mô tả từ máy chủ Y',
+          tower: 'LEFT',
+          contact_name: 'Liên Hệ Máy Chủ',
+          contact_phone: '0900000077',
+        }),
       });
 
       mockEmailReviewsApi({
@@ -6277,17 +5325,21 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           }
           if (req.method === 'GET' && req.path === '/emails/502') {
             detailBGets += 1;
-            if (detailBGets === 1) return detailB;
-            if (detailBGets === 2) return secondGetB.promise;
-            return detailB;
+            if (detailBGets === 1) {
+              return detailBX;
+            }
+            if (detailBGets === 2) {
+              return secondGetB.promise;
+            }
+            return detailBY;
           }
           if (req.method === 'GET' && req.path === '/equipment') {
-            return { total: 2, items: [deviceX, deviceZ] };
+            return { total: 0, items: [] };
           }
           if (req.method === 'PUT' && req.path === '/emails/502/manual') {
             manualPuts += 1;
             patchBody = req.body;
-            return { email: { ...detailB, version: 4 } };
+            return { email: { ...detailBY, version: 5 } };
           }
           return NOT_HANDLED;
         },
@@ -6313,175 +5365,176 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'Trang chi tiết B phải mở xong',
       );
 
+      // Open modal B and edit all 6 fields so we verify reopened modal shows server values instead of old draft!
       fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-      await waitForSafe(
-        () => screen.queryByTestId('picker-row-101') !== null,
-        'Hộp sửa phải đã tải kết quả tìm máy có X và Z',
-      );
-
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
       const dlg = screen.getByRole('dialog');
       fireEvent.change(within(dlg).getByLabelText('Mã sự cố'), {
-        target: { value: 'INC-F2-1' },
+        target: { value: 'INC-NHAP-CU' },
       });
       fireEvent.change(within(dlg).getByLabelText('Giờ lỗi'), {
         target: { value: '2026-12-25T14:30' },
       });
       await pick('Tháp', 'Phải');
       fireEvent.change(within(dlg).getByLabelText('Tên liên hệ'), {
-        target: { value: 'Liên Hệ F2' },
+        target: { value: 'Liên Hệ Cũ' },
       });
       fireEvent.change(within(dlg).getByLabelText('Điện thoại liên hệ'), {
-        target: { value: '0900000088' },
+        target: { value: '0900000011' },
       });
       fireEvent.change(within(dlg).getByLabelText('Mô tả lỗi'), {
-        target: { value: 'Mô tả F2 sáu trường' },
+        target: { value: 'Mô tả nháp cũ' },
       });
 
-      // Stage 1: PUT A 404 while GET B hangs -> unconfirmed!
+      // PUT A returns 404 -> closes modal and triggers GET B #2!
       putA.reject(apiError(404, 'NOT_FOUND'));
       await waitForSafe(
-        () =>
-          detailBGets === 2 &&
-          within(screen.getByRole('dialog'))
-            .getByRole('button', { name: 'Lưu' })
-            .hasAttribute('disabled'),
-        'Khi GET B treo sau 404 thì nút Lưu phải bị khóa',
+        () => screen.queryByRole('dialog') === null && detailBGets === 2,
+        'PUT A 404 phải đóng hộp và phát GET B #2',
       );
-      await settle();
 
-      const assertNoXInDialog = () => {
-        const dialogText = screen.getByRole('dialog').textContent ?? '';
-        expectSafe(!dialogText.includes('SN-GOC-X'), 'Không được còn số máy X trong hộp');
-        expectSafe(!dialogText.includes('00908101'), 'Không được còn mã đầu cuối X trong hộp');
-        expectSafe(!dialogText.includes('Trạm Gốc X'), 'Không được còn tên trạm X trong hộp');
+      if (branch === '200') {
+        secondGetB.resolve(detailBY);
+        await waitForSafe(
+          () => (document.body.textContent ?? '').includes('SN-MOI-Y'),
+          'GET B #2 trả 200 phải hiện máy Y',
+        );
+        const pageText = document.body.textContent ?? '';
         expectSafe(
-          within(screen.getByRole('dialog')).queryByTestId('picker-row-101') === null,
-          'Không được hiện dòng X trong kết quả tìm máy',
+          !pageText.includes('SN-GOC-X') && !pageText.includes('Trạm Gốc X'),
+          'Không được còn X trên trang',
+        );
+        expectSafe(pageText.includes('Trạm Mới Y'), 'Trang phải hiện trạm của máy Y');
+
+        // Reopen edit modal -> must show Y and server values for all 6 inputs!
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+        await waitForSafe(
+          () => screen.queryByRole('dialog') !== null,
+          'Mở lại hộp sửa B phải được',
+        );
+        const reopened = screen.getByRole('dialog');
+        const pickedText = within(reopened).getByTestId('picked-equipment').textContent ?? '';
+        expectSafe(
+          pickedText.includes('SN-MOI-Y') && pickedText.includes('Trạm Mới Y'),
+          'Mở lại hộp phải hiện máy Y',
         );
         expectSafe(
-          within(screen.getByRole('dialog')).queryByTestId('picker-row-103') !== null,
-          'Máy Z khác máy gốc vẫn phải hiện trong kết quả tìm',
+          within(reopened).getByLabelText<HTMLInputElement>('Mã sự cố').value === 'INC-MAY-CHU-Y',
+          'Ô Mã sự cố phải là giá trị máy chủ',
         );
-      };
+        expectSafe(
+          within(reopened).getByLabelText<HTMLInputElement>('Giờ lỗi').value === '2026-12-26T10:15',
+          'Ô Giờ lỗi phải là giá trị máy chủ',
+        );
+        expectSafe(
+          within(reopened).getByLabelText<HTMLInputElement>('Tháp', { selector: 'input' }).value ===
+            'Trái',
+          'Ô Tháp phải là giá trị máy chủ',
+        );
+        expectSafe(
+          within(reopened).getByLabelText<HTMLInputElement>('Tên liên hệ').value ===
+            'Liên Hệ Máy Chủ',
+          'Ô Tên liên hệ phải là giá trị máy chủ',
+        );
+        expectSafe(
+          within(reopened).getByLabelText<HTMLInputElement>('Điện thoại liên hệ').value ===
+            '0900000077',
+          'Ô Điện thoại liên hệ phải là giá trị máy chủ',
+        );
+        expectSafe(
+          within(reopened).getByLabelText<HTMLTextAreaElement>('Mô tả lỗi').value ===
+            'Mô tả từ máy chủ Y',
+          'Ô Mô tả lỗi phải là giá trị máy chủ',
+        );
 
-      assertNoXInDialog();
-      expectSafe(
-        !(screen.getByRole('dialog').textContent ?? '').includes('Chưa tải được bản mới.'),
-        'Đang tải thì chỉ khóa Lưu, chưa hiện cảnh báo lỗi tải bản mới',
-      );
-      // All 6 fields stay intact and editable while unconfirmed!
-      const refInput = within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>(
-        'Mã sự cố',
-      );
-      expectSafe(!refInput.disabled, 'Sáu trường vẫn phải gõ được khi unconfirmed');
-      fireEvent.change(refInput, { target: { value: 'INC-F2-EDITED' } });
-      expectSafe(refInput.value === 'INC-F2-EDITED', 'Phải giữ giá trị vừa gõ khi unconfirmed');
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      await settle();
-      expect(manualPuts).toBe(0);
-
-      // Stage 2: GET B fails 500 -> stays unconfirmed, shows latestFailed + reload button!
-      secondGetB.reject(apiError(500, 'INTERNAL_ERROR'));
-      await waitForSafe(
-        () =>
-          (screen.getByRole('dialog').textContent ?? '').includes('Chưa tải được bản mới.') &&
-          within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải lại' }) !== null,
-        'GET B lỗi 500 phải hiện cảnh báo Chưa tải được bản mới và nút Tải lại',
-      );
-      assertNoXInDialog();
-      expectSafe(
-        within(screen.getByRole('dialog'))
-          .getByRole('button', { name: 'Lưu' })
-          .hasAttribute('disabled'),
-        'Khi GET B lỗi 500 thì nút Lưu vẫn phải bị khóa',
-      );
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      await settle();
-      expect(manualPuts).toBe(0);
-
-      // Stage 3: Click Reload -> GET B returns X -> unlocks, X reappears, draft intact, saves full PUT body!
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Tải lại' }));
-      await waitForSafe(
-        () =>
-          detailBGets === 3 &&
-          !within(screen.getByRole('dialog'))
-            .getByRole('button', { name: 'Lưu' })
-            .hasAttribute('disabled') &&
-          (
-            within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? ''
-          ).includes('SN-GOC-X'),
-        'GET B trả lại X phải mở khóa Lưu và hiện lại máy X',
-      );
-      expectSafe(
-        !(screen.getByRole('dialog').textContent ?? '').includes('Chưa tải được bản mới.'),
-        'Sau khi xác nhận X phải ẩn cảnh báo lỗi tải',
-      );
-
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => manualPuts === 1, 'Sau khi xác nhận lại X phải lưu được');
-      expectSafeEqual(
-        patchBody,
-        {
-          base_version: 3,
-          equipment_id: 101,
-          reference_no: 'INC-F2-EDITED',
-          fault_start_time: '2026-12-25T14:30:00+07:00',
-          fault_description: 'Mô tả F2 sáu trường',
-          tower: 'RIGHT',
-          contact_name: 'Liên Hệ F2',
-          contact_phone: '0900000088',
-        },
-        'Thân PUT sau khi xác nhận lại X phải đủ máy gốc và 6 trường đã sửa',
-      );
-      await waitForSafe(
-        () => screen.queryByRole('dialog') === null,
-        'Hộp phải đóng sau khi lưu thành công',
-      );
+        // Save sends exact full PUT body with base_version 4, equipment_id 102, and all 6 server values!
+        fireEvent.click(within(reopened).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => patchBody !== null, 'Lưu từ hộp mở lại phải gửi PUT');
+        expect(manualPuts).toBe(1);
+        expectSafeEqual(
+          patchBody,
+          {
+            base_version: 4,
+            equipment_id: 102,
+            reference_no: 'INC-MAY-CHU-Y',
+            fault_start_time: '2026-12-26T10:15:00+07:00',
+            fault_description: 'Mô tả từ máy chủ Y',
+            tower: 'LEFT',
+            contact_name: 'Liên Hệ Máy Chủ',
+            contact_phone: '0900000077',
+          },
+          'Thân PUT lưu lại phải khớp đủ toàn bộ giá trị máy chủ và máy Y',
+        );
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng sau khi lưu');
+        expectSafe(
+          (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
+          'Phải hiện thông báo đã lưu sau khi đóng hộp',
+        );
+      } else if (branch === '500') {
+        secondGetB.reject(apiError(500, 'INTERNAL_ERROR'));
+        await waitForSafe(
+          () =>
+            (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
+          'GET B #2 trả 500 phải hiện thông báo lỗi máy chủ',
+        );
+        const bodyText = document.body.textContent ?? '';
+        expectSafe(
+          !bodyText.includes('SN-GOC-X') && !bodyText.includes('Trạm Gốc X'),
+          'Nhánh 500 không được hiện lại máy hay trạm X',
+        );
+        expectSafe(screen.queryByRole('dialog') === null, 'Nhánh 500 không được mở lại hộp');
+      } else {
+        secondGetB.reject(apiError(404, 'NOT_FOUND'));
+        await waitForSafe(
+          () => (document.body.textContent ?? '').includes('Không tìm thấy dữ liệu yêu cầu.'),
+          'GET B #2 trả 404 phải ẩn thư và báo lỗi 404',
+        );
+        const bodyText = document.body.textContent ?? '';
+        expectSafe(screen.queryByTestId('email-header') === null, 'Nhánh 404 phải ẩn chi tiết B');
+        expectSafe(
+          !bodyText.includes('SN-GOC-X') && !bodyText.includes('Trạm Gốc X'),
+          'Nhánh 404 không được còn máy hay trạm X',
+        );
+        expectSafe(screen.queryByRole('dialog') === null, 'Nhánh 404 không được mở lại hộp');
+      }
     },
   );
 
-  it(
-    'T05-41b: F2 picked Z then equipment 403 while GET B hangs -> hides base X (displayedBaseEquipment) and blocks Save; GET B returning Y enters changed without showing X and Load latest saves Y',
-    SLOW,
-    async () => {
+  it('T05-43c: first GET B hanging when PUT A 404 fires drops late GET #1 (X) and lets fresh GET #2 (Y) decide; normal hidesMore still closes modal with dataHidden', async () => {
+    // Part 1: first GET B hanging -> PUT A 404 -> release old GET #1 (X) -> X never appears -> release GET #2 (Y) -> Y appears!
+    {
       const putA = createDeferred<EmailReviewItemDto>();
+      const firstGetB = createDeferred<EmailDetailDto>();
       const secondGetB = createDeferred<EmailDetailDto>();
       let putAStarted = false;
       let detailBGets = 0;
-      let equipGets = 0;
-      let manualPuts = 0;
-      let patchBody: Record<string, unknown> | null = null;
 
-      const deviceX = makeEquipment({
+      const deviceX = {
         id: 101,
-        serial_no: 'SN-GOC-X',
-        terminal_no: '00908101',
-        station: { id: 11, name: 'Trạm Gốc X' },
-      });
-      const deviceY = makeEquipment({
+        serial_no: 'SN-CU-X',
+        terminal_no: '00908801',
+        equipment_type: 'I60XL',
+        station: { id: 11, name: 'Trạm Cũ X' },
+      };
+      const deviceY = {
         id: 102,
         serial_no: 'SN-MOI-Y',
-        terminal_no: '00908102',
+        terminal_no: '00908802',
+        equipment_type: 'I60XL',
         station: { id: 12, name: 'Trạm Mới Y' },
-      });
-      const deviceZ = makeEquipment({
-        id: 103,
-        serial_no: 'SN-CHON-Z',
-        terminal_no: '00908103',
-        station: { id: 13, name: 'Trạm Chọn Z' },
-      });
+      };
       const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-      const detailBv3 = makeQueued({
+      const detailBX = makeQueued({
         id: 502,
-        subject: 'Thư B chọn Z rồi mất quyền tìm máy',
+        subject: 'Thư B bản cũ X',
         version: 3,
-        manual: makeManual({ equipment: deviceX }),
+        equipment: deviceX,
       });
-      const detailBv4 = makeQueued({
+      const detailBY = makeQueued({
         id: 502,
-        subject: 'Thư B chọn Z rồi mất quyền tìm máy',
+        subject: 'Thư B bản mới Y',
         version: 4,
-        manual: makeManual({ equipment: deviceY }),
+        equipment: deviceY,
       });
 
       mockEmailReviewsApi({
@@ -6493,28 +5546,13 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           }
           if (req.method === 'GET' && req.path === '/emails/502') {
             detailBGets += 1;
-            return detailBGets === 1 ? detailBv3 : secondGetB.promise;
-          }
-          if (req.method === 'GET' && req.path === '/equipment') {
-            equipGets += 1;
-            if (equipGets === 1) {
-              return { total: 2, items: [deviceX, deviceZ] };
-            }
-            return Promise.reject(apiError(403, 'FORBIDDEN'));
-          }
-          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-            manualPuts += 1;
-            patchBody = req.body;
-            return { email: { ...detailBv4, version: 5 } };
+            return detailBGets === 1 ? firstGetB.promise : secondGetB.promise;
           }
           return NOT_HANDLED;
         },
       });
 
-      const { router } = renderEmailReviews({
-        realMailboxRoutes: true,
-        session: reviewSession(['email.handle', 'equipment.view']),
-      });
+      const { router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
       await waitForCards([501]);
 
       fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
@@ -6526,187 +5564,58 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       });
       await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
-      await waitForSafe(
-        () => screen.queryByTestId('email-actions') !== null,
-        'Trang chi tiết B phải mở xong',
-      );
+      await waitForSafe(() => detailBGets === 1, 'GET B đầu tiên phải đã bắt đầu và đang treo');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-      await waitForSafe(
-        () => screen.queryByRole('button', { name: 'Chọn máy SN-CHON-Z' }) !== null,
-        'Phải hiện máy Z để chọn',
-      );
-      fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-CHON-Z' }));
-
-      const dlg = screen.getByRole('dialog');
-      fireEvent.change(within(dlg).getByLabelText('Mã sự cố'), {
-        target: { value: 'INC-Z-403' },
-      });
-
-      // PUT A 404 -> GET /equipment returns 403 while GET B hangs!
+      // PUT A returns 404 while GET B #1 is still hanging -> reset() cancels GET #1 and starts GET #2!
       putA.reject(apiError(404, 'NOT_FOUND'));
-      await waitForSafe(
-        () => equipGets >= 2 && detailBGets === 2,
-        'PUT A 404 phải kích hoạt GET /equipment (403) và GET B',
-      );
+      await waitForSafe(() => detailBGets === 2, 'PUT A 404 phải hủy GET #1 và phát GET #2');
+
+      // Releasing stale GET #1 returning X MUST NOT display X!
+      firstGetB.resolve(detailBX);
       await settle();
 
-      const dialogTextBeforeY = screen.getByRole('dialog').textContent ?? '';
+      const bodyAfterStale = document.body.textContent ?? '';
       expectSafe(
-        !dialogTextBeforeY.includes('SN-GOC-X') &&
-          !dialogTextBeforeY.includes('00908101') &&
-          !dialogTextBeforeY.includes('Trạm Gốc X'),
-        'Khi mất quyền tìm máy và chưa xác nhận GET B thì không được hiện X (displayedBaseEquipment)',
+        screen.queryByTestId('email-header') === null &&
+          !bodyAfterStale.includes('SN-CU-X') &&
+          !bodyAfterStale.includes('Trạm Cũ X'),
+        'GET B cũ về muộn không được hiện máy hay trạm X',
       );
-      expectSafe(
-        within(screen.getByRole('dialog'))
-          .getByRole('button', { name: 'Lưu' })
-          .hasAttribute('disabled'),
-        'Nút Lưu phải bị khóa khi chưa xác nhận máy gốc',
-      );
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      await settle();
-      expect(manualPuts).toBe(0);
 
-      // GET B returns Y -> goes to changed conflict path, still hides X, keeps 6 fields!
-      secondGetB.resolve(detailBv4);
+      // Only fresh GET #2 decides -> releasing Y displays Y!
+      secondGetB.resolve(detailBY);
       await waitForSafe(
-        () =>
-          within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
-          null,
-        'GET B trả Y phải hiện cảnh báo xung đột với nút Tải bản mới',
-      );
-      const dialogTextAfterY = screen.getByRole('dialog').textContent ?? '';
-      expectSafe(
-        !dialogTextAfterY.includes('SN-GOC-X') &&
-          !dialogTextAfterY.includes('00908101') &&
-          !dialogTextAfterY.includes('Trạm Gốc X'),
-        'Khi đổi sang Y và mất quyền tìm máy vẫn không được hiện X',
+        () => (document.body.textContent ?? '').includes('SN-MOI-Y'),
+        'GET B mới trả Y phải hiển thị Y',
       );
       expectSafe(
-        within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố').value ===
-          'INC-Z-403',
-        'Nháp 6 trường vẫn còn nguyên',
+        !(document.body.textContent ?? '').includes('SN-CU-X'),
+        'Sau khi GET mới về vẫn không được có X',
       );
-      expect(manualPuts).toBe(0);
-
-      fireEvent.click(
-        within(screen.getByRole('dialog')).getByRole('button', { name: 'Tải bản mới' }),
-      );
-      await waitForSafe(
-        () =>
-          (
-            within(screen.getByRole('dialog')).getByTestId('picked-equipment').textContent ?? ''
-          ).includes('SN-MOI-Y'),
-        'Tải bản mới phải hiện máy Y',
-      );
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => manualPuts === 1, 'Sau Tải bản mới phải lưu được máy Y');
-      expectSafeEqual(
-        patchBody,
-        {
-          base_version: 4,
-          equipment_id: 102,
-          reference_no: null,
-          fault_start_time: null,
-          fault_description: null,
-          tower: null,
-          contact_name: null,
-          contact_phone: null,
-        },
-        'PUT sau Tải bản mới phải gửi base_version 4 và equipment_id 102',
-      );
-    },
-  );
-
-  it('T05-41c: F2 changed filters X out of 200 equipment search results, run(EDIT) blocks synchronously before rerender, and ConflictAlert suppresses duplicate unconfirmed alert', async () => {
-    const deviceX = makeEquipment({
-      id: 101,
-      serial_no: 'SN-GOC-X',
-      terminal_no: '00908101',
-      station: { id: 11, name: 'Trạm Gốc X' },
-    });
-    const deviceY = makeEquipment({
-      id: 102,
-      serial_no: 'SN-MOI-Y',
-      terminal_no: '00908102',
-      station: { id: 12, name: 'Trạm Mới Y' },
-    });
-    const deviceZ = makeEquipment({
-      id: 103,
-      serial_no: 'SN-CHON-Z',
-      terminal_no: '00908103',
-      station: { id: 13, name: 'Trạm Chọn Z' },
-    });
-
-    // Part 1: Synchronous Save click in same tick right after markEquipmentRevoked -> run('EDIT') blocks with 0 PUTs!
-    {
-      let manualPuts = 0;
-      const detailB = makeQueued({
-        id: 502,
-        subject: 'Thư B chặn đồng bộ trong run',
-        version: 3,
-        manual: makeManual({ equipment: deviceX }),
-      });
-
-      mockEmailReviewsApi({
-        items: [],
-        handler: (req) => {
-          if (req.method === 'GET' && req.path === '/emails/502') {
-            return detailB;
-          }
-          if (req.method === 'GET' && req.path === '/equipment') {
-            return { total: 2, items: [deviceX, deviceZ] };
-          }
-          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-            manualPuts += 1;
-            return { email: { ...detailB, version: 4 } };
-          }
-          return NOT_HANDLED;
-        },
-      });
-
-      const { unmount } = renderEmailReviews({
-        initialPath: '/hop-thu/502',
-        realMailboxRoutes: true,
-        session: reviewSession(['email.handle', 'equipment.view']),
-      });
-      await waitForSafe(
-        () => screen.queryByTestId('email-actions') !== null,
-        'Trang chi tiết B phải mở xong',
-      );
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-      await waitForSafe(
-        () => screen.queryByTestId('picker-row-101') !== null,
-        'Hộp sửa phải mở xong',
-      );
-
-      // Same synchronous act: markEquipmentRevoked fires BEFORE rerender, then Save is clicked immediately!
-      act(() => {
-        markEquipmentRevoked(ME_ID);
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-      });
-      await settle();
-
-      expect(manualPuts).toBe(0);
       unmount();
     }
 
-    // Part 2: GET B returns Y while GET /equipment STILL returns 200 [X, Z] -> X filtered from search results, Z stays!
-    // Also verify when 409 ConflictAlert is active and latest fails while unconfirmed, no duplicate alert is shown.
+    // Part 2: hidesMore (equipment_hidden: true on background refetch) still closes modal and shows dataHidden!
     {
       let detailBGets = 0;
-      const detailBv3 = makeQueued({
+      const deviceX = {
+        id: 101,
+        serial_no: 'SN-CHE-X',
+        terminal_no: '00908803',
+        equipment_type: 'I60XL',
+        station: { id: 11, name: 'Trạm Che X' },
+      };
+      const detailBVisible = makeQueued({
         id: 502,
-        subject: 'Thư B lọc X trong tìm máy',
+        subject: 'Thư B bị che máy',
         version: 3,
         manual: makeManual({ equipment: deviceX }),
       });
-      const detailBv4 = makeQueued({
+      const detailBHidden = makeQueued({
         id: 502,
-        subject: 'Thư B lọc X trong tìm máy',
+        subject: 'Thư B bị che máy',
         version: 4,
-        manual: makeManual({ equipment: deviceY }),
+        manual: makeManual({ equipment: null, equipment_hidden: true }),
       });
 
       mockEmailReviewsApi({
@@ -6714,12 +5623,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         handler: (req) => {
           if (req.method === 'GET' && req.path === '/emails/502') {
             detailBGets += 1;
-            if (detailBGets === 1) return detailBv3;
-            if (detailBGets === 2) return detailBv4;
-            return Promise.reject(apiError(500, 'INTERNAL_ERROR'));
+            return detailBGets === 1 ? detailBVisible : detailBHidden;
           }
           if (req.method === 'GET' && req.path === '/equipment') {
-            return { total: 2, items: [deviceX, deviceZ] };
+            return { total: 0, items: [] };
           }
           return NOT_HANDLED;
         },
@@ -6734,205 +5641,759 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         () => screen.queryByTestId('email-actions') !== null,
         'Trang chi tiết B phải mở xong',
       );
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
-      await waitForSafe(
-        () => screen.queryByTestId('picker-row-101') !== null,
-        'Ban đầu kết quả tìm máy có X và Z',
-      );
 
-      // Refresh B -> returns Y (v4) -> baseEquipment becomes 'changed' while search results still hold [X, Z]!
-      await act(async () => {
-        await queryClient.invalidateQueries({
-          queryKey: mailboxKeys.detail(ME_ID, 502),
-          exact: true,
-        });
-      });
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+
+      refetchInBackground(queryClient, mailboxKeys.detail(ME_ID, 502));
       await waitForSafe(
         () =>
-          within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
-          null,
-        'Đổi sang Y phải hiện cảnh báo xung đột',
-      );
-
-      const dlg = screen.getByRole('dialog');
-      expectSafe(
-        within(dlg).queryByTestId('picker-row-101') === null &&
-          !(dlg.textContent ?? '').includes('SN-GOC-X') &&
-          !(dlg.textContent ?? '').includes('00908101') &&
-          !(dlg.textContent ?? '').includes('Trạm Gốc X'),
-        'Khi đổi sang Y thì kết quả tìm máy phải lọc bỏ X',
+          screen.queryByRole('dialog') === null &&
+          (document.body.textContent ?? '').includes(
+            'Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.',
+          ),
+        'hidesMore vẫn phải đóng hộp và báo dataHidden',
       );
       expectSafe(
-        within(dlg).queryByTestId('picker-row-103') !== null,
-        'Máy Z khác máy gốc vẫn phải hiện trong kết quả tìm máy',
+        !(document.body.textContent ?? '').includes('SN-CHE-X'),
+        'Không được còn máy X sau khi hidesMore đóng hộp',
       );
-
-      // Trigger revocation + failed GET B while ConflictAlert is already active -> must NOT show a duplicate alert!
-      await act(async () => {
-        markEquipmentRevoked(ME_ID);
-        await queryClient.invalidateQueries({
-          queryKey: mailboxKeys.detail(ME_ID, 502),
-          exact: true,
-        });
-      });
-      await settle();
-      const noticeRegion = within(screen.getByRole('dialog')).getByTestId('form-modal-notice');
-      expect(within(noticeRegion).getAllByRole('alert').length).toBe(1);
       unmount();
     }
   });
 
-  it(
-    'T05-42: F3 while PUT B saving Y is in flight, GET B returning Y after PUT A 404 hides X without conflict alert; 200 closes with 1 saved notice; 409 shows conflict keeping draft; 500 shows conflict after PUT finishes keeping draft',
-    SLOW,
-    async () => {
-      const deviceX = makeEquipment({
+  it('T05-43d: clicking Save on modal B synchronously in the SAME act right after scope signal sends 0 PUTs (full dropReviewedMail, isolated markMailsReloaded, and isolated empty cache)', async () => {
+    for (const mode of ['full', 'onlyMark', 'onlyCacheCleared'] as const) {
+      let manualPuts = 0;
+      const detailB = makeQueued({ id: 502, subject: 'Thư B chặn đồng bộ', version: 3 });
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            return detailB;
+          }
+          if (req.method === 'GET' && req.path === '/equipment') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+            manualPuts += 1;
+            return { email: { ...detailB, version: 4 } };
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { queryClient, unmount } = renderEmailReviews({
+        initialPath: '/hop-thu/502',
+        realMailboxRoutes: true,
+        session: reviewSession(['email.handle', 'equipment.view']),
+      });
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết B phải mở xong',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+      const saveBtn = within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' });
+
+      act(() => {
+        if (mode === 'full') {
+          dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+        } else if (mode === 'onlyMark') {
+          markMailsReloaded(ME_ID);
+        } else {
+          queryClient.removeQueries({ queryKey: mailboxKeys.detail(ME_ID, 502), exact: true });
+        }
+        fireEvent.click(saveBtn);
+      });
+      await settle();
+
+      expect(manualPuts).toBe(0);
+      unmount();
+    }
+  });
+
+  it.each(['200', '409', '500', 'leftScope'] as const)(
+    'T05-43e (%s): PUT B in flight when PUT A 404 arrives still processes PUT B outcome (saved / error notice without reopening modal / back to list) with full PUT B body',
+    async (branch) => {
+      clearLeftScope();
+      const putA = createDeferred<EmailReviewItemDto>();
+      const putB = createDeferred<{ email: EmailDetailDto | null }>();
+      const secondGetB = createDeferred<EmailDetailDto>();
+      let putAStarted = false;
+      let detailBGets = 0;
+      let patchBody: Record<string, unknown> | null = null;
+
+      const deviceX = {
         id: 101,
         serial_no: 'SN-GOC-X',
-        terminal_no: '00908101',
+        terminal_no: '00908881',
+        equipment_type: 'I60XL',
         station: { id: 11, name: 'Trạm Gốc X' },
+      };
+      const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+      const detailB = makeQueued({
+        id: 502,
+        subject: 'Thư B đang lưu khi 404',
+        version: 3,
+        equipment: deviceX,
+        manual: makeManual({ equipment: deviceX }),
       });
-      const deviceY = makeEquipment({
-        id: 102,
-        serial_no: 'SN-MOI-Y',
-        terminal_no: '00908102',
-        station: { id: 12, name: 'Trạm Mới Y' },
+
+      mockEmailReviewsApi({
+        items: [itemA],
+        handler: (req) => {
+          if (req.method === 'PUT' && req.path === '/emails/501/review') {
+            putAStarted = true;
+            return putA.promise;
+          }
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            detailBGets += 1;
+            return detailBGets === 1 ? detailB : secondGetB.promise;
+          }
+          if (req.method === 'GET' && req.path === '/emails') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'GET' && req.path === '/me/preferences') {
+            return { screen_code: 'EM-01', columns_json: null, filters_json: null };
+          }
+          if (req.method === 'GET' && req.path === '/equipment') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+            patchBody = req.body;
+            return putB.promise;
+          }
+          return NOT_HANDLED;
+        },
       });
 
-      for (const finish of ['200', '409', '500'] as const) {
-        const putA = createDeferred<EmailReviewItemDto>();
-        const putB = createDeferred<{ email: EmailDetailDto | null }>();
-        let putAStarted = false;
-        let putBStarted = false;
-        let detailBGets = 0;
+      const { router } = renderEmailReviews({
+        realMailboxRoutes: true,
+        session: reviewSession(['email.handle', 'equipment.view']),
+      });
+      await waitForCards([501]);
 
-        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
-        const detailBv3 = makeQueued({
-          id: 502,
-          subject: 'Thư B đang tự lưu Y',
-          version: 3,
-          manual: makeManual({ equipment: deviceX }),
-        });
-        const detailBv4 = makeQueued({
-          id: 502,
-          subject: 'Thư B đang tự lưu Y',
-          version: 4,
-          manual: makeManual({ equipment: deviceY }),
-        });
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
 
-        mockEmailReviewsApi({
-          items: [itemA],
-          handler: (req) => {
-            if (req.method === 'PUT' && req.path === '/emails/501/review') {
-              putAStarted = true;
-              return putA.promise;
-            }
-            if (req.method === 'GET' && req.path === '/emails/502') {
-              detailBGets += 1;
-              return detailBGets === 1 ? detailBv3 : detailBv4;
-            }
-            if (req.method === 'GET' && req.path === '/equipment') {
-              return { total: 2, items: [deviceX, deviceY] };
-            }
-            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-              putBStarted = true;
-              return putB.promise;
-            }
-            return NOT_HANDLED;
-          },
-        });
+      act(() => {
+        router().navigate('/hop-thu/502');
+      });
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết B phải mở xong',
+      );
 
-        const { router, unmount } = renderEmailReviews({
-          realMailboxRoutes: true,
-          session: reviewSession(['email.handle', 'equipment.view']),
-        });
-        await waitForCards([501]);
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+      const dlg = screen.getByRole('dialog');
+      fireEvent.change(within(dlg).getByLabelText('Mã sự cố'), { target: { value: 'INC-43E' } });
+      fireEvent.change(within(dlg).getByLabelText('Giờ lỗi'), {
+        target: { value: '2026-12-27T08:45' },
+      });
+      await pick('Tháp', 'Phải');
+      fireEvent.change(within(dlg).getByLabelText('Tên liên hệ'), {
+        target: { value: 'Liên Hệ 43E' },
+      });
+      fireEvent.change(within(dlg).getByLabelText('Điện thoại liên hệ'), {
+        target: { value: '0900000043' },
+      });
+      fireEvent.change(within(dlg).getByLabelText('Mô tả lỗi'), {
+        target: { value: 'Mô tả 43E đủ sáu trường' },
+      });
+      fireEvent.click(within(dlg).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => patchBody !== null, 'PUT B phải đã gửi');
 
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+      expectSafeEqual(
+        patchBody,
+        {
+          base_version: 3,
+          equipment_id: 101,
+          reference_no: 'INC-43E',
+          fault_start_time: '2026-12-27T08:45:00+07:00',
+          fault_description: 'Mô tả 43E đủ sáu trường',
+          tower: 'RIGHT',
+          contact_name: 'Liên Hệ 43E',
+          contact_phone: '0900000043',
+        },
+        'Thân PUT B phải khớp đủ toàn bộ trường và base_version',
+      );
 
-        act(() => {
-          router().navigate('/hop-thu/502');
-        });
-        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+      // PUT A returns 404 while PUT B is in flight -> closes modal with scopeChanged!
+      putA.reject(apiError(404, 'NOT_FOUND'));
+      await waitForSafe(
+        () =>
+          screen.queryByRole('dialog') === null &&
+          (document.body.textContent ?? '').includes(
+            'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.',
+          ),
+        'PUT A 404 phải đóng hộp B và hiện scopeChanged',
+      );
+
+      if (branch === '200') {
+        putB.resolve({ email: { ...detailB, version: 4 } });
         await waitForSafe(
-          () => screen.queryByTestId('email-actions') !== null,
-          'Trang chi tiết B phải mở xong',
+          () => (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
+          'PUT B trả 200 sau 404 vẫn phải báo đã lưu',
         );
-
-        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+        expectSafe(screen.queryByRole('dialog') === null, 'Hộp không được mở lại sau 200');
+        expectSafe(router().pathname === '/hop-thu/502', 'Vẫn ở trang chi tiết B');
+      } else if (branch === '409') {
+        putB.reject(apiError(409, 'STALE_VERSION'));
         await waitForSafe(
-          () => screen.queryByRole('button', { name: 'Chọn máy SN-MOI-Y' }) !== null,
-          'Phải hiện máy Y để chọn',
+          () =>
+            (document.body.textContent ?? '').includes(
+              'Dữ liệu đã được người khác cập nhật. Vui lòng tải lại trước khi lưu.',
+            ),
+          'PUT B trả 409 sau 404 phải báo lỗi ở thông báo',
         );
-        fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-MOI-Y' }));
-        fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('Mã sự cố'), {
-          target: { value: 'INC-F3-KEEP' },
-        });
-        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => putBStarted, 'PUT B lưu Y phải đã bắt đầu và đang treo');
-
-        // PUT A returns 404 -> GET B returns Y (v4) BEFORE PUT B finishes!
-        putA.reject(apiError(404, 'NOT_FOUND'));
-        await waitForSafe(() => detailBGets >= 2, 'GET B phải đã trả về bản Y');
-        await settle();
-
-        // While PUT B is still in flight: NO conflict alert, NO Load latest button, X hidden everywhere in dialog!
-        const dlgWhilePending = screen.getByRole('dialog');
-        const textWhilePending = dlgWhilePending.textContent ?? '';
-        expectSafe(
-          within(dlgWhilePending).queryByRole('button', { name: 'Tải bản mới' }) === null &&
-            !textWhilePending.includes('Dữ liệu này vừa được thay đổi ở nơi khác'),
-          'Khi chính mình đang lưu không được hiện cảnh báo xung đột hay nút Tải bản mới',
+        expectSafe(screen.queryByRole('dialog') === null, 'Hộp không được mở lại khi 409');
+      } else if (branch === '500') {
+        putB.reject(apiError(500, 'INTERNAL_ERROR'));
+        await waitForSafe(
+          () =>
+            (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
+          'PUT B trả 500 sau 404 phải báo lỗi ở thông báo',
         );
-        expectSafe(
-          !textWhilePending.includes('SN-GOC-X') &&
-            !textWhilePending.includes('00908101') &&
-            !textWhilePending.includes('Trạm Gốc X'),
-          'Máy gốc X phải bị che ngay trong khi đang lưu',
+        expectSafe(screen.queryByRole('dialog') === null, 'Hộp không được mở lại khi 500');
+      } else {
+        putB.resolve({ email: null });
+        await waitForSafe(
+          () =>
+            router().pathname === '/hop-thu' &&
+            (document.body.textContent ?? '').includes(
+              'Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn.',
+            ),
+          'PUT B trả email null sau 404 phải quay về danh sách và hiện câu báo rời phạm vi',
         );
-
-        if (finish === '200') {
-          putB.resolve({ email: detailBv4 });
-          await waitForSafe(
-            () => screen.queryByRole('dialog') === null,
-            '[200] PUT thành công phải đóng hộp',
-          );
-          await settle();
-          const savedMatches = (document.body.textContent ?? '').match(/Đã lưu bản sửa\./g) ?? [];
-          expect(savedMatches.length).toBe(1);
-        } else if (finish === '409') {
-          putB.reject(apiError(409, 'STALE_VERSION'));
-          await waitForSafe(
-            () =>
-              within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
-              null,
-            '[409] PUT trả 409 phải hiện cảnh báo xung đột với nút Tải bản mới',
-          );
-          expectSafe(
-            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố')
-              .value === 'INC-F3-KEEP',
-            '[409] Nháp phải còn nguyên',
-          );
-        } else {
-          putB.reject(apiError(500, 'INTERNAL_ERROR'));
-          await waitForSafe(
-            () =>
-              within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
-              null,
-            '[500] Sau khi PUT lỗi 500 xong mà máy gốc vẫn khác thì mới bật cảnh báo xung đột',
-          );
-          expectSafe(
-            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố')
-              .value === 'INC-F3-KEEP',
-            '[500] Nháp phải còn nguyên',
-          );
-        }
-
-        unmount();
       }
     },
   );
+
+  it('T05-43f (IGNORE): IGNORE modal open closes with scopeChanged on PUT A 404', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    const secondGetB = createDeferred<EmailDetailDto>();
+    let putAStarted = false;
+    let detailBGets = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const detailB = makeQueued({ id: 502, subject: 'Thư B mở hộp bỏ qua', version: 3 });
+
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/502') {
+          detailBGets += 1;
+          return detailBGets === 1 ? detailB : secondGetB.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews({ realMailboxRoutes: true });
+    await waitForCards([501]);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    act(() => {
+      router().navigate('/hop-thu/502');
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-actions') !== null,
+      'Trang chi tiết B phải mở xong',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bỏ qua' }));
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp Bỏ qua phải mở');
+
+    putA.reject(apiError(404, 'NOT_FOUND'));
+    await waitForSafe(
+      () =>
+        screen.queryByRole('dialog') === null &&
+        (document.body.textContent ?? '').includes(
+          'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.',
+        ),
+      'PUT A 404 phải đóng hộp Bỏ qua và hiện thông báo scopeChanged',
+    );
+  });
+
+  it('T05-43f (source): page with only source panel open closes source on PUT A 404 while keeping existing notice intact', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    let putAStarted = false;
+    let detailBGets = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const detailB = makeQueued({ id: 502, subject: 'Thư B mở thư gốc', version: 3 });
+
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/502') {
+          detailBGets += 1;
+          return detailB;
+        }
+        if (req.method === 'POST' && req.path === '/emails/502/reprocess') {
+          return { email: { ...detailB, version: 4, state: 'DA_PHAN_TICH', reason: null } };
+        }
+        if (req.method === 'GET' && req.path === '/emails/502/source') {
+          return DEFAULT_SOURCE;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews({ realMailboxRoutes: true });
+    await waitForCards([501]);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    act(() => {
+      router().navigate('/hop-thu/502');
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-actions') !== null,
+      'Trang chi tiết B phải mở xong',
+    );
+
+    // Produce an existing notice ("Đã phân tích xong."), then open original email source panel!
+    fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
+    await waitForSafe(
+      () => (document.body.textContent ?? '').includes('Đã phân tích xong.'),
+      'Phải có thông báo cũ từ lệnh Chạy lại',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-source-content') !== null,
+      'Khung thư gốc B phải mở',
+    );
+
+    const getsBefore404 = detailBGets;
+    putA.reject(apiError(404, 'NOT_FOUND'));
+    await waitForSafe(
+      () => screen.queryByTestId('email-source-content') === null && detailBGets > getsBefore404,
+      'PUT A 404 phải đóng khung thư gốc và tải lại B',
+    );
+    await settle();
+
+    const bodyText = document.body.textContent ?? '';
+    expectSafe(
+      bodyText.includes('Đã phân tích xong.'),
+      'Không có hộp mở thì thông báo cũ phải còn nguyên',
+    );
+    expectSafe(
+      !bodyText.includes('Phạm vi xem thư vừa thay đổi'),
+      'Không có hộp mở thì không được hiện scopeChanged đè lên thông báo cũ',
+    );
+  });
+
+  it.each(['404', 'leftScope'] as const)(
+    'T05-44a (%s): reprocess A hanging -> on EM-03 PUT A hanging -> reprocess returns 404 / email null -> fresh GET without A never resurrects A, 0 source GETs, no orphan draft',
+    async (mode) => {
+      const reprocessA = createDeferred<{ email: EmailDetailDto | null }>();
+      const putA = createDeferred<EmailReviewItemDto>();
+      const secondList = createDeferred<Page<EmailReviewItemDto>>();
+      let reprocessStarted = false;
+      let putAStarted = false;
+      let listCalls = 0;
+      let sourceAGets = 0;
+
+      const detailA = makeQueued({ id: 501, subject: 'Thư A chạy lại treo', version: 3 });
+      const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+      const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+      mockEmailReviewsApi({
+        items: [itemA, itemB],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/501') {
+            return detailA;
+          }
+          if (req.method === 'POST' && req.path === '/emails/501/reprocess') {
+            reprocessStarted = true;
+            return reprocessA.promise;
+          }
+          if (req.method === 'GET' && req.path === '/emails/501/source') {
+            sourceAGets += 1;
+            return DEFAULT_SOURCE;
+          }
+          if (req.method === 'PUT' && req.path === '/emails/501/review') {
+            putAStarted = true;
+            return putA.promise;
+          }
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            if (req.query['status'] === 'DONE') {
+              return { total: 0, items: [] };
+            }
+            listCalls += 1;
+            return listCalls === 1 ? { total: 2, items: [itemA, itemB] } : secondList.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { router } = renderEmailReviews({
+        initialPath: '/hop-thu/501',
+        realMailboxRoutes: true,
+      });
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết A phải mở xong',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
+      await waitForSafe(() => reprocessStarted, 'Chạy lại A phải đã gửi');
+
+      act(() => {
+        router().navigate('/kiem-tra-doc-thu');
+      });
+      await waitForCards([501, 502]);
+
+      // Start manual review PUT A and hold it!
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putAStarted, 'PUT kiểm tay A phải đã gửi');
+
+      // Reprocess A finishes with 404 or email: null -> A hides immediately & fresh GET starts!
+      if (mode === '404') {
+        reprocessA.reject(apiError(404, 'NOT_FOUND'));
+      } else {
+        reprocessA.resolve({ email: null });
+      }
+      await waitForCards([502]);
+      await waitForSafe(() => listCalls === 2, 'Phải phát GET danh sách mới sau dấu mất thư');
+
+      // Fresh GET #2 returns ONLY [B] (no A) -> A must NOT reappear, 0 source GETs!
+      secondList.resolve({ total: 1, items: [itemB] });
+      await settle();
+
+      expectExactIdSet(cardIds(), [502], 'A không được hiện lại khi GET mới không có A');
+      expect(sourceAGets).toBe(0);
+
+      // Verify NO invisible orphan draft remains for A: switching tab to DONE does NOT open discard modal!
+      fireEvent.click(screen.getByTestId('review-tab-DONE'));
+      await settle();
+      expectSafe(
+        screen.queryByRole('dialog') === null,
+        'mailGone phải đã bỏ nháp A nên đổi thẻ không được mở hộp hỏi bỏ nháp',
+      );
+    },
+  );
+
+  it.each(['200', '409', '500', '404'] as const)(
+    'T05-44b (%s): after cut by reprocess 404 and GET without A, late PUT A returning 200/409/500/404 follows cut notice table, keeps A hidden, and releases saving so returning A can save again',
+    async (branch) => {
+      const reprocessA = createDeferred<{ email: EmailDetailDto | null }>();
+      const putA1 = createDeferred<EmailReviewItemDto>();
+      let reprocessStarted = false;
+      let putACalls = 0;
+      let serverHasA = true;
+      let listCalls = 0;
+
+      const detailA = makeQueued({ id: 501, subject: 'Thư A cắt lượt lưu', version: 3 });
+      const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+      const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+      mockEmailReviewsApi({
+        items: [itemA, itemB],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/501') {
+            return detailA;
+          }
+          if (req.method === 'POST' && req.path === '/emails/501/reprocess') {
+            reprocessStarted = true;
+            return reprocessA.promise;
+          }
+          if (req.method === 'PUT' && req.path === '/emails/501/review') {
+            putACalls += 1;
+            if (putACalls === 1) {
+              return putA1.promise;
+            }
+            return {
+              ...itemA,
+              review: {
+                version: 1,
+                stale: false,
+                correct: allCorrect(),
+                note: null,
+                reviewed_at: '2026-12-28T10:00:00.000Z',
+                reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+              },
+            };
+          }
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            if (req.query['status'] === 'STALE') {
+              return { total: 0, items: [] };
+            }
+            listCalls += 1;
+            return serverHasA ? { total: 2, items: [itemA, itemB] } : { total: 1, items: [itemB] };
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { router } = renderEmailReviews({
+        initialPath: '/hop-thu/501',
+        realMailboxRoutes: true,
+      });
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết A phải mở xong',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
+      await waitForSafe(() => reprocessStarted, 'Chạy lại A phải đã gửi');
+
+      act(() => {
+        router().navigate('/kiem-tra-doc-thu');
+      });
+      await waitForCards([501, 502]);
+
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putACalls === 1, 'PUT A #1 phải đã gửi');
+
+      // Reprocess returns 404 while server no longer returns A -> cut[501] recorded, A hidden!
+      serverHasA = false;
+      reprocessA.reject(apiError(404, 'NOT_FOUND'));
+      await waitForSafe(() => listCalls >= 2, 'GET mới không có A phải hoàn tất');
+      await settle();
+      expectExactIdSet(cardIds(), [502], 'A phải đang ẩn trước khi PUT A #1 về');
+
+      // Now resolve/reject the cut PUT A #1!
+      if (branch === '200') {
+        putA1.resolve({
+          ...itemA,
+          review: {
+            version: 1,
+            stale: false,
+            correct: allCorrect(),
+            note: null,
+            reviewed_at: '2026-12-28T10:00:00.000Z',
+            reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+          },
+        });
+        await settle();
+        expectSafe(screen.queryByRole('alert') === null, 'Nhánh cut 200 không hiện câu báo');
+      } else if (branch === '409') {
+        putA1.reject(apiError(409, 'STALE_VERSION'));
+        await settle();
+        expectSafe(screen.queryByRole('alert') === null, 'Nhánh cut 409 không hiện câu báo');
+      } else if (branch === '500') {
+        putA1.reject(apiError(500, 'INTERNAL_ERROR'));
+        await waitForSafe(
+          () =>
+            (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
+          'Nhánh cut 500 phải báo lỗi máy chủ một lần',
+        );
+      } else {
+        putA1.reject(apiError(404, 'NOT_FOUND'));
+        await waitForSafe(
+          () => (document.body.textContent ?? '').includes('Không tìm thấy dữ liệu yêu cầu.'),
+          'Nhánh cut 404 phải báo lỗi 404 một lần',
+        );
+      }
+
+      // A MUST STILL BE HIDDEN after PUT A #1 finishes!
+      expectExactIdSet(cardIds(), [502], 'Sau khi PUT A bị cắt trả về, A vẫn phải ẩn');
+
+      // Now server returns A again on a fresh GET (switch to STALE then back to TODO) -> saving was released so A can be edited and saved!
+      serverHasA = true;
+      fireEvent.click(screen.getByTestId('review-tab-STALE'));
+      await waitForSafe(() => cardIds().length === 0, 'Chuyển sang thẻ STALE');
+      fireEvent.click(screen.getByTestId('review-tab-TODO'));
+      await waitForCards([501, 502]);
+
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(
+        () => putACalls === 2,
+        'saving đã nhả nên khi GET mới có A thì A phải lưu được bình thường',
+      );
+      expect(putACalls).toBe(2);
+    },
+  );
+
+  it('T05-44d: on DONE tab, PUT A hanging -> mailGone -> fresh GET returns A v1 -> PUT A resolves with v2 -> card stays on GET v1, not overwritten by PUT v2', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    const postPutGet = createDeferred<Page<EmailReviewItemDto>>();
+    let listCalls = 0;
+    let putStarted = false;
+
+    const baseA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const aV1: EmailReviewItemDto = {
+      ...baseA,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: 'Ghi chú bản GET 1',
+        reviewed_by: { id: ME_ID, full_name: 'Người Kiểm GET' },
+        reviewed_at: '2026-12-28T09:00:00+07:00',
+      },
+    };
+    const aV2: EmailReviewItemDto = {
+      ...baseA,
+      review: {
+        version: 2,
+        stale: false,
+        correct: allCorrect('tower'),
+        note: 'Ghi chú bản PUT 2',
+        reviewed_by: { id: ME_ID, full_name: 'Người Kiểm PUT' },
+        reviewed_at: '2026-12-28T10:00:00+07:00',
+      },
+    };
+
+    mockEmailReviewsApi({
+      items: [],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          if (req.query['status'] !== 'DONE') {
+            return { total: 0, items: [] };
+          }
+          listCalls += 1;
+          if (listCalls <= 2) {
+            return { total: 1, items: [aV1] };
+          }
+          return postPutGet.promise;
+        }
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putStarted = true;
+          return putA.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    renderEmailReviews();
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await waitForCards([501]);
+    expect(listCalls).toBe(1);
+
+    // Edit A on DONE and start PUT A (held)!
+    pickFieldAnswer(501, 'tower', 'wrong');
+    typeCardNote(501, 'Ghi chú bản PUT 2');
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putStarted, 'PUT A trên thẻ Đã kiểm phải đã gửi');
+
+    // mailGone fires -> cuts PUT A and triggers fresh GET #2 returning A v1!
+    act(() => {
+      markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
+    });
+    await waitForSafe(
+      () => listCalls === 2 && cardIds().join() === '501',
+      'GET #2 sau dấu phải trả A bản 1 và hiện lại thẻ 501',
+    );
+    await settle();
+
+    // Now cut PUT A resolves with A v2 (while post-PUT GET #3 is held)!
+    putA.resolve(aV2);
+    await settle();
+
+    // Card 501 MUST keep GET v1 (tower: true, note: 'Ghi chú bản GET 1', reviewer: 'Người Kiểm GET'), NOT overwritten by PUT v2!
+    expectCardState(501, {
+      answers: allCorrect(),
+      note: 'Ghi chú bản GET 1',
+      locked: false,
+    });
+    expectSafe(
+      (screen.getByTestId('review-meta-501').textContent ?? '').includes('Người Kiểm GET'),
+      'Thông tin người kiểm phải theo bản GET v1, không bị bản PUT v2 đè',
+    );
+  });
+
+  it('T05-44e: leaving EM-03 -> mark arrives while old list key STILL has cached data -> re-entering EM-03 reloads via new view and never shows A from old key', async () => {
+    const secondListGet = createDeferred<Page<EmailReviewItemDto>>();
+    let listCalls = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          return listCalls === 1 ? { total: 2, items: [itemA, itemB] } : secondListGet.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails') {
+          return { total: 0, items: [] };
+        }
+        if (req.method === 'GET' && req.path === '/me/preferences') {
+          return { screen_code: 'EM-01', columns_json: null, filters_json: null };
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient, router } = renderEmailReviews({ realMailboxRoutes: true });
+    await waitForCards([501, 502]);
+    expect(listCalls).toBe(1);
+
+    const oldListQuery = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['emailReviews', 'list'] })[0]!;
+    expectSafe(oldListQuery !== undefined, 'Phải có khóa danh sách cũ trong cache');
+    const oldListKey = oldListQuery.queryKey;
+
+    // Leave EM-03 WITHOUT flushing gcTime: 0 timer -> assert old key STILL holds data containing A!
+    act(() => {
+      router().navigate('/hop-thu');
+    });
+    const cachedBeforeMark = queryClient.getQueryData<ReviewListPage>(oldListKey);
+    expectSafe(
+      cachedBeforeMark !== undefined &&
+        cachedBeforeMark.items.some((item) => item.email.id === 501),
+      'Sau khi rời EM-03 trước lúc hẹn giờ dọn chạy, khóa cũ phải vẫn còn dữ liệu chứa A',
+    );
+
+    // Mark A hidden while EM-03 is unmounted -> old key STILL holds A because no mounted listener scrubbed it!
+    act(() => {
+      markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
+    });
+    const cachedAfterMark = queryClient.getQueryData<ReviewListPage>(oldListKey);
+    expectSafe(
+      cachedAfterMark !== undefined && cachedAfterMark.items.some((item) => item.email.id === 501),
+      'Khóa cũ vẫn còn dữ liệu chứa A ngay trước khi quay lại EM-03',
+    );
+
+    // Re-enter EM-03 immediately while old key still has A and fresh GET #2 is held!
+    act(() => {
+      router().navigate('/kiem-tra-doc-thu');
+    });
+    await waitForSafe(
+      () => listCalls === 2,
+      'Vào lại EM-03 phải phát GET danh sách mới với view mới',
+    );
+
+    // While GET #2 hangs, A from oldListKey MUST NOT appear on screen!
+    expectSafe(
+      screen.queryByTestId('review-card-501') === null && cardIds().length === 0,
+      'Vào lại EM-03 không được hiện A từ khóa cũ đang còn trong cache',
+    );
+
+    secondListGet.resolve({ total: 1, items: [itemB] });
+    await waitForCards([502]);
+    expectExactIdSet(cardIds(), [502], 'Sau khi GET mới trả về chỉ hiện B, không có A');
+  });
 });
