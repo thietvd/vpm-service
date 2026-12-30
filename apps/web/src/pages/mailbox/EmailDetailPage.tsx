@@ -104,6 +104,8 @@ interface EmailModal {
 type Notice =
   | { kind: 'saved' | 'ignored' | 'handledElsewhere' | 'dataHidden' | 'scopeChanged' }
   | { kind: 'reprocessed'; state: string; reason: string | null }
+  /** Chạy lại xong nhưng thư đã bị từ chối hoặc ẩn: không giữ `state`, `reason` của thư. */
+  | { kind: 'reprocessedHidden' }
   | { kind: 'error'; error: unknown };
 
 function EmailDetail({ emailId }: { emailId: number }) {
@@ -205,6 +207,11 @@ function EmailDetail({ emailId }: { emailId: number }) {
   if (isDenied && (isSourceOpen || modal !== null)) {
     setIsSourceOpen(false);
     setModal(null);
+  }
+  // Kết quả Chạy lại có `state`, `reason` là dữ liệu của thư. Phải bỏ hẳn khỏi trạng thái, vì bấm thử
+  // lại thì `isDenied` về sai ngay trong lúc GET còn chờ.
+  if (isDenied && notice?.kind === 'reprocessed') {
+    setNotice({ kind: 'reprocessedHidden' });
   }
   if (modal !== null && email !== undefined && hidesMore(modal.base, email)) {
     setModal(null);
@@ -655,6 +662,8 @@ function noticeView(t: TFunction, notice: Notice): { variant: AdminAlertVariant;
       return { variant: 'danger', text: translateApiError(t, notice.error) };
     case 'reprocessed':
       return reprocessedView(t, notice);
+    case 'reprocessedHidden':
+      return { variant: 'warning', text: `${t('mailbox:actions.notice.reprocessed.other')}.` };
   }
 }
 
