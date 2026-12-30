@@ -23,13 +23,9 @@ export function forgetReviewedMail(
     queryKey: ['emailReviews', 'list'],
     predicate: (q) => q.queryKey[2] === userId,
   })) {
-    if (query.getObserversCount() === 0) {
-      cache.remove(query);
-      continue;
-    }
     const data = query.state.data as ReviewListPage | undefined;
-    if (data === undefined) {
-      replaceObservedQuery(queryClient, query);
+    if (data === undefined || query.getObserversCount() === 0) {
+      evictQuery(queryClient, query);
       continue;
     }
     const nextItems = data.items.filter((item) => item.email.id !== emailId);

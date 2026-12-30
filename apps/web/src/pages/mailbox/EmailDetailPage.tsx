@@ -27,6 +27,7 @@ import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import {
   getRevocations,
+  isMailHiddenSince,
   subscribeMailHidden,
   useMailMarks,
   useRevocations,
@@ -118,7 +119,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
 
   const actions = useEmailActions(emailId);
   const { syncState, scopeGenAtRender, deps } = actions;
-  const { hidden, dismissHidden, isOutdated, clearOutdated } = useMailMarks(
+  const { hidden, openSeq, dismissHidden, isOutdated, clearOutdated } = useMailMarks(
     userId,
     scopeGenAtRender,
     emailId,
@@ -127,6 +128,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const [seenMailsRevoked, setSeenMailsRevoked] = useState(() => revocations.mails);
   const [seenDeniedRevoked, setSeenDeniedRevoked] = useState(() => revocations.denied);
   const isMailAllowedNow = () => getRevocations(userId).mails === seenMailsRevoked;
+  /** Màn chỉ tắt truy vấn ở lần dựng sau, nên lượt đọc phải tự xem dấu ngay trước khi gửi. */
+  const isMailShownNow = () => !isMailHiddenSince(userId, scopeGenAtRender, emailId, openSeq);
 
   const [isSourceOpen, setIsSourceOpen] = useState(false);
   const [modal, setModal] = useState<EmailModal | null>(null);
@@ -147,7 +150,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
 
   const denied = useDeniedQuery(detailKey, onDetailDenied);
   const isDenied = denied.deniedError !== null || hidden !== null;
-  const emailQuery = useEmailMessage(emailId, !isDenied);
+  const emailQuery = useEmailMessage(emailId, !isDenied, isMailShownNow);
   const source = toSourceState(emailQuery, denied);
   const email = isDenied ? undefined : source.data;
   const latest = useLatestRecord<EmailDetailDto, EmailDetailDto>({
@@ -229,7 +232,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
       email.manual?.equipment_hidden === true ||
       (before !== undefined && hidesMore(before, email))
     ) {
-      purgeMails(queryClient, userId, emailId);
+      purgeMails(queryClient, userId, { keepId: emailId });
       dropEquipmentSearches(queryClient, userId);
     }
   }, [email, queryClient, userId, emailId]);
@@ -597,7 +600,10 @@ function EmailDetail({ emailId }: { emailId: number }) {
         }
       >
         {email.has_source && isSourceOpen ? (
-          <EmailSourcePanel emailId={emailId} isAllowedNow={isMailAllowedNow} />
+          <EmailSourcePanel
+            emailId={emailId}
+            isAllowedNow={() => isMailAllowedNow() && isMailShownNow()}
+          />
         ) : (
           <Text size="sm" c={tokens.colors.muted}>
             {t(`mailbox:detail.source.${sourceNote}`)}

@@ -91,15 +91,17 @@ export function useListEmailMessages(
   });
 }
 
+/** `isAllowedNow` is read right before the GET is sent and again when it returns. */
 export function useEmailMessage(
   id: number | null,
   enabled = true,
+  isAllowedNow: () => boolean = () => true,
 ): UseQueryResult<EmailDetailDto, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailDetailDto>({
     queryKey: mailboxKeys.detail(userId, id),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && isAllowedNow(),
     queryFn: (signal) => {
       if (id === null) {
         throw new Error('Invalid email id');
@@ -222,9 +224,14 @@ export function forbidMails(
  * một khóa cũng tách mọi màn khỏi `Query` cũ, nên GET cũ về muộn, kể cả đã xong ở mạng, cũng không ghi
  * lại được. Khóa đang có màn theo dõi thì chỉ trống đi, không tự GET: nơi gọi phải làm mới sau đó.
  *
- * `keepId`: giữ chi tiết và thư gốc của thư này.
+ * `keepId`: giữ chi tiết và thư gốc của thư này. `goneId`: thư vừa mất, bỏ luôn khóa chi tiết để lần
+ * làm mới không GET lại.
  */
-export function purgeMails(queryClient: QueryClient, userId: number | null, keepId?: number): void {
+export function purgeMails(
+  queryClient: QueryClient,
+  userId: number | null,
+  { keepId, goneId }: { keepId?: number; goneId?: number } = {},
+): void {
   const cache = queryClient.getQueryCache();
   for (const query of MAIL_KEYS.flatMap((queryKey) => cache.findAll({ queryKey }))) {
     const [, kind, owner, target] = query.queryKey;
@@ -232,7 +239,7 @@ export function purgeMails(queryClient: QueryClient, userId: number | null, keep
       continue;
     }
     // Khung thư gốc mất theo chi tiết và tự đọc lại sau. Còn khóa thì lần làm mới sẽ GET thừa.
-    if (kind === 'source') {
+    if (kind === 'source' || target === goneId) {
       discardQuery(queryClient, query);
     } else {
       emptyQuery(queryClient, query);
@@ -336,18 +343,14 @@ export function useEmailActions(id: number): EmailActionsHandle {
       const { queryClient, getScopeGeneration } = deps;
       const isScopeCurrent = () => getScopeGeneration() === expectedScope;
       const detail = { queryKey: mailboxKeys.detail(userId, id), exact: true };
-      const dropCopies = () => {
-        purgeMails(queryClient, userId);
+      const dropCopies = (goneId?: number) => {
+        purgeMails(queryClient, userId, { goneId });
         dropEquipmentSearches(queryClient, userId);
       };
       const hide = (error: ApiRequestError | null) => {
         markMailHidden(userId, expectedScope, id, error);
         forgetReviewedMail(queryClient, userId, id);
-        dropCopies();
-        // Màn đang mở thư này chỉ tắt truy vấn ở lần dựng sau. Còn khóa thì lần làm mới sẽ GET lại thư vừa mất.
-        for (const query of queryClient.getQueryCache().findAll(detail)) {
-          discardQuery(queryClient, query);
-        }
+        dropCopies(id);
       };
       const handleError = async (error: unknown) => {
         if (isDeniedError(error)) {

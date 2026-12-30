@@ -114,7 +114,7 @@ describe('purgeMails, refreshMails', () => {
   ])('keepId %i thì chỉ chừa chi tiết và thư gốc của thư đó', (keepId, kept) => {
     const { requestSpy, queryClient, keys } = open();
     act(() => {
-      purgeMails(queryClient, ME_ID, keepId);
+      purgeMails(queryClient, ME_ID, { keepId });
       expect(keys()).toEqual(sorted([...UNTOUCHED, ...kept]));
     });
     expect(requestSpy.mock.calls.length).toBe(0);
@@ -134,7 +134,7 @@ describe('purgeMails, refreshMails', () => {
       queryClient.setQueryData(key, 'có sẵn');
     }
 
-    purgeMails(queryClient, ME_ID, keepId);
+    purgeMails(queryClient, ME_ID, { keepId });
 
     expect(queryClient.getQueryData(queueKey)).toBeUndefined();
     expect(queryClient.getQueryData(alertKey)).toBeUndefined();
@@ -857,7 +857,7 @@ describe('useEmailHealth', () => {
     };
     queryClient.setQueryData(alertKey, alertData);
     queryClient.setQueryData(otherAlertKey, alertData);
-    purgeMails(queryClient, 5, view);
+    purgeMails(queryClient, 5, { keepId: view });
     expect(queryClient.getQueryData(alertKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherAlertKey)).toEqual(alertData);
   });
