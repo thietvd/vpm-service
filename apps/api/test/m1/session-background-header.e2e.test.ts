@@ -318,15 +318,62 @@ describe(
       expect(after.getTime()).toBe(targetLastSeen.getTime());
     });
 
+    it('B3 (validate): missing setting rows enforce exact default boundaries (30m idle, 12h absolute) with far expires_at', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: BASE_NOW });
+      const { userId, session } = await createAdminSession();
+      const sessionService = testApp.app.get(SessionService);
+      const token = session.cookie.slice(session.cookie.indexOf('=') + 1);
+      const farExpires = new Date(BASE_NOW.getTime() + 48 * HOUR_MS);
+
+      expect(await testApp.db.select({ key: systemSettings.key }).from(systemSettings)).toEqual([]);
+
+      // Idle default = 30 minutes: alive at exact 30m, expired at 30m + 1ms
+      await setSessionTimes(session.sessionId, {
+        created_at: BASE_NOW,
+        last_seen_at: BASE_NOW,
+        expires_at: farExpires,
+      });
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 30 * MINUTE_MS));
+      const atIdleBoundary = await sessionService.validate(token, { touch: false });
+      expectSafe(
+        atIdleBoundary !== null &&
+          atIdleBoundary.sessionId === session.sessionId &&
+          atIdleBoundary.userId === userId,
+        'validate must accept session at exact 30m default idle boundary',
+      );
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 30 * MINUTE_MS + 1));
+      expectSafe(
+        (await sessionService.validate(token, { touch: false })) === null,
+        'validate must reject session at 30m + 1ms default idle boundary',
+      );
+
+      // Absolute default = 12 hours: alive at exact 12h (with fresh last_seen_at), expired at 12h + 1ms
+      await setSessionTimes(session.sessionId, {
+        created_at: BASE_NOW,
+        last_seen_at: new Date(BASE_NOW.getTime() + 12 * HOUR_MS),
+        expires_at: farExpires,
+      });
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 12 * HOUR_MS));
+      const atAbsBoundary = await sessionService.validate(token, { touch: false });
+      expectSafe(
+        atAbsBoundary !== null &&
+          atAbsBoundary.sessionId === session.sessionId &&
+          atAbsBoundary.userId === userId,
+        'validate must accept session at exact 12h default absolute boundary',
+      );
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 12 * HOUR_MS + 1));
+      expectSafe(
+        (await sessionService.validate(token, { touch: false })) === null,
+        'validate must reject session at 12h + 1ms default absolute boundary',
+      );
+    });
+
     it.each(['auth.session_idle_minutes', 'auth.session_absolute_hours'] as const)(
-      'B3 (validate): JSON null in %s fails schema validation instead of falling back to defaults, while missing row uses defaults',
+      'B3 (validate): JSON null in %s fails schema validation instead of falling back to defaults',
       async (settingKey) => {
         const { userId, session } = await createAdminSession();
         const sessionService = testApp.app.get(SessionService);
         const token = session.cookie.slice(session.cookie.indexOf('=') + 1);
-
-        // Missing row -> uses defaults (30m / 12h) and accepts fresh session
-        expect(await sessionService.validate(token, { touch: false })).not.toBeNull();
 
         // Seed corrupted JSON null value in jsonb NOT NULL column
         await testApp.db.execute(sql`

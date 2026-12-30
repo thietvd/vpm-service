@@ -1,10 +1,16 @@
-import { eq, inArray, sql } from 'drizzle-orm';
+import { SYSTEM_SETTINGS } from '@vpm/shared';
+import { asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
+import type pg from 'pg';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
+import { AppLogger } from '../../src/common/mask-pii.js';
 import type { Db } from '../../src/db/client.js';
 import { extractRows, getPgError, setTransactionTimeout } from '../../src/db/pg-utils.js';
+import { LOGIN_TX_TIMEOUT_MS } from '../../src/modules/m1-platform/auth.service.js';
+import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
 import {
   hashSessionToken,
@@ -12,13 +18,17 @@ import {
 } from '../../src/modules/m1-platform/core/session.service.js';
 import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
 import { systemSettings, userSessions, users } from '../../src/modules/m1-platform/schema.js';
+import { SETTINGS_TX_TIMEOUT_MS } from '../../src/modules/m1-platform/settings-write.service.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
 import { assignRolesToUser, createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
   awaitSensitiveRequest,
   awaitWithTimeout,
+  getAuditRowsAfter,
+  getMaxAuditId,
   HAS_POSTGRES,
   loginFresh,
   type FreshLoginSession,
@@ -52,6 +62,31 @@ function isVerifiedTxTimeoutOuterError(err: unknown): boolean {
     }
   }
   return messages.some((msg) => VERIFIED_PG_CONN_CLOSED_MESSAGES.has(msg));
+}
+
+function startLateSessionInsertTx(
+  db: Db,
+  values: typeof userSessions.$inferInsert,
+): {
+  inserted: ReturnType<typeof createDeferred<void>>;
+  commit: ReturnType<typeof createDeferred<void>>;
+  txPromise: Promise<void>;
+} {
+  const inserted = createDeferred<void>();
+  const commit = createDeferred<void>();
+  const txPromise = awaitSensitiveDb(
+    'late login session insert tx',
+    db.transaction(async (tx) => {
+      await awaitSensitiveDb('insert late user_session', tx.insert(userSessions).values(values));
+      inserted.resolve();
+      await commit.promise;
+    }),
+  ).catch((err: unknown) => {
+    inserted.reject(err);
+    throw err;
+  });
+  void txPromise.catch(() => undefined);
+  return { inserted, commit, txPromise };
 }
 
 async function waitForPgCondition(
@@ -806,6 +841,83 @@ describe(
       expect(skipLockedIndices[0]!).toBeGreaterThan(sessionUpdateIdx);
     });
 
+    it('C1 (PGlite): session-creation login tx sets local transaction_timeout=30000ms first, leaves wrong-password tx unchanged, and 30s + 60s < min idle 5m', async () => {
+      expect(LOGIN_TX_TIMEOUT_MS).toBe(30_000);
+      expect(SETTINGS_TX_TIMEOUT_MS).toBe(60_000);
+      const idleSchema = SYSTEM_SETTINGS['auth.session_idle_minutes'].schema;
+      expect(idleSchema.safeParse(5).success).toBe(true);
+      expect(idleSchema.safeParse(4).success).toBe(false);
+      expect(LOGIN_TX_TIMEOUT_MS + SETTINGS_TX_TIMEOUT_MS).toBeLessThan(5 * 60 * 1_000);
+
+      const user = await insertTestUser(testApp.db, { username: 'c1.pglite.login.user' });
+      const txTraces: Array<Array<{ query: string; setConfigParams?: unknown[] }>> = [];
+      const origTransaction = testApp.db.transaction.bind(testApp.db);
+      const txSpy = vi.spyOn(testApp.db, 'transaction').mockImplementation((async (
+        cb: (tx: Db) => Promise<unknown>,
+        cfg?: unknown,
+      ) =>
+        origTransaction(async (tx) => {
+          const queries: Array<{ query: string; setConfigParams?: unknown[] }> = [];
+          txTraces.push(queries);
+          const session = tx._.session as unknown as {
+            logger: { logQuery(query: string, params: unknown[]): void };
+          };
+          const origLogger = session.logger;
+          session.logger = {
+            logQuery(query, params) {
+              const entry: { query: string; setConfigParams?: unknown[] } = { query };
+              if (/set_config\(/i.test(query)) {
+                entry.setConfigParams = [...params];
+              }
+              queries.push(entry);
+              origLogger.logQuery(query, params);
+            },
+          };
+          try {
+            return await cb(tx);
+          } finally {
+            session.logger = origLogger;
+          }
+        }, cfg as never)) as typeof testApp.db.transaction);
+
+      try {
+        const okRes = await awaitSensitiveRequest(
+          'POST /api/v1/auth/login (C1 PGlite ok)',
+          request(testApp.app.getHttpServer())
+            .post('/api/v1/auth/login')
+            .set('Connection', 'close')
+            .send({ username: user.username, password: user.password }),
+        );
+        expect(okRes.status).toBe(200);
+        expect(txTraces).toHaveLength(1);
+        expect(txTraces[0]!.length).toBeGreaterThan(0);
+        expect(txTraces[0]![0]!.query.trim()).toMatch(
+          /^SELECT\s+set_config\('transaction_timeout',\s*\$1,\s*true\)$/i,
+        );
+        expect(txTraces[0]![0]!.setConfigParams).toEqual(['30000ms']);
+
+        const afterShowRes = await testApp.db.execute(sql`SHOW transaction_timeout`);
+        expect(
+          extractRows<{ transaction_timeout: string }>(afterShowRes)[0]?.transaction_timeout,
+        ).toBe('0');
+
+        // Wrong-password transaction must remain unchanged (no transaction_timeout set)
+        txTraces.length = 0;
+        const failRes = await awaitSensitiveRequest(
+          'POST /api/v1/auth/login (C1 PGlite wrong password)',
+          request(testApp.app.getHttpServer())
+            .post('/api/v1/auth/login')
+            .set('Connection', 'close')
+            .send({ username: user.username, password: 'WrongPassword#999!' }),
+        );
+        expect(failRes.status).toBe(401);
+        expect(txTraces).toHaveLength(1);
+        expect(txTraces[0]!.some((q) => /transaction_timeout/i.test(q.query))).toBe(false);
+      } finally {
+        txSpy.mockRestore();
+      }
+    });
+
     it('S1 (PGlite unqueued timeout): lockSessionsUnqueued returns 429 LOCK_TIMEOUT and rolls back when a matching session stays locked past ADMIN_LOCK_TIMEOUT_MS', async () => {
       const timeoutApp = await createTestApp({ env: { ADMIN_LOCK_TIMEOUT_MS: '120' } });
       try {
@@ -899,132 +1011,167 @@ describe(
       }
     });
 
-    it('B1 (PGlite): UPDATE uses single ANY(uuid[]) param, ignores sessions outside lockedIds, and skips UPDATE when lockedIds is empty', async () => {
-      vi.useFakeTimers({ toFake: ['Date'], now: FIXED_NOW });
-      await refreshAdminSession(admin, FIXED_NOW);
-      const nowMs = FIXED_NOW.getTime();
-      const freshLastSeen = new Date(nowMs - 10 * 1000);
-      const farExpires = new Date(nowMs + 8 * HOUR_MS);
+    it.each([
+      {
+        mode: 'idle' as const,
+        settingKey: 'auth.session_idle_minutes' as const,
+        firstValue: 60,
+        secondValue: 90,
+        lateSessionId: '11111111-2222-4333-8444-555555555551',
+      },
+      {
+        mode: 'absolute' as const,
+        settingKey: 'auth.session_absolute_hours' as const,
+        firstValue: 4,
+        secondValue: 3,
+        lateSessionId: '11111111-2222-4333-8444-555555555552',
+      },
+    ])(
+      'B1 (PGlite, $mode): UPDATE enforces both ANY(lockedIds) and condition with one array param, and skips UPDATE when lockedIds is empty',
+      async ({ mode, settingKey, firstValue, secondValue, lateSessionId }) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: FIXED_NOW });
+        await testApp.db
+          .delete(userSessions)
+          .where(notInArray(userSessions.user_id, [admin.id, admin2.id]));
+        await refreshAdminSession(admin, FIXED_NOW);
+        await refreshAdminSession(admin2, FIXED_NOW);
 
-      const { session: sLocked } = await createWebSession();
-      const lateUser = await insertTestUser(testApp.db, { username: 'b1.late.user' });
-      const lateSessionId = '11111111-2222-4333-8444-555555555555';
-
-      await setSession(sLocked.sessionId, {
-        created_at: new Date(nowMs - 5 * HOUR_MS),
-        last_seen_at: freshLastSeen,
-        expires_at: farExpires,
-      });
-
-      const settingsService = testApp.app.get(SettingsService);
-      const proto = settingsService as unknown as {
-        lockSessionsUnqueued: (tx: Db, condition: unknown, timeoutMs: number) => Promise<string[]>;
-      };
-      const origLock = proto.lockSessionsUnqueued.bind(settingsService);
-      vi.spyOn(proto, 'lockSessionsUnqueued').mockImplementationOnce(
-        async (tx, condition, timeoutMs) => {
-          const ids = await origLock(tx, condition, timeoutMs);
-          // Insert a matching expired session right after lockSessionsUnqueued finishes (outside `ids`)
-          await tx.insert(userSessions).values({
-            id: lateSessionId,
-            token_hash: hashSessionToken('b1-pglite-late-token'),
-            csrf_token: 'b1-pglite-late-csrf',
-            user_id: lateUser.id,
-            client_type: 'WEB',
-            created_at: new Date(nowMs - 5 * HOUR_MS),
-            last_seen_at: freshLastSeen,
-            expires_at: farExpires,
-            revoked_at: null,
-            ip: null,
-            user_agent: null,
-          });
-          return ids;
-        },
-      );
-
-      const updateCalls: Array<{ query: string; params: unknown[] }> = [];
-      const origTx = testApp.db.transaction.bind(testApp.db);
-      const txSpy = vi.spyOn(testApp.db, 'transaction').mockImplementation((async (
-        cb: (tx: Db) => Promise<unknown>,
-        cfg?: unknown,
-      ) =>
-        origTx(async (tx) => {
-          const session = tx._.session as unknown as {
-            logger: { logQuery(query: string, params: unknown[]): void };
-          };
-          const origLogger = session.logger;
-          session.logger = {
-            logQuery(query, params) {
-              if (/^update\s+"user_session"(?:\s|$)/i.test(query.trim())) {
-                updateCalls.push({ query, params: [...params] });
+        const nowMs = FIXED_NOW.getTime();
+        const freshLastSeen = new Date(nowMs - 10 * 1000);
+        const farExpires = new Date(nowMs + 8 * HOUR_MS);
+        const expiredPatch =
+          mode === 'idle'
+            ? {
+                created_at: new Date(nowMs - 1 * HOUR_MS),
+                last_seen_at: new Date(nowMs - 45 * MINUTE_MS),
+                expires_at: farExpires,
               }
-              origLogger.logQuery(query, params);
-            },
-          };
-          try {
-            return await cb(tx);
-          } finally {
-            session.logger = origLogger;
-          }
-        }, cfg as never)) as typeof testApp.db.transaction);
+            : {
+                created_at: new Date(nowMs - 5 * HOUR_MS),
+                last_seen_at: freshLastSeen,
+                expires_at: farExpires,
+              };
+        const nonMatchingPatch =
+          mode === 'idle' ? { last_seen_at: FIXED_NOW } : { created_at: FIXED_NOW };
 
-      try {
-        expect((await putSettings(admin, { 'auth.session_absolute_hours': 4 })).status).toBe(200);
-        // sLocked was in lockedIds -> revoked; lateSessionId was outside lockedIds -> untouched!
-        expect((await getRevokedAt(sLocked.sessionId))?.getTime()).toBe(nowMs);
-        expect(await getRevokedAt(lateSessionId)).toBeNull();
-        expect(updateCalls.length).toBe(1);
-        expect(updateCalls[0]!.query).toMatch(/=\s*ANY\(\$\d+::uuid\[\]\)/i);
-        expect(updateCalls[0]!.params.some((p) => Array.isArray(p))).toBe(true);
+        const { session: sLocked } = await createWebSession();
+        const { session: sNoLongerMatches } = await createWebSession();
+        const lateUser = await insertTestUser(testApp.db, { username: `b1.late.${mode}.user` });
 
-        // Remove lateSessionId so zero sessions match -> empty lockedIds skips UPDATE completely
-        await testApp.db.delete(userSessions).where(eq(userSessions.id, lateSessionId));
-        updateCalls.length = 0;
-        expect((await putSettings(admin, { 'auth.session_absolute_hours': 3 })).status).toBe(200);
-        expect(updateCalls.length).toBe(0);
-      } finally {
-        txSpy.mockRestore();
-      }
-    });
+        await setSession(sLocked.sessionId, expiredPatch);
+        await setSession(sNoLongerMatches.sessionId, expiredPatch);
 
-    it('B2 (PGlite): releasing a locked row AFTER deadline still returns 429 LOCK_TIMEOUT and rolls back both settings and all sessions', async () => {
-      const timeoutApp = await createTestApp({ env: { ADMIN_LOCK_TIMEOUT_MS: '120' } });
-      try {
-        const timeoutAdmin = await createAndLoginUser(
-          timeoutApp.db,
-          timeoutApp.app.getHttpServer(),
-          {
-            username: 'b2.late.release.admin',
-            all_stations: true,
-            roleCodes: ['ADMIN'],
+        let lockedIdsReturned: string[] = [];
+        const settingsService = testApp.app.get(SettingsService);
+        const proto = settingsService as unknown as {
+          lockSessionsUnqueued: (
+            tx: Db,
+            condition: unknown,
+            timeoutMs: number,
+          ) => Promise<string[]>;
+        };
+        const origLock = proto.lockSessionsUnqueued.bind(settingsService);
+        vi.spyOn(proto, 'lockSessionsUnqueued').mockImplementationOnce(
+          async (tx, condition, timeoutMs) => {
+            const ids = await origLock(tx, condition, timeoutMs);
+            lockedIdsReturned = [...ids];
+            // 1. Insert a matching session AFTER scan (outside `ids`) -> proves ANY(lockedIds)
+            await awaitSensitiveDb(
+              `B1 PGlite insert late ${mode} session`,
+              tx.insert(userSessions).values({
+                id: lateSessionId,
+                token_hash: hashSessionToken(`b1-pglite-late-${mode}-token`),
+                csrf_token: `b1-pglite-late-${mode}-csrf`,
+                user_id: lateUser.id,
+                client_type: 'WEB',
+                created_at: expiredPatch.created_at,
+                last_seen_at: expiredPatch.last_seen_at,
+                expires_at: farExpires,
+                revoked_at: null,
+                ip: null,
+                user_agent: null,
+              }),
+            );
+            // 2. Update one already-locked session so it no longer satisfies `condition` -> proves AND condition
+            await tx
+              .update(userSessions)
+              .set(nonMatchingPatch)
+              .where(eq(userSessions.id, sNoLongerMatches.sessionId));
+            return ids;
           },
         );
-        const { session: absExpired } = await createWebSession(['ENG'], timeoutApp);
-        const { session: idleExpired } = await createWebSession(['ENG'], timeoutApp);
-        const nowMs = Date.now();
-        await setSession(
-          absExpired.sessionId,
-          { created_at: new Date(nowMs - 5 * HOUR_MS), last_seen_at: new Date(nowMs - 10 * 1000) },
-          timeoutApp,
-        );
-        await setSession(
-          idleExpired.sessionId,
-          {
-            created_at: new Date(nowMs - 1 * HOUR_MS),
-            last_seen_at: new Date(nowMs - 45 * MINUTE_MS),
-          },
-          timeoutApp,
-        );
 
-        let fakePerfMs = 1_000;
-        const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakePerfMs);
+        const updateCalls: Array<{ query: string; arrayParams: unknown[][] }> = [];
+        const origTx = testApp.db.transaction.bind(testApp.db);
+        const txSpy = vi.spyOn(testApp.db, 'transaction').mockImplementation((async (
+          cb: (tx: Db) => Promise<unknown>,
+          cfg?: unknown,
+        ) =>
+          origTx(async (tx) => {
+            const session = tx._.session as unknown as {
+              logger: { logQuery(query: string, params: unknown[]): void };
+            };
+            const origLogger = session.logger;
+            session.logger = {
+              logQuery(query, params) {
+                if (
+                  /^update\s+"user_session"(?:\s|$)/i.test(query.trim()) &&
+                  /\bset\s+"revoked_at"/i.test(query)
+                ) {
+                  updateCalls.push({
+                    query,
+                    arrayParams: params.filter((p): p is unknown[] => Array.isArray(p)),
+                  });
+                }
+                origLogger.logQuery(query, params);
+              },
+            };
+            try {
+              return await cb(tx);
+            } finally {
+              session.logger = origLogger;
+            }
+          }, cfg as never)) as typeof testApp.db.transaction);
 
-        // Pass 1: SKIP LOCKED returns [] while unlocked SELECT sees row (still before deadline).
-        // Pass 2: clock advances past deadline (+125ms > 120ms) AND row is now released (SKIP LOCKED returns real row).
-        // B2 requires checking deadline BEFORE accepting the locked set -> must throw 429!
-        let skipLockedCalls = 0;
-        const origTx = timeoutApp.db.transaction.bind(timeoutApp.db);
-        const txSpy = vi.spyOn(timeoutApp.db, 'transaction').mockImplementation((async (
+        try {
+          expect((await putSettings(admin, { [settingKey]: firstValue })).status).toBe(200);
+          expect([...lockedIdsReturned].sort()).toEqual(
+            [sLocked.sessionId, sNoLongerMatches.sessionId].sort(),
+          );
+
+          // sLocked: in lockedIds AND still matches condition -> revoked at exact nowMs
+          expect((await getRevokedAt(sLocked.sessionId))?.getTime()).toBe(nowMs);
+          // lateSessionId: matches condition but NOT in lockedIds -> untouched
+          expect(await getRevokedAt(lateSessionId)).toBeNull();
+          // sNoLongerMatches: in lockedIds but NO LONGER satisfies condition -> untouched
+          expect(await getRevokedAt(sNoLongerMatches.sessionId)).toBeNull();
+
+          expect(updateCalls).toHaveLength(1);
+          expect(updateCalls[0]!.query).toMatch(/=\s*ANY\(\$\d+::uuid\[\]\)/i);
+          expect(updateCalls[0]!.arrayParams).toHaveLength(1);
+          expect([...(updateCalls[0]!.arrayParams[0] as string[])].sort()).toEqual(
+            [sLocked.sessionId, sNoLongerMatches.sessionId].sort(),
+          );
+
+          // Remove lateSessionId so zero sessions match -> empty lockedIds skips UPDATE completely
+          await testApp.db.delete(userSessions).where(eq(userSessions.id, lateSessionId));
+          updateCalls.length = 0;
+          expect((await putSettings(admin, { [settingKey]: secondValue })).status).toBe(200);
+          expect(updateCalls).toEqual([]);
+        } finally {
+          txSpy.mockRestore();
+        }
+      },
+    );
+
+    describe('B2 (PGlite): controlled clock proves two-pass acquisition before deadline, exact 120ms boundary 429, and rollback after first revocation', () => {
+      function spySkipLockedPass(
+        db: Db,
+        onSkipLocked: (pass: number) => 'empty' | 'real',
+      ): { getCalls: () => number; restore: () => void } {
+        let calls = 0;
+        const origTx = db.transaction.bind(db);
+        const txSpy = vi.spyOn(db, 'transaction').mockImplementation((async (
           cb: (tx: Db) => Promise<unknown>,
           cfg?: unknown,
         ) =>
@@ -1049,16 +1196,13 @@ describe(
                       const forRes = origFor(...forArgs);
                       const opts = forArgs[1] as { skipLocked?: boolean } | undefined;
                       if (opts?.skipLocked) {
-                        skipLockedCalls += 1;
-                        if (skipLockedCalls === 1) {
-                          fakePerfMs = 1_050;
+                        calls += 1;
+                        if (onSkipLocked(calls) === 'empty') {
                           const emptyPromise = Promise.resolve([]);
                           return Object.assign(forRes, {
                             then: emptyPromise.then.bind(emptyPromise),
                           });
                         }
-                        // Released late: past deadline (1_000 + 120 = 1_120)
-                        fakePerfMs = 1_125;
                       }
                       return forRes;
                     };
@@ -1071,38 +1215,328 @@ describe(
               return builder;
             }) as typeof tx.select;
             return cb(tx);
-          }, cfg as never)) as typeof timeoutApp.db.transaction);
+          }, cfg as never)) as typeof db.transaction);
 
+        return {
+          getCalls: () => calls,
+          restore: () => txSpy.mockRestore(),
+        };
+      }
+
+      it('B2(a) (PGlite): pass 1 skips locked row, pass 2 locks all rows before 120ms deadline (119ms) -> 200 in exactly 2 passes', async () => {
+        const timeoutApp = await createTestApp({ env: { ADMIN_LOCK_TIMEOUT_MS: '120' } });
         try {
-          const res = await putSettings(
-            timeoutAdmin,
+          vi.useFakeTimers({ toFake: ['Date'], now: FIXED_NOW });
+          const nowMs = FIXED_NOW.getTime();
+          const timeoutAdmin = await createAndLoginUser(
+            timeoutApp.db,
+            timeoutApp.app.getHttpServer(),
             {
-              'auth.session_idle_minutes': 60,
-              'auth.session_absolute_hours': 4,
+              username: 'b2a.admin',
+              all_stations: true,
+              roleCodes: ['ADMIN'],
+            },
+          );
+          const { session: absExpired } = await createWebSession(['ENG'], timeoutApp);
+          await setSession(
+            absExpired.sessionId,
+            {
+              created_at: new Date(nowMs - 5 * HOUR_MS),
+              last_seen_at: new Date(nowMs - 10 * 1000),
+              expires_at: new Date(nowMs + 8 * HOUR_MS),
             },
             timeoutApp,
           );
-          expect(res.status).toBe(429);
-          expect(res.body).toMatchObject({
-            code: 'RATE_LIMITED',
-            details: { reason: 'LOCK_TIMEOUT' },
-          });
-        } finally {
-          txSpy.mockRestore();
-          perfSpy.mockRestore();
-        }
 
-        // BOTH settings and ALL sessions must be rolled back!
-        const readBack = await getSettings(timeoutAdmin, timeoutApp);
-        expect(readBack.status).toBe(200);
-        expect(readBack.body).toMatchObject({
-          'auth.session_idle_minutes': { value: 30, default: 30 },
-          'auth.session_absolute_hours': { value: 12, default: 12 },
-        });
-        expect(await getRevokedAt(absExpired.sessionId, timeoutApp)).toBeNull();
-        expect(await getRevokedAt(idleExpired.sessionId, timeoutApp)).toBeNull();
-      } finally {
-        await timeoutApp.close();
+          let fakePerfMs = 1_000;
+          const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakePerfMs);
+          const passSpy = spySkipLockedPass(timeoutApp.db, (pass) => {
+            if (pass === 1) {
+              fakePerfMs = 1_050;
+              return 'empty';
+            }
+            // Acquired 1ms BEFORE 120ms deadline (deadline = 1_120)
+            fakePerfMs = 1_119;
+            return 'real';
+          });
+
+          try {
+            const res = await putSettings(
+              timeoutAdmin,
+              { 'auth.session_absolute_hours': 4 },
+              timeoutApp,
+            );
+            expect(res.status).toBe(200);
+            expect(passSpy.getCalls()).toBe(2);
+          } finally {
+            passSpy.restore();
+            perfSpy.mockRestore();
+          }
+
+          const readBack = await getSettings(timeoutAdmin, timeoutApp);
+          expect(readBack.status).toBe(200);
+          expect(readBack.body).toMatchObject({
+            'auth.session_absolute_hours': { value: 4, default: 12 },
+          });
+          expect((await getRevokedAt(absExpired.sessionId, timeoutApp))?.getTime()).toBe(nowMs);
+        } finally {
+          await timeoutApp.close();
+        }
+      });
+
+      it('B2(b) (PGlite): pass 2 locks all rows at EXACT 120ms deadline (left === 0) -> 429 LOCK_TIMEOUT in 2 passes and rolls back', async () => {
+        const timeoutApp = await createTestApp({ env: { ADMIN_LOCK_TIMEOUT_MS: '120' } });
+        try {
+          vi.useFakeTimers({ toFake: ['Date'], now: FIXED_NOW });
+          const nowMs = FIXED_NOW.getTime();
+          const timeoutAdmin = await createAndLoginUser(
+            timeoutApp.db,
+            timeoutApp.app.getHttpServer(),
+            {
+              username: 'b2b.admin',
+              all_stations: true,
+              roleCodes: ['ADMIN'],
+            },
+          );
+          const { session: absExpired } = await createWebSession(['ENG'], timeoutApp);
+          await setSession(
+            absExpired.sessionId,
+            {
+              created_at: new Date(nowMs - 5 * HOUR_MS),
+              last_seen_at: new Date(nowMs - 10 * 1000),
+              expires_at: new Date(nowMs + 8 * HOUR_MS),
+            },
+            timeoutApp,
+          );
+
+          let fakePerfMs = 1_000;
+          const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakePerfMs);
+          const passSpy = spySkipLockedPass(timeoutApp.db, (pass) => {
+            if (pass === 1) {
+              fakePerfMs = 1_050;
+              return 'empty';
+            }
+            // Exact deadline: 1_000 + 120 = 1_120 -> left === 0 must return 429!
+            fakePerfMs = 1_120;
+            return 'real';
+          });
+
+          try {
+            const res = await putSettings(
+              timeoutAdmin,
+              { 'auth.session_absolute_hours': 4 },
+              timeoutApp,
+            );
+            expect(res.status).toBe(429);
+            expect(res.body).toMatchObject({
+              code: 'RATE_LIMITED',
+              details: { reason: 'LOCK_TIMEOUT' },
+            });
+            expect(passSpy.getCalls()).toBe(2);
+          } finally {
+            passSpy.restore();
+            perfSpy.mockRestore();
+          }
+
+          const readBack = await getSettings(timeoutAdmin, timeoutApp);
+          expect(readBack.status).toBe(200);
+          expect(readBack.body).toMatchObject({
+            'auth.session_absolute_hours': { value: 12, default: 12 },
+          });
+          expect(await getRevokedAt(absExpired.sessionId, timeoutApp)).toBeNull();
+        } finally {
+          await timeoutApp.close();
+        }
+      });
+
+      it('B2(c) (PGlite): idle setting + revocation complete in tx (verified in-tx), then absolute revocation times out at exact 120ms -> 429 and rolls back both settings & all revocations', async () => {
+        const timeoutApp = await createTestApp({ env: { ADMIN_LOCK_TIMEOUT_MS: '120' } });
+        try {
+          vi.useFakeTimers({ toFake: ['Date'], now: FIXED_NOW });
+          const nowMs = FIXED_NOW.getTime();
+          const timeoutAdmin = await createAndLoginUser(
+            timeoutApp.db,
+            timeoutApp.app.getHttpServer(),
+            {
+              username: 'b2c.admin',
+              all_stations: true,
+              roleCodes: ['ADMIN'],
+            },
+          );
+          const { session: absExpired } = await createWebSession(['ENG'], timeoutApp);
+          const { session: idleExpired } = await createWebSession(['ENG'], timeoutApp);
+          await setSession(
+            absExpired.sessionId,
+            {
+              created_at: new Date(nowMs - 5 * HOUR_MS),
+              last_seen_at: new Date(nowMs - 10 * 1000),
+              expires_at: new Date(nowMs + 8 * HOUR_MS),
+            },
+            timeoutApp,
+          );
+          await setSession(
+            idleExpired.sessionId,
+            {
+              created_at: new Date(nowMs - 1 * HOUR_MS),
+              last_seen_at: new Date(nowMs - 45 * MINUTE_MS),
+              expires_at: new Date(nowMs + 8 * HOUR_MS),
+            },
+            timeoutApp,
+          );
+
+          let fakePerfMs = 1_000;
+          let lockInvocation = 0;
+          let inTxIdleVerified = false;
+          const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakePerfMs);
+
+          const settingsService = timeoutApp.app.get(SettingsService);
+          const proto = settingsService as unknown as {
+            lockSessionsUnqueued: (
+              tx: Db,
+              condition: unknown,
+              timeoutMs: number,
+            ) => Promise<string[]>;
+          };
+          const origLock = proto.lockSessionsUnqueued.bind(settingsService);
+          vi.spyOn(proto, 'lockSessionsUnqueued').mockImplementation(
+            async (tx, condition, timeoutMs) => {
+              lockInvocation += 1;
+              if (lockInvocation === 2) {
+                // Verify BEFORE absolute revocation times out that idle setting + idle revocation
+                // AND absolute setting have ALREADY been written inside this transaction!
+                const inTxSettings = await tx
+                  .select({ key: systemSettings.key, value: systemSettings.value })
+                  .from(systemSettings)
+                  .where(
+                    inArray(systemSettings.key, [
+                      'auth.session_idle_minutes',
+                      'auth.session_absolute_hours',
+                    ]),
+                  )
+                  .orderBy(asc(systemSettings.key));
+                expect(inTxSettings).toEqual([
+                  { key: 'auth.session_absolute_hours', value: 4 },
+                  { key: 'auth.session_idle_minutes', value: 60 },
+                ]);
+                const inTxSessions = await tx
+                  .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
+                  .from(userSessions)
+                  .where(inArray(userSessions.id, [idleExpired.sessionId, absExpired.sessionId]));
+                const byId = new Map(inTxSessions.map((r) => [r.id, r.revoked_at]));
+                expect(byId.get(idleExpired.sessionId)?.getTime()).toBe(nowMs);
+                expect(byId.get(absExpired.sessionId)).toBeNull();
+                inTxIdleVerified = true;
+                // Fresh start clock for absolute revocation lock deadline (deadline = 2_120)
+                fakePerfMs = 2_000;
+              }
+              return origLock(tx, condition, timeoutMs);
+            },
+          );
+
+          // Pass 1: idle revocation succeeds immediately.
+          // Pass 2 & 3: absolute revocation skips on pass 1 (+50ms), acquires at exact 120ms deadline on pass 2 -> 429!
+          const passSpy = spySkipLockedPass(timeoutApp.db, (pass) => {
+            if (pass === 1) {
+              return 'real';
+            }
+            if (pass === 2) {
+              fakePerfMs = 2_050;
+              return 'empty';
+            }
+            fakePerfMs = 2_120;
+            return 'real';
+          });
+
+          try {
+            const res = await putSettings(
+              timeoutAdmin,
+              {
+                'auth.session_idle_minutes': 60,
+                'auth.session_absolute_hours': 4,
+              },
+              timeoutApp,
+            );
+            expect(res.status).toBe(429);
+            expect(res.body).toMatchObject({
+              code: 'RATE_LIMITED',
+              details: { reason: 'LOCK_TIMEOUT' },
+            });
+            expect(inTxIdleVerified).toBe(true);
+            expect(lockInvocation).toBe(2);
+            expect(passSpy.getCalls()).toBe(3);
+          } finally {
+            passSpy.restore();
+            perfSpy.mockRestore();
+          }
+
+          // BOTH settings and ALL session revocations must be rolled back!
+          const committedSettings = await timeoutApp.db
+            .select({ key: systemSettings.key, value: systemSettings.value })
+            .from(systemSettings);
+          expect(committedSettings).toEqual([]);
+          const readBack = await getSettings(timeoutAdmin, timeoutApp);
+          expect(readBack.status).toBe(200);
+          expect(readBack.body).toMatchObject({
+            'auth.session_idle_minutes': { value: 30, default: 30 },
+            'auth.session_absolute_hours': { value: 12, default: 12 },
+          });
+          expect(await getRevokedAt(idleExpired.sessionId, timeoutApp)).toBeNull();
+          expect(await getRevokedAt(absExpired.sessionId, timeoutApp)).toBeNull();
+        } finally {
+          await timeoutApp.close();
+        }
+      });
+    });
+
+    it('A7 (PGlite): startLateSessionInsertTx withholds Drizzle params on client_type constraint error and forwards sanitized error to deferred', async () => {
+      const a7User = await insertTestUser(testApp.db, { username: 'a7.sensitive.user' });
+      const sentinelTokenHash = hashSessionToken('a7-secret-session-token-sentinel');
+      const sentinelCsrf = 'a7-secret-csrf-token-sentinel';
+      const now = new Date();
+
+      const { inserted, txPromise } = startLateSessionInsertTx(testApp.db, {
+        id: '11111111-2222-4333-8444-555555555559',
+        token_hash: sentinelTokenHash,
+        csrf_token: sentinelCsrf,
+        user_id: a7User.id,
+        client_type: 'INVALID_CLIENT',
+        created_at: now,
+        last_seen_at: now,
+        expires_at: new Date(now.getTime() + HOUR_MS),
+        revoked_at: null,
+        ip: null,
+        user_agent: null,
+      });
+
+      let insertedErr: unknown;
+      try {
+        await awaitWithTimeout(inserted.promise, 5_000, 'A7 deferred rejection');
+      } catch (err) {
+        insertedErr = err;
+      }
+
+      let txErr: unknown;
+      try {
+        await txPromise;
+      } catch (err) {
+        txErr = err;
+      }
+
+      for (const err of [insertedErr, txErr]) {
+        expectSafe(err instanceof Error, 'A7 error must be an Error instance');
+        const e = err as Error;
+        expectSafe(
+          e.message === 'late login session insert tx: query failed (details withheld)',
+          'A7 error message must contain only the safe label',
+        );
+        expectSafe(e.cause === undefined, 'A7 error must not attach raw cause');
+        const combined = `${e.message}\n${e.stack ?? ''}`;
+        for (const secret of [sentinelTokenHash, sentinelCsrf, 'INVALID_CLIENT']) {
+          expectSafe(
+            !combined.includes(secret),
+            'A7 sanitized error must not contain SQL bind parameters',
+          );
+        }
       }
     });
 
@@ -1144,21 +1578,25 @@ describe(
                   .set({ revoked_at: now })
                   .where(eq(userSessions.id, target.sessionId));
 
-                // Confirm BOTH settings and session revocation are written inside tx BEFORE sleeping
+                // Confirm BOTH settings (exact key+value pairs) and session revocation are written inside tx BEFORE sleeping
                 const inTxSettings = await tx
-                  .select({ key: systemSettings.key })
+                  .select({ key: systemSettings.key, value: systemSettings.value })
                   .from(systemSettings)
                   .where(
                     inArray(systemSettings.key, [
                       'auth.session_idle_minutes',
                       'auth.session_absolute_hours',
                     ]),
-                  );
+                  )
+                  .orderBy(asc(systemSettings.key));
                 const [inTxSession] = await tx
                   .select({ revoked_at: userSessions.revoked_at })
                   .from(userSessions)
                   .where(eq(userSessions.id, target.sessionId));
-                expect(inTxSettings.length).toBe(2);
+                expect(inTxSettings).toEqual([
+                  { key: 'auth.session_absolute_hours', value: 4 },
+                  { key: 'auth.session_idle_minutes', value: 60 },
+                ]);
                 expect(inTxSession?.revoked_at?.getTime()).toBe(now.getTime());
                 writesConfirmedInTx = true;
 
@@ -1185,7 +1623,7 @@ describe(
 
           // Neither setting nor session revocation committed
           const settingRows = await testApp.db
-            .select({ key: systemSettings.key })
+            .select({ key: systemSettings.key, value: systemSettings.value })
             .from(systemSettings)
             .where(
               inArray(systemSettings.key, [
@@ -1193,32 +1631,47 @@ describe(
                 'auth.session_absolute_hours',
               ]),
             );
-          expect(settingRows.length).toBe(0);
+          expect(settingRows).toEqual([]);
           expect(await getRevokedAt(target.sessionId)).toBeNull();
 
           // Subsequent normal request succeeds -> pool recovered cleanly from terminated connection
           const nextRes = await getMe(target.cookie);
           expect(nextRes.status).toBe(200);
 
-          // B5 local scope: after a normal tx with setTransactionTimeout(tx, 300) commits,
-          // transaction_timeout on the connection returns to its prior value ('0').
-          const beforeShow = await testApp.db.execute(sql`SHOW transaction_timeout`);
-          const baselineTimeout = extractRows<{ transaction_timeout: string }>(beforeShow)[0]
-            ?.transaction_timeout;
-          expect(baselineTimeout).toBe('0');
+          // B5 local scope: run all three SHOW transaction_timeout checks (before, inside tx, after)
+          // on the SAME pinned PoolClient and assert identical pg_backend_pid().
+          const pool = (testApp.db as unknown as { $client: pg.Pool }).$client;
+          const pinnedClient = await pool.connect();
+          try {
+            const pinnedDb = drizzlePg(pinnedClient) as unknown as Db;
+            const showTimeoutAndPid = async (
+              conn: Db,
+            ): Promise<{ timeout: string; pid: number }> => {
+              const timeoutRes = await conn.execute(sql`SHOW transaction_timeout`);
+              const pidRes = await conn.execute(sql`SELECT pg_backend_pid() AS pid`);
+              const timeout = extractRows<{ transaction_timeout: string }>(timeoutRes)[0]
+                ?.transaction_timeout;
+              const pid = Number(extractRows<{ pid: number | string }>(pidRes)[0]?.pid ?? 0);
+              expect(timeout).toBeDefined();
+              expect(pid).toBeGreaterThan(0);
+              return { timeout: timeout!, pid };
+            };
 
-          await testApp.db.transaction(async (tx) => {
-            await setTransactionTimeout(tx, 300);
-            const insideShow = await tx.execute(sql`SHOW transaction_timeout`);
-            expect(
-              extractRows<{ transaction_timeout: string }>(insideShow)[0]?.transaction_timeout,
-            ).toBe('300ms');
-          });
+            const beforeState = await showTimeoutAndPid(pinnedDb);
+            expect(beforeState.timeout).toBe('0');
 
-          const afterShow = await testApp.db.execute(sql`SHOW transaction_timeout`);
-          expect(
-            extractRows<{ transaction_timeout: string }>(afterShow)[0]?.transaction_timeout,
-          ).toBe(baselineTimeout);
+            let insideState: { timeout: string; pid: number } | undefined;
+            await pinnedDb.transaction(async (tx) => {
+              await setTransactionTimeout(tx, 300);
+              insideState = await showTimeoutAndPid(tx);
+            });
+
+            const afterState = await showTimeoutAndPid(pinnedDb);
+            expect(insideState).toEqual({ timeout: '300ms', pid: beforeState.pid });
+            expect(afterState).toEqual({ timeout: '0', pid: beforeState.pid });
+          } finally {
+            pinnedClient.release();
+          }
         });
 
         it('T11-07 PG: serializes two concurrent admins on M1_SETTINGS_WRITE when both sessions exceed new absolute limit', async () => {
@@ -1310,17 +1763,30 @@ describe(
 
             const lockHeld = createDeferred<void>();
             const releaseLock = createDeferred<void>();
-            const holder = timeoutApp.db.transaction(async (tx) => {
-              await tx.execute(
-                sql`SELECT pg_advisory_xact_lock(${EXPECTED_SETTINGS_WRITE_LOCK[0]}, ${EXPECTED_SETTINGS_WRITE_LOCK[1]})`,
-              );
-              const pidRes = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
-              expect(extractRows<{ pid: number }>(pidRes)[0]?.pid).toBeDefined();
-              lockHeld.resolve();
-              await releaseLock.promise;
+            const holder = awaitSensitiveDb(
+              'S12 PG advisory lock holder tx',
+              timeoutApp.db.transaction(async (tx) => {
+                await tx.execute(
+                  sql`SELECT pg_advisory_xact_lock(${EXPECTED_SETTINGS_WRITE_LOCK[0]}, ${EXPECTED_SETTINGS_WRITE_LOCK[1]})`,
+                );
+                const pidRes = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+                expect(
+                  Number(extractRows<{ pid: number | string }>(pidRes)[0]?.pid ?? 0),
+                ).toBeGreaterThan(0);
+                lockHeld.resolve();
+                await releaseLock.promise;
+              }),
+            ).catch((err: unknown) => {
+              lockHeld.reject(err);
+              throw err;
             });
+            void holder.catch(() => undefined);
 
-            await lockHeld.promise;
+            await awaitWithTimeout(
+              lockHeld.promise,
+              5_000,
+              'S12 PG holder acquiring advisory lock',
+            );
             const reqPromise = awaitSensitiveRequest(
               'PUT /settings lock timeout',
               request(timeoutApp.app.getHttpServer())
@@ -1330,6 +1796,7 @@ describe(
                 .set('X-CSRF-Token', timeoutAdmin.csrfToken)
                 .send({ 'auth.session_absolute_hours': 6 }),
             );
+            void reqPromise.catch(() => undefined);
             try {
               let hung = false;
               let res: request.Response | null = null;
@@ -1420,6 +1887,7 @@ describe(
               changePwEarlyStatus = res.status;
               return res;
             });
+            void changePwPromise.catch(() => undefined);
 
             await Promise.race([
               awaitWithTimeout(holdingS2.promise, 10_000, 'changePassword holding s2'),
@@ -1439,6 +1907,7 @@ describe(
                 { 'auth.session_absolute_hours': 4 },
                 raceApp,
               );
+              void settingsPromise.catch(() => undefined);
 
               // Wait deterministically until PUT /settings has locked s1 and either polled s2 via
               // lockSessionsUnqueued (pass 2) or blocked on s2 via plain UPDATE.
@@ -1551,15 +2020,22 @@ describe(
             // Step 1: helper tx holds sMid (unrelated dummy user's session)
             const midHeld = createDeferred<void>();
             const releaseMid = createDeferred<void>();
-            const midHolder = raceApp.db.transaction(async (tx) => {
-              await tx
-                .select({ id: userSessions.id })
-                .from(userSessions)
-                .where(eq(userSessions.id, midId))
-                .for('update');
-              midHeld.resolve();
-              await releaseMid.promise;
+            const midHolder = awaitSensitiveDb(
+              `S1-RACE PG midHolder tx (${flowName})`,
+              raceApp.db.transaction(async (tx) => {
+                await tx
+                  .select({ id: userSessions.id })
+                  .from(userSessions)
+                  .where(eq(userSessions.id, midId))
+                  .for('update');
+                midHeld.resolve();
+                await releaseMid.promise;
+              }),
+            ).catch((err: unknown) => {
+              midHeld.reject(err);
+              throw err;
             });
+            void midHolder.catch(() => undefined);
 
             await awaitWithTimeout(midHeld.promise, 5_000, 'helper holding sMid');
 
@@ -1573,6 +2049,7 @@ describe(
                 { 'auth.session_absolute_hours': 4 },
                 raceApp,
               );
+              void settingsPromise.catch(() => undefined);
 
               await waitForPgCondition(
                 async () => skipSpy.getCount() >= 2 || (await hasUserSessionLockWaiter(raceApp.db)),
@@ -1622,6 +2099,7 @@ describe(
                 flowEarlyStatus = res.status;
                 return res;
               });
+              void flowPromise.catch(() => undefined);
 
               // Wait until flow is queued on a user_session row lock held by PUT /settings.
               // Fail fast with AssertionError if flow returns early (e.g. 400 validation error) instead of waiting for timeout.
@@ -1660,7 +2138,7 @@ describe(
                 .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
                 .from(userSessions)
                 .where(inArray(userSessions.id, [highId, lowId]));
-              expect(finalSessions.length).toBe(2);
+              expect(finalSessions.map((s) => s.id).sort()).toEqual([lowId, highId]);
               for (const s of finalSessions) {
                 expectSafe(s.revoked_at !== null, 'target session must be revoked');
               }
@@ -1758,24 +2236,22 @@ describe(
               .where(eq(userSessions.id, target.session.sessionId));
 
             // Step 1: uncommitted login tx inserts session L (UUID 0000..., last_seen_at = now - 4m < cutoff)
-            const lateInserted = createDeferred<void>();
-            const commitLate = createDeferred<void>();
-            const lateLoginTx = raceApp.db.transaction(async (tx) => {
-              await tx.insert(userSessions).values({
-                id: lowId,
-                token_hash: hashSessionToken('b1-pg-late-login-token'),
-                csrf_token: 'b1-pg-late-login-csrf',
-                user_id: target.userId,
-                client_type: 'WEB',
-                created_at: new Date(nowMs - 4 * MINUTE_MS),
-                last_seen_at: new Date(nowMs - 4 * MINUTE_MS),
-                expires_at: new Date(nowMs + 11 * HOUR_MS),
-                revoked_at: null,
-                ip: null,
-                user_agent: null,
-              });
-              lateInserted.resolve();
-              await commitLate.promise;
+            const {
+              inserted: lateInserted,
+              commit: commitLate,
+              txPromise: lateLoginTx,
+            } = startLateSessionInsertTx(raceApp.db, {
+              id: lowId,
+              token_hash: hashSessionToken('b1-pg-late-login-token'),
+              csrf_token: 'b1-pg-late-login-csrf',
+              user_id: target.userId,
+              client_type: 'WEB',
+              created_at: new Date(nowMs - 4 * MINUTE_MS),
+              last_seen_at: new Date(nowMs - 4 * MINUTE_MS),
+              expires_at: new Date(nowMs + 11 * HOUR_MS),
+              revoked_at: null,
+              ip: null,
+              user_agent: null,
             });
             await awaitWithTimeout(lateInserted.promise, 5_000, 'late login tx inserting L');
 
@@ -1800,12 +2276,31 @@ describe(
               },
             );
 
+            // Intercept reset-password right BEFORE revokeAllForUser so we prove H was ALREADY
+            // revoked by PUT /settings while L is still unrevoked until reset-password runs.
+            let revokeAllIntercepted = false;
+            let beforeRevokeAllById = new Map<string, Date | null>();
+            const sessionService = raceApp.app.get(SessionService);
+            const origRevokeAll = sessionService.revokeAllForUser.bind(sessionService);
+            vi.spyOn(sessionService, 'revokeAllForUser').mockImplementationOnce(
+              async (userId, exceptSessionId, tx) => {
+                const committedRows = await raceApp.db
+                  .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
+                  .from(userSessions)
+                  .where(inArray(userSessions.id, [highId, lowId]));
+                beforeRevokeAllById = new Map(committedRows.map((r) => [r.id, r.revoked_at]));
+                revokeAllIntercepted = true;
+                return origRevokeAll(userId, exceptSessionId, tx);
+              },
+            );
+
             try {
               const settingsPromise = putSettings(
                 settingsAdmin,
                 { 'auth.session_idle_minutes': 30 },
                 raceApp,
               );
+              void settingsPromise.catch(() => undefined);
               await awaitWithTimeout(afterScan.promise, 5_000, 'PUT /settings finishing scan');
 
               // Step 3: commit late login tx -> L is now visible and matches idle cutoff
@@ -1826,6 +2321,7 @@ describe(
                 resetEarlyStatus = res.status;
                 return res;
               });
+              void resetPromise.catch(() => undefined);
 
               await waitForPgCondition(
                 async () => {
@@ -1856,14 +2352,25 @@ describe(
               expect(settingsRes.status).toBe(200);
               expect(resetRes.status).toBe(200);
 
+              // Right before reset-password's revokeAllForUser: H was ALREADY revoked by PUT /settings, L still live
+              expect(revokeAllIntercepted).toBe(true);
+              expect([...beforeRevokeAllById.keys()].sort()).toEqual([lowId, highId]);
+              const highRevokedBeforeReset = beforeRevokeAllById.get(highId) ?? null;
               expectSafe(
-                (await getRevokedAt(highId, raceApp)) !== null,
-                'H must be revoked by PUT /settings',
+                highRevokedBeforeReset !== null,
+                'H must already be revoked by PUT /settings before reset-password runs revokeAllForUser',
               );
-              expectSafe(
-                (await getRevokedAt(lowId, raceApp)) !== null,
-                'L must be revoked by reset-password',
-              );
+              expect(beforeRevokeAllById.get(lowId)).toBeNull();
+
+              // After reset-password completes: L is now revoked and H keeps PUT /settings's exact revoked_at
+              const afterResetRows = await raceApp.db
+                .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
+                .from(userSessions)
+                .where(inArray(userSessions.id, [highId, lowId]));
+              const afterResetById = new Map(afterResetRows.map((r) => [r.id, r.revoked_at]));
+              expect([...afterResetById.keys()].sort()).toEqual([lowId, highId]);
+              expect(afterResetById.get(highId)?.getTime()).toBe(highRevokedBeforeReset!.getTime());
+              expectSafe(afterResetById.get(lowId) !== null, 'L must be revoked by reset-password');
 
               const readBack = await getSettings(settingsAdmin, raceApp);
               expect(readBack.status).toBe(200);
@@ -1877,6 +2384,160 @@ describe(
             }
           } finally {
             await raceApp.close();
+          }
+        });
+
+        it('C1-PG: login txTimeoutMs=300 aborts login held 700ms in auditService.write, rolls back session/audit/last_login_at/old session without leaking secrets, and subsequent login succeeds', async () => {
+          const capturedLogs: string[] = [];
+          const c1Logger = new AppLogger('C1PgTest', {
+            write: (line) => {
+              capturedLogs.push(line);
+            },
+          });
+          const c1App = await createTestApp({
+            logger: c1Logger,
+            loginTiming: { stepMs: 1, txTimeoutMs: 300 },
+          });
+          try {
+            const loginPassword = 'C1TxTimeoutSecret#2026!';
+            const user = await insertTestUser(c1App.db, {
+              username: 'c1.pg.timeout.user',
+              password: loginPassword,
+            });
+            await assignRolesToUser(c1App.db, user.id, ['ENG']);
+
+            const oldSession = await loginFresh(
+              c1App.db,
+              c1App.app.getHttpServer(),
+              user.username,
+              loginPassword,
+            );
+            const beforeLastLoginAt = new Date('2026-06-15T10:00:00.000Z');
+            await c1App.db
+              .update(users)
+              .set({ last_login_at: beforeLastLoginAt })
+              .where(eq(users.id, user.id));
+            const beforeAuditId = await getMaxAuditId(c1App.db);
+
+            // Capture generated secrets inside the timed-out login attempt so we can assert
+            // neither HTTP response nor server logs ever leak them.
+            let createdSessionId: string | undefined;
+            let createdToken: string | undefined;
+            let createdTokenHash: string | undefined;
+            let createdCsrfToken: string | undefined;
+            const sessionService = c1App.app.get(SessionService);
+            const origCreate = sessionService.create.bind(sessionService);
+            vi.spyOn(sessionService, 'create').mockImplementationOnce(async (...args) => {
+              const created = await origCreate(...args);
+              createdSessionId = created.sessionId;
+              createdToken = created.token;
+              createdTokenHash = hashSessionToken(created.token);
+              createdCsrfToken = created.csrfToken;
+              return created;
+            });
+
+            // Hold inside auditService.write for 700 ms (> txTimeoutMs 300 ms)
+            let sleepErrCode: string | undefined;
+            const auditService = c1App.app.get(AuditService);
+            const origWrite = auditService.write.bind(auditService);
+            vi.spyOn(auditService, 'write').mockImplementationOnce(async (tx, actor, rows) => {
+              try {
+                await tx.execute(sql`SELECT pg_sleep(0.7)`);
+              } catch (err) {
+                sleepErrCode = getPgError(err)?.code;
+                throw err;
+              }
+              return origWrite(tx, actor, rows);
+            });
+
+            const timedOutRes = await awaitSensitiveRequest(
+              'POST /api/v1/auth/login (C1-PG timeout)',
+              request(c1App.app.getHttpServer())
+                .post('/api/v1/auth/login')
+                .set('Connection', 'close')
+                .set('Cookie', oldSession.cookie)
+                .send({ username: user.username, password: loginPassword }),
+            );
+
+            expect(timedOutRes.status).toBe(500);
+            expect(timedOutRes.body).toEqual({
+              code: 'INTERNAL_ERROR',
+              message: 'Internal server error',
+            });
+            expect(timedOutRes.headers['set-cookie']).toBeUndefined();
+            expect(sleepErrCode).toBe('25P04');
+            expectSafe(
+              createdSessionId !== undefined &&
+                createdToken !== undefined &&
+                createdTokenHash !== undefined &&
+                createdCsrfToken !== undefined,
+              'sessionService.create must have executed before auditService.write timed out',
+            );
+
+            // Response body and captured logs must never expose CSRF token, token/hash, or password
+            const responseText = JSON.stringify(timedOutRes.body ?? {});
+            const logText = capturedLogs.join('\n');
+            expect(capturedLogs.length).toBeGreaterThanOrEqual(1);
+            for (const secret of [
+              createdCsrfToken!,
+              createdTokenHash!,
+              createdToken!,
+              loginPassword,
+            ]) {
+              expectSafe(
+                !responseText.includes(secret),
+                'C1-PG 500 response must not contain CSRF token, session token/hash, or password',
+              );
+              expectSafe(
+                !logText.includes(secret),
+                'C1-PG captured logs must not contain CSRF token, session token/hash, or password',
+              );
+            }
+
+            // No new session row committed; old session sent with login is NOT revoked
+            const sessionsAfterTimeout = await c1App.db
+              .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
+              .from(userSessions)
+              .where(eq(userSessions.user_id, user.id));
+            expect(sessionsAfterTimeout.map((s) => s.id)).toEqual([oldSession.sessionId]);
+            expect(sessionsAfterTimeout[0]!.revoked_at).toBeNull();
+            expect((await getMe(oldSession.cookie, c1App)).status).toBe(200);
+
+            // No LOGIN_OK audit row committed
+            const authAudits = await getAuditRowsAfter(c1App.db, beforeAuditId, {
+              entity: 'auth',
+              entityId: String(user.id),
+            });
+            expect(authAudits).toEqual([]);
+
+            // last_login_at unchanged
+            const [userAfterTimeout] = await c1App.db
+              .select({ last_login_at: users.last_login_at })
+              .from(users)
+              .where(eq(users.id, user.id));
+            expect(userAfterTimeout?.last_login_at?.getTime()).toBe(beforeLastLoginAt.getTime());
+
+            // Subsequent normal login succeeds (pool recovered cleanly from terminated connection)
+            const retryRes = await awaitSensitiveRequest(
+              'POST /api/v1/auth/login (C1-PG retry)',
+              request(c1App.app.getHttpServer())
+                .post('/api/v1/auth/login')
+                .set('Connection', 'close')
+                .set('Cookie', oldSession.cookie)
+                .send({ username: user.username, password: loginPassword }),
+            );
+            expect(retryRes.status).toBe(200);
+            expectSafe(
+              (await getRevokedAt(oldSession.sessionId, c1App)) !== null,
+              'subsequent successful login must revoke previous session',
+            );
+            const auditsAfterRetry = await getAuditRowsAfter(c1App.db, beforeAuditId, {
+              entity: 'auth',
+              entityId: String(user.id),
+            });
+            expect(auditsAfterRetry.map((a) => a.field)).toEqual(['LOGIN_OK']);
+          } finally {
+            await c1App.close();
           }
         });
       },

@@ -32,6 +32,7 @@ import {
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
+const BASE_NOW = new Date('2026-06-15T08:00:00.000Z');
 
 function expectUnauthenticatedNoData(status: number, body: unknown): void {
   expect(status).toBe(401);
@@ -112,6 +113,7 @@ describe(
 
     afterEach(() => {
       vi.restoreAllMocks();
+      vi.useRealTimers();
     });
 
     async function createReader(): Promise<{
@@ -468,16 +470,56 @@ describe(
       expectUnauthenticatedNoData(resTpl.status, resTpl.body);
     });
 
+    it('B3 (isLiveById): missing setting rows enforce exact default boundaries (30m idle, 12h absolute) with far expires_at', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: BASE_NOW });
+      const reader = await createReader();
+      const sessionService = testApp.app.get(SessionService);
+      const farExpires = new Date(BASE_NOW.getTime() + 48 * HOUR_MS);
+
+      expect(await db.select({ key: systemSettings.key }).from(systemSettings)).toEqual([]);
+
+      // Idle default = 30 minutes: live at exact 30m, expired at 30m + 1ms
+      await db
+        .update(userSessions)
+        .set({
+          created_at: BASE_NOW,
+          last_seen_at: BASE_NOW,
+          expires_at: farExpires,
+        })
+        .where(eq(userSessions.id, reader.session.sessionId));
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 30 * MINUTE_MS));
+      expect(await sessionService.isLiveById(reader.session.sessionId, reader.userId, db)).toBe(
+        true,
+      );
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 30 * MINUTE_MS + 1));
+      expect(await sessionService.isLiveById(reader.session.sessionId, reader.userId, db)).toBe(
+        false,
+      );
+
+      // Absolute default = 12 hours: live at exact 12h (with fresh last_seen_at), expired at 12h + 1ms
+      await db
+        .update(userSessions)
+        .set({
+          created_at: BASE_NOW,
+          last_seen_at: new Date(BASE_NOW.getTime() + 12 * HOUR_MS),
+          expires_at: farExpires,
+        })
+        .where(eq(userSessions.id, reader.session.sessionId));
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 12 * HOUR_MS));
+      expect(await sessionService.isLiveById(reader.session.sessionId, reader.userId, db)).toBe(
+        true,
+      );
+      vi.setSystemTime(new Date(BASE_NOW.getTime() + 12 * HOUR_MS + 1));
+      expect(await sessionService.isLiveById(reader.session.sessionId, reader.userId, db)).toBe(
+        false,
+      );
+    });
+
     it.each(['auth.session_idle_minutes', 'auth.session_absolute_hours'] as const)(
-      'B3 (isLiveById): JSON null in %s fails schema validation instead of falling back to defaults, while missing row uses defaults',
+      'B3 (isLiveById): JSON null in %s fails schema validation instead of falling back to defaults',
       async (settingKey) => {
         const reader = await createReader();
         const sessionService = testApp.app.get(SessionService);
-
-        // Missing row -> uses defaults (30m / 12h) and returns true
-        expect(await sessionService.isLiveById(reader.session.sessionId, reader.userId, db)).toBe(
-          true,
-        );
 
         // Seed corrupted JSON null value in jsonb NOT NULL column
         await db.execute(sql`

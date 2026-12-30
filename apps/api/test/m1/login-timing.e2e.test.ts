@@ -256,12 +256,16 @@ describe(
         const [lockedRow] = await testApp.db
           .select({
             locked_until: users.locked_until,
+            updated_at: users.updated_at,
             failed_login_count: users.failed_login_count,
           })
           .from(users)
           .where(eq(users.id, lockoutUser.id));
-        expect(lockedRow?.locked_until).toBeInstanceOf(Date);
         expect(lockedRow?.failed_login_count).toBe(0);
+        expect(lockedRow?.locked_until).not.toBeNull();
+        expect(lockedRow?.locked_until!.getTime()).toBe(
+          lockedRow!.updated_at.getTime() + 15 * 60 * 1000,
+        );
       });
 
       it('T11-01: temporarily locked account -> 401 INVALID_CREDENTIALS awaits exact 500 ms', async () => {
@@ -607,8 +611,7 @@ describe(
             // Every failed login closed its own transaction before sleep, AND global count is 0 when all 20 sleep
             expect(totalTxStarted).toBe(TARGET_FAILED);
             expect(globalOpenTransactions).toBe(0);
-            expect(perCallOpenTxAtSleep.length).toBe(TARGET_FAILED);
-            expect(perCallOpenTxAtSleep.every((n) => n === 0)).toBe(true);
+            expect(perCallOpenTxAtSleep).toEqual(Array.from({ length: TARGET_FAILED }, () => 0));
 
             // Hold all 4 valid logins simultaneously inside Argon2 verify (after slot acquisition)
             // so even 1 leaked Argon2 slot from the 20 sleeping failures makes this barrier fail!
@@ -710,6 +713,7 @@ describe(
                 .select({
                   failed_login_count: users.failed_login_count,
                   locked_until: users.locked_until,
+                  updated_at: users.updated_at,
                 })
                 .from(users)
                 .where(eq(users.id, userId));
@@ -813,7 +817,10 @@ describe(
                 async () => {
                   const after = await readLockState(lockoutUser.id);
                   expect(after.failed_login_count).toBe(0);
-                  expect(after.locked_until).toBeInstanceOf(Date);
+                  expect(after.locked_until).not.toBeNull();
+                  expect(after.locked_until!.getTime()).toBe(
+                    after.updated_at.getTime() + 15 * 60 * 1000,
+                  );
                 },
               ),
               measureBranch(
@@ -840,7 +847,13 @@ describe(
               ),
             ]);
 
-            expect(results.length).toBe(5);
+            expect(results.map((r) => r.name)).toEqual([
+              'not_found',
+              'wrong_password',
+              'lockout_trigger',
+              'locked_until',
+              'disabled',
+            ]);
             for (const r of results) {
               expect(r.count).toBe(50);
             }
