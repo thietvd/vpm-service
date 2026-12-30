@@ -171,13 +171,17 @@ function EmailDetail({ emailId }: { emailId: number }) {
   } else if (
     modal !== null &&
     modal.kind === 'EDIT' &&
-    (!modal.hasConflict || !modal.isBaseEquipmentStale) &&
     email !== undefined &&
     modal.base.manual?.equipment !== null &&
     modal.base.manual?.equipment !== undefined &&
-    (email.manual?.equipment?.id ?? null) !== modal.base.manual.equipment.id
+    (email.manual?.equipment?.id ?? null) !== modal.base.manual.equipment.id &&
+    (!modal.isBaseEquipmentStale || (pending === null && !modal.hasConflict))
   ) {
-    setModal({ ...modal, hasConflict: true, isBaseEquipmentStale: true });
+    setModal({
+      ...modal,
+      isBaseEquipmentStale: true,
+      hasConflict: pending === null ? true : modal.hasConflict,
+    });
   }
   // Thư khác, danh sách và kết quả tìm máy có thể còn giữ phần vừa bị che, dù hộp có mở hay không.
   // Phải chừa chính thư này: bản đang hiện là bản mới nhất, bỏ nó thì trang trống.

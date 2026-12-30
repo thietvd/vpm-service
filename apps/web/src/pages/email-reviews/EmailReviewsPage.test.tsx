@@ -6769,4 +6769,158 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       unmount();
     }
   });
+
+  it(
+    'T05-42: F3 while PUT B saving Y is in flight, GET B returning Y after PUT A 404 hides X without conflict alert; 200 closes with 1 saved notice; 409 shows conflict keeping draft; 500 shows conflict after PUT finishes keeping draft',
+    SLOW,
+    async () => {
+      const deviceX = makeEquipment({
+        id: 101,
+        serial_no: 'SN-GOC-X',
+        terminal_no: '00908101',
+        station: { id: 11, name: 'Trạm Gốc X' },
+      });
+      const deviceY = makeEquipment({
+        id: 102,
+        serial_no: 'SN-MOI-Y',
+        terminal_no: '00908102',
+        station: { id: 12, name: 'Trạm Mới Y' },
+      });
+
+      for (const finish of ['200', '409', '500'] as const) {
+        const putA = createDeferred<EmailReviewItemDto>();
+        const putB = createDeferred<{ email: EmailDetailDto | null }>();
+        let putAStarted = false;
+        let putBStarted = false;
+        let detailBGets = 0;
+
+        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+        const detailBv3 = makeQueued({
+          id: 502,
+          subject: 'Thư B đang tự lưu Y',
+          version: 3,
+          manual: makeManual({ equipment: deviceX }),
+        });
+        const detailBv4 = makeQueued({
+          id: 502,
+          subject: 'Thư B đang tự lưu Y',
+          version: 4,
+          manual: makeManual({ equipment: deviceY }),
+        });
+
+        mockEmailReviewsApi({
+          items: [itemA],
+          handler: (req) => {
+            if (req.method === 'PUT' && req.path === '/emails/501/review') {
+              putAStarted = true;
+              return putA.promise;
+            }
+            if (req.method === 'GET' && req.path === '/emails/502') {
+              detailBGets += 1;
+              return detailBGets === 1 ? detailBv3 : detailBv4;
+            }
+            if (req.method === 'GET' && req.path === '/equipment') {
+              return { total: 2, items: [deviceX, deviceY] };
+            }
+            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+              putBStarted = true;
+              return putB.promise;
+            }
+            return NOT_HANDLED;
+          },
+        });
+
+        const { router, unmount } = renderEmailReviews({
+          realMailboxRoutes: true,
+          session: reviewSession(['email.handle', 'equipment.view']),
+        });
+        await waitForCards([501]);
+
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+        act(() => {
+          router().navigate('/hop-thu/502');
+        });
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+        await waitForSafe(
+          () => screen.queryByTestId('email-actions') !== null,
+          'Trang chi tiết B phải mở xong',
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+        await waitForSafe(
+          () => screen.queryByRole('button', { name: 'Chọn máy SN-MOI-Y' }) !== null,
+          'Phải hiện máy Y để chọn',
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Chọn máy SN-MOI-Y' }));
+        fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('Mã sự cố'), {
+          target: { value: 'INC-F3-KEEP' },
+        });
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => putBStarted, 'PUT B lưu Y phải đã bắt đầu và đang treo');
+
+        // PUT A returns 404 -> GET B returns Y (v4) BEFORE PUT B finishes!
+        putA.reject(apiError(404, 'NOT_FOUND'));
+        await waitForSafe(() => detailBGets >= 2, 'GET B phải đã trả về bản Y');
+        await settle();
+
+        // While PUT B is still in flight: NO conflict alert, NO Load latest button, X hidden everywhere in dialog!
+        const dlgWhilePending = screen.getByRole('dialog');
+        const textWhilePending = dlgWhilePending.textContent ?? '';
+        expectSafe(
+          within(dlgWhilePending).queryByRole('button', { name: 'Tải bản mới' }) === null &&
+            !textWhilePending.includes('Dữ liệu này vừa được thay đổi ở nơi khác'),
+          `[${finish}] Khi chính mình đang lưu không được hiện cảnh báo xung đột hay nút Tải bản mới`,
+        );
+        expectSafe(
+          !textWhilePending.includes('SN-GOC-X') &&
+            !textWhilePending.includes('00908101') &&
+            !textWhilePending.includes('Trạm Gốc X'),
+          `[${finish}] Máy gốc X phải bị che ngay trong khi đang lưu`,
+        );
+
+        if (finish === '200') {
+          putB.resolve({ email: detailBv4 });
+          await waitForSafe(
+            () => screen.queryByRole('dialog') === null,
+            '[200] PUT thành công phải đóng hộp',
+          );
+          await settle();
+          const savedMatches = (document.body.textContent ?? '').match(/Đã lưu bản sửa\./g) ?? [];
+          expect(savedMatches.length).toBe(1);
+        } else if (finish === '409') {
+          putB.reject(apiError(409, 'STALE_VERSION'));
+          await waitForSafe(
+            () =>
+              within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
+              null,
+            '[409] PUT trả 409 phải hiện cảnh báo xung đột với nút Tải bản mới',
+          );
+          expectSafe(
+            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố').value ===
+              'INC-F3-KEEP',
+            '[409] Nháp phải còn nguyên',
+          );
+        } else {
+          putB.reject(apiError(500, 'INTERNAL_ERROR'));
+          await waitForSafe(
+            () =>
+              within(screen.getByRole('dialog')).queryByRole('button', { name: 'Tải bản mới' }) !==
+              null,
+            '[500] Sau khi PUT lỗi 500 xong mà máy gốc vẫn khác thì mới bật cảnh báo xung đột',
+          );
+          expectSafe(
+            within(screen.getByRole('dialog')).getByLabelText<HTMLInputElement>('Mã sự cố').value ===
+              'INC-F3-KEEP',
+            '[500] Nháp phải còn nguyên',
+          );
+        }
+
+        unmount();
+      }
+    },
+  );
 });
