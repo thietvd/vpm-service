@@ -184,7 +184,7 @@ function setup(row: WriteRow) {
   const writeResult = createDeferred<TicketDetail>();
   const meGates: ReturnType<typeof createDeferred<MeDto>>[] = [];
   const writes: unknown[][] = [];
-  vi.spyOn(http, 'request').mockImplementation(((method, path, opts) => {
+  vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
     if (method === 'GET' && path === '/me') {
       const gate = createDeferred<MeDto>();
       meGates.push(gate);
@@ -192,7 +192,7 @@ function setup(row: WriteRow) {
     }
     writes.push([method, path, opts?.body, opts?.idempotencyKey]);
     return writeResult.promise;
-  }) as typeof http.request);
+  });
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
 
   let send: Send | null = null;
