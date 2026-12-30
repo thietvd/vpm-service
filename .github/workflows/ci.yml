@@ -46,9 +46,9 @@ jobs:
             : >"$files"
           fi
           mode=$(node "$rules" mode "$EVENT" "$BRANCH" <"$files")
-          # `contains` của GitHub không phân biệt hoa thường, nên chỉ nhận đúng bốn giá trị này.
+          # `contains` và `==` của GitHub không phân biệt hoa thường, nên chỉ nhận đúng năm giá trị này.
           case "$mode" in
-            mode=full | mode=docs | mode=trial-postgres | mode=trial-docker) ;;
+            mode=full | mode=docs | mode=no-restore | mode=trial-postgres | mode=trial-docker) ;;
             *) echo 'Chế độ lạ'; exit 1 ;;
           esac
           echo "$mode" | tee -a "$GITHUB_OUTPUT"
@@ -292,7 +292,9 @@ jobs:
           echo "Dựng ảnh: mã $build_code. Cài trình duyệt: mã $browser_code."
           [ "$build_code" -eq 0 ] && [ "$browser_code" -eq 0 ]
       - run: docker compose up -d --no-build --wait --wait-timeout 180
-      - run: bash deploy/smoke.sh "$RUNNER_TEMP/vpm.env"
+      - env:
+          SMOKE_SKIP_RESTORE: ${{ needs.scope.result == 'success' && needs.scope.outputs.mode == 'no-restore' }}
+        run: bash deploy/smoke.sh "$RUNNER_TEMP/vpm.env"
       - name: Số đo
         if: ${{ !cancelled() }}
         run: |
