@@ -1308,19 +1308,31 @@ describe(
             .where(eq(userSessions.user_id, target.id))
             .for('update');
           const response = Promise.resolve(write);
+          // `vi.waitFor` retries whatever the callback throws, so a failed query is kept here and
+          // rethrown after it: only "no waiter yet" is polled again.
+          let pollError: Error | undefined;
           await vi.waitFor(
             async () => {
-              const blocked = await tx.execute(sql`
-                SELECT 1 FROM pg_locks
-                WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-                LIMIT 1
-              `);
+              let blocked: unknown;
+              try {
+                blocked = await tx.execute(sql`
+                  SELECT 1 FROM pg_locks
+                  WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                  LIMIT 1
+                `);
+              } catch (err) {
+                pollError = err instanceof Error ? err : new Error(String(err));
+                return;
+              }
               if (!extractRows(blocked).length) {
                 throw new Error('Write never waited for the target session');
               }
             },
             { timeout: 5000, interval: 15 },
           );
+          if (pollError) {
+            throw pollError;
+          }
           vi.spyOn(Date, 'now').mockReturnValue(caller!.expires.getTime() + 1);
           return { response };
         });
