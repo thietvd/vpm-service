@@ -49,7 +49,7 @@ Task 01–06, 09, 10 không thêm thư viện. So bảng với migration dùng `
 | [09](task-09-pham-vi-lich.md) | Lịch làm việc theo phạm vi trạm | mở khi giao | 01 | Vừa | **Có** (đặc tả, phân quyền) |
 | [10](task-10-phien-ban-nhom-tram.md) | Kiểm phiên bản khi sửa nhóm và trạm | mở khi giao, #134 | 01 | Vừa | **Có** (đặc tả, migration) |
 
-Task 07, 08 và phần 06b, 06c của Task 06 mới ở mức khung; viết chi tiết khi sắp giao, theo "Ba tầng kế hoạch".
+Phần 06b của Task 06 có tệp riêng: [06b](task-06b-truy-vet-m2-m4.md). Task 07, 08 và phần 06c mới ở mức khung; viết chi tiết khi sắp giao, theo "Ba tầng kế hoạch".
 
 **Gộp:** từng PR, chờ CI `dev` xanh. 01 trước 05 và 09 (cùng dựa vào bảng quyền). 03 và 04 cùng đụng `apps/api/test/m3/`: 03 chỉ sửa `record-version.e2e.test.ts`, 04 chỉ sửa `import-writer-verification.e2e.test.ts`.
 
