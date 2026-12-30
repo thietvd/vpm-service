@@ -3721,6 +3721,202 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       );
     });
 
+    it('T10-11b (M6 double conflict): consecutive STALE_VERSION v1 -> 409 -> load v2 -> edit -> 409 -> load v3 -> save sends base_version 3 on the same modal open', async () => {
+      const teamV1 = makeTeam({
+        id: 501,
+        name: 'Nhóm Chuỗi V1',
+        lead_user_id: 101,
+        lead_full_name: CANDIDATES_A[0]!.full_name,
+        active: true,
+        members: [{ id: 103, full_name: 'KTV A1' }],
+        version: 1,
+      });
+      const teamV2 = makeTeam({
+        id: 501,
+        name: 'Nhóm Chuỗi V2 Máy Chủ',
+        lead_user_id: 102,
+        lead_full_name: CANDIDATES_A[1]!.full_name,
+        active: false,
+        members: [{ id: 104, full_name: 'KTV A2' }],
+        version: 2,
+      });
+      const teamV3 = makeTeam({
+        id: 501,
+        name: 'Nhóm Chuỗi V3 Máy Chủ',
+        lead_user_id: 101,
+        lead_full_name: CANDIDATES_A[0]!.full_name,
+        active: true,
+        members: [{ id: 103, full_name: 'KTV A1' }],
+        version: 3,
+      });
+
+      const reloadDeferred1 = createDeferred<TeamDto[]>();
+      const reloadDeferred2 = createDeferred<TeamDto[]>();
+      let teamsGetCount = 0;
+      const putBodies: Array<Record<string, unknown>> = [];
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') {
+          teamsGetCount += 1;
+          if (teamsGetCount === 1) return Promise.resolve([teamV1]);
+          if (teamsGetCount === 2) return reloadDeferred1.promise;
+          if (teamsGetCount === 3) return reloadDeferred2.promise;
+          return Promise.resolve([{ ...teamV3, name: 'Nhóm Chuỗi V3 Đã Lưu', version: 4 }]);
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates') {
+          return Promise.resolve(CANDIDATES_WITH_THREE_LEADS);
+        }
+        if (method === 'PUT' && reqPath === '/teams/501') {
+          const body = opts?.body as Record<string, unknown>;
+          putBodies.push(body);
+          if (putBodies.length === 1) {
+            return Promise.reject(
+              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 2 }),
+            );
+          }
+          if (putBodies.length === 2) {
+            return Promise.reject(
+              new ApiRequestError(409, 'STALE_VERSION', 'stale', { current_version: 3 }),
+            );
+          }
+          return Promise.resolve({
+            ...teamV3,
+            name: String(body['name']),
+            active: Boolean(body['active']),
+            version: 4,
+          });
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc = createTestQueryClient();
+      renderTeamsPage(session, qc);
+
+      await screen.findByTestId('team-row-501');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Chuỗi V1' }));
+      const dialog = await screen.findByRole('dialog');
+      await within(dialog).findByLabelText('KTV A1');
+
+      const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên nhóm/);
+      const leadInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
+        name: /Trưởng nhóm/,
+      });
+      const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+
+      // Conflict #1: v1 (lead 101, [103], active true) -> draft1 (lead 105, [103,199], active true) -> PUT v1 -> 409 -> load v2 (lead 102, [104], active false).
+      fireEvent.change(nameInput, { target: { value: 'Nháp Chuỗi Lần 1' } });
+      selectMantineOption(leadInput, THIRD_LEAD_CANDIDATE.full_name);
+      fireEvent.click(within(dialog).getByLabelText('KTV Chung AB'));
+      const draft1: TeamDraftSnapshot = {
+        name: 'Nháp Chuỗi Lần 1',
+        lead: THIRD_LEAD_CANDIDATE.full_name,
+        candidateIds: CANDIDATES_THREE_LEADS_IDS,
+        checkedMemberIds: [103, 199],
+        active: true,
+      };
+      expectTeamDraft(dialog, draft1, 'T10-11b draft1 before PUT #1');
+
+      fireEvent.click(saveBtn);
+      const loadBtn1 = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      expectTeamDraft(dialog, draft1, 'T10-11b draft1 while GET #2 pending');
+
+      act(() => reloadDeferred1.resolve([teamV2]));
+      await waitForSafe(() => !loadBtn1.disabled, 'T10-11b loadBtn1 enabled');
+      fireEvent.click(loadBtn1);
+      await waitForSafe(
+        () => within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'T10-11b conflict #1 cleared after loading v2',
+      );
+      expectTeamDraft(
+        dialog,
+        {
+          name: 'Nhóm Chuỗi V2 Máy Chủ',
+          lead: CANDIDATES_A[1]!.full_name,
+          candidateIds: CANDIDATES_THREE_LEADS_IDS,
+          checkedMemberIds: [104],
+          active: false,
+        },
+        'T10-11b after loading v2',
+      );
+
+      // Conflict #2 on SAME modal open: edit v2 -> draft2 (lead 105, [104,199], active false) -> PUT v2 -> 409 -> load v3 (lead 101, [103], active true).
+      fireEvent.change(nameInput, { target: { value: 'Nháp Chuỗi Lần 2' } });
+      selectMantineOption(leadInput, THIRD_LEAD_CANDIDATE.full_name);
+      fireEvent.click(within(dialog).getByLabelText('KTV Chung AB'));
+      const draft2: TeamDraftSnapshot = {
+        name: 'Nháp Chuỗi Lần 2',
+        lead: THIRD_LEAD_CANDIDATE.full_name,
+        candidateIds: CANDIDATES_THREE_LEADS_IDS,
+        checkedMemberIds: [104, 199],
+        active: false,
+      };
+      expectTeamDraft(dialog, draft2, 'T10-11b draft2 before PUT #2');
+
+      fireEvent.click(saveBtn);
+      const loadBtn2 = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      expectTeamDraft(dialog, draft2, 'T10-11b draft2 while GET #3 pending');
+
+      act(() => reloadDeferred2.resolve([teamV3]));
+      await waitForSafe(() => !loadBtn2.disabled, 'T10-11b loadBtn2 enabled');
+      fireEvent.click(loadBtn2);
+      await waitForSafe(
+        () => within(dialog).queryByRole('button', { name: 'Tải bản mới' }) === null,
+        'T10-11b conflict #2 cleared after loading v3',
+      );
+      expectTeamDraft(
+        dialog,
+        {
+          name: 'Nhóm Chuỗi V3 Máy Chủ',
+          lead: CANDIDATES_A[0]!.full_name,
+          candidateIds: CANDIDATES_THREE_LEADS_IDS,
+          checkedMemberIds: [103],
+          active: true,
+        },
+        'T10-11b after loading v3',
+      );
+
+      // Final Save sends base_version: 3 and full v3 payload!
+      fireEvent.change(nameInput, { target: { value: 'Nhóm Chuỗi V3 Đã Lưu' } });
+      fireEvent.click(saveBtn);
+      await waitForSafe(
+        () => screen.queryByRole('dialog') === null,
+        'T10-11b final save closes modal',
+      );
+
+      expect(putBodies).toStrictEqual([
+        {
+          name: 'Nháp Chuỗi Lần 1',
+          lead_user_id: 105,
+          active: true,
+          member_ids: [103, 199],
+          base_version: 1,
+        },
+        {
+          name: 'Nháp Chuỗi Lần 2',
+          lead_user_id: 105,
+          active: false,
+          member_ids: [104, 199],
+          base_version: 2,
+        },
+        {
+          name: 'Nhóm Chuỗi V3 Đã Lưu',
+          lead_user_id: 101,
+          active: true,
+          member_ids: [103],
+          base_version: 3,
+        },
+      ]);
+    });
+
     it('T10-11 (M6 field error): Load latest clears visible nameRequiredError in TeamFormModal', async () => {
       const teamV1 = makeTeam({ id: 501, name: 'Nhóm Lỗi Ô', version: 1 });
       const teamV2 = makeTeam({

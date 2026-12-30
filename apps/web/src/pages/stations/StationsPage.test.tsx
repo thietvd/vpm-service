@@ -1478,6 +1478,202 @@ describe(
       recorder.stop();
     });
 
+    it('T10-13c (M6 double conflict): consecutive STALE_VERSION v1 -> 409 -> load v2 -> edit -> 409 -> load v3 -> save sends base_version 3 on the same modal open', async () => {
+      queryClient.setQueryDefaults(['org', 'listStations'], { staleTime: 60_000 });
+      const parent1 = makeStation({ id: 10, parent_id: null, name: 'Trạm Cha 10', version: 1 });
+      const parent2 = makeStation({ id: 11, parent_id: null, name: 'Trạm Cha 11', version: 1 });
+      const targetV1 = makeStation({
+        id: 20,
+        parent_id: 10,
+        name: 'Trạm Chuỗi V1',
+        type: 'OPT',
+        province: 'Hà Nội',
+        city: 'Ba Đình',
+        active: true,
+        version: 1,
+      });
+      const targetV2 = makeStation({
+        id: 20,
+        parent_id: 99,
+        name: 'Trạm Chuỗi V2 Máy Chủ',
+        type: 'BRANCH',
+        province: 'Đà Nẵng',
+        city: 'Hải Châu',
+        active: false,
+        version: 2,
+      });
+      const targetV3 = makeStation({
+        id: 20,
+        parent_id: 10,
+        name: 'Trạm Chuỗi V3 Máy Chủ',
+        type: 'OPT',
+        province: 'Cần Thơ',
+        city: 'Ninh Kiều',
+        active: true,
+        version: 3,
+      });
+
+      const reloadDeferred1 = createDeferred<StationDto[]>();
+      const reloadDeferred2 = createDeferred<StationDto[]>();
+      let getCount = 0;
+      const putBodies: Array<Record<string, unknown>> = [];
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () =>
+          HttpResponse.json(makeMe({ stations: { all: false, ids: [10, 11, 20] } })),
+        ),
+        mswHttp.get('*/api/v1/stations', () => {
+          getCount += 1;
+          if (getCount === 1) return HttpResponse.json([parent1, parent2, targetV1]);
+          if (getCount === 2) {
+            return reloadDeferred1.promise.then((list) => HttpResponse.json(list));
+          }
+          if (getCount === 3) {
+            return reloadDeferred2.promise.then((list) => HttpResponse.json(list));
+          }
+          return HttpResponse.json([parent1, parent2, { ...targetV3, version: 4 }]);
+        }),
+        mswHttp.put('*/api/v1/stations/20', async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          putBodies.push(body);
+          if (putBodies.length === 1) {
+            return HttpResponse.json(
+              { code: 'STALE_VERSION', message: 'stale', details: { current_version: 2 } },
+              { status: 409 },
+            );
+          }
+          if (putBodies.length === 2) {
+            return HttpResponse.json(
+              { code: 'STALE_VERSION', message: 'stale', details: { current_version: 3 } },
+              { status: 409 },
+            );
+          }
+          return HttpResponse.json({ ...targetV3, name: String(body['name']), version: 4 });
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('Trạm Chuỗi V1');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Chuỗi V1' }));
+      const dialog = await screen.findByRole('dialog');
+
+      const parentInput = within(dialog).getByRole<HTMLInputElement>('combobox', {
+        name: /Trạm cha/,
+      });
+      const nameInput = within(dialog).getByLabelText<HTMLInputElement>(/Tên trạm/);
+      const provinceInput = within(dialog).getByLabelText<HTMLInputElement>(/^Tỉnh$/i);
+      const cityInput = within(dialog).getByLabelText<HTMLInputElement>(/^Thành phố$/i);
+      const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+
+      // Conflict #1: v1 (parent 10, OPT, active true) -> draft1 (parent 11, OPT, active true) -> PUT v1 -> 409 -> load v2 (parent 99, BRANCH, active false).
+      selectMantineOption(parentInput, 'Trạm Cha 11');
+      fireEvent.change(nameInput, { target: { value: 'Nháp Trạm Lần 1' } });
+      fireEvent.change(provinceInput, { target: { value: 'Hải Phòng' } });
+      fireEvent.change(cityInput, { target: { value: 'Ngô Quyền' } });
+      const draft1: StationDraftSnapshot = {
+        parent: 'Trạm Cha 11',
+        name: 'Nháp Trạm Lần 1',
+        type: 'Đội vận hành (OPT)',
+        province: 'Hải Phòng',
+        city: 'Ngô Quyền',
+        active: true,
+      };
+      expect(readStationDraft(dialog)).toStrictEqual(draft1);
+
+      fireEvent.click(saveBtn);
+      const loadBtn1 = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      expect(readStationDraft(dialog)).toStrictEqual(draft1);
+
+      act(() => reloadDeferred1.resolve([parent1, parent2, targetV2]));
+      await waitFor(() => expect(loadBtn1.disabled).toBe(false));
+      fireEvent.click(loadBtn1);
+      await waitFor(() => {
+        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+      });
+      expect(parentInput.value).toContain('#99');
+      expect(readStationDraft(dialog)).toStrictEqual({
+        parent: parentInput.value,
+        name: 'Trạm Chuỗi V2 Máy Chủ',
+        type: 'Chi nhánh (BRANCH)',
+        province: 'Đà Nẵng',
+        city: 'Hải Châu',
+        active: false,
+      });
+
+      // Conflict #2 on SAME modal open: edit v2 -> draft2 (parent 11, BRANCH, active false) -> PUT v2 -> 409 -> load v3 (parent 10, OPT, active true).
+      selectMantineOption(parentInput, 'Trạm Cha 11');
+      fireEvent.change(nameInput, { target: { value: 'Nháp Trạm Lần 2' } });
+      fireEvent.change(provinceInput, { target: { value: 'Quảng Ninh' } });
+      fireEvent.change(cityInput, { target: { value: 'Hạ Long' } });
+      const draft2: StationDraftSnapshot = {
+        parent: 'Trạm Cha 11',
+        name: 'Nháp Trạm Lần 2',
+        type: 'Chi nhánh (BRANCH)',
+        province: 'Quảng Ninh',
+        city: 'Hạ Long',
+        active: false,
+      };
+      expect(readStationDraft(dialog)).toStrictEqual(draft2);
+
+      fireEvent.click(saveBtn);
+      const loadBtn2 = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải bản mới',
+      });
+      expect(readStationDraft(dialog)).toStrictEqual(draft2);
+
+      act(() => reloadDeferred2.resolve([parent1, parent2, targetV3]));
+      await waitFor(() => expect(loadBtn2.disabled).toBe(false));
+      fireEvent.click(loadBtn2);
+      await waitFor(() => {
+        expect(within(dialog).queryByRole('button', { name: 'Tải bản mới' })).toBeNull();
+      });
+      expect(readStationDraft(dialog)).toStrictEqual({
+        parent: 'Trạm Cha 10',
+        name: 'Trạm Chuỗi V3 Máy Chủ',
+        type: 'Đội vận hành (OPT)',
+        province: 'Cần Thơ',
+        city: 'Ninh Kiều',
+        active: true,
+      });
+
+      // Final Save sends base_version: 3 and full v3 payload!
+      fireEvent.change(nameInput, { target: { value: 'Trạm Chuỗi V3 Đã Lưu' } });
+      fireEvent.click(saveBtn);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      expect(putBodies).toStrictEqual([
+        {
+          parent_id: 11,
+          name: 'Nháp Trạm Lần 1',
+          type: 'OPT',
+          province: 'Hải Phòng',
+          city: 'Ngô Quyền',
+          active: true,
+          base_version: 1,
+        },
+        {
+          parent_id: 11,
+          name: 'Nháp Trạm Lần 2',
+          type: 'BRANCH',
+          province: 'Quảng Ninh',
+          city: 'Hạ Long',
+          active: false,
+          base_version: 2,
+        },
+        {
+          parent_id: 10,
+          name: 'Trạm Chuỗi V3 Đã Lưu',
+          type: 'OPT',
+          province: 'Cần Thơ',
+          city: 'Ninh Kiều',
+          active: true,
+          base_version: 3,
+        },
+      ]);
+    });
+
     it('T10-13b (M6 field error): Load latest clears visible nameRequiredError in StationFormModal', async () => {
       const stV1 = makeStation({ id: 20, parent_id: null, name: 'Trạm Lỗi Ô', version: 1 });
       const stV2 = makeStation({
