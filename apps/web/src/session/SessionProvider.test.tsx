@@ -4,7 +4,7 @@ import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-libr
 import { ApiRequestError, login } from '@vpm/api-client';
 import type { EmailActionResultDto, MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useState, useLayoutEffect } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IconUsers } from '@tabler/icons-react';
@@ -514,7 +514,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="user">{session.me?.username ?? 'none'}</div>;
@@ -623,7 +623,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="status">{session.status}</div>;
@@ -1179,7 +1179,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
 
     function Harness() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       if (session.status !== 'authenticated' || session.isRevalidating) {
@@ -1381,7 +1381,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="perms">{session.me?.permissions.join(',') ?? 'none'}</div>;
@@ -1879,7 +1879,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="status">{session.status}</div>;

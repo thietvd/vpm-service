@@ -290,8 +290,12 @@ function renderAuthHarness(opts?: { isConfirmed?: () => boolean }) {
       }
     });
 
-    useEffect(() => {
+    // Layout effect: ghi cùng lúc màn đổi, ca đợi màn xong là đọc được phiên mới.
+    useLayoutEffect(() => {
       sessionRef = session;
+    });
+
+    useEffect(() => {
       if (showsAuth && !isCoverActive() && opts?.isConfirmed && !opts.isConfirmed()) {
         unverifiedRender = true;
       }
@@ -1514,7 +1518,7 @@ describe('T11-12: che lần hai, GET trước pageshow, xóa lỗi cũ, vòng xo
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="status">{session.status}</div>;
@@ -4767,7 +4771,7 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
       let stations: ReturnType<typeof useStationMutations> | null = null;
       function StationProbe() {
         const mutations = useStationMutations();
-        useEffect(() => {
+        useLayoutEffect(() => {
           stations = mutations;
         });
         return <>{`sync:${mutations.syncState.phase}`}</>;

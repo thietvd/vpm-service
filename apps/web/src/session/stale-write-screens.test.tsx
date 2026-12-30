@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { ApiRequestError, type BankTicketView, type TicketDetail } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
-import { Activity, useEffect, type ReactElement } from 'react';
+import { Activity, useEffect, useLayoutEffect, type ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
@@ -181,7 +181,8 @@ function renderApp(page: ReactElement) {
 
   function Screen() {
     const current = useSession();
-    useEffect(() => {
+    // Layout effect: ghi cùng lúc màn đổi, ca đợi màn xong là có bản mới.
+    useLayoutEffect(() => {
       session = current;
     });
     const ready =
@@ -355,9 +356,9 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
     expectEvents(app.demoEvents, [null]);
 
     await net.answerMe(2, userD);
-    expect(screen.getByTestId('screen').textContent).toBe('user-d');
+    expectSafe(screen.getByTestId('screen').textContent === 'user-d', 'Màn phải là user-d');
     expectEvents(app.demoEvents, [null]);
-    expect(notifications.show).toHaveBeenCalledTimes(0);
+    expect(vi.mocked(notifications.show).mock.calls.length).toBe(0);
     expect(net.writes).toEqual([row.sent]);
   });
 
@@ -365,10 +366,10 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
     const { net, app } = await submitAsA();
     app.reconnect();
     await net.answerMe(2, userD);
-    expect(screen.getByTestId('screen').textContent).toBe('user-d');
+    expectSafe(screen.getByTestId('screen').textContent === 'user-d', 'Màn phải là user-d');
     await net.answerWrite(1, row.result);
     expectEvents(app.demoEvents, [null]);
-    expect(notifications.show).toHaveBeenCalledTimes(0);
+    expect(vi.mocked(notifications.show).mock.calls.length).toBe(0);
     expect(net.writes).toEqual([row.sent]);
   });
 
@@ -377,7 +378,7 @@ describe.each(SCREENS)('$name: kết quả của phạm vi cũ không tạo thô
     await net.answerWrite(1, row.result);
     await waitForSafe(() => app.demoEvents.length === 2, 'Phải phát đúng một sự kiện demo');
     expectEvents(app.demoEvents, [null, row.event]);
-    expect(notifications.show).toHaveBeenCalledTimes(row.notified);
+    expect(vi.mocked(notifications.show).mock.calls.length).toBe(row.notified);
     expect(net.writes).toEqual([row.sent]);
   });
 });
@@ -415,7 +416,10 @@ describe('màn KTV, hoàn thành phiếu: lệnh nối tiếp chỉ gửi khi c�
       await net.answerMe(2, userA('ENG', station));
       if (when === 'sau') await net.answerWrite(1, solvingDetail);
 
-      expect(screen.getByTestId('screen').textContent).toBe('station-page');
+      expectSafe(
+        screen.getByTestId('screen').textContent === 'station-page',
+        'Màn phải là station-page',
+      );
       expect(net.writes).toEqual([PUT]);
       expect(queryClient.getQueryCache().findAll({ queryKey: ['tickets'] }).length).toBe(0);
     },
@@ -480,7 +484,7 @@ describe('thứ tự phát và dọn thông báo demo', () => {
     await flushTurn();
     await flushTurn();
     const { result } = renderHook(() => store.useDemoAction());
-    expect(result.current).toBeNull();
+    expectEvents([result.current], [null]);
 
     // Đối chứng: cùng khoảng chờ đó, phát mà không dọn thì kho phải có sự kiện.
     await act(async () => {
@@ -488,7 +492,7 @@ describe('thứ tự phát và dọn thông báo demo', () => {
       await flushTurn();
       await flushTurn();
     });
-    expect(result.current).toEqual(event);
+    expectEvents([result.current], [event]);
     store.clearDemoAction();
   });
 });

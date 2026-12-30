@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
 import { ApiRequestError, type TicketDetail } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
-import { Activity, useEffect } from 'react';
+import { Activity, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
@@ -299,7 +299,8 @@ function setup(row: WriteRow) {
 
   function Writer() {
     const write = row.useWrite();
-    useEffect(() => {
+    // Layout effect: ghi cùng lúc màn đổi, ca đợi màn xong là có bản mới.
+    useLayoutEffect(() => {
       send = write;
     });
     return null;
@@ -307,7 +308,7 @@ function setup(row: WriteRow) {
 
   function Screen() {
     const current = useSession();
-    useEffect(() => {
+    useLayoutEffect(() => {
       session = current;
     });
     const station = current.me?.stations.ids[0];
@@ -435,7 +436,7 @@ const seedBankDetail = () => queryClient.setQueryData(BANK_KEY, { id: 301, marke
 
 function expectStale(outcome: Outcome) {
   expect(outcome.state).toBe('rejected');
-  expect(outcome.value).toBeInstanceOf(StaleScopeError);
+  expectSafe(outcome.value instanceof StaleScopeError, 'Phải bị từ chối bằng StaleScopeError');
 }
 
 /** So mà không in chi tiết phiếu khi đỏ. */
@@ -444,6 +445,22 @@ const sameJson = (actual: unknown, expected: unknown): boolean => {
     JSON.stringify(value, (_key, item: unknown) => (item === undefined ? '<undefined>' : item));
   return text(actual) === text(expected);
 };
+
+function expectBankDetail(expected: 'current' | 'removed') {
+  expectSafe(
+    sameJson(
+      queryClient.getQueryData(BANK_KEY),
+      expected === 'current' ? { id: 301, marker: 'current' } : undefined,
+    ),
+    'Chi tiết ngân hàng trong cache phải đúng như mong đợi',
+  );
+}
+
+/** Mỗi lần gọi là một đối tượng mới, mỗi trường một giá trị. */
+const missingFields = () =>
+  new ApiRequestError(422, 'MISSING_FIELDS', 'message of error', { fields: ['fault_cause'] });
+const errorJson = ({ name, message, status, code, details }: ApiRequestError) =>
+  JSON.stringify([name, message, status, code, details]);
 
 function expectResolved(outcome: Outcome) {
   expect(outcome.state).toBe('resolved');
@@ -464,13 +481,16 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     seedBankDetail();
     await t.releaseWrite();
     expectStale(outcome);
-    expect(screen.getByTestId('screen').textContent).toBe('loading');
+    expectSafe(
+      screen.getByTestId('screen').textContent === 'loading',
+      'Phiên mới phải chưa boot xong',
+    );
 
     await t.answerMe(2, 2);
     expect(cachedDetails().length).toBe(0);
     expect(t.detailWrites().length).toBe(0);
     expect(t.invalidatedKeys()).toEqual([]);
-    expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
+    expectBankDetail('current');
     expect(t.writes.length).toBe(1);
   });
 
@@ -488,7 +508,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     expect(cachedDetails().length).toBe(0);
     expect(t.detailWrites().length).toBe(0);
     expect(t.invalidatedKeys()).toEqual([]);
-    expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
+    expectBankDetail('current');
     expect(t.writes.length).toBe(1);
   });
 
@@ -505,7 +525,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     expect(cachedDetails().length).toBe(0);
     expect(t.detailWrites().length).toBe(0);
     expect(t.invalidatedKeys()).toEqual([]);
-    expect(queryClient.getQueryData(BANK_KEY)).toEqual({ id: 301, marker: 'current' });
+    expectBankDetail('current');
     expect(t.writes.length).toBe(1);
   });
 
@@ -558,9 +578,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       'Phải ghi chi tiết đúng một lần, đủ trường',
     );
     expectSafe(sameJson(cachedDetails(), expectedDetails), 'Cache phải có đúng chi tiết phiếu');
-    expect(queryClient.getQueryData(BANK_KEY)).toEqual(
-      row.bank ? undefined : { id: 301, marker: 'current' },
-    );
+    expectBankDetail(row.bank ? 'removed' : 'current');
     expect(t.invalidatedKeys()).toEqual(row.invalidated);
     expect(t.writes.length).toBe(1);
   });
@@ -598,7 +616,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
       await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
       t.reconnect();
       if (when === 'sau') await t.answerMe(2, 2);
-      await t.failWrite(new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
+      await t.failWrite(missingFields());
       expectStale(outcome);
       t.unmount();
       queryClient.clear();
@@ -614,7 +632,7 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
     await t.refreshTo(3, 3);
     expect(t.getSession().getScopeGeneration()).toBe(2);
-    await t.failWrite(new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS'));
+    await t.failWrite(missingFields());
     expectStale(outcome);
   });
 
@@ -628,10 +646,14 @@ describe.each(ROWS)('$name: kết quả ghi của phạm vi cũ không ra khỏi
     expect(t.getSession().getScopeGeneration()).toBe(generation);
     const outcome = t.send();
     await waitForSafe(() => sameJson(t.writes, [row.sent]), 'Phải gửi đúng một lệnh ghi');
-    const error = new ApiRequestError(422, 'MISSING_FIELDS', 'MISSING_FIELDS');
+    const error = missingFields();
     await t.failWrite(error);
     expect(outcome.state).toBe('rejected');
     expectSafe(outcome.value === error, 'Phải trả đúng đối tượng lỗi gốc');
+    expectSafe(
+      errorJson(error) === errorJson(missingFields()),
+      'Lỗi gốc phải giữ nguyên mọi trường',
+    );
   });
 
   it('phạm vi không đổi, kể cả khi vừa hỏi lại phiên -> ghi chi tiết và làm mới đủ các danh sách', async () => {
