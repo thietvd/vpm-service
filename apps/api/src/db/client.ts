@@ -237,7 +237,15 @@ export function dbOfClient(
         const session: Pick<PgSession, 'execute' | 'all' | 'transaction'> = {
           execute: <T>(query: SQL) => tx.execute(query) as Promise<T>,
           all: async (query) => extractRows(await tx.execute(query)) as never,
-          transaction: (run) => tx.transaction((inner) => run(inner as never)),
+          transaction: (run) =>
+            run({
+              execute: async (query: SQL) => {
+                const result = await tx.execute(query);
+                await client.query('COMMIT');
+                await client.query('BEGIN');
+                return result;
+              },
+            } as never),
         };
         await new PgDialect().migrate(
           withoutTransactionControl(readMigrationFiles({ migrationsFolder })),
