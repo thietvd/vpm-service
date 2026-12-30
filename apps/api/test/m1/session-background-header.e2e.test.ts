@@ -1,7 +1,9 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { SessionService } from '../../src/modules/m1-platform/core/session.service.js';
 import { systemSettings, userSessions } from '../../src/modules/m1-platform/schema.js';
 import { assignRolesToUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -315,5 +317,49 @@ describe(
       const after = await getLastSeenAt(target.sessionId);
       expect(after.getTime()).toBe(targetLastSeen.getTime());
     });
+
+    it.each(['auth.session_idle_minutes', 'auth.session_absolute_hours'] as const)(
+      'B3 (validate): JSON null in %s fails schema validation instead of falling back to defaults, while missing row uses defaults',
+      async (settingKey) => {
+        const { userId, session } = await createAdminSession();
+        const sessionService = testApp.app.get(SessionService);
+        const token = session.cookie.slice(session.cookie.indexOf('=') + 1);
+
+        // Missing row -> uses defaults (30m / 12h) and accepts fresh session
+        expect(await sessionService.validate(token, { touch: false })).not.toBeNull();
+
+        // Seed corrupted JSON null value in jsonb NOT NULL column
+        await testApp.db.execute(sql`
+          INSERT INTO system_setting (key, value, created_at, created_by, updated_at, updated_by)
+          VALUES (${settingKey}, 'null'::jsonb, NOW(), ${userId}, NOW(), ${userId})
+        `);
+
+        let caught: unknown;
+        try {
+          await sessionService.validate(token, { touch: false });
+        } catch (err) {
+          caught = err;
+        }
+        expectSafe(
+          caught instanceof ZodError,
+          'validate must reject JSON null session limit with ZodError',
+        );
+
+        const httpRes = await awaitSensitiveRequest(
+          'GET /api/v1/me (background=1 with JSON null setting)',
+          request(testApp.app.getHttpServer())
+            .get('/api/v1/me')
+            .set('Connection', 'close')
+            .set('Cookie', session.cookie)
+            .set('X-VPM-Background', '1'),
+        );
+        expect(httpRes.status).toBe(400);
+        const body = httpRes.body as { code?: unknown } | null;
+        expectSafe(
+          body?.code === 'VALIDATION_FAILED',
+          'corrupted JSON null setting must fail validation and never accept session',
+        );
+      },
+    );
   },
 );

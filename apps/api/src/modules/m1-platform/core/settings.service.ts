@@ -70,26 +70,30 @@ export class SettingsService {
   /** Scalar subquery columns for session limits so callers read session + limits in one SQL snapshot. */
   sessionLimitColumns() {
     return {
-      idle_minutes_raw: sql<unknown>`(SELECT ${systemSettings.value} FROM ${systemSettings} WHERE ${systemSettings.key} = 'auth.session_idle_minutes' LIMIT 1)`,
-      absolute_hours_raw: sql<unknown>`(SELECT ${systemSettings.value} FROM ${systemSettings} WHERE ${systemSettings.key} = 'auth.session_absolute_hours' LIMIT 1)`,
+      idle_minutes_raw: sql<unknown>`(SELECT jsonb_build_object('v', ${systemSettings.value}) FROM ${systemSettings} WHERE ${systemSettings.key} = 'auth.session_idle_minutes' LIMIT 1)`,
+      absolute_hours_raw: sql<unknown>`(SELECT jsonb_build_object('v', ${systemSettings.value}) FROM ${systemSettings} WHERE ${systemSettings.key} = 'auth.session_absolute_hours' LIMIT 1)`,
     };
+  }
+
+  private parseWrappedSetting<K extends SettingKey>(key: K, raw: unknown): SettingValue<K> {
+    const spec = SYSTEM_SETTINGS[key];
+    if (raw === null || raw === undefined) {
+      return spec.default as SettingValue<K>;
+    }
+    const unwrapped = typeof raw === 'object' && 'v' in raw ? raw.v : raw;
+    return spec.schema.parse(unwrapped) as SettingValue<K>;
   }
 
   parseSessionLimits(raw: { idle_minutes_raw: unknown; absolute_hours_raw: unknown }): {
     idleMinutes: number;
     absoluteHours: number;
   } {
-    const idleSpec = SYSTEM_SETTINGS['auth.session_idle_minutes'];
-    const absSpec = SYSTEM_SETTINGS['auth.session_absolute_hours'];
     return {
-      idleMinutes:
-        raw.idle_minutes_raw === null || raw.idle_minutes_raw === undefined
-          ? idleSpec.default
-          : idleSpec.schema.parse(raw.idle_minutes_raw),
-      absoluteHours:
-        raw.absolute_hours_raw === null || raw.absolute_hours_raw === undefined
-          ? absSpec.default
-          : absSpec.schema.parse(raw.absolute_hours_raw),
+      idleMinutes: this.parseWrappedSetting('auth.session_idle_minutes', raw.idle_minutes_raw),
+      absoluteHours: this.parseWrappedSetting(
+        'auth.session_absolute_hours',
+        raw.absolute_hours_raw,
+      ),
     };
   }
 
@@ -135,8 +139,12 @@ export class SettingsService {
     return entries;
   }
 
-  /** Locks every matching session without ever queueing on a row lock, so no deadlock can pass through here. */
-  private async lockSessionsUnqueued(tx: Db, condition: SQL, timeoutMs: number): Promise<void> {
+  /**
+   * Locks every matching session without ever queueing on a row lock, so no deadlock can pass
+   * through here. Returns the locked IDs so the follow-up UPDATE only touches already-locked rows;
+   * a session committed after the last scan is a fresh login, not an old widened session.
+   */
+  private async lockSessionsUnqueued(tx: Db, condition: SQL, timeoutMs: number): Promise<string[]> {
     const deadline = performance.now() + timeoutMs;
     const lockedIds = new Set<string>();
     for (;;) {
@@ -153,12 +161,13 @@ export class SettingsService {
         .select({ id: userSessions.id })
         .from(userSessions)
         .where(condition);
-      if (visibleRows.every((row) => lockedIds.has(row.id))) {
-        return;
-      }
       const left = deadline - performance.now();
       if (left <= 0) {
         throw toLockTimeoutApiError();
+      }
+      const hasUnlocked = visibleRows.some((row) => !lockedIds.has(row.id));
+      if (!hasUnlocked) {
+        return [...lockedIds];
       }
       await new Promise<void>((resolve) =>
         setTimeout(resolve, Math.min(SESSION_LOCK_POLL_MS, left)),
@@ -183,9 +192,15 @@ export class SettingsService {
           )
         : and(isNull(userSessions.revoked_at), lt(userSessions.last_seen_at, cutoff))
     )!;
-    await this.lockSessionsUnqueued(tx, condition, lockTimeoutMs);
+    const lockedIds = await this.lockSessionsUnqueued(tx, condition, lockTimeoutMs);
+    if (lockedIds.length === 0) {
+      return;
+    }
     const revokeNow = new Date();
-    await tx.update(userSessions).set({ revoked_at: revokeNow }).where(condition);
+    await tx
+      .update(userSessions)
+      .set({ revoked_at: revokeNow })
+      .where(and(sql`${userSessions.id} = ANY(${sql.param(lockedIds)}::uuid[])`, condition));
   }
 
   private async revokeAbsoluteExpiredSessionsInTx(
@@ -201,9 +216,15 @@ export class SettingsService {
         : cutoffNow.getTime() - oldHours * HOUR_MS + REVOKE_GRACE_MS;
     const cutoff = new Date(cutoffMs);
     const condition = and(isNull(userSessions.revoked_at), lt(userSessions.created_at, cutoff))!;
-    await this.lockSessionsUnqueued(tx, condition, lockTimeoutMs);
+    const lockedIds = await this.lockSessionsUnqueued(tx, condition, lockTimeoutMs);
+    if (lockedIds.length === 0) {
+      return;
+    }
     const revokeNow = new Date();
-    await tx.update(userSessions).set({ revoked_at: revokeNow }).where(condition);
+    await tx
+      .update(userSessions)
+      .set({ revoked_at: revokeNow })
+      .where(and(sql`${userSessions.id} = ANY(${sql.param(lockedIds)}::uuid[])`, condition));
   }
 
   async setManyInTx(

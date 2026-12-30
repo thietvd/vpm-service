@@ -1,6 +1,7 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import {
   testSender,
   tmsTemplateDefinition,
@@ -9,6 +10,7 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { RequestWithActor } from '../../src/common/request-context.js';
 import type { Db } from '../../src/db/client.js';
 import { PermissionGuard } from '../../src/modules/m1-platform/core/permission.guard.js';
+import { SessionService } from '../../src/modules/m1-platform/core/session.service.js';
 import {
   rolePermissions,
   roles,
@@ -465,5 +467,43 @@ describe(
       const resTpl = await getApi(s2.cookie, '/emails/templates/999999');
       expectUnauthenticatedNoData(resTpl.status, resTpl.body);
     });
+
+    it.each(['auth.session_idle_minutes', 'auth.session_absolute_hours'] as const)(
+      'B3 (isLiveById): JSON null in %s fails schema validation instead of falling back to defaults, while missing row uses defaults',
+      async (settingKey) => {
+        const reader = await createReader();
+        const sessionService = testApp.app.get(SessionService);
+
+        // Missing row -> uses defaults (30m / 12h) and returns true
+        expect(await sessionService.isLiveById(reader.session.sessionId, reader.userId, db)).toBe(
+          true,
+        );
+
+        // Seed corrupted JSON null value in jsonb NOT NULL column
+        await db.execute(sql`
+          INSERT INTO system_setting (key, value, created_at, created_by, updated_at, updated_by)
+          VALUES (${settingKey}, 'null'::jsonb, NOW(), ${reader.userId}, NOW(), ${reader.userId})
+        `);
+
+        let caught: unknown;
+        try {
+          await sessionService.isLiveById(reader.session.sessionId, reader.userId, db);
+        } catch (err) {
+          caught = err;
+        }
+        expectSafe(
+          caught instanceof ZodError,
+          'isLiveById must reject JSON null session limit with ZodError',
+        );
+
+        const httpRes = await getApi(reader.session.cookie, '/emails');
+        expect(httpRes.status).toBe(400);
+        const body = httpRes.body as { code?: unknown } | null;
+        expectSafe(
+          body?.code === 'VALIDATION_FAILED',
+          'corrupted JSON null setting must fail validation and never accept session',
+        );
+      },
+    );
   },
 );
