@@ -4392,4 +4392,314 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       unmount();
     }
   });
+
+  it('T05-35a: in one act on a TODO card with 7 choices, clicking Wrong then Save sends exact 1 PUT with NEW choice, and with hanging GET leaves no draft and does not block navigation', async () => {
+    const hangingListGet = createDeferred<Page<EmailReviewItemDto>>();
+    let listCalls = 0;
+
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const api = mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          if (listCalls >= 2) {
+            return hangingListGet.promise;
+          }
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews();
+    await waitForCards([501]);
+
+    // Populate all 7 choices first (seq = 1).
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    await settle();
+
+    const mark = api.mark();
+    // In ONE act: flip tower to Wrong AND click Save synchronously!
+    await act(async () => {
+      pickFieldAnswer(501, 'tower', false);
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    });
+
+    await waitForCards([]);
+    await settle();
+
+    expectExactRequestsSince(
+      api.requests,
+      mark,
+      [
+        putReq(501, {
+          base_version: 0,
+          reading_hash: REVIEW_HASH_1,
+          correct: allCorrect('tower'),
+          note: null,
+        }),
+        listReq(),
+        summaryReq(),
+      ],
+      'Chọn Sai rồi bấm Lưu trong cùng một nhịp phải gửi đúng 1 PUT mang lựa chọn mới',
+    );
+    expectSafe(listCalls === 2, 'GET tải lại danh sách phải đang treo');
+
+    // Navigating away while GET still hangs must NOT open discard dialog (no orphan draft).
+    act(() => {
+      router().navigate('/tai-khoan');
+    });
+    await waitForSafe(
+      () => router().pathname === '/tai-khoan',
+      'Không còn nháp nên chuyển trang không được bị hỏi khi GET đang treo',
+    );
+    expectSafe(screen.queryByRole('dialog') === null, 'Không được mở hộp hỏi bỏ nháp');
+  });
+
+  it('T05-35b: in one act, clicking Save A then Wrong on A rejects the edit on A (1 PUT with old draft, A leaves TODO after PUT), while clicking Save A then Wrong on B keeps draft B and card B', async () => {
+    // Branch 1: Save A then Wrong on A in one act.
+    {
+      const putA = createDeferred<EmailReviewItemDto>();
+      const hangingListGet = createDeferred<Page<EmailReviewItemDto>>();
+      let listCalls = 0;
+
+      const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+      const savedA = {
+        ...itemA,
+        review: {
+          version: 1,
+          stale: false,
+          correct: allCorrect(),
+          note: null,
+          reviewed_at: '2026-12-28T10:00:00.000Z',
+          reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+        },
+      };
+      const api = mockEmailReviewsApi({
+        items: [itemA],
+        handler: (req) => {
+          if (req.method === 'PUT' && req.path === '/emails/501/review') {
+            return putA.promise;
+          }
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            listCalls += 1;
+            if (listCalls >= 2) {
+              return hangingListGet.promise;
+            }
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { router, unmount } = renderEmailReviews();
+      await waitForCards([501]);
+
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      await settle();
+
+      const mark = api.mark();
+      await act(async () => {
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        pickFieldAnswer(501, 'tower', false);
+      });
+
+      // While PUT A is in flight, card A stays locked with the old choices (Wrong click rejected).
+      expectCardState(501, {
+        answers: allCorrect(),
+        note: '',
+        locked: true,
+        saveDisabled: true,
+        hasConflict: false,
+      });
+
+      // Resolve PUT A while reload GET hangs -> card A leaves TODO, no orphan draft.
+      putA.resolve(savedA);
+      await waitForCards([]);
+      await settle();
+
+      expectExactRequestsSince(
+        api.requests,
+        mark,
+        [
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect(),
+            note: null,
+          }),
+          listReq(),
+          summaryReq(),
+        ],
+        'Bấm Lưu A rồi chọn Sai trên A cùng nhịp phải gửi 1 PUT mang bản lúc bấm Lưu',
+      );
+      expectSafe(listCalls === 2, 'GET tải lại danh sách phải đang treo');
+
+      act(() => {
+        router().navigate('/tai-khoan');
+      });
+      await waitForSafe(
+        () => router().pathname === '/tai-khoan',
+        'PUT A xong không còn nháp nên chuyển trang không bị hỏi',
+      );
+      expectSafe(screen.queryByRole('dialog') === null, 'Không được mở hộp hỏi');
+      unmount();
+    }
+
+    // Branch 2: Save A then Wrong on B in one act -> PUT A carries A draft, draft B and card B stay.
+    {
+      const putA = createDeferred<EmailReviewItemDto>();
+      const hangingListGet = createDeferred<Page<EmailReviewItemDto>>();
+      let listCalls = 0;
+
+      const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+      const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+      const savedA = {
+        ...itemA,
+        review: {
+          version: 1,
+          stale: false,
+          correct: allCorrect(),
+          note: null,
+          reviewed_at: '2026-12-28T10:00:00.000Z',
+          reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+        },
+      };
+      const api = mockEmailReviewsApi({
+        items: [itemA, itemB],
+        handler: (req) => {
+          if (req.method === 'PUT' && req.path === '/emails/501/review') {
+            return putA.promise;
+          }
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            listCalls += 1;
+            if (listCalls >= 2) {
+              return hangingListGet.promise;
+            }
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { unmount } = renderEmailReviews();
+      await waitForCards([501, 502]);
+
+      fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+      await settle();
+
+      const mark = api.mark();
+      await act(async () => {
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        pickFieldAnswer(502, 'tower', false);
+      });
+
+      putA.resolve(savedA);
+      await waitForCards([502]);
+      await settle();
+
+      expectExactRequestsSince(
+        api.requests,
+        mark,
+        [
+          putReq(501, {
+            base_version: 0,
+            reading_hash: REVIEW_HASH_1,
+            correct: allCorrect(),
+            note: null,
+          }),
+          listReq(),
+          summaryReq(),
+        ],
+        'Bấm Lưu A rồi chọn Sai trên B cùng nhịp phải gửi đúng 1 PUT cho A',
+      );
+      expectCardState(502, {
+        answers: { ...allNullAnswers(), tower: false },
+        note: '',
+        locked: false,
+        saveDisabled: false,
+        hasConflict: false,
+      });
+      unmount();
+    }
+  });
+
+  it('T05-35c: switching tab in one act rejects stale editDraft and stale handleSave from old card (no draft, no missing error, 0 PUTs)', async () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemADone = {
+      ...itemA,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: null,
+        reviewed_at: '2026-12-28T10:00:00.000Z',
+        reviewed_by: { id: ME_ID, full_name: 'Người Kiểm' },
+      },
+    };
+    const api = mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews' && req.query.status === 'DONE') {
+          return { total: 1, items: [itemADone] };
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews();
+    await waitForCards([501]);
+
+    // Capture the old card's DOM controls BEFORE switching tab in the same act.
+    const oldSaveBtn = cardScope(501).getByRole('button', { name: 'Lưu' });
+    const oldWrongBtn = within(screen.getByTestId('review-field-501-tower')).getByRole('radio', {
+      name: 'Sai',
+    });
+    const doneTab = screen.getByTestId('review-tab-DONE');
+
+    const mark = api.mark();
+    await act(async () => {
+      fireEvent.click(doneTab);
+      fireEvent.click(oldWrongBtn);
+      fireEvent.click(oldSaveBtn);
+    });
+    await waitForSafe(
+      () => screen.queryByTestId('review-meta-501') !== null,
+      'Thẻ Đã kiểm phải tải xong',
+    );
+    await settle();
+
+    // Must have 0 PUTs, no draft on DONE, and no missing-fields alert from stale Save!
+    expectExactRequestsSince(
+      api.requests,
+      mark,
+      [listReq({ status: 'DONE' })],
+      'Đổi tab rồi bấm sửa và lưu bằng tay cầm cũ cùng nhịp không được gửi PUT',
+    );
+    expectCardState(501, {
+      answers: allCorrect(),
+      note: '',
+      locked: false,
+      saveDisabled: true,
+      hasConflict: false,
+    });
+    expectSafe(
+      !(document.body.textContent ?? '').includes('Còn trường chưa chọn Đúng hoặc Sai'),
+      'Tay cầm Lưu cũ sau khi đổi tab không được phát saveBlocked sang tab mới',
+    );
+    expectSafe(
+      within(screen.getByTestId('review-field-501-tower'))
+        .getByRole('radiogroup')
+        .getAttribute('aria-invalid') === null,
+      'Trường của thẻ trên tab mới không được bị đánh dấu thiếu do Lưu cũ',
+    );
+
+    // Navigating away must NOT open discard dialog (proving editDraft did not create a draft).
+    act(() => {
+      router().navigate('/tai-khoan');
+    });
+    await waitForSafe(
+      () => router().pathname === '/tai-khoan',
+      'Không có nháp nào được tạo nên chuyển trang không bị hỏi',
+    );
+    expectSafe(screen.queryByRole('dialog') === null, 'Không được mở hộp hỏi bỏ nháp');
+  });
 });

@@ -36,8 +36,8 @@ import {
   useInsertionEffect,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
+  useState,
   type Dispatch,
   type MutableRefObject,
 } from 'react';
@@ -119,14 +119,17 @@ export function EmailReviewsPage() {
   const scopeGen = getScopeGeneration();
   const ownerKey = `${userId ?? 'anon'}:${scopeGen}`;
 
-  const [state, dispatch] = useReducer(reviewReducer, ownerKey, (initialOwner) =>
-    createInitialReviewState(initialOwner, nextReviewView()),
+  const [state, setState] = useState<ReviewState>(() =>
+    createInitialReviewState(ownerKey, nextReviewView()),
   );
-
   const stateRef = useRef<ReviewState>(state);
-  useInsertionEffect(() => {
-    stateRef.current = state;
-  }, [state]);
+  const dispatch = useCallback((event: ReviewEvent) => {
+    const next = reviewReducer(stateRef.current, event);
+    if (next !== stateRef.current) {
+      stateRef.current = next;
+      setState(next);
+    }
+  }, []);
 
   const hasAnyDraft = Object.keys(state.entries).length > 0;
 
@@ -401,17 +404,16 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
 
   const editDraft = useCallback(
     (item: EmailReviewItemDto, edit: ReviewEdit) => {
-      const current = stateRef.current;
       dispatch({
         type: 'edited',
-        ownerKey: current.ownerKey,
-        view: current.view,
-        applied: current.applied,
+        ownerKey,
+        view,
+        applied,
         item,
         edit,
       });
     },
-    [stateRef, dispatch],
+    [ownerKey, view, applied, dispatch],
   );
 
   const handleChangeField = useCallback(
@@ -477,11 +479,14 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
       handle: EmailReviewHandle,
       focusMissing: (field: ReviewField) => void,
     ) => {
+      const current = stateRef.current;
+      if (current.ownerKey !== ownerKey || current.view !== view || current.applied !== applied) {
+        return;
+      }
       const id = item.email.id;
       if (savingIdsRef.current.has(id)) {
         return;
       }
-      const current = stateRef.current;
       if (current.saving[id] !== undefined) {
         return;
       }
@@ -591,7 +596,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
         savingIdsRef.current.delete(id);
       }
     },
-    [stateRef, dispatch, queryClient, userId, computePostSaveFocus],
+    [ownerKey, view, applied, stateRef, dispatch, queryClient, userId, computePostSaveFocus],
   );
 
   const handleLineChange = (value: string | null) => {
