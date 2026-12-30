@@ -249,7 +249,9 @@ function renderCatalogApp(initialEntry = '/danh-muc') {
 function hookWrapper({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <SessionProvider>{children}</SessionProvider>
+      <MantineProvider theme={vpmTheme}>
+        <SessionProvider>{children}</SessionProvider>
+      </MantineProvider>
     </QueryClientProvider>
   );
 }
