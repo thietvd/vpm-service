@@ -40,7 +40,11 @@ interface SubmittedSearch {
  * Tìm máy trong đúng khách hàng của thư. Tách khỏi phần hiển thị vì hộp sửa cũng cần biết GET có bị
  * từ chối không, để quyết định gửi máy nào.
  */
-export function useEquipmentSearch(customerId: number | null, terminalNo: string | null) {
+export function useEquipmentSearch(
+  customerId: number | null,
+  terminalNo: string | null,
+  isAllowedNow: () => boolean = () => true,
+) {
   const { me } = useSession();
   const [mode, setMode] = useState<SearchMode>('terminal_no');
   const [text, setText] = useState(terminalNo ?? '');
@@ -65,7 +69,11 @@ export function useEquipmentSearch(customerId: number | null, terminalNo: string
     setWasDenied(true);
   }
   const isDenied = wasDenied || denied.deniedError !== null;
-  const listQuery = useListEquipment(query, submitted !== null && canSearch && !isDenied);
+  const listQuery = useListEquipment(
+    query,
+    submitted !== null && canSearch && !isDenied,
+    isAllowedNow,
+  );
 
   const search = () => {
     const next = { mode, text: text.trim(), page: 1 };

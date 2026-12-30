@@ -13,7 +13,7 @@ import type {
   Page,
   SaveEmailReviewInput,
 } from '@vpm/shared';
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { http } from '../api/http';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
@@ -219,9 +219,9 @@ export function dropReviewedMail(
   scope: number,
   error: ApiRequestError | null,
 ): void {
-  notifyReviewAccess({ type: 'gone', userId, emailId });
   markMailHidden(userId, scope, emailId, error);
   markEquipmentRevoked(userId);
+  notifyReviewAccess({ type: 'gone', userId, emailId });
   scrubReviewCacheForMail(queryClient, userId, emailId);
   dropMailFromMailboxCache(queryClient, userId, emailId);
   dropEquipmentSearches(queryClient, userId);
@@ -288,10 +288,12 @@ export interface EmailReviewHandle extends CustomerWriteBase {
 export function useEmailReviewWrite(
   emailId: number,
   view: number,
-  openSeq: number = currentMarkSeq(),
+  openSeq?: number,
 ): EmailReviewHandle {
   const { userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   const { deps, scopeGenAtRender } = useScopedWrite();
+  const [mountSeq] = useState(currentMarkSeq);
+  const effectiveOpenSeq = openSeq ?? mountSeq;
   const lockId = reviewLockId(emailId);
   const syncState = useScopedWriteState(userId, scopeGenAtRender, lockId);
 
@@ -301,7 +303,7 @@ export function useEmailReviewWrite(
         ready:
           isReadyNow() &&
           isReviewViewCurrent(userId, view) &&
-          !isMailHiddenSince(userId, expectedScope, emailId, openSeq),
+          !isMailHiddenSince(userId, expectedScope, emailId, effectiveOpenSeq),
         userId,
         expectedScope,
         lockId,
@@ -323,7 +325,7 @@ export function useEmailReviewWrite(
       }
       return result;
     },
-    [deps, isReadyNow, userId, view, openSeq, lockId, emailId],
+    [deps, isReadyNow, userId, view, effectiveOpenSeq, lockId, emailId],
   );
 
   const acknowledgeReload = useCallback(

@@ -103,9 +103,14 @@ export function markEquipmentRevoked(userId: number | null): void {
   notify();
 }
 
+/** Số thứ tự của lần cuối; 0 khi chưa có. Đọc đồng bộ cho các guard không theo dõi render. */
+export function getRevocations(userId: number | null): RevocationMarks {
+  return revocations.get(userId) ?? NO_REVOCATIONS;
+}
+
 /** Số thứ tự của lần cuối; 0 khi chưa có. Dùng chung `lastSeq`, đọc bằng `useSyncExternalStore`; ảnh chụp phải giữ nguyên tham chiếu khi số không đổi. */
 export function useRevocations(userId: number | null): { mails: number; equipment: number } {
-  return useSyncExternalStore(subscribe, () => revocations.get(userId) ?? NO_REVOCATIONS);
+  return useSyncExternalStore(subscribe, () => getRevocations(userId));
 }
 
 export function clearMailMarks(): void {

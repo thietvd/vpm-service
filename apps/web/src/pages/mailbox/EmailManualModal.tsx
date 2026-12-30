@@ -45,16 +45,21 @@ const formOf = (base: EmailDetailDto): ModalForm => ({
   needsRepick: false,
 });
 
+export interface EmailManualModalProps extends EmailModalProps<UpdateEmailManualInput> {
+  isMailAllowedNow?: () => boolean;
+}
+
 export function EmailManualModal({
   base,
   isSubmitting,
   isLocked,
   error,
   conflict,
+  isMailAllowedNow,
   onLoadLatest,
   onClose,
   onSubmit,
-}: EmailModalProps<UpdateEmailManualInput>) {
+}: EmailManualModalProps) {
   const { t } = useTranslation(['mailbox', 'customers']);
   const { me } = useSession();
   const revocations = useRevocations(me?.id ?? null);
@@ -68,7 +73,11 @@ export function EmailManualModal({
   const errors = useFieldErrors(MANUAL_FIELDS, error, {
     codeToField: { EMAIL_EQUIPMENT_INVALID: 'equipment_id' },
   });
-  const search = useEquipmentSearch(base.customer?.id ?? null, base.parsed?.terminal_no ?? null);
+  const search = useEquipmentSearch(
+    base.customer?.id ?? null,
+    base.parsed?.terminal_no ?? null,
+    isMailAllowedNow,
+  );
   if (revocations.equipment > seenEquipmentRevoked) {
     setSeenEquipmentRevoked(revocations.equipment);
     const baseEquipmentId = base.manual?.equipment?.id ?? null;

@@ -18,7 +18,7 @@ import { AdminAlert, type AdminAlertVariant } from '../../components/admin/Admin
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { useMailMarks, useRevocations } from '../../queries/mail-marks';
+import { getRevocations, useMailMarks, useRevocations } from '../../queries/mail-marks';
 import {
   dropEquipmentSearches,
   hidesMore,
@@ -111,6 +111,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
   );
   const revocations = useRevocations(userId);
   const [seenMailsRevoked, setSeenMailsRevoked] = useState(() => revocations.mails);
+  const isMailAllowedNow = () => getRevocations(userId).mails === seenMailsRevoked;
 
   const denied = useDeniedQuery(detailKey);
   const isDenied = denied.deniedError !== null || hidden !== null;
@@ -245,8 +246,13 @@ function EmailDetail({ emailId }: { emailId: number }) {
     noticeOf: (saved: EmailDetailDto) => Notice,
   ): Promise<void> => {
     const expectedScope = scopeGenAtRender;
+    const sentRevoked = getRevocations(userId).mails;
     // Bị từ chối thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
-    if (submittingRef.current || queryClient.getQueryData(detailKey) === undefined) {
+    if (
+      submittingRef.current ||
+      queryClient.getQueryData(detailKey) === undefined ||
+      !isMailAllowedNow()
+    ) {
       return;
     }
     submittingRef.current = true;
@@ -255,7 +261,11 @@ function EmailDetail({ emailId }: { emailId: number }) {
     setModal((prev) => (prev === null ? prev : { ...prev, error: null }));
     try {
       const result = await send(expectedScope);
-      if (!mountedRef.current || deps.getScopeGeneration() !== expectedScope) {
+      if (
+        !mountedRef.current ||
+        deps.getScopeGeneration() !== expectedScope ||
+        getRevocations(userId).mails !== sentRevoked
+      ) {
         return;
       }
       if (result.status === 'succeeded') {
@@ -521,7 +531,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
         }
       >
         {email.has_source && isSourceOpen ? (
-          <EmailSourcePanel emailId={emailId} />
+          <EmailSourcePanel emailId={emailId} isAllowedNow={isMailAllowedNow} />
         ) : (
           <Text size="sm" c={tokens.colors.muted}>
             {t(`mailbox:detail.source.${sourceNote}`)}
@@ -534,6 +544,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
           key={modal.openSeq}
           base={modal.base}
           error={modal.error}
+          isMailAllowedNow={isMailAllowedNow}
           {...modalProps}
           onSubmit={saveManual}
         />

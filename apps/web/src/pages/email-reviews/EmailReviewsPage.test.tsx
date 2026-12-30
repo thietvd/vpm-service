@@ -55,6 +55,7 @@ import { clearMailMarks } from '../../queries/mail-marks';
 import { currentQueueEpoch, mailboxKeys } from '../../queries/mailbox';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
+import { clearLeftScope, isLeftScopeAnnounced } from '../mailbox/mail-return';
 import { formatUserDateTime } from '../users/user-helpers';
 
 const SLOW = { timeout: 15_000 };
@@ -4839,4 +4840,454 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     await waitForSafe(() => putACalls === 2, 'Thư A quay lại từ GET mới phải lưu thành công');
     await waitForCards([]);
   });
+
+  it('T05-37a: with equipment.view, when edit modal B is searching equipment and source B is open, PUT A 403 issues 0 extra equipment GETs and 0 extra source GETs while detail B still refetches', async () => {
+    const putA = createDeferred<EmailReviewItemDto>();
+    const hangingGetB = createDeferred<EmailDetailDto>();
+    let putAStarted = false;
+    let detailBGets = 0;
+    let equipGets = 0;
+    let sourceGets = 0;
+
+    const deviceX = makeEquipment({
+      id: 101,
+      serial_no: 'SN-SEARCH-101',
+      terminal_no: '00901101',
+      station: { id: 11, name: 'Trạm Tìm 101' },
+    });
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const detailB = makeQueued({ id: 502, subject: 'Thư B đang tìm máy', version: 3 });
+
+    mockEmailReviewsApi({
+      items: [itemA],
+      handler: (req) => {
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putAStarted = true;
+          return putA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/502') {
+          detailBGets += 1;
+          return detailBGets === 1 ? detailB : hangingGetB.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/502/source') {
+          sourceGets += 1;
+          return DEFAULT_SOURCE;
+        }
+        if (req.method === 'GET' && req.path === '/equipment') {
+          equipGets += 1;
+          return { total: 1, items: [deviceX] };
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router, queryClient } = renderEmailReviews({
+      realMailboxRoutes: true,
+      session: reviewSession(['email.handle', 'equipment.view']),
+    });
+    await waitForCards([501]);
+
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+    act(() => {
+      router().navigate('/hop-thu/502');
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-actions') !== null,
+      'Trang chi tiết B phải mở xong',
+    );
+
+    // Open source panel B and capture its observer to replay on 403.
+    fireEvent.click(screen.getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () => screen.queryByTestId('email-source-content') !== null,
+      'Thư gốc B phải mở xong',
+    );
+    expect(sourceGets).toBe(1);
+
+    const sourceKey = mailboxKeys.source(ME_ID, 502);
+    const sourceQuery = queryClient.getQueryCache().find({ queryKey: sourceKey, exact: true });
+    expectSafe(sourceQuery !== undefined, 'Phải có khóa thư gốc B trong cache');
+    const sourceObserver = sourceQuery!.observers[0]!;
+    const staleSourceOptions = { ...sourceObserver.options };
+    const sourceHash = sourceQuery!.queryHash;
+
+    // Open edit modal B so equipment search observer is active!
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+    await waitForSafe(
+      () => screen.queryByRole('button', { name: 'Chọn máy SN-SEARCH-101' }) !== null,
+      'Hộp sửa B phải đã tải xong kết quả tìm máy',
+    );
+    expect(equipGets).toBe(1);
+
+    let replayedSource = false;
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (!replayedSource && event.type === 'removed' && event.query.queryHash === sourceHash) {
+        replayedSource = true;
+        sourceObserver.setOptions(staleSourceOptions);
+      }
+    });
+
+    try {
+      putA.reject(apiError(403, 'FORBIDDEN'));
+      await waitForSafe(
+        () =>
+          screen.queryByRole('dialog') === null &&
+          screen.queryByTestId('email-source-content') === null &&
+          screen.queryByTestId('email-header') === null,
+        'PUT A 403 phải đóng ngay hộp sửa, thư gốc và ẩn dữ liệu B',
+      );
+      await settle();
+    } finally {
+      unsubscribe();
+    }
+
+    expectSafe(replayedSource, 'Phải đã phát lại setOptions cũ của thư gốc B sau 403');
+    expect(equipGets).toBe(1);
+    expect(sourceGets).toBe(1);
+    expect(detailBGets).toBe(2);
+  });
+
+  it(
+    'T05-37b: late mailbox EDIT/IGNORE/REPROCESS success or error after PUT A 403 drops UI result (no notice, no redirect, no modal), while without 403 all three report normally',
+    SLOW,
+    async () => {
+      // Part 1: EDIT, IGNORE, REPROCESS late success (email !== null) after PUT A 403 -> no notice, no redirect!
+      for (const action of ['EDIT', 'IGNORE', 'REPROCESS'] as const) {
+        const putA = createDeferred<EmailReviewItemDto>();
+        const actionB = createDeferred<{ email: EmailDetailDto | null }>();
+        const hangingGetB = createDeferred<EmailDetailDto>();
+        let putAStarted = false;
+        let actionBStarted = false;
+        let detailBGets = 0;
+
+        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+        const detailB = makeQueued({ id: 502, subject: 'Thư B lệnh chạy song song', version: 3 });
+
+        mockEmailReviewsApi({
+          items: [itemA],
+          handler: (req) => {
+            if (req.method === 'PUT' && req.path === '/emails/501/review') {
+              putAStarted = true;
+              return putA.promise;
+            }
+            if (req.method === 'GET' && req.path === '/emails/502') {
+              detailBGets += 1;
+              return detailBGets === 1 ? detailB : hangingGetB.promise;
+            }
+            if (req.method === 'GET' && req.path === '/equipment') {
+              return { total: 0, items: [] };
+            }
+            if (
+              (action === 'EDIT' && req.method === 'PUT' && req.path === '/emails/502/manual') ||
+              (action === 'IGNORE' && req.method === 'POST' && req.path === '/emails/502/ignore') ||
+              (action === 'REPROCESS' &&
+                req.method === 'POST' &&
+                req.path === '/emails/502/reprocess')
+            ) {
+              actionBStarted = true;
+              return actionB.promise;
+            }
+            return NOT_HANDLED;
+          },
+        });
+
+        const { router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
+        await waitForCards([501]);
+
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+        act(() => {
+          router().navigate('/hop-thu/502');
+        });
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+        await waitForSafe(
+          () => screen.queryByTestId('email-actions') !== null,
+          'Trang chi tiết B phải mở xong',
+        );
+
+        if (action === 'EDIT') {
+          fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+          await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+          fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+        } else if (action === 'IGNORE') {
+          fireEvent.click(screen.getByRole('button', { name: 'Bỏ qua' }));
+          await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp bỏ qua B phải mở');
+          fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('Ghi chú'), {
+            target: { value: 'Lý do bỏ qua' },
+          });
+          fireEvent.click(
+            within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ qua' }),
+          );
+        } else {
+          fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
+        }
+        await waitForSafe(() => actionBStarted, `Lệnh ${action} của B phải đã gửi`);
+
+        // PUT A returns 403 while GET B hangs!
+        putA.reject(apiError(403, 'FORBIDDEN'));
+        await waitForSafe(
+          () =>
+            screen.queryByRole('dialog') === null && screen.queryByTestId('email-header') === null,
+          'PUT A 403 phải đóng hộp và ẩn B ngay',
+        );
+
+        // Late success of B -> must show NO notice, NO dialog, NO navigation!
+        actionB.resolve({
+          email: { ...detailB, version: 4, state: 'DA_PHAN_TICH', reason: null },
+        });
+        await settle();
+
+        const bodyText = document.body.textContent ?? '';
+        expectSafe(
+          screen.queryByRole('alert') === null &&
+            screen.queryByRole('status') === null &&
+            screen.queryByRole('dialog') === null &&
+            !bodyText.includes('Đã lưu bản sửa.') &&
+            !bodyText.includes('Đã bỏ qua thư.') &&
+            !bodyText.includes('Đã phân tích xong.'),
+          `[${action}] Thành công muộn sau 403 không được hiện thông báo hay mở lại hộp`,
+        );
+        expectSafe(
+          router().pathname === '/hop-thu/502',
+          `[${action}] Thành công muộn sau 403 không được chuyển trang`,
+        );
+        unmount();
+      }
+
+      // Part 2: late success with email: null after PUT A 403 -> does NOT announceLeftScope, does NOT redirect to list, no saved notice, shows outOfScope without B data!
+      {
+        clearLeftScope();
+        const putA = createDeferred<EmailReviewItemDto>();
+        const editB = createDeferred<{ email: EmailDetailDto | null }>();
+        const hangingGetB = createDeferred<EmailDetailDto>();
+        let putAStarted = false;
+        let editBStarted = false;
+        let detailBGets = 0;
+
+        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+        const detailB = makeQueued({ id: 502, subject: REVIEW_CANARY_SUBJECT, version: 3 });
+
+        mockEmailReviewsApi({
+          items: [itemA],
+          handler: (req) => {
+            if (req.method === 'PUT' && req.path === '/emails/501/review') {
+              putAStarted = true;
+              return putA.promise;
+            }
+            if (req.method === 'GET' && req.path === '/emails/502') {
+              detailBGets += 1;
+              return detailBGets === 1 ? detailB : hangingGetB.promise;
+            }
+            if (req.method === 'GET' && req.path === '/equipment') {
+              return { total: 0, items: [] };
+            }
+            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+              editBStarted = true;
+              return editB.promise;
+            }
+            return NOT_HANDLED;
+          },
+        });
+
+        const { router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
+        await waitForCards([501]);
+
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+        act(() => {
+          router().navigate('/hop-thu/502');
+        });
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+        await waitForSafe(
+          () => screen.queryByTestId('email-actions') !== null,
+          'Trang chi tiết B phải mở xong',
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => editBStarted, 'PUT B phải đã gửi');
+
+        putA.reject(apiError(403, 'FORBIDDEN'));
+        await waitForSafe(
+          () =>
+            screen.queryByRole('dialog') === null && screen.queryByTestId('email-header') === null,
+          'PUT A 403 phải đóng hộp và ẩn B ngay',
+        );
+
+        editB.resolve({ email: null });
+        await settle();
+
+        expectSafe(
+          !isLeftScopeAnnounced({ userId: ME_ID, scope: 0 }),
+          'Thành công muộn trả email null sau 403 không được gọi announceLeftScope',
+        );
+        expectSafe(
+          router().pathname === '/hop-thu/502',
+          'Thành công muộn trả email null sau 403 không được chuyển về danh sách',
+        );
+        expectSafe(
+          !(document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
+          'Thành công muộn sau 403 không được hiện thông báo đã lưu',
+        );
+        expectSafe(
+          (document.body.textContent ?? '').includes(
+            'Thư này thuộc trạm khác nên bạn không còn xem được.',
+          ),
+          'Vẫn giữ trạng thái ngoài phạm vi từ dấu của lệnh B',
+        );
+        expectNoSensitiveTextOnScreen();
+        unmount();
+      }
+
+      // Part 3: late error (500) on B after PUT A 403 -> no error notice, no modal!
+      {
+        const putA = createDeferred<EmailReviewItemDto>();
+        const editB = createDeferred<{ email: EmailDetailDto | null }>();
+        const hangingGetB = createDeferred<EmailDetailDto>();
+        let putAStarted = false;
+        let editBStarted = false;
+        let detailBGets = 0;
+
+        const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+        const detailB = makeQueued({ id: 502, subject: 'Thư B lỗi muộn', version: 3 });
+
+        mockEmailReviewsApi({
+          items: [itemA],
+          handler: (req) => {
+            if (req.method === 'PUT' && req.path === '/emails/501/review') {
+              putAStarted = true;
+              return putA.promise;
+            }
+            if (req.method === 'GET' && req.path === '/emails/502') {
+              detailBGets += 1;
+              return detailBGets === 1 ? detailB : hangingGetB.promise;
+            }
+            if (req.method === 'GET' && req.path === '/equipment') {
+              return { total: 0, items: [] };
+            }
+            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+              editBStarted = true;
+              return editB.promise;
+            }
+            return NOT_HANDLED;
+          },
+        });
+
+        const { router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
+        await waitForCards([501]);
+
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => putAStarted, 'PUT A phải đã bắt đầu');
+
+        act(() => {
+          router().navigate('/hop-thu/502');
+        });
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Rời màn phải mở hộp hỏi');
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+        await waitForSafe(
+          () => screen.queryByTestId('email-actions') !== null,
+          'Trang chi tiết B phải mở xong',
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+        await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(() => editBStarted, 'PUT B phải đã gửi');
+
+        putA.reject(apiError(403, 'FORBIDDEN'));
+        await waitForSafe(
+          () =>
+            screen.queryByRole('dialog') === null && screen.queryByTestId('email-header') === null,
+          'PUT A 403 phải đóng hộp và ẩn B ngay',
+        );
+
+        editB.reject(apiError(500, 'INTERNAL_ERROR'));
+        await settle();
+
+        expectSafe(
+          screen.queryByRole('alert') === null &&
+            screen.queryByRole('status') === null &&
+            screen.queryByRole('dialog') === null,
+          'Lỗi muộn sau 403 không được hiện thông báo lỗi hay mở lại hộp',
+        );
+        unmount();
+      }
+
+      // Part 4: without 403, EDIT, IGNORE, and REPROCESS all show their normal notices!
+      for (const [action, expectedNotice] of [
+        ['EDIT', 'Đã lưu bản sửa.'],
+        ['IGNORE', 'Đã bỏ qua thư.'],
+        ['REPROCESS', 'Đã phân tích xong.'],
+      ] as const) {
+        const detailB = makeQueued({ id: 502, subject: 'Thư B bình thường', version: 3 });
+
+        mockEmailReviewsApi({
+          items: [],
+          handler: (req) => {
+            if (req.method === 'GET' && req.path === '/emails/502') {
+              return detailB;
+            }
+            if (req.method === 'GET' && req.path === '/equipment') {
+              return { total: 0, items: [] };
+            }
+            if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+              return { email: { ...detailB, version: 4 } };
+            }
+            if (req.method === 'POST' && req.path === '/emails/502/ignore') {
+              return { email: { ...detailB, version: 4, state: 'BO_QUA' } };
+            }
+            if (req.method === 'POST' && req.path === '/emails/502/reprocess') {
+              return { email: { ...detailB, version: 4, state: 'DA_PHAN_TICH', reason: null } };
+            }
+            return NOT_HANDLED;
+          },
+        });
+
+        const { unmount } = renderEmailReviews({
+          initialPath: '/hop-thu/502',
+          realMailboxRoutes: true,
+        });
+        await waitForSafe(
+          () => screen.queryByTestId('email-actions') !== null,
+          'Trang chi tiết B phải mở xong',
+        );
+
+        if (action === 'EDIT') {
+          fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+          await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa phải mở');
+          fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+        } else if (action === 'IGNORE') {
+          fireEvent.click(screen.getByRole('button', { name: 'Bỏ qua' }));
+          await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp bỏ qua phải mở');
+          fireEvent.change(within(screen.getByRole('dialog')).getByLabelText('Ghi chú'), {
+            target: { value: 'Lý do bỏ qua' },
+          });
+          fireEvent.click(
+            within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ qua' }),
+          );
+        } else {
+          fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
+        }
+
+        await waitForSafe(
+          () => (document.body.textContent ?? '').includes(expectedNotice),
+          `[${action}] Không có 403 thì phải hiện thông báo như cũ`,
+        );
+        unmount();
+      }
+    },
+  );
 });
