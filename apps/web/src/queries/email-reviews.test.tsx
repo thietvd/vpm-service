@@ -1466,4 +1466,111 @@ describe('email review query and write hooks', () => {
       expect(listCalls).toBe(3);
     }
   });
+
+  it('M26 (two observers): every observer of the same list and summary key moves to the replacement query, gets the filtered copy then the fresh data, with exactly one GET each', async () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+    const itemC = makeReviewItem({ id: 503, reading_hash: REVIEW_HASH_1 });
+    const reloadList = createDeferred<Page<EmailReviewItemDto>>();
+    const reloadSummary = createDeferred<ReturnType<typeof makeSummary>>();
+    let listCalls = 0;
+    let summaryCalls = 0;
+
+    mockEmailReviewsApi({
+      items: [],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          return listCalls === 1 ? { total: 11, items: [itemA, itemB] } : reloadList.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews/summary') {
+          summaryCalls += 1;
+          return summaryCalls === 1 ? makeSummary([itemA, itemB]) : reloadSummary.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const session = reviewSession(['email.handle']);
+    const queryClient = createTestQueryClient();
+    const wrapper = session.createWrapper(queryClient);
+    const view = nextReviewView();
+    const q = { line: 'CRS' as const, status: 'TODO' as const, page: 1, page_size: 10 };
+    const listKey = emailReviewKeys.list(ME_ID, view, q);
+    const summaryKey = emailReviewKeys.summary(ME_ID, view, { line: 'CRS' });
+
+    // Separate roots: inside one component a re-render would re-attach the forgotten observer by itself.
+    const renderOne = () =>
+      renderHook(
+        () => ({
+          list: useListEmailReviews(view, q, true),
+          summary: useEmailReviewSummary(view, { line: 'CRS' }, true),
+        }),
+        { wrapper },
+      );
+    const hooks = [renderOne(), renderOne()];
+    await waitForSafe(
+      () =>
+        hooks.every(
+          ({ result }) => result.current.list.isSuccess && result.current.summary.isSuccess,
+        ),
+      'Cả hai nơi xem phải tải xong lần đầu',
+    );
+    await settle();
+    const cache = queryClient.getQueryCache();
+    const observersOf = (queryKey: readonly unknown[]) =>
+      cache.find({ queryKey, exact: true })?.getObserversCount();
+    expect([listCalls, summaryCalls]).toEqual([1, 1]);
+    expect([observersOf(listKey), observersOf(summaryKey)]).toEqual([2, 2]);
+    const startedSeq = queryClient.getQueryData<ReviewListPage>(listKey)!.startedSeq;
+    for (const { result } of hooks) {
+      expectSafeEqual(
+        result.current.list.data,
+        { total: 11, items: [itemA, itemB], startedSeq },
+        'Trước khi mất thư, cả hai nơi xem phải có đủ A và B',
+      );
+    }
+
+    // One mail is lost: later GETs start after the mark, so they carry a newer startedSeq.
+    act(() => {
+      markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
+      forgetReviewedMail(queryClient, ME_ID, 501);
+    });
+    await settle();
+
+    expect([listCalls, summaryCalls]).toEqual([2, 2]);
+    for (const { result } of hooks) {
+      expectSafeEqual(
+        result.current.list.data,
+        { total: 10, items: [itemB], startedSeq },
+        'Cả hai nơi xem phải nhận bản đã lọc A trong lúc chờ GET mới',
+      );
+      expectSafe(
+        result.current.summary.data === undefined,
+        'Cả hai nơi xem phải bỏ tổng hợp cũ trong lúc chờ GET mới',
+      );
+    }
+    expect([observersOf(listKey), observersOf(summaryKey)]).toEqual([2, 2]);
+
+    reloadList.resolve({ total: 9, items: [itemB, itemC] });
+    reloadSummary.resolve(makeSummary([itemB, itemC]));
+    await settle();
+
+    const seqAfterMark = currentMarkSeq();
+    expectSafe(seqAfterMark > startedSeq, 'GET mới phải bắt đầu sau dấu ẩn');
+    for (const { result } of hooks) {
+      expectSafeEqual(
+        result.current.list.data,
+        { total: 9, items: [itemB, itemC], startedSeq: seqAfterMark },
+        'Cả hai nơi xem phải nhận đủ dữ liệu mới',
+      );
+      expectSafeEqual(
+        result.current.summary.data,
+        makeSummary([itemB, itemC]),
+        'Cả hai nơi xem phải nhận tổng hợp mới',
+      );
+    }
+    expect([listCalls, summaryCalls]).toEqual([2, 2]);
+    for (const { unmount } of hooks) unmount();
+  });
 });
