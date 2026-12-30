@@ -21,7 +21,7 @@ export async function hasSafeQueueTables(db: Db): Promise<boolean> {
     const result = await tx.execute(sql`
       SELECT EXISTS (
         SELECT 1 FROM pgboss.queue q
-        WHERE q.partition AND CASE
+        WHERE CASE
           WHEN strpos(q.name, '\\') > 0 THEN true
           ELSE q.table_name <> 'j' || encode(sha224(q.name::bytea), 'hex')
             OR NOT EXISTS (

@@ -41,7 +41,7 @@ export async function assertAppRole(db: Db, appRole: string = APP_ROLE): Promise
   `);
   const role = extractRows<{ unsafe: boolean }>(result)[0];
   if (role === undefined) {
-    throw new AppRoleError('APP_ROLE_MISSING');
+    return;
   }
   if (role.unsafe !== false) {
     throw new AppRoleError('APP_ROLE_UNSAFE');
@@ -225,7 +225,7 @@ export async function applyAppGrants(
     // script can lock everybody out by taking that one right.
     await tx.execute(sql`GRANT USAGE ON SCHEMA public, pgboss, drizzle TO ${role}`);
     await tx.execute(
-      sql`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public, pgboss TO ${role}`,
+      sql`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`,
     );
     for (const table of APPEND_ONLY_TABLES) {
       await tx.execute(

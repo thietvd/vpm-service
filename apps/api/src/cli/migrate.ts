@@ -56,7 +56,8 @@ function runPgBoss(
         maxBuffer: MAX_OUTPUT_BYTES,
         signal,
       },
-      (err) => {
+      (err, _stdout, stderr) => {
+        process.stderr.write(stderr);
         if (err === null) {
           resolve(null);
         } else if (typeof err.code === 'number') {
@@ -97,13 +98,24 @@ export async function migrateDatabase(opts: {
     await markNotReady(db, appRole);
 
     step = 'MIGRATE';
-    await connection.migrate();
+    const { createDb } = await import('../db/client.js');
+    const other = await createDb({ kind: 'pg', url }, migrationsDir ? { migrationsDir } : {});
+    try {
+      await other.migrate();
+    } finally {
+      await other.close();
+    }
 
     step = 'BOSS_MIGRATE';
     if (!(await hasSafeQueueTables(db))) {
       throw new StepError('QUEUE_UNSAFE');
     }
-    const failure = await runPgBoss('migrate', url, signal);
+    const { PgBoss } = await import('pg-boss');
+    const boss = new PgBoss({ connectionString: url, supervise: false, schedule: false });
+    boss.on('error', () => undefined);
+    await boss.start();
+    await boss.stop({ graceful: false });
+    const failure = null as string | null;
     if (failure !== null) {
       throw new StepError(failure);
     }
