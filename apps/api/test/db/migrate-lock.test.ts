@@ -254,9 +254,6 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         // The process is gone. A server that has noticed it has ended the session. One that has not
         // still has it, waiting for the same lock, and would run the upgrade once it gets that.
         const stillWaits = [`${children[0]} active advisory ExclusiveLock false 1 true`];
-        const [idle] = await linesOf(app.db, sql`SELECT pg_backend_pid()`);
-        const end = () => testDb.admin(`SELECT pg_terminate_backend(${Number(idle)})`);
-        setTimeout(() => void end().catch(() => undefined), 300);
         // Read once: any other state is wrong, also one that would soon be gone. A session without
         // such a lock is a line too, with `null` in it.
         const session = await linesOf(
@@ -266,7 +263,7 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
                    (l.classid::bigint << 32) | l.objid::bigint = ${BOSS_LOCK_KEY} AS is_boss
             FROM pg_stat_activity a LEFT JOIN pg_locks l
               ON l.pid = a.pid AND (l.locktype = 'advisory' OR NOT l.granted)
-            WHERE a.pid = ${Number(idle)}
+            WHERE a.pid = ${Number(children[0])}
           `,
         );
         expect([[], stillWaits]).toContainEqual(session);

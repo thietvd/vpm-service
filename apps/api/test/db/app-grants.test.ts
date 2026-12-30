@@ -1233,7 +1233,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
           const { prepare = [], run, closedBy } = tried;
           await tx.execute(statementOf(right));
           await takenBack(tx, async (prepared) => {
-            for (const text of [] as string[]) {
+            for (const text of prepare) {
               await prepared.execute(statementOf(text));
             }
             // Only `closedBy` stands between the two.
