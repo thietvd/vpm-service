@@ -141,8 +141,14 @@ export class SettingsService {
 
   /**
    * Locks every matching session without ever queueing on a row lock, so no deadlock can pass
-   * through here. Returns the locked IDs so the follow-up UPDATE only touches already-locked rows;
-   * a session committed after the last scan is a fresh login, not an old widened session.
+   * through here. Returns the locked IDs so the follow-up UPDATE only touches already-locked rows.
+   *
+   * Why skipping a session committed after the last scan is safe (no extra lock needed):
+   * an uncommitted login transaction is bounded by `LOGIN_TX_TIMEOUT_MS` (30 s), so any session
+   * not yet committed at the final scan is at most 30 s old; this settings transaction commits at
+   * most `SETTINGS_TX_TIMEOUT_MS` (60 s) later, giving a maximum age of 90 s, strictly below the
+   * smallest allowed idle limit of 5 minutes. Thus that session can never have expired under the
+   * old limit, and not revoking it is correct.
    */
   private async lockSessionsUnqueued(tx: Db, condition: SQL, timeoutMs: number): Promise<string[]> {
     const deadline = performance.now() + timeoutMs;

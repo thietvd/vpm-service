@@ -4,6 +4,7 @@ export interface LoginTiming {
   stepMs: number;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  txTimeoutMs?: number;
 }
 
 export const LOGIN_TIMING = Symbol('LOGIN_TIMING');

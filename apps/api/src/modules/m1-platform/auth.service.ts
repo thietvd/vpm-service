@@ -12,6 +12,7 @@ import { ApiError } from '../../common/errors.js';
 import type { AuditActor, ClientType } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
+import { setTransactionTimeout } from '../../db/pg-utils.js';
 import { auditDiff } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
 import { LOGIN_TIMING, withUniformFailure, type LoginTiming } from './core/login-timing.js';
@@ -64,6 +65,8 @@ export function toMeDto(
     csrf_token: csrfToken,
   };
 }
+
+export const LOGIN_TX_TIMEOUT_MS = 30_000;
 
 export interface LoginRequestMeta {
   ip: string | null;
@@ -187,6 +190,7 @@ export class AuthService implements OnModuleInit {
       }
 
       const okOutcome = await this.db.transaction(async (tx) => {
+        await setTransactionTimeout(tx, this.loginTiming?.txTimeoutMs ?? LOGIN_TX_TIMEOUT_MS);
         const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
         if (!fresh || fresh.password_hash !== user.password_hash) {
           return { kind: 'invalid' as const };
