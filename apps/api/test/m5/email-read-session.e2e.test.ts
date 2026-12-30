@@ -6,16 +6,18 @@ import {
   tmsTemplateDefinition,
 } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import type { RequestWithActor } from '../../src/common/request-context.js';
 import type { Db } from '../../src/db/client.js';
 import { PermissionGuard } from '../../src/modules/m1-platform/core/permission.guard.js';
 import {
   rolePermissions,
   roles,
+  systemSettings,
   userSessions,
   users,
 } from '../../src/modules/m1-platform/schema.js';
-import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { assignRolesToUser, insertTestCustomer } from '../helpers/rbac.js';
+import { insertEmailMessageSafe, insertEmailTemplateSafe } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -44,7 +46,7 @@ function expectUnauthenticatedNoData(status: number, body: unknown): void {
 }
 
 describe(
-  'Task 11F: Email read APIs re-verify live session inside read tx (T11-17)',
+  'Task 11F & S9: Email read APIs re-verify live session inside read tx (T11-17)',
   { timeout: 30_000 },
   () => {
     let testApp: TestApp;
@@ -60,19 +62,16 @@ describe(
       db = testApp.db;
 
       customerId = (await insertTestCustomer(db, { name: 'Session Read Bank' })).id;
-      const [tpl] = await db
-        .insert(emailTemplates)
-        .values({
-          customer_id: customerId,
-          code: 'sess-read-tpl',
-          name: 'Session Read Template',
-          mode: 'CHAY_THU',
-          ...tmsTemplateDefinition([testSender('sessread')]),
-        })
-        .returning({ id: emailTemplates.id });
-      templateId = tpl!.id;
+      const tpl = await insertEmailTemplateSafe(db, {
+        customer_id: customerId,
+        code: 'sess-read-tpl',
+        name: 'Session Read Template',
+        mode: 'CHAY_THU',
+        ...tmsTemplateDefinition([testSender('sessread')]),
+      });
+      templateId = tpl.id;
 
-      await db.insert(emailMessages).values({
+      await insertEmailMessageSafe(db, {
         gmail_message_id: 'file:sess-read-mail-1',
         sender: 'sender@example.com',
         subject: 'Alert Subject',
@@ -96,7 +95,7 @@ describe(
     });
 
     beforeEach(async () => {
-      // Ensure custom role always has both permissions before each test
+      await db.delete(systemSettings);
       const existing = await db
         .select({ permission: rolePermissions.permission })
         .from(rolePermissions)
@@ -113,7 +112,12 @@ describe(
       vi.restoreAllMocks();
     });
 
-    async function createReader(): Promise<{ userId: number; session: FreshLoginSession }> {
+    async function createReader(): Promise<{
+      userId: number;
+      username: string;
+      password: string;
+      session: FreshLoginSession;
+    }> {
       userSeq += 1;
       const user = await insertTestUser(db, {
         username: `email.read.sess.${userSeq}`,
@@ -126,7 +130,7 @@ describe(
         user.username,
         user.password,
       );
-      return { userId: user.id, session };
+      return { userId: user.id, username: user.username, password: user.password, session };
     }
 
     // eslint-disable-next-line @typescript-eslint/unbound-method
@@ -136,14 +140,17 @@ describe(
      * Runs `mutateAfterGuards` strictly AFTER both AuthGuard and PermissionGuard have succeeded,
      * and BEFORE the controller calls into the read transaction.
      */
-    function hookAfterGuards(mutateAfterGuards: () => Promise<void>): void {
+    function hookAfterGuards(
+      mutateAfterGuards: (req: RequestWithActor) => Promise<void> | void,
+    ): void {
       vi.spyOn(PermissionGuard.prototype, 'canActivate').mockImplementationOnce(async function (
         this: PermissionGuard,
         context,
       ) {
         const ok = await origCanActivate.call(this, context);
         if (ok) {
-          await mutateAfterGuards();
+          const req = context.switchToHttp().getRequest<RequestWithActor>();
+          await mutateAfterGuards(req);
         }
         return ok;
       });
@@ -160,12 +167,59 @@ describe(
     }
 
     const THREE_SERVICES_ROUTES = [
-      { label: 'EmailQueryService (GET /emails)', path: '/emails' },
-      { label: 'EmailTemplateService (GET /emails/templates)', path: '/emails/templates' },
-      { label: 'EmailHealthService (GET /emails/health)', path: '/emails/health' },
+      {
+        label: 'EmailQueryService (GET /emails)',
+        path: '/emails',
+        dataTablePattern: /from\s+"email_message"(?:\s|$)/i,
+      },
+      {
+        label: 'EmailTemplateService (GET /emails/templates)',
+        path: '/emails/templates',
+        dataTablePattern: /from\s+"email_template"(?:\s|$)/i,
+      },
+      {
+        label: 'EmailHealthService (GET /emails/health)',
+        path: '/emails/health',
+        dataTablePattern: /from\s+"mail_source_state"(?:\s|$)/i,
+      },
     ] as const;
 
-    describe.each(THREE_SERVICES_ROUTES)('$label', ({ path }) => {
+    describe.each(THREE_SERVICES_ROUTES)('$label', ({ path, dataTablePattern }) => {
+      it('S9: executes single-query session+limits check INSIDE the read-only tx before permission and data queries', async () => {
+        const { session } = await createReader();
+        const traces = await capturePerTxSql(db, async () => {
+          const res = await getApi(session.cookie, path);
+          expect(res.status).toBe(200);
+        });
+
+        expect(traces).toHaveLength(1);
+        const trace = traces[0]!;
+        expect(trace.config).toEqual({
+          isolationLevel: 'repeatable read',
+          accessMode: 'read only',
+        });
+        expect(trace.rowLocks).toEqual([]);
+
+        const sessionQueries = trace.queries
+          .map((q, idx) => ({ q, idx }))
+          .filter(
+            ({ q }) =>
+              /from\s+"user_session"(?:\s|$)/i.test(q) &&
+              /join\s+"user"(?:\s|$)/i.test(q) &&
+              /from\s+"system_setting"(?:\s|$)/i.test(q) &&
+              /auth\.session_idle_minutes/i.test(q) &&
+              /auth\.session_absolute_hours/i.test(q),
+          );
+        expect(sessionQueries.length).toBe(1);
+        const sessionIdx = sessionQueries[0]!.idx;
+
+        const permIdx = trace.queries.findIndex((q) => /"role_permission"|"user_role"/i.test(q));
+        const dataIdx = trace.queries.findIndex((q) => dataTablePattern.test(q));
+
+        expect(permIdx).toBeGreaterThan(sessionIdx);
+        expect(dataIdx).toBeGreaterThan(permIdx);
+      });
+
       it('returns 401 with no data when session is revoked after guards and before read tx', async () => {
         const { session } = await createReader();
         hookAfterGuards(async () => {
@@ -177,6 +231,111 @@ describe(
 
         const res = await getApi(session.cookie, path);
         expectUnauthenticatedNoData(res.status, res.body);
+      });
+
+      it('S9 (multi-session): revoking one session returns 401 even while the same user has another active session, and the active session still returns 200', async () => {
+        const reader = await createReader();
+        const sessionB = await loginFresh(
+          db,
+          testApp.app.getHttpServer(),
+          reader.username,
+          reader.password,
+        );
+
+        // Revoke session A (first) after guards while session B remains active
+        hookAfterGuards(async () => {
+          await db
+            .update(userSessions)
+            .set({ revoked_at: new Date() })
+            .where(eq(userSessions.id, reader.session.sessionId));
+        });
+        const resA = await getApi(reader.session.cookie, path);
+        expectUnauthenticatedNoData(resA.status, resA.body);
+
+        // Session B of the same user is still live -> 200
+        const resB = await getApi(sessionB.cookie, path);
+        expect(resB.status).toBe(200);
+
+        // Also test the reverse order: create session C, revoke C (newer) while B (older) stays active
+        const sessionC = await loginFresh(
+          db,
+          testApp.app.getHttpServer(),
+          reader.username,
+          reader.password,
+        );
+        hookAfterGuards(async () => {
+          await db
+            .update(userSessions)
+            .set({ revoked_at: new Date() })
+            .where(eq(userSessions.id, sessionC.sessionId));
+        });
+        const resC = await getApi(sessionC.cookie, path);
+        expectUnauthenticatedNoData(resC.status, resC.body);
+      });
+
+      it('S9 (mismatched pair): returns 401 when active sessionId belongs to a different active userId', async () => {
+        const reader1 = await createReader();
+        const reader2 = await createReader();
+
+        // After guards succeed for reader1, point caller.sessionId to reader2's active session while keeping reader1's userId
+        hookAfterGuards((req) => {
+          req.user = {
+            id: reader1.userId,
+            sessionId: reader2.session.sessionId,
+          };
+          req.authSession = {
+            ...req.authSession!,
+            sessionId: reader2.session.sessionId,
+            userId: reader1.userId,
+          };
+        });
+
+        const res = await getApi(reader1.session.cookie, path);
+        expectUnauthenticatedNoData(res.status, res.body);
+      });
+
+      it('S9 (non-default limits): returns 401 when session exceeds custom idle (10m) or absolute (2h) setting despite being within defaults (30m/12h)', async () => {
+        const readerIdle = await createReader();
+        const readerAbs = await createReader();
+        const now = new Date();
+        await db.insert(systemSettings).values([
+          {
+            key: 'auth.session_idle_minutes',
+            value: 10,
+            created_at: now,
+            created_by: readerIdle.userId,
+            updated_at: now,
+            updated_by: readerIdle.userId,
+          },
+          {
+            key: 'auth.session_absolute_hours',
+            value: 2,
+            created_at: now,
+            created_by: readerIdle.userId,
+            updated_at: now,
+            updated_by: readerIdle.userId,
+          },
+        ]);
+
+        // 15m idle: valid under default 30m, invalid under custom 10m
+        hookAfterGuards(async () => {
+          await db
+            .update(userSessions)
+            .set({ last_seen_at: new Date(Date.now() - 15 * MINUTE_MS) })
+            .where(eq(userSessions.id, readerIdle.session.sessionId));
+        });
+        const resIdle = await getApi(readerIdle.session.cookie, path);
+        expectUnauthenticatedNoData(resIdle.status, resIdle.body);
+
+        // 3h absolute: valid under default 12h, invalid under custom 2h
+        hookAfterGuards(async () => {
+          await db
+            .update(userSessions)
+            .set({ created_at: new Date(Date.now() - 3 * HOUR_MS) })
+            .where(eq(userSessions.id, readerAbs.session.sessionId));
+        });
+        const resAbs = await getApi(readerAbs.session.cookie, path);
+        expectUnauthenticatedNoData(resAbs.status, resAbs.body);
       });
 
       it('returns 401 with no data when user is locked after guards and before read tx', async () => {
@@ -305,20 +464,6 @@ describe(
       });
       const resTpl = await getApi(s2.cookie, '/emails/templates/999999');
       expectUnauthenticatedNoData(resTpl.status, resTpl.body);
-    });
-
-    it('T11-17 read-only: isLiveById executes inside read-only tx without acquiring row locks', async () => {
-      const { session } = await createReader();
-      const traces = await capturePerTxSql(db, async () => {
-        const res = await getApi(session.cookie, '/emails');
-        expect(res.status).toBe(200);
-      });
-      expect(traces).toHaveLength(1);
-      expect(traces[0]!.config).toEqual({
-        isolationLevel: 'repeatable read',
-        accessMode: 'read only',
-      });
-      expect(traces[0]!.rowLocks).toEqual([]);
     });
   },
 );

@@ -102,6 +102,7 @@ export class SessionService {
         expires_at: userSessions.expires_at,
         user_locked: users.locked,
         must_change_password: users.must_change_password,
+        ...this.settingsService.sessionLimitColumns(),
       })
       .from(userSessions)
       .innerJoin(users, eq(userSessions.user_id, users.id))
@@ -117,21 +118,15 @@ export class SessionService {
       return null;
     }
 
-    const [idleMinutes, absoluteHours] = await Promise.all([
-      this.settingsService.get('auth.session_idle_minutes'),
-      this.settingsService.get('auth.session_absolute_hours'),
-    ]);
-
+    const limits = this.settingsService.parseSessionLimits(row);
     const now = new Date();
     const nowMs = now.getTime();
-    if (!isSessionWithinLimits(row, { idleMinutes, absoluteHours }, nowMs)) {
+    if (!isSessionWithinLimits(row, limits, nowMs)) {
       return null;
     }
 
-    if (
-      opts?.touch !== false &&
-      nowMs - row.last_seen_at.getTime() > LAST_SEEN_UPDATE_THRESHOLD_MS
-    ) {
+    const shouldTouch = opts?.touch !== false;
+    if (shouldTouch && nowMs - row.last_seen_at.getTime() > LAST_SEEN_UPDATE_THRESHOLD_MS) {
       // Không gia hạn phiên đã hết hạn trong lúc chờ khóa. Nhả khóa phiên trước khi vào controller.
       const active = await this.db.transaction(async (tx) => {
         if (!(await this.isActiveById(row.id, row.user_id, tx))) {
@@ -202,7 +197,7 @@ export class SessionService {
 
   /**
    * Read-only session liveness check (no row locks, safe inside `repeatable read` / `read only` tx).
-   * Matches `isActiveById` plus `user.locked`.
+   * Reads session, `user.locked`, and both session limits in a single SQL snapshot.
    */
   async isLiveById(sessionId: string, userId: number, tx: Db): Promise<boolean> {
     const [row] = await tx
@@ -212,6 +207,7 @@ export class SessionService {
         expires_at: userSessions.expires_at,
         revoked_at: userSessions.revoked_at,
         user_locked: users.locked,
+        ...this.settingsService.sessionLimitColumns(),
       })
       .from(userSessions)
       .innerJoin(users, eq(userSessions.user_id, users.id))
@@ -222,9 +218,8 @@ export class SessionService {
       return false;
     }
 
-    const idleMinutes = await this.settingsService.get('auth.session_idle_minutes', tx);
-    const absoluteHours = await this.settingsService.get('auth.session_absolute_hours', tx);
-    return isSessionWithinLimits(row, { idleMinutes, absoluteHours }, Date.now());
+    const limits = this.settingsService.parseSessionLimits(row);
+    return isSessionWithinLimits(row, limits, Date.now());
   }
 
   async revokeById(sessionId: string, tx: Db = this.db): Promise<void> {

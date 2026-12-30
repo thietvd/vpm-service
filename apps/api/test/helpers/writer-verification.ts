@@ -351,14 +351,14 @@ export async function loginFresh(
   password: string,
 ): Promise<FreshLoginSession> {
   const res = await awaitSensitiveRequest(
-    `Fresh login for ${username}`,
+    'Fresh login',
     request(server).post('/api/v1/auth/login').send({ username, password }),
   );
   if (res.status !== 200) {
     const body = res.body as { code?: unknown } | null;
     const rawCode = typeof body?.code === 'string' ? body.code : '';
     const errCode = ALLOWED_LOGIN_ERROR_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
-    throw new Error(`Fresh login failed for ${username}: HTTP ${res.status} (${errCode})`);
+    throw new Error(`Fresh login failed: HTTP ${res.status} (${errCode})`);
   }
   const { cookiePair } = extractSessionCookie(res.headers['set-cookie']);
   const csrfToken = (res.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -371,7 +371,7 @@ export async function loginFresh(
     .orderBy(asc(userSessions.created_at));
   const latest = sessions[sessions.length - 1];
   if (!latest) {
-    throw new Error(`No session row found after login for ${username}`);
+    throw new Error('No session row found after fresh login');
   }
 
   return {
