@@ -201,11 +201,16 @@ function createSession(publish: (state: typeof initialState) => void) {
   let lastVerifiedAt = 0;
   let coverSeq = 0;
   let restoredSeq = 0;
+  let awaitingPageShow = false;
   let channel: BroadcastChannel | null = null;
 
   function patch(changes: Partial<typeof state>) {
     state = { ...state, ...changes };
     if (mounted) publish(state);
+  }
+
+  function hasDomCover() {
+    return 'vpmCovered' in document.documentElement.dataset;
   }
 
   function isCovered() {
@@ -286,8 +291,16 @@ function createSession(publish: (state: typeof initialState) => void) {
     const changed = source === 'login' || (prev !== null && !sameIdentity(prev, next));
     const owner = changed ? advanceEpoch() : epoch;
     const scopeChanged = prev !== null && (source === 'login' || hasScopeChanged(prev, next));
+    const needsRestore = source !== 'probe' && hasDomCover() && restoredSeq === coverSeq;
     if (changed) {
-      patch({ isLoggingOut: false, logoutErrorCode: null, isRevalidating: true });
+      patch({
+        isLoggingOut: false,
+        logoutErrorCode: null,
+        isRevalidating: true,
+        ...(needsRestore ? { verifiedCover: -1 } : {}),
+      });
+    } else if (needsRestore && scopeChanged) {
+      patch({ verifiedCover: -1 });
     }
     if (next.must_change_password) owner.lock = 'required';
     if (scopeChanged) {
@@ -295,6 +308,12 @@ function createSession(publish: (state: typeof initialState) => void) {
       owner.clearing = clearing;
       try {
         if (!(await clearing) || !current(owner) || owner.clearing !== clearing) return null;
+      } catch (error) {
+        if (owner.clearing === clearing) owner.clearing = undefined;
+        if (needsRestore && current(owner) && restoredSeq === coverSeq) {
+          background('restore');
+        }
+        throw error;
       } finally {
         if (owner.clearing === clearing) owner.clearing = undefined;
       }
@@ -302,10 +321,25 @@ function createSession(publish: (state: typeof initialState) => void) {
       http.setCsrfToken(next.csrf_token);
     }
 
+    if (
+      source === 'probe' &&
+      coverAtRequest !== undefined &&
+      restoredSeq === coverSeq &&
+      coverAtRequest !== coverSeq
+    ) {
+      http.setCsrfToken(state.me?.csrf_token ?? null);
+      if (changed) {
+        background('restore');
+      }
+      return null;
+    }
+
     // Chỉ GET bắt đầu sau khi khóa mới có thể mở lại nghiệp vụ.
     if (source === 'probe' && !next.must_change_password && !owner.batch?.again) {
       owner.lock = undefined;
     }
+    const mustReverify =
+      needsRestore || (source !== 'probe' && hasDomCover() && restoredSeq === coverSeq);
     lastVerifiedAt = Date.now();
     patch({
       me: next,
@@ -316,10 +350,12 @@ function createSession(publish: (state: typeof initialState) => void) {
       isRevalidating: Boolean(owner.lock && !next.must_change_password),
       ...(source === 'probe' && coverAtRequest !== undefined
         ? { verifiedCover: coverAtRequest, restoreErrorCode: null }
-        : {}),
+        : mustReverify
+          ? { verifiedCover: -1 }
+          : {}),
     });
     syncRealSessionLocale(next);
-    if (source !== 'probe' && isCovered() && restoredSeq === coverSeq) {
+    if (mustReverify && restoredSeq === coverSeq) {
       background('restore');
     }
     return next;
@@ -366,6 +402,7 @@ function createSession(publish: (state: typeof initialState) => void) {
           try {
             let dto = await http.request<MeDto>('GET', '/me', { authProbe: true, signal });
             if (!current(owner)) return;
+            if (restoredSeq === coverSeq && coverAtRequest !== coverSeq) continue;
             if (signal.aborted || scope !== scopeGeneration) continue;
             if (batch.again && version === owner.profileVersion) continue;
             const saved = state.me;
@@ -381,6 +418,7 @@ function createSession(publish: (state: typeof initialState) => void) {
             return;
           } catch (error) {
             if (!current(owner)) return;
+            if (restoredSeq === coverSeq && coverAtRequest !== coverSeq) continue;
             if (batch.again || signal.aborted) continue;
             if (error instanceof ApiRequestError && error.status === 401) {
               if (owner.logout && !isCovered()) owner.logout.unauthorized = true;
@@ -461,12 +499,15 @@ function createSession(publish: (state: typeof initialState) => void) {
   }
 
   function onPageHide() {
+    awaitingPageShow = true;
     cover();
   }
 
   function onPageShow(event: PageTransitionEvent) {
     if (!event.persisted) return;
-    if (!('vpmCovered' in document.documentElement.dataset)) {
+    if (awaitingPageShow) {
+      awaitingPageShow = false;
+    } else {
       cover();
     }
     restore();
@@ -529,6 +570,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
+      awaitingPageShow = false;
       delete document.documentElement.dataset.vpmCovered;
       channel?.removeEventListener('message', onMessage);
       channel?.close();
@@ -538,6 +580,7 @@ function createSession(publish: (state: typeof initialState) => void) {
 
   async function signIn(input: LoginInput) {
     const owner = epoch;
+    const coverAtSend = coverSeq;
     let user: MeDto;
     try {
       user = (await login(http, input)).user;
@@ -546,6 +589,21 @@ function createSession(publish: (state: typeof initialState) => void) {
       throw error;
     }
     if (!current(owner)) return;
+    if (coverSeq !== coverAtSend) {
+      while (true) {
+        const coverAtGet = restoredSeq;
+        try {
+          user = await http.request<MeDto>('GET', '/me', { authProbe: true });
+        } catch (error) {
+          if (!current(owner)) return;
+          if (restoredSeq === coverSeq && coverAtGet !== coverSeq) continue;
+          throw error;
+        }
+        if (!current(owner)) return;
+        if (restoredSeq === coverSeq && coverAtGet !== coverSeq) continue;
+        break;
+      }
+    }
     const applied = await apply(user, 'login');
     if (applied && state.me === applied) postSessionEvent(channel, 'login');
   }

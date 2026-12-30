@@ -33,7 +33,7 @@ export function RestoreCover({ errorCode, onRetry }: RestoreCoverProps) {
         </Paper>
       ) : (
         <Stack align="center" gap="md">
-          <Loader />
+          <Loader data-testid="restore-cover-spinner" />
           <Text size="sm">{t('common:restoreChecking')}</Text>
         </Stack>
       )}
