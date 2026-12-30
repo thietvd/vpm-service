@@ -427,7 +427,10 @@ function createSession(publish: (state: typeof initialState) => void) {
             continue;
           }
           if (restoredSeq !== coverSeq) {
-            await resumed?.promise;
+            if (!resumed) {
+              throw new Error('Missing restore gate while covered');
+            }
+            await resumed.promise;
             continue;
           }
           batch.again = false;
@@ -556,6 +559,9 @@ function createSession(publish: (state: typeof initialState) => void) {
 
   function connect() {
     mounted = true;
+    if (isCovered()) {
+      document.documentElement.dataset.vpmCovered = '';
+    }
     const off401 = http.onUnauthorized(() => {
       if (state.status !== 'authenticated') return;
       if (epoch.logout) epoch.logout.unauthorized = true;
@@ -597,6 +603,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
       awaitingPageShow = false;
+      restoredSeq = coverSeq;
       resumed?.resolve();
       resumed = undefined;
       syncCsrf(null);

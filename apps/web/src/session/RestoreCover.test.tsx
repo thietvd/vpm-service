@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ApiRequestError } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { Activity, useEffect, useLayoutEffect, useState } from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
@@ -4054,5 +4054,100 @@ describe('T11-13 & Cổng công bố duy nhất (M1, M2, M13, M14, A1, A3)', () 
         }
       },
     );
+
+    it('S3 (ngắt khi đang ẩn): pagehide -> ngắt provider -> nối lại -> đúng 1 GET mới, không quay vô hạn, màn hết che', async () => {
+      const userA = makeMe({ id: 94, csrf_token: 'csrf-s3-remount-a' });
+      const freshA = makeMe({
+        id: 94,
+        csrf_token: 'csrf-s3-remount-a',
+        full_name: 'Fresh After Hidden Disconnect',
+        email: 'fresh94@example.com',
+        phone: '0900000942',
+        team_id: 942,
+      });
+      let capturedWriteCsrf: string | null = null;
+      const queue = setupMeQueue(() => HttpResponse.json(userA));
+      server.use(
+        mswHttp.post('*/api/v1/csrf-check', ({ request }) => {
+          capturedWriteCsrf = request.headers.get('x-csrf-token');
+          return HttpResponse.json({ ok: true });
+        }),
+      );
+
+      let sessionRef: ReturnType<typeof useSession> | null = null;
+      function ActivityProbe() {
+        const session = useSession();
+        useLayoutEffect(() => {
+          sessionRef = session;
+        });
+        if (session.status === 'loading' || session.isRevalidating) {
+          return <div data-testid="loading-screen">loading</div>;
+        }
+        if (session.status === 'anonymous' || !session.me) {
+          return <div data-testid="anon-screen">LOGIN_SCREEN</div>;
+        }
+        return (
+          <div>
+            <div data-testid="auth-id">{`ID:${session.me.id}`}</div>
+            <div data-testid="auth-perms">{session.me.permissions.join(',')}</div>
+          </div>
+        );
+      }
+
+      const renderTree = (mode: 'visible' | 'hidden') => (
+        <MantineProvider theme={vpmTheme}>
+          <QueryClientProvider client={queryClient}>
+            <Activity mode={mode}>
+              <SessionProvider>
+                <ActivityProbe />
+              </SessionProvider>
+            </Activity>
+          </QueryClientProvider>
+        </MantineProvider>
+      );
+
+      const view = render(renderTree('visible'));
+      await waitFor(() => expect(screen.getByTestId('auth-id').textContent).toBe('ID:94'));
+      expect(queue.getCount()).toBe(1);
+      expect(isCoverActive()).toBe(false);
+
+      try {
+        // Che khi ẩn trang (coverSeq = 1, restoredSeq = 0, resumed đang mở)
+        act(() => {
+          dispatchPageHide(true);
+        });
+        expect(isCoverActive()).toBe(true);
+
+        // Ngắt effect của provider nhưng giữ nguyên phiên (Activity hidden)
+        view.rerender(renderTree('hidden'));
+        expect(isCoverActive()).toBe(false);
+
+        // Nối lại cùng provider: không được quay vô hạn ở drain, phải phát đúng 1 GET mới (#2)
+        const get2 = queue.ensure(2);
+        view.rerender(renderTree('visible'));
+        await act(async () => {
+          await flushTurn();
+        });
+        expect(queue.getCount()).toBe(2);
+        await get2.started.promise;
+        expect(isCoverActive()).toBe(true);
+
+        await act(async () => {
+          await queue.settleEntry(2, HttpResponse.json(freshA));
+        });
+        await waitFor(() => expect(isCoverActive()).toBe(false));
+        expect(queue.getCount()).toBe(2);
+        assertMeEqual(sessionRef!, freshA);
+
+        await http.request('POST', '/csrf-check', { body: { ok: true } });
+        expectSafe(
+          capturedWriteCsrf === freshA.csrf_token,
+          'Sau khi nối lại provider, header X-CSRF-Token phải được đồng bộ lại đúng người hiện hành',
+        );
+      } finally {
+        queue.releaseAll();
+        view.unmount();
+      }
+    });
   });
 });
