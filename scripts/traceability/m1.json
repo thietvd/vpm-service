@@ -39,7 +39,20 @@
       {
         "id": "FR-M1-01.hash-stored",
         "text": "Đường ghi tài khoản (POST /users, đổi mật khẩu, cấp lại mật khẩu) lưu chuỗi băm Argon2id vào users.password_hash, không lưu chữ thường",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence.e2e.test.ts",
+            "title": "EV-01a: POST /users stores the temporary password as an Argon2id hash"
+          },
+          {
+            "file": "apps/api/test/m1/m1-evidence.e2e.test.ts",
+            "title": "EV-01b: POST /auth/password stores the new password as an Argon2id hash"
+          },
+          {
+            "file": "apps/api/test/m1/m1-evidence.e2e.test.ts",
+            "title": "EV-01c: POST /users/:id/reset-password stores the temporary password as an Argon2id hash"
+          }
+        ]
       },
       {
         "id": "FR-M1-01.lock",
@@ -145,7 +158,12 @@
       {
         "id": "FR-M1-02.stations-put",
         "text": "Gán trạm ngoài phạm vi người gán khi sửa người dùng (PUT /users/:id) bị từ chối",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence.e2e.test.ts",
+            "title": "EV-02: PUT /users/:id rejects a station outside the scope of the caller and accepts one inside"
+          }
+        ]
       },
       {
         "id": "FR-M1-02.inherit",
@@ -262,7 +280,12 @@
       {
         "id": "FR-M1-02.web-only-contact",
         "text": "Từ chối PUT /users/:id từ phiên APP giữ nguyên cả email và phone khi yêu cầu gửi giá trị khác",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence.e2e.test.ts",
+            "title": "EV-03: PUT /users/:id from an APP session changes neither email nor phone"
+          }
+        ]
       }
     ]
   },
@@ -290,7 +313,12 @@
       {
         "id": "FR-M1-03.profile-api-reject",
         "text": "API PUT /me từ chối trực tiếp yêu cầu gửi kèm trường quản trị (locked, role_codes, station_ids, all_stations) mà không đổi dữ liệu",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence.e2e.test.ts",
+            "title": "EV-04: PUT /me rejects each administration field and changes nothing"
+          }
+        ]
       },
       {
         "id": "FR-M1-03.password",
@@ -420,7 +448,12 @@
       {
         "id": "FR-M1-05.content-at",
         "text": "Thời điểm at trong dòng nhật ký khớp đúng cửa sổ thời gian thao tác diễn ra",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-05a: the at of every audit row lies between the database clock before and after the action"
+          }
+        ]
       },
       {
         "id": "FR-M1-05.source",
@@ -541,12 +574,22 @@
       {
         "id": "FR-M1-05.entities-catalog-create",
         "text": "Tạo mã danh mục mới ghi đủ dòng nhật ký với field, old_value và new_value",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-05b: creating catalog codes writes one audit row for every field of every new code"
+          }
+        ]
       },
       {
         "id": "FR-M1-05.entities-team",
         "text": "Tạo và sửa nhóm KTV đều ghi nhật ký thao tác (giá trị cũ, giá trị mới)",
-        "gap": "#342"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-05c: creating and editing a team writes every changed field with its old and new value"
+          }
+        ]
       },
       {
         "id": "FR-M1-05.secret",
@@ -662,7 +705,12 @@
       {
         "id": "FR-M1-06.deactivate-records",
         "text": "Ngừng dùng mã danh mục qua API CRUD: tạo bản ghi mới bị từ chối CATALOG_CODE_INACTIVE, bản ghi cũ đang dùng mã đó đọc ra và lưu lại vẫn giữ nguyên",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-06: a deactivated $group code is refused for a new record but kept by an old $record"
+          }
+        ]
       },
       {
         "id": "FR-M1-06.model-line",
@@ -796,7 +844,12 @@
       {
         "id": "FR-M1-08.per-screen-api",
         "text": "API /me/preferences lưu và đọc tách biệt hai screen_code hợp lệ của cùng một người dùng",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/api/test/m1/m1-evidence.e2e.test.ts",
+            "title": "EV-08: /me/preferences keeps two screen codes of one user apart, in both directions"
+          }
+        ]
       },
       {
         "id": "FR-M1-08.every-list",
@@ -835,12 +888,22 @@
       {
         "id": "FR-M1-08.every-list-customers-columns",
         "text": "Màn danh sách khách hàng mở lại thì hiện đúng cột đã lưu",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/web/src/pages/customers/CustomersPage.test.tsx",
+            "title": "10-3.12: đổi cột, lưu, gỡ màn rồi mở lại thì hiện đúng cột đã lưu ở CU-01"
+          }
+        ]
       },
       {
         "id": "FR-M1-08.every-list-teams",
         "text": "Màn danh sách nhóm KTV (AD-06) lưu và khôi phục cột hiển thị qua /me/preferences",
-        "gap": "#345"
+        "tests": [
+          {
+            "file": "apps/web/src/pages/teams/TeamsPage.test.tsx",
+            "title": "AD-06: đổi cột, lưu, gỡ màn rồi mở lại thì hiện đúng cột đã lưu ở AD-06"
+          }
+        ]
       }
     ]
   },
