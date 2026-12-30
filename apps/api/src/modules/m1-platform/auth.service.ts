@@ -120,10 +120,8 @@ export class AuthService implements OnModuleInit {
       const passwordOk = await verifyPassword(user.password_hash, input.password);
 
       if (!passwordOk) {
-        const [maxFailed, lockoutMinutes] = await Promise.all([
-          this.settingsService.get('auth.max_failed_logins'),
-          this.settingsService.get('auth.lockout_minutes'),
-        ]);
+        const { 'auth.max_failed_logins': maxFailed, 'auth.lockout_minutes': lockoutMinutes } =
+          await this.settingsService.getMany(['auth.max_failed_logins', 'auth.lockout_minutes']);
 
         await this.db.transaction(async (tx) => {
           const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
