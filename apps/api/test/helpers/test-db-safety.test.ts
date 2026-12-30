@@ -186,15 +186,15 @@ type PoolName = 'owner' | 'app';
  */
 function watchPoolEnd(failures: Partial<Record<PoolName, () => Promise<never>>>): PoolName[] {
   const closed: PoolName[] = [];
-  // eslint-disable-next-line @typescript-eslint/unbound-method
-  const end = pg.Pool.prototype.end as (this: pg.Pool) => Promise<void>;
-  vi.spyOn(pg.Pool.prototype, 'end').mockImplementation(function (this: pg.Pool) {
+  const prototype: { end: (this: pg.Pool) => Promise<void> } = pg.Pool.prototype;
+  const { end } = prototype;
+  vi.spyOn(prototype, 'end').mockImplementation(function (this: pg.Pool) {
     const account = new URL(this.options.connectionString!).username;
     const name = account.startsWith('vpm_app') ? 'app' : 'owner';
     closed.push(name);
     const ended = end.call(this);
     return failures[name]?.() ?? ended;
-  } as never);
+  });
   return closed;
 }
 
