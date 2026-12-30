@@ -24,6 +24,7 @@ export interface AppRoleDb {
   /** One statement as administrator of the server, in this database. */
   admin(statement: string): Promise<void>;
   openApp(opts?: { bossMigrate?: boolean }): Promise<DbHandle>;
+  openOwner(opts?: { bossMigrate?: boolean }): Promise<DbHandle>;
   cleanup(): Promise<void>;
 }
 
@@ -33,6 +34,7 @@ async function withAdmin<T>(database: string | null, fn: (client: pg.Client) => 
     url.pathname = `/${database}`;
   }
   const client = new pg.Client({ connectionString: url.toString() });
+  client.on('error', () => undefined);
   await client.connect();
   try {
     return await fn(client);
@@ -93,6 +95,7 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
           await client.query(statement);
         }),
       openApp: (opts) => open(appUrl, opts),
+      openOwner: (opts) => open(ownerUrl, opts),
       cleanup,
     };
   } catch {
