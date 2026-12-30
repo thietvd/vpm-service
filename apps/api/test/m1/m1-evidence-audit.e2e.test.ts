@@ -521,7 +521,8 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
       // One field at a time, so none of them is saved thanks to another change. The code that writes
       // them does not depend on the catalog group, so one group is enough.
       if (use.group === 'EQUIPMENT_TYPE') {
-        const expected = keptBySave(use, before);
+        // From here on the name stays too: only the field that is sent, `version` and `updated_at`.
+        const expected = { ...reread };
         for (const [index, [field, value]] of Object.entries(KEPT_WHEN_NOT_SENT).entries()) {
           const savedAgain = await sendJson(server, admin, 'put', `${path}/${id}`, {
             ...withoutKept(recordBody(use, `EV-SAVED-${use.group}`)),
@@ -531,8 +532,9 @@ describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 },
           expect(savedAgain.status, `the old record can be saved with a new ${field}`).toBe(200);
           expected[field] = value;
           const now = await readRecord(use, id);
-          expectSafeEqual(keptBySave(use, now), expected, 'only the field that is sent may change');
-          expect(now['version'], `version after ${field}`).toBe(index + 3);
+          expected['version'] = index + 3;
+          expected['updated_at'] = now['updated_at'];
+          expectSafeEqual(now, expected, 'only the field that is sent may change');
         }
       }
     },
