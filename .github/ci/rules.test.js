@@ -373,18 +373,23 @@ test('ci.yml chạy thật: nhánh đích chưa có luật thì chạy đủ, v�
   }
 });
 
-test('ci.yml chạy thật: nhánh đích chưa có luật thì từng job phải xanh', () => {
-  withMergeCommit({ file: 'a.ts' }, (step) => {
-    for (const total of ['check', 'web']) {
-      for (const job of ['scope', ...NEEDED[total]]) {
-        for (const result of ['failure', 'cancelled', 'skipped']) {
-          const NEEDS = JSON.stringify(needsOf(total, 'full', { [job]: { result } }));
-          const { ok } = step(total, { ...event('pull_request', 'gd2/1'), NEEDS });
-          assert.equal(ok, false, `${total}: ${job} ${result}`);
+test('ci.yml chạy thật: nhánh đích chưa có luật thì từng job phải xanh, kể cả khi PR có luật giả', () => {
+  for (const prRules of [CHEAT, undefined]) {
+    withMergeCommit({ prRules, file: 'a.ts' }, (step) => {
+      for (const total of ['check', 'web']) {
+        const verdict = (changed) => {
+          const NEEDS = JSON.stringify(needsOf(total, 'full', changed));
+          return step(total, { ...event('pull_request', 'gd2/1'), NEEDS }).ok;
+        };
+        assert.equal(verdict({}), true, total);
+        for (const job of ['scope', ...NEEDED[total]]) {
+          for (const result of ['failure', 'cancelled', 'skipped']) {
+            assert.equal(verdict({ [job]: { result } }), false, `${total}: ${job} ${result}`);
+          }
         }
       }
-    }
-  });
+    });
+  }
 });
 
 test('ci.yml chạy thật: PR tài liệu, sau khi gộp, chế độ lạ, không đọc được nhánh đích', () => {
