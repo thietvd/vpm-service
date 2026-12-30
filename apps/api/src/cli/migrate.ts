@@ -88,12 +88,7 @@ export async function migrateDatabase(opts: {
     });
     await runStep('MIGRATE', () => handle.migrate());
     await runStep('BOSS_MIGRATE', async () => {
-      const { PgBoss } = await import('pg-boss');
-      const boss = new PgBoss({ connectionString: url, supervise: false, schedule: false });
-      boss.on('error', () => undefined);
-      await boss.start();
-      await boss.stop({ graceful: false });
-      const failure = null as string | null;
+      const failure = await runPgBoss('migrate', url);
       if (failure !== null) {
         throw new MigrateError('BOSS_MIGRATE', failure);
       }

@@ -41,7 +41,7 @@ export async function assertAppRole(db: Db, appRole: string = APP_ROLE): Promise
   `);
   const role = extractRows<{ unsafe: boolean }>(result)[0];
   if (role === undefined) {
-    return;
+    throw new AppRoleError('APP_ROLE_MISSING');
   }
   if (role.unsafe !== false) {
     throw new AppRoleError('APP_ROLE_UNSAFE');
