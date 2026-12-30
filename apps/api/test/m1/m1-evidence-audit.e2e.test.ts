@@ -1,0 +1,366 @@
+import { and, eq, sql } from 'drizzle-orm';
+import type { Server } from 'node:http';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
+import type { Db } from '../../src/db/client.js';
+import { extractRows } from '../../src/db/pg-utils.js';
+import { catalogs } from '../../src/modules/m1-platform/schema.js';
+import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import {
+  createAndLoginUser,
+  insertTestCustomer,
+  insertTestStation,
+  type LoggedInTestUser,
+} from '../helpers/rbac.js';
+import { sendJson } from '../helpers/record-version.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { getAuditRowsAfter, getMaxAuditId } from '../helpers/writer-verification.js';
+
+type AuditLine = [
+  entity: string,
+  entityId: number,
+  field: string,
+  oldValue: string | null,
+  newValue: string | null,
+];
+
+/** Compares every audit row after `afterId`, whatever its entity. The order of rows is free. */
+async function expectAuditRows(
+  db: Db,
+  afterId: number,
+  userId: number,
+  expected: AuditLine[],
+  label: string,
+): Promise<void> {
+  const rows = await awaitSensitiveDb('read audit', getAuditRowsAfter(db, afterId));
+  const actual = rows.map((row) =>
+    JSON.stringify([
+      row.entity,
+      row.entity_id,
+      row.field,
+      row.old_value,
+      row.new_value,
+      row.user_id,
+      row.source,
+    ]),
+  );
+  const wanted = expected.map(([entity, entityId, field, oldValue, newValue]) =>
+    JSON.stringify([entity, String(entityId), field, oldValue, newValue, userId, 'WEB']),
+  );
+  expect(rows.length, `${label}: number of audit rows`).toBe(expected.length);
+  expectSafeEqual(actual.sort(), wanted.sort(), `${label}: audit rows differ (values withheld)`);
+}
+
+/** Now by the clock of the database, cut to the millisecond like the stored `at`. */
+async function dbNow(db: Db): Promise<string> {
+  const res = await db.execute<{ now: string }>(
+    sql`SELECT date_trunc('milliseconds', clock_timestamp())::text AS now`,
+  );
+  return extractRows<{ now: string }>(res)[0]!.now;
+}
+
+/** Counts the audit rows after `afterId` before, inside and after the window, in the database. */
+async function auditAgainstWindow(db: Db, afterId: number, from: string, to: string) {
+  const res = await db.execute<{ early: number; inside: number; late: number }>(sql`
+    SELECT
+      COUNT(*) FILTER (WHERE "at" < ${from}::timestamptz)::int AS early,
+      COUNT(*) FILTER (WHERE "at" BETWEEN ${from}::timestamptz AND ${to}::timestamptz)::int AS inside,
+      COUNT(*) FILTER (WHERE "at" > ${to}::timestamptz)::int AS late
+    FROM "audit_log" WHERE id > ${afterId}
+  `);
+  return extractRows<{ early: number; inside: number; late: number }>(res)[0]!;
+}
+
+interface CatalogUse {
+  group: string;
+  code: string;
+  /** Field of the record that holds the code. */
+  field: string;
+  record: 'branch' | 'contact' | 'equipment';
+}
+
+/** Every field of a record that takes a code from a catalog group. */
+const CATALOG_USES: CatalogUse[] = [
+  { group: 'BRANCH_TYPE', code: 'TEST', field: 'type', record: 'branch' },
+  { group: 'GENDER', code: 'FEMALE', field: 'gender', record: 'contact' },
+  { group: 'EQUIPMENT_TYPE', code: 'CM400', field: 'equipment_type', record: 'equipment' },
+  { group: 'EQUIPMENT_STATUS', code: 'DEMO', field: 'equipment_status', record: 'equipment' },
+  { group: 'SERVICE_STATUS', code: 'OUT_OF_SERVICE', field: 'service_status', record: 'equipment' },
+  { group: 'OS', code: 'WIN_7', field: 'os', record: 'equipment' },
+];
+
+describe('M1 evidence: audit log and catalog (#345, #342)', { timeout: 20_000 }, () => {
+  let testApp: TestApp;
+  let server: Server;
+  let admin: LoggedInTestUser;
+  let stationId: number;
+  let customerId: number;
+
+  beforeAll(async () => {
+    testApp = await createTestApp();
+    server = testApp.app.getHttpServer();
+    stationId = (await insertTestStation(testApp.db, { name: 'EV Audit HN' })).id;
+    customerId = (await insertTestCustomer(testApp.db, { name: 'EV Bank' })).id;
+    admin = await createAndLoginUser(testApp.db, server, {
+      username: 'ev.audit.admin',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+  });
+
+  it('EV-05a: the at of every audit row lies between the database clock before and after the action', async () => {
+    const startCreate = await getMaxAuditId(testApp.db);
+    const beforeCreate = await dbNow(testApp.db);
+    const created = await sendJson(server, admin, 'post', '/stations', {
+      parent_id: null,
+      name: 'EV Window',
+      type: 'OPT',
+      province: 'Hà Nội',
+      city: null,
+      active: true,
+    });
+    const afterCreate = await dbNow(testApp.db);
+    expect(created.status).toBe(201);
+    // name, type, province, active
+    expect(
+      await auditAgainstWindow(testApp.db, startCreate, beforeCreate, afterCreate),
+      'create',
+    ).toEqual({ early: 0, inside: 4, late: 0 });
+
+    const { id } = created.body as { id: number };
+    const startUpdate = await getMaxAuditId(testApp.db);
+    const beforeUpdate = await dbNow(testApp.db);
+    const updated = await sendJson(server, admin, 'put', `/stations/${id}`, {
+      parent_id: null,
+      name: 'EV Window Renamed',
+      type: 'BRANCH',
+      province: 'Hà Nội',
+      city: null,
+      active: true,
+      base_version: 1,
+    });
+    const afterUpdate = await dbNow(testApp.db);
+    expect(updated.status).toBe(200);
+    // name, type
+    expect(
+      await auditAgainstWindow(testApp.db, startUpdate, beforeUpdate, afterUpdate),
+      'update',
+    ).toEqual({ early: 0, inside: 2, late: 0 });
+  });
+
+  it('EV-05b: creating catalog codes writes one audit row for every field of every new code', async () => {
+    const auditStart = await getMaxAuditId(testApp.db);
+    const res = await sendJson(server, admin, 'put', '/catalog/EQUIPMENT_TYPE', {
+      items: [
+        {
+          code: 'EV_MODEL_A',
+          parent_code: 'CRS',
+          label_vi: 'Mẫu A',
+          label_en: 'Model A',
+          sort: 901,
+          active: true,
+        },
+        {
+          code: 'EV_MODEL_B',
+          parent_code: null,
+          label_vi: 'Mẫu B',
+          label_en: 'Model B',
+          sort: 902,
+          active: false,
+        },
+      ],
+    });
+    expect(res.status).toBe(200);
+    const items = res.body as Array<{ id: number; code: string }>;
+    const idOf = (code: string) => items.find((item) => item.code === code)!.id;
+    const a = idOf('EV_MODEL_A');
+    const b = idOf('EV_MODEL_B');
+
+    await expectAuditRows(
+      testApp.db,
+      auditStart,
+      admin.id,
+      [
+        ['catalog', a, 'group', null, 'EQUIPMENT_TYPE'],
+        ['catalog', a, 'code', null, 'EV_MODEL_A'],
+        ['catalog', a, 'parent_code', null, 'CRS'],
+        ['catalog', a, 'label_vi', null, 'Mẫu A'],
+        ['catalog', a, 'label_en', null, 'Model A'],
+        ['catalog', a, 'sort', null, '901'],
+        ['catalog', a, 'active', null, 'true'],
+        ['catalog', b, 'group', null, 'EQUIPMENT_TYPE'],
+        ['catalog', b, 'code', null, 'EV_MODEL_B'],
+        ['catalog', b, 'label_vi', null, 'Mẫu B'],
+        ['catalog', b, 'label_en', null, 'Model B'],
+        ['catalog', b, 'sort', null, '902'],
+        ['catalog', b, 'active', null, 'false'],
+      ],
+      'create catalog codes',
+    );
+  });
+
+  it('EV-05c: creating and editing a team writes every changed field with its old and new value', async () => {
+    const person = (username: string, roleCode: string) =>
+      createAndLoginUser(testApp.db, server, {
+        username,
+        roleCodes: [roleCode],
+        stationIds: [stationId],
+      });
+    const leadA = await person('ev.lead.a', 'TEAM_LEAD');
+    const leadB = await person('ev.lead.b', 'TEAM_LEAD');
+    const member = await person('ev.member', 'ENG');
+
+    const createStart = await getMaxAuditId(testApp.db);
+    const created = await sendJson(server, admin, 'post', '/teams', {
+      station_id: stationId,
+      name: 'EV Team',
+      lead_user_id: leadA.id,
+      active: true,
+    });
+    expect(created.status).toBe(201);
+    const { id } = created.body as { id: number };
+    await expectAuditRows(
+      testApp.db,
+      createStart,
+      admin.id,
+      [
+        ['team', id, 'station_id', null, String(stationId)],
+        ['team', id, 'name', null, 'EV Team'],
+        ['team', id, 'lead_user_id', null, String(leadA.id)],
+        ['team', id, 'active', null, 'true'],
+      ],
+      'create team',
+    );
+
+    const updateStart = await getMaxAuditId(testApp.db);
+    const updated = await sendJson(server, admin, 'put', `/teams/${id}`, {
+      name: 'EV Team Renamed',
+      lead_user_id: leadB.id,
+      active: false,
+      member_ids: [member.id],
+      base_version: 1,
+    });
+    expect(updated.status).toBe(200);
+    await expectAuditRows(
+      testApp.db,
+      updateStart,
+      admin.id,
+      [
+        ['team', id, 'name', 'EV Team', 'EV Team Renamed'],
+        ['team', id, 'lead_user_id', String(leadA.id), String(leadB.id)],
+        ['team', id, 'active', 'true', 'false'],
+        ['team', id, 'member_ids', '[]', `[${member.id}]`],
+        ['user', member.id, 'team_id', null, String(id)],
+      ],
+      'edit team',
+    );
+  });
+
+  /** Create body of a record. `extra` sets the code under test; other codes stay active. */
+  function recordBody(use: CatalogUse, name: string): Record<string, unknown> {
+    const base = {
+      branch: { name },
+      contact: { name, mobile_phone: '0900000501' },
+      equipment: {
+        serial_no: name,
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: stationId,
+      },
+    }[use.record];
+    return { ...base, [use.field]: use.code };
+  }
+
+  function collectionPath(use: CatalogUse): string {
+    return {
+      branch: `/customers/${customerId}/branches`,
+      contact: `/customers/${customerId}/contacts`,
+      equipment: '/equipment',
+    }[use.record];
+  }
+
+  async function readRecord(use: CatalogUse, id: number): Promise<Record<string, unknown>> {
+    const path = use.record === 'equipment' ? `/equipment/${id}` : collectionPath(use);
+    const res = await sendJson(server, admin, 'get', path);
+    expect(res.status).toBe(200);
+    if (use.record === 'equipment') {
+      return res.body as Record<string, unknown>;
+    }
+    const list = (
+      use.record === 'branch' ? res.body : (res.body as { items: unknown }).items
+    ) as Array<Record<string, unknown>>;
+    return list.find((item) => item['id'] === id)!;
+  }
+
+  async function countRecords(use: CatalogUse): Promise<number> {
+    const table = { branch: branches, contact: contacts, equipment }[use.record];
+    return testApp.db.$count(table);
+  }
+
+  it.each(CATALOG_USES)(
+    'EV-06: a deactivated $group code is refused for a new record but kept by an old $record',
+    async (use) => {
+      const path = collectionPath(use);
+      const old = await sendJson(
+        server,
+        admin,
+        'post',
+        path,
+        recordBody(use, `EV-OLD-${use.group}`),
+      );
+      expect(old.status, 'the code is accepted while it is active').toBe(201);
+      const { id } = old.body as { id: number };
+
+      const [item] = await testApp.db
+        .select()
+        .from(catalogs)
+        .where(and(eq(catalogs.group, use.group), eq(catalogs.code, use.code)));
+      const deactivated = await sendJson(server, admin, 'put', `/catalog/${use.group}`, {
+        items: [
+          {
+            code: item!.code,
+            parent_code: item!.parent_code,
+            label_vi: item!.label_vi,
+            label_en: item!.label_en,
+            sort: item!.sort,
+            active: false,
+          },
+        ],
+      });
+      expect(deactivated.status).toBe(200);
+
+      const countBefore = await countRecords(use);
+      const refused = await sendJson(
+        server,
+        admin,
+        'post',
+        path,
+        recordBody(use, `EV-NEW-${use.group}`),
+      );
+      expect(refused.status).toBe(422);
+      expectSafe(
+        (refused.body as { code?: unknown }).code === 'CATALOG_CODE_INACTIVE',
+        'a new record must be refused with CATALOG_CODE_INACTIVE (body withheld)',
+      );
+      expect(await countRecords(use), 'a refused record is not stored').toBe(countBefore);
+
+      expect((await readRecord(use, id))[use.field], 'read after deactivation').toBe(use.code);
+      const saved = await sendJson(server, admin, 'put', `${path}/${id}`, {
+        ...recordBody(use, `EV-SAVED-${use.group}`),
+        base_version: 1,
+      });
+      expect(saved.status, 'the old record can still be saved').toBe(200);
+      const reread = await readRecord(use, id);
+      expect(reread[use.field], 'read after saving').toBe(use.code);
+      const nameField = use.record === 'equipment' ? 'serial_no' : 'name';
+      expect(reread[nameField], 'the other change was saved').toBe(`EV-SAVED-${use.group}`);
+    },
+  );
+});
