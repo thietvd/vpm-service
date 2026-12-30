@@ -122,7 +122,7 @@ export function makeEmail(overrides: Partial<EmailDetailDto> = {}): EmailDetailD
     reference_no: 'INC0000000001',
     step: 'Assigned',
     terminal_no: '00900001',
-    equipment: EQUIPMENT,
+    equipment: structuredClone(EQUIPMENT),
     equipment_from: 'MAIL',
     has_manual_edit: false,
     header_date: '2026-12-20T09:29:00+07:00',

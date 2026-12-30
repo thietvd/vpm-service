@@ -137,7 +137,7 @@ export function makeReviewItem(
     },
     reading: {
       reference_no: `INC000000000${id}`,
-      equipment: EQUIPMENT,
+      equipment: structuredClone(EQUIPMENT),
       fault_start_time: '2026-12-20T09:15:00+07:00',
       fault_description: 'Lỗi đầu đọc thẻ mẫu',
       tower: 'LEFT',

@@ -153,6 +153,7 @@ describe('email review query and write hooks', () => {
     // Seed real data into the new scope's list key and snapshot invalidateQueries count before old PUT returns.
     const scope2Key = emailReviewKeys.list(ME_ID, v2, { line: 'CRS' });
     const seededPage: Page<EmailReviewItemDto> = { total: 1, items: [seededItem] };
+    const expectedSeededPage = structuredClone(seededPage);
     queryClient.setQueryData(scope2Key, seededPage);
     const invalidationsBeforeOldPut = invalidateSpy.mock.calls.length;
     expectSafe(invalidationsBeforeOldPut > 0, 'PUT phiên mới phải đã gọi invalidateQueries');
@@ -163,10 +164,6 @@ describe('email review query and write hooks', () => {
     expectSafeEqual(outcome1, { status: 'stale' }, 'Đổi phạm vi giữa chừng phải trả về stale');
     expect(invalidateSpy.mock.calls.length).toBe(invalidationsBeforeOldPut);
     const cachedAfter = queryClient.getQueryData<Page<EmailReviewItemDto>>(scope2Key);
-    const expectedSeededPage: Page<EmailReviewItemDto> = {
-      total: 1,
-      items: [makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 })],
-    };
     expectSafeEqual(
       cachedAfter,
       expectedSeededPage,
