@@ -33,7 +33,7 @@ export async function hasSafeQueueTables(db: Db): Promise<boolean> {
         return true;
       }
       const list = names.map((name) => sql`pgboss.${sql.identifier(name)}`);
-      void list;
+      await tx.execute(sql`LOCK TABLE ${sql.join(list, sql`, `)} IN SHARE ROW EXCLUSIVE MODE`);
       // Only after the lock, so that the command also waits when the answer is no. Without this table,
       // pg-boss finds no partition, and upgrades the rest.
       if (!names.includes('queue')) {
