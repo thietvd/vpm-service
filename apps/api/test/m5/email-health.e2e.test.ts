@@ -8,7 +8,7 @@ import {
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { WriteCaller } from '../../src/common/request-context.js';
 import type { Db } from '../../src/db/client.js';
-import { rolePermissions } from '../../src/modules/m1-platform/schema.js';
+import { rolePermissions, userSessions } from '../../src/modules/m1-platform/schema.js';
 import { EmailHealthService } from '../../src/modules/m5-tickets/email/email-health.service.js';
 import { MailSourceStateService } from '../../src/modules/m5-tickets/email/mail-source-state.service.js';
 import {
@@ -86,6 +86,7 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
   let testApp: TestApp;
   let db: Db;
   let admin: LoggedInTestUser;
+  let adminSessionId: string;
   let coord: LoggedInTestUser;
   let customerId: number;
   let lastMail = 0;
@@ -100,6 +101,12 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
         all_stations: true,
       });
     admin = await login('health.admin', 'ADMIN');
+    const [adminSession] = await db
+      .select({ id: userSessions.id })
+      .from(userSessions)
+      .where(eq(userSessions.user_id, admin.id))
+      .limit(1);
+    adminSessionId = adminSession!.id;
     coord = await login('health.coord', 'COORD');
     customerId = (await insertTestCustomer(db, { name: 'Health Bank' })).id;
   });
@@ -123,7 +130,7 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
   const read = (now = NOW): Promise<EmailHealthDto> => {
     const caller: WriteCaller = {
       userId: admin.id,
-      sessionId: 'not used by a read',
+      sessionId: adminSessionId,
       actor: { userId: admin.id, source: 'WEB' },
     };
     return service().get(caller, now);

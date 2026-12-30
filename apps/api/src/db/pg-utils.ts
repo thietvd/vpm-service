@@ -20,6 +20,11 @@ export const ADVISORY_LOCKS = {
    * shared, so that the scope stays true until the commit; a change of the tree holds it alone.
    */
   M1_STATION_TREE: [1002, 0] as const,
+  /**
+   * Serializes `PUT /settings` before `verifyWriterInTx` so two concurrent admins saving
+   * session-limit changes cannot deadlock across `system_setting` and `user_session`.
+   */
+  M1_SETTINGS_WRITE: [1003, 0] as const,
   M4_CALENDAR_SCOPE_NS: 2001,
   M4_SLA_CONFIG_NS: 2002,
   /** The contacts and branches that an Excel import looks up by name and creates when missing. */
@@ -40,6 +45,11 @@ export const PG_LOCK_NOT_AVAILABLE_CODE = '55P03';
 export async function setTransactionLockTimeout(tx: Db, timeoutMs: number): Promise<void> {
   const timeoutValue = `${timeoutMs}ms`;
   await tx.execute(sql`SELECT set_config('lock_timeout', ${timeoutValue}, true)`);
+}
+
+export async function setTransactionTimeout(tx: Db, timeoutMs: number): Promise<void> {
+  const timeoutValue = `${timeoutMs}ms`;
+  await tx.execute(sql`SELECT set_config('transaction_timeout', ${timeoutValue}, true)`);
 }
 
 export function isLockTimeoutError(err: unknown): boolean {

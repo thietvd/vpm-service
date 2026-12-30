@@ -45,7 +45,7 @@ function createTemplateService(db: Db, env: Env): EmailTemplateService {
   const permissions = new PermissionService(db);
   const callers = new CallerVerificationService(env, sessions, permissions, new ScopeService(db));
   const customers = new CustomersService(db, audit, callers);
-  return new EmailTemplateService(db, customers, audit, callers, permissions);
+  return new EmailTemplateService(db, customers, audit, callers, sessions, permissions);
 }
 
 /** Returns the line to print. Throws when the template cannot belong to this customer. */

@@ -3,12 +3,17 @@ import { Controller, Get } from '@nestjs/common';
 import { asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { Public } from '../../src/modules/m1-platform/core/auth.guard.js';
 import * as passwordModule from '../../src/modules/m1-platform/core/password.js';
 import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
 import { auditLog, userSessions, users } from '../../src/modules/m1-platform/schema.js';
-import { expectUnifiedInvalidCredentials } from '../helpers/auth-assertions.js';
+import {
+  expectSafeErrorCode,
+  expectUnifiedInvalidCredentials,
+} from '../helpers/auth-assertions.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import {
   extractSessionCookie,
@@ -81,17 +86,26 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .send({ username: '  LOGIN.OK  ', password: user.password });
 
     expect(res.status).toBe(200);
-    expect(res.headers['cache-control']).toBe('no-store');
+    expectSafe(
+      res.headers['cache-control'] === 'no-store',
+      'response must be sent with Cache-Control: no-store',
+    );
     const cookie1 = extractSessionCookie(res.headers['set-cookie']);
     const cookie1Attrs = parseCookieAttributes(cookie1.rawHeader);
-    expect(cookie1Attrs).toContain('HttpOnly');
+    expectSafe(cookie1Attrs.includes('HttpOnly'), 'session cookie must be HttpOnly');
     expect(cookie1Attrs.some((a) => a.toLowerCase() === 'samesite=strict')).toBe(true);
-    expect(cookie1Attrs.find((a) => a.toLowerCase().startsWith('path='))).toBe('Path=/api');
+    expectSafe(
+      cookie1Attrs.find((a) => a.toLowerCase().startsWith('path=')) === 'Path=/api',
+      'session cookie must be limited to Path=/api',
+    );
     expect(cookie1Attrs.some((a) => a.toLowerCase() === 'secure')).toBe(false);
     expect(cookie1.token.length).toBeGreaterThanOrEqual(40);
 
     const loginBody = res.body as { user: Record<string, unknown> & { csrf_token: string } };
-    expect(Object.keys(loginBody)).toEqual(['user']);
+    expectSafe(
+      Object.keys(loginBody).join(',') === 'user',
+      'login body must hold only the user object',
+    );
     const { csrf_token: csrf1, ...userWithoutCsrf } = loginBody.user;
     expect(typeof csrf1 === 'string' && csrf1.length >= 32).toBe(true);
     const expectedUserKeys = [
@@ -107,7 +121,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       'team_id',
       'username',
     ];
-    expect(Object.keys(userWithoutCsrf).sort()).toEqual(expectedUserKeys);
+    expectSafe(
+      Object.keys(userWithoutCsrf).sort().join(',') === expectedUserKeys.join(','),
+      'login user must hold exactly the expected fields',
+    );
     expect('password_hash' in loginBody.user).toBe(false);
     const stationsObj = userWithoutCsrf['stations'] as Record<string, unknown> | null;
     const matchesExpectedUser =
@@ -178,14 +195,20 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', cookie1.cookiePair);
     expect(oldMeRes.status).toBe(401);
-    expect(oldMeRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(oldMeRes.body, 'UNAUTHENTICATED');
 
     const newMeRes = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')
       .set('Cookie', cookie2.cookiePair);
     expect(newMeRes.status).toBe(200);
-    expect(newMeRes.headers['cache-control']).toBe('no-store');
-    expect(oldMeRes.headers['cache-control']).toBe('no-store');
+    expectSafe(
+      newMeRes.headers['cache-control'] === 'no-store',
+      'response must be sent with Cache-Control: no-store',
+    );
+    expectSafe(
+      oldMeRes.headers['cache-control'] === 'no-store',
+      'response must be sent with Cache-Control: no-store',
+    );
   });
 
   it('sets Secure cookie attribute when COOKIE_SECURE=true', async () => {
@@ -201,9 +224,12 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       expect(res.status).toBe(200);
       const cookie = extractSessionCookie(res.headers['set-cookie']);
       const attrs = parseCookieAttributes(cookie.rawHeader);
-      expect(attrs).toContain('Secure');
-      expect(attrs).toContain('HttpOnly');
-      expect(attrs.find((a) => a.toLowerCase().startsWith('path='))).toBe('Path=/api');
+      expectSafe(attrs.includes('Secure'), 'session cookie must be Secure');
+      expectSafe(attrs.includes('HttpOnly'), 'session cookie must be HttpOnly');
+      expectSafe(
+        attrs.find((a) => a.toLowerCase().startsWith('path=')) === 'Path=/api',
+        'session cookie must be limited to Path=/api',
+      );
       expect(attrs.some((a) => a.toLowerCase() === 'samesite=strict')).toBe(true);
     } finally {
       await secureApp.close();
@@ -451,7 +477,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .post('/api/v1/auth/login')
       .send({ username: disabledUser.username, password: disabledUser.password });
     expect(rightRes.status).toBe(401);
-    expect(rightRes.body).toMatchObject({ code: 'ACCOUNT_DISABLED' });
+    expectSafeErrorCode(rightRes.body, 'ACCOUNT_DISABLED');
   });
 
   it('rejects active session with 401 UNAUTHENTICATED immediately when user becomes locked=true', async () => {
@@ -471,7 +497,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', cookie.cookiePair);
     expect(meRes.status).toBe(401);
-    expect(meRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(meRes.body, 'UNAUTHENTICATED');
   });
 
   it('allows login with NFD password when password was stored from NFC form', async () => {
@@ -514,7 +540,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-Forwarded-For', '198.51.100.10')
         .send({ username: user.username, password: user.password });
       expect(eleventhRes.status).toBe(429);
-      expect(eleventhRes.body).toMatchObject({ code: 'RATE_LIMITED' });
+      expectSafeErrorCode(eleventhRes.body, 'RATE_LIMITED');
 
       // Different client IP behind proxy is tracked independently and stored in user_session.ip
       const secondIpRes = await request(rateApp.app.getHttpServer())
@@ -551,7 +577,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-Forwarded-For', '203.0.113.11')
         .send({ username: 'spoof.test', password: 'WrongPassword#123' });
       expect(eleventhRes.status).toBe(429);
-      expect(eleventhRes.body).toMatchObject({ code: 'RATE_LIMITED' });
+      expectSafeErrorCode(eleventhRes.body, 'RATE_LIMITED');
     } finally {
       await noProxyApp.close();
     }
@@ -564,7 +590,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('Origin', 'https://evil.example.com')
       .send({ username: 'any', password: 'AnyPassword#123' });
     expect(defaultEvilOrigin.status).toBe(403);
-    expect(defaultEvilOrigin.body).toMatchObject({ code: 'CSRF_INVALID' });
+    expectSafeErrorCode(defaultEvilOrigin.body, 'CSRF_INVALID');
 
     const originApp = await createTestApp({
       env: { APP_ORIGIN: 'https://vpm.example.com' },
@@ -581,7 +607,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('Origin', 'https://evil.example.com')
         .send({ username: user.username, password: user.password });
       expect(evilLoginRes.status).toBe(403);
-      expect(evilLoginRes.body).toMatchObject({ code: 'CSRF_INVALID' });
+      expectSafeErrorCode(evilLoginRes.body, 'CSRF_INVALID');
 
       // Matching APP_ORIGIN succeeds
       const okLoginRes = await request(originApp.app.getHttpServer())
@@ -599,14 +625,14 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('Origin', 'https://evil.example.com')
         .send({ full_name: 'New Name', email: null, phone: null, locale: 'vi' });
       expect(evilOriginNoCookiePut.status).toBe(403);
-      expect(evilOriginNoCookiePut.body).toMatchObject({ code: 'CSRF_INVALID' });
+      expectSafeErrorCode(evilOriginNoCookiePut.body, 'CSRF_INVALID');
 
       // K4 (2) before (3): PUT /me without cookie and without Origin -> 401 UNAUTHENTICATED
       const unauthPut = await request(originApp.app.getHttpServer())
         .put('/api/v1/me')
         .send({ full_name: 'New Name', email: null, phone: null, locale: 'vi' });
       expect(unauthPut.status).toBe(401);
-      expect(unauthPut.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      expectSafeErrorCode(unauthPut.body, 'UNAUTHENTICATED');
 
       // K4 (3): PUT /me missing X-CSRF-Token -> 403 CSRF_INVALID
       const missingCsrf = await request(originApp.app.getHttpServer())
@@ -614,7 +640,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('Cookie', cookie.cookiePair)
         .send({ full_name: 'New Name', email: null, phone: null, locale: 'vi' });
       expect(missingCsrf.status).toBe(403);
-      expect(missingCsrf.body).toMatchObject({ code: 'CSRF_INVALID' });
+      expectSafeErrorCode(missingCsrf.body, 'CSRF_INVALID');
 
       // Wrong X-CSRF-Token -> 403 CSRF_INVALID and neither wrong nor real token leaks
       const wrongCsrfSentinel = 'WrongCsrf_Sentinel_abc123xyz';
@@ -624,7 +650,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-CSRF-Token', wrongCsrfSentinel)
         .send({ full_name: 'New Name', email: null, phone: null, locale: 'vi' });
       expect(wrongCsrf.status).toBe(403);
-      expect(wrongCsrf.body).toMatchObject({ code: 'CSRF_INVALID' });
+      expectSafeErrorCode(wrongCsrf.body, 'CSRF_INVALID');
       const wrongCsrfJson = JSON.stringify(wrongCsrf.body);
       expect(wrongCsrfJson.includes(wrongCsrfSentinel)).toBe(false);
       expect(wrongCsrfJson.includes(csrfToken)).toBe(false);
@@ -692,7 +718,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', idleCookie.cookiePair);
     expect(afterIdle.status).toBe(401);
-    expect(afterIdle.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(afterIdle.body, 'UNAUTHENTICATED');
 
     // 2. Absolute 12-hour timeout even with continuous activity every 20 minutes
     const absStart = new Date('2026-12-14T00:00:00.000Z');
@@ -722,7 +748,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', absCookie.cookiePair);
     expect(past12h.status).toBe(401);
-    expect(past12h.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(past12h.body, 'UNAUTHENTICATED');
   });
 
   it('changes password, validates current password / policy / reuse, masks password_hash in audit_log, and revokes other sessions while keeping current session', async () => {
@@ -753,7 +779,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         new_password: 'BrandNewPassword#2026',
       });
     expect(wrongCurrent.status).toBe(422);
-    expect(wrongCurrent.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+    expectSafeErrorCode(wrongCurrent.body, 'CURRENT_PASSWORD_INVALID');
 
     // Policy violation -> 422 PASSWORD_POLICY with details.reason (TOO_SHORT, TOO_LONG, SAME_AS_USERNAME)
     const policyFail = await request(testApp.app.getHttpServer())
@@ -765,10 +791,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         new_password: 'short',
       });
     expect(policyFail.status).toBe(422);
-    expect(policyFail.body).toMatchObject({
-      code: 'PASSWORD_POLICY',
-      details: { reason: 'TOO_SHORT' },
-    });
+    expectSafeErrorCode(policyFail.body, 'PASSWORD_POLICY', 'TOO_SHORT');
 
     const tooLongFail = await request(testApp.app.getHttpServer())
       .post('/api/v1/auth/password')
@@ -779,10 +802,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         new_password: 'x'.repeat(129),
       });
     expect(tooLongFail.status).toBe(422);
-    expect(tooLongFail.body).toMatchObject({
-      code: 'PASSWORD_POLICY',
-      details: { reason: 'TOO_LONG' },
-    });
+    expectSafeErrorCode(tooLongFail.body, 'PASSWORD_POLICY', 'TOO_LONG');
 
     const sameAsUserUser = await insertTestUser(testApp.db, {
       username: 'long.username.test',
@@ -802,10 +822,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         new_password: 'Long.Username.Test',
       });
     expect(sameUserFail.status).toBe(422);
-    expect(sameUserFail.body).toMatchObject({
-      code: 'PASSWORD_POLICY',
-      details: { reason: 'SAME_AS_USERNAME' },
-    });
+    expectSafeErrorCode(sameUserFail.body, 'PASSWORD_POLICY', 'SAME_AS_USERNAME');
 
     // Reused password -> 422 PASSWORD_REUSED
     const reusedFail = await request(testApp.app.getHttpServer())
@@ -817,7 +834,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         new_password: user.password,
       });
     expect(reusedFail.status).toBe(422);
-    expect(reusedFail.body).toMatchObject({ code: 'PASSWORD_REUSED' });
+    expectSafeErrorCode(reusedFail.body, 'PASSWORD_REUSED');
 
     // Valid password change -> 204
     const newSecretPw = 'UpdatedSecretPassword#2027';
@@ -836,7 +853,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', cookieB.cookiePair);
     expect(meB.status).toBe(401);
-    expect(meB.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(meB.body, 'UNAUTHENTICATED');
 
     const meA = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')
@@ -896,7 +913,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('Cookie', cookie.cookiePair)
       .send({ full_name: 'Blocked', email: null, phone: null, locale: 'vi' });
     expect(putNoCsrf.status).toBe(403);
-    expect(putNoCsrf.body).toMatchObject({ code: 'CSRF_INVALID' });
+    expectSafeErrorCode(putNoCsrf.body, 'CSRF_INVALID');
 
     // K4 (4): PUT /me with valid CSRF -> 403 PASSWORD_CHANGE_REQUIRED
     const putBlocked = await request(testApp.app.getHttpServer())
@@ -905,14 +922,14 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('X-CSRF-Token', csrf)
       .send({ full_name: 'Blocked', email: null, phone: null, locale: 'vi' });
     expect(putBlocked.status).toBe(403);
-    expect(putBlocked.body).toMatchObject({ code: 'PASSWORD_CHANGE_REQUIRED' });
+    expectSafeErrorCode(putBlocked.body, 'PASSWORD_CHANGE_REQUIRED');
 
     // GET /me/preferences also blocked until password is changed
     const prefBlocked = await request(testApp.app.getHttpServer())
       .get('/api/v1/me/preferences?screen_code=EQ-01')
       .set('Cookie', cookie.cookiePair);
     expect(prefBlocked.status).toBe(403);
-    expect(prefBlocked.body).toMatchObject({ code: 'PASSWORD_CHANGE_REQUIRED' });
+    expectSafeErrorCode(prefBlocked.body, 'PASSWORD_CHANGE_REQUIRED');
 
     // Change password -> 204 and clears must_change_password to false
     const changeRes = await request(testApp.app.getHttpServer())
@@ -962,15 +979,18 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const clearedCookie = extractSessionCookie(logoutRes.headers['set-cookie']);
     expect(clearedCookie.token === '').toBe(true);
     const clearedAttrs = parseCookieAttributes(clearedCookie.rawHeader);
-    expect(clearedAttrs).toContain('HttpOnly');
-    expect(clearedAttrs.find((a) => a.toLowerCase().startsWith('path='))).toBe('Path=/api');
+    expectSafe(clearedAttrs.includes('HttpOnly'), 'session cookie must be HttpOnly');
+    expectSafe(
+      clearedAttrs.find((a) => a.toLowerCase().startsWith('path=')) === 'Path=/api',
+      'session cookie must be limited to Path=/api',
+    );
     expect(clearedAttrs.some((a) => a.toLowerCase() === 'samesite=strict')).toBe(true);
 
     const meAfterLogout = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')
       .set('Cookie', cookie.cookiePair);
     expect(meAfterLogout.status).toBe(401);
-    expect(meAfterLogout.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(meAfterLogout.body, 'UNAUTHENTICATED');
 
     // Confirm session token, token_hash, and csrf_token never leaked into logs or audit_log
     const tokenHash = createHash('sha256').update(cookie.token, 'utf8').digest('hex');
@@ -1032,7 +1052,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const statuses = [res1.status, res2.status].sort((a, b) => a - b);
     expect(statuses).toEqual([204, 422]);
     const loser = res1.status === 422 ? res1 : res2;
-    expect(loser.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+    expectSafeErrorCode(loser.body, 'CURRENT_PASSWORD_INVALID');
 
     // Dynamic SettingsService check: lowering auth.max_failed_logins to 3 and auth.lockout_minutes to 5
     const customSettingsApp = await createTestApp();
@@ -1103,10 +1123,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const replacementHash = await passwordModule.hashPassword('NewLoginPassword#2026');
 
     vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
-      await testApp.db
-        .update(users)
-        .set({ password_hash: replacementHash })
-        .where(eq(users.id, user.id));
+      await awaitSensitiveDb(
+        'replace password_hash',
+        testApp.db
+          .update(users)
+          .set({ password_hash: replacementHash })
+          .where(eq(users.id, user.id)),
+      );
       return true;
     });
 
@@ -1178,7 +1201,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-CSRF-Token', csrf)
         .send({ current_password: `WrongCur#${i}`, new_password: 'NextValidPassword#2' });
       expect(r.status).toBe(422);
-      expect(r.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+      expectSafeErrorCode(r.body, 'CURRENT_PASSWORD_INVALID');
     }
     const [after2Wrong] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(after2Wrong?.failed_login_count).toBe(2);
@@ -1222,7 +1245,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-CSRF-Token', csrf)
         .send({ current_password: `BadCurrent#${i}`, new_password: 'PwLockoutPassword#3' });
       expect(r.status).toBe(422);
-      expect(r.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+      expectSafeErrorCode(r.body, 'CURRENT_PASSWORD_INVALID');
     }
 
     const fifth = await request(testApp.app.getHttpServer())
@@ -1231,23 +1254,25 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('X-CSRF-Token', csrf)
       .send({ current_password: 'BadCurrent#5', new_password: 'PwLockoutPassword#3' });
     expect(fifth.status).toBe(401);
-    expect(fifth.body).toMatchObject({
-      code: 'ACCOUNT_LOCKED',
-      details: { locked_until: '2026-12-13T10:15:00+07:00' },
-    });
+    expectSafeErrorCode(fifth.body, 'ACCOUNT_LOCKED');
+    const fifthDetails = (fifth.body as { details?: { locked_until?: unknown } }).details;
+    expectSafe(
+      fifthDetails?.locked_until === '2026-12-13T10:15:00+07:00',
+      'ACCOUNT_LOCKED response must carry the exact locked_until (body withheld)',
+    );
 
     // Both the calling session AND the other active session were revoked immediately -> 401 UNAUTHENTICATED
     const meAfterLock = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')
       .set('Cookie', cookie.cookiePair);
     expect(meAfterLock.status).toBe(401);
-    expect(meAfterLock.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(meAfterLock.body, 'UNAUTHENTICATED');
 
     const otherMeAfterLock = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')
       .set('Cookie', otherCookie.cookiePair);
     expect(otherMeAfterLock.status).toBe(401);
-    expect(otherMeAfterLock.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(otherMeAfterLock.body, 'UNAUTHENTICATED');
 
     // Audit recorded CURRENT_PASSWORD_INVALID and LOCKED
     const audits = await testApp.db
@@ -1297,7 +1322,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('X-CSRF-Token', csrf2)
       .send({ current_password: 'PwLockoutPassword#2', new_password: 'PwLockoutPassword#4' });
     expect(pwWhileLocked.status).toBe(401);
-    expect(pwWhileLocked.body).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+    expectSafeErrorCode(pwWhileLocked.body, 'ACCOUNT_LOCKED');
   });
 
   it('rejects POST /auth/login with a 500,000-char unknown JSON key in < 1s without echoing the key', async () => {
@@ -1323,49 +1348,55 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
   it('skips overwriting last_seen_at when a concurrent request already refreshed it within 60s', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    const t0 = new Date('2026-12-13T04:00:00.000Z');
-    vi.setSystemTime(t0);
+    try {
+      const t0 = new Date('2026-12-13T04:00:00.000Z');
+      vi.setSystemTime(t0);
 
-    const user = await insertTestUser(testApp.db, {
-      username: 'lastseen.race',
-      password: 'LastSeenRacePass#1',
-    });
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
-    expect(loginRes.status).toBe(200);
-    const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
+      const user = await insertTestUser(testApp.db, {
+        username: 'lastseen.race',
+        password: 'LastSeenRacePass#1',
+      });
+      const loginRes = await request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password });
+      expect(loginRes.status).toBe(200);
+      const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
 
-    // Advance to +61s so validate() sees stale last_seen_at (t0) and enters UPDATE path,
-    // while simulating another concurrent request having already updated last_seen_at to t0 + 60.5s.
-    const t61s = new Date(t0.getTime() + 61_000);
-    const concurrentSeenAt = new Date(t0.getTime() + 60_500);
-    vi.setSystemTime(t61s);
+      // Advance to +61s so validate() reads stale last_seen_at (t0) in its single snapshot query
+      // and enters the refresh transaction, while simulating another concurrent request having
+      // already updated last_seen_at to t0 + 60.5s right before that refresh transaction begins.
+      const t61s = new Date(t0.getTime() + 61_000);
+      const concurrentSeenAt = new Date(t0.getTime() + 60_500);
+      vi.setSystemTime(t61s);
 
-    const settingsService = testApp.app.get(SettingsService);
-    const origGet = settingsService.get.bind(settingsService);
-    let bumped = false;
-    vi.spyOn(settingsService, 'get').mockImplementation(async (key, tx) => {
-      if (!bumped) {
-        bumped = true;
-        await testApp.db
-          .update(userSessions)
-          .set({ last_seen_at: concurrentSeenAt })
-          .where(eq(userSessions.user_id, user.id));
-      }
-      return origGet(key, tx);
-    });
+      const origTransaction = testApp.db.transaction.bind(testApp.db);
+      let bumped = false;
+      vi.spyOn(testApp.db, 'transaction').mockImplementationOnce(async (fn, config) => {
+        if (!bumped) {
+          bumped = true;
+          await testApp.db
+            .update(userSessions)
+            .set({ last_seen_at: concurrentSeenAt })
+            .where(eq(userSessions.user_id, user.id));
+        }
+        return origTransaction(fn, config);
+      });
 
-    const meRes = await request(testApp.app.getHttpServer())
-      .get('/api/v1/me')
-      .set('Cookie', cookie.cookiePair);
-    expect(meRes.status).toBe(200);
+      const meRes = await request(testApp.app.getHttpServer())
+        .get('/api/v1/me')
+        .set('Cookie', cookie.cookiePair);
+      expect(meRes.status).toBe(200);
+      expect(bumped).toBe(true);
 
-    const [sessionRow] = await testApp.db
-      .select()
-      .from(userSessions)
-      .where(eq(userSessions.user_id, user.id));
-    expect(sessionRow?.last_seen_at.getTime()).toBe(concurrentSeenAt.getTime());
+      const [sessionRow] = await testApp.db
+        .select()
+        .from(userSessions)
+        .where(eq(userSessions.user_id, user.id));
+      expect(sessionRow?.last_seen_at.getTime()).toBe(concurrentSeenAt.getTime());
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   it('rejects a password change if the idle deadline passes while the guard waits to refresh last_seen_at', async () => {
@@ -1401,7 +1432,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .send({ current_password: user.password, new_password: 'NewIdleRefreshPass#1' });
 
     expect(res.status).toBe(401);
-    expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(res.body, 'UNAUTHENTICATED');
     expect(verify.mock.calls.length).toBe(0);
     const [session] = await db.select().from(userSessions).where(eq(userSessions.user_id, user.id));
     expect(session?.last_seen_at.getTime()).toBe(start);
@@ -1439,7 +1470,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       });
 
     expect(res.status).toBe(401);
-    expect(res.body).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+    expectSafeErrorCode(res.body, 'ACCOUNT_LOCKED');
 
     // Also verify permanent lock (locked=true) occurring between verify and tx returns ACCOUNT_DISABLED, not PASSWORD_REUSED
     await testApp.db.update(users).set({ locked_until: null }).where(eq(users.id, user.id));
@@ -1458,7 +1489,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       });
 
     expect(disabledRes.status).toBe(401);
-    expect(disabledRes.body).toMatchObject({ code: 'ACCOUNT_DISABLED' });
+    expectSafeErrorCode(disabledRes.body, 'ACCOUNT_DISABLED');
   });
 
   it('changePassword race (ii): returns 401 UNAUTHENTICATED without incrementing failed_login_count or revoking other sessions when calling session is revoked between verify and transaction', async () => {
@@ -1502,7 +1533,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       });
 
     expect(res.status).toBe(401);
-    expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(res.body, 'UNAUTHENTICATED');
 
     const [freshUser] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(freshUser?.failed_login_count).toBe(4);
@@ -1548,7 +1579,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .send({ current_password: user.password, new_password: 'BrandNewValidPassword#4' });
 
     expect(res.status).toBe(401);
-    expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expectSafeErrorCode(res.body, 'UNAUTHENTICATED');
     // Chỉ một lần verify (current_password); kiểm trùng và băm mật khẩu mới không được chạy.
     expect(verifySpy.mock.calls.length).toBe(1);
     expect(hashSpy.mock.calls.length).toBe(0);
@@ -1574,10 +1605,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const replacementHash1 = await passwordModule.hashPassword('ConcurrentUpdatedPass#1');
     vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
-      await testApp.db
-        .update(users)
-        .set({ password_hash: replacementHash1 })
-        .where(eq(users.id, user.id));
+      await awaitSensitiveDb(
+        'replace password_hash',
+        testApp.db
+          .update(users)
+          .set({ password_hash: replacementHash1 })
+          .where(eq(users.id, user.id)),
+      );
       return false;
     });
 
@@ -1591,7 +1625,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       });
 
     expect(resFalse.status).toBe(422);
-    expect(resFalse.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+    expectSafeErrorCode(resFalse.body, 'CURRENT_PASSWORD_INVALID');
 
     const [afterFalse] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterFalse?.failed_login_count).toBe(0);
@@ -1600,10 +1634,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     // Also verify when verifyPassword returns true but password_hash changed concurrently
     const replacementHash2 = await passwordModule.hashPassword('ConcurrentUpdatedPass#2');
     vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
-      await testApp.db
-        .update(users)
-        .set({ password_hash: replacementHash2 })
-        .where(eq(users.id, user.id));
+      await awaitSensitiveDb(
+        'replace password_hash',
+        testApp.db
+          .update(users)
+          .set({ password_hash: replacementHash2 })
+          .where(eq(users.id, user.id)),
+      );
       return true;
     });
 
@@ -1617,7 +1654,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       });
 
     expect(resTrue.status).toBe(422);
-    expect(resTrue.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+    expectSafeErrorCode(resTrue.body, 'CURRENT_PASSWORD_INVALID');
 
     const [afterTrue] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterTrue?.failed_login_count).toBe(0);

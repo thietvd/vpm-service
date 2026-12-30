@@ -1,4 +1,4 @@
-import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import {
   toVnIso,
   type ChangePasswordInput,
@@ -12,8 +12,10 @@ import { ApiError } from '../../common/errors.js';
 import type { AuditActor, ClientType } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
+import { setTransactionTimeout } from '../../db/pg-utils.js';
 import { auditDiff } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
+import { LOGIN_TIMING, withUniformFailure, type LoginTiming } from './core/login-timing.js';
 import {
   checkPasswordPolicy,
   getDummyPasswordHash,
@@ -64,6 +66,8 @@ export function toMeDto(
   };
 }
 
+export const LOGIN_TX_TIMEOUT_MS = 30_000;
+
 export interface LoginRequestMeta {
   ip: string | null;
   userAgent: string | null;
@@ -82,6 +86,7 @@ export class AuthService implements OnModuleInit {
     private readonly sessionService: SessionService,
     private readonly permissionService: PermissionService,
     private readonly scopeService: ScopeService,
+    @Optional() @Inject(LOGIN_TIMING) private readonly loginTiming?: Partial<LoginTiming>,
   ) {}
 
   private async buildMeDto(user: UserRecord, csrfToken: string, tx: Db = this.db): Promise<MeDto> {
@@ -95,51 +100,72 @@ export class AuthService implements OnModuleInit {
   }
 
   async login(input: LoginInput, meta: LoginRequestMeta): Promise<{ user: MeDto; token: string }> {
-    const normalizedUsername = input.username.normalize('NFC').trim().toLowerCase();
-    const [user] = await this.db
-      .select()
-      .from(users)
-      .where(eq(users.username, normalizedUsername))
-      .limit(1);
+    return withUniformFailure(async () => {
+      const normalizedUsername = input.username.normalize('NFC').trim().toLowerCase();
+      const [user] = await this.db
+        .select()
+        .from(users)
+        .where(eq(users.username, normalizedUsername))
+        .limit(1);
 
-    if (!user) {
-      const dummyHash = this.dummyPasswordHash ?? (await getDummyPasswordHash());
-      await verifyPassword(dummyHash, input.password);
-      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
-    }
+      if (!user) {
+        const dummyHash = this.dummyPasswordHash ?? (await getDummyPasswordHash());
+        await verifyPassword(dummyHash, input.password);
+        throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
+      }
 
-    const now = new Date();
-    if (user.locked_until !== null && user.locked_until.getTime() > now.getTime()) {
-      await verifyPassword(user.password_hash, input.password);
-      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
-    }
+      const now = new Date();
+      if (user.locked_until !== null && user.locked_until.getTime() > now.getTime()) {
+        await verifyPassword(user.password_hash, input.password);
+        throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
+      }
 
-    const passwordOk = await verifyPassword(user.password_hash, input.password);
+      const passwordOk = await verifyPassword(user.password_hash, input.password);
 
-    if (!passwordOk) {
-      const [maxFailed, lockoutMinutes] = await Promise.all([
-        this.settingsService.get('auth.max_failed_logins'),
-        this.settingsService.get('auth.lockout_minutes'),
-      ]);
+      if (!passwordOk) {
+        const { 'auth.max_failed_logins': maxFailed, 'auth.lockout_minutes': lockoutMinutes } =
+          await this.settingsService.getMany(['auth.max_failed_logins', 'auth.lockout_minutes']);
 
-      await this.db.transaction(async (tx) => {
-        const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
-        if (!fresh) {
-          return;
-        }
-        const txNow = new Date();
-        if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
-          return;
-        }
+        await this.db.transaction(async (tx) => {
+          const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
+          if (!fresh) {
+            return;
+          }
+          const txNow = new Date();
+          if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
+            return;
+          }
 
-        const nextCount = fresh.failed_login_count + 1;
-        if (nextCount >= maxFailed) {
-          const lockedUntil = new Date(txNow.getTime() + lockoutMinutes * 60 * 1000);
+          const nextCount = fresh.failed_login_count + 1;
+          if (nextCount >= maxFailed) {
+            const lockedUntil = new Date(txNow.getTime() + lockoutMinutes * 60 * 1000);
+            await tx
+              .update(users)
+              .set({
+                failed_login_count: 0,
+                locked_until: lockedUntil,
+                updated_at: txNow,
+                updated_by: null,
+              })
+              .where(eq(users.id, fresh.id));
+
+            await this.auditService.write(tx, { userId: null, source: meta.source }, [
+              {
+                entity: 'auth',
+                entity_id: String(fresh.id),
+                field: 'LOCKED',
+                old_value: null,
+                new_value: toVnIso(lockedUntil),
+              },
+            ]);
+            return;
+          }
+
           await tx
             .update(users)
             .set({
-              failed_login_count: 0,
-              locked_until: lockedUntil,
+              failed_login_count: nextCount,
+              locked_until: null,
               updated_at: txNow,
               updated_by: null,
             })
@@ -149,110 +175,90 @@ export class AuthService implements OnModuleInit {
             {
               entity: 'auth',
               entity_id: String(fresh.id),
-              field: 'LOCKED',
+              field: 'LOGIN_FAIL',
               old_value: null,
-              new_value: toVnIso(lockedUntil),
+              new_value: String(nextCount),
             },
           ]);
-          return;
+        });
+
+        throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
+      }
+
+      if (user.locked) {
+        throw new ApiError(401, 'ACCOUNT_DISABLED', 'Account is disabled');
+      }
+
+      const okOutcome = await this.db.transaction(async (tx) => {
+        await setTransactionTimeout(tx, this.loginTiming?.txTimeoutMs ?? LOGIN_TX_TIMEOUT_MS);
+        const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
+        if (!fresh || fresh.password_hash !== user.password_hash) {
+          return { kind: 'invalid' as const };
+        }
+        const txNow = new Date();
+        if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
+          return { kind: 'locked' as const };
+        }
+        if (fresh.locked) {
+          return { kind: 'disabled' as const };
         }
 
-        await tx
+        if (meta.oldSessionToken !== undefined && meta.oldSessionToken.length > 0) {
+          await this.sessionService.revokeByToken(meta.oldSessionToken, tx);
+        }
+
+        const [updatedUser] = await tx
           .update(users)
           .set({
-            failed_login_count: nextCount,
+            failed_login_count: 0,
             locked_until: null,
+            last_login_at: txNow,
             updated_at: txNow,
-            updated_by: null,
+            updated_by: fresh.id,
           })
-          .where(eq(users.id, fresh.id));
+          .where(eq(users.id, fresh.id))
+          .returning();
 
-        await this.auditService.write(tx, { userId: null, source: meta.source }, [
+        if (!updatedUser) {
+          throw new Error('Failed to update user on login');
+        }
+
+        const session = await this.sessionService.create(
+          fresh.id,
+          meta.ip,
+          meta.userAgent,
+          meta.source,
+          tx,
+        );
+
+        await this.auditService.write(tx, { userId: fresh.id, source: meta.source }, [
           {
             entity: 'auth',
             entity_id: String(fresh.id),
-            field: 'LOGIN_FAIL',
+            field: 'LOGIN_OK',
             old_value: null,
-            new_value: String(nextCount),
+            new_value: null,
           },
         ]);
+
+        const meDto = await this.buildMeDto(updatedUser, session.csrfToken, tx);
+
+        return {
+          kind: 'ok' as const,
+          user: meDto,
+          token: session.token,
+        };
       });
 
-      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
-    }
-
-    if (user.locked) {
-      throw new ApiError(401, 'ACCOUNT_DISABLED', 'Account is disabled');
-    }
-
-    const okOutcome = await this.db.transaction(async (tx) => {
-      const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
-      if (!fresh || fresh.password_hash !== user.password_hash) {
-        return { kind: 'invalid' as const };
+      if (okOutcome.kind === 'disabled') {
+        throw new ApiError(401, 'ACCOUNT_DISABLED', 'Account is disabled');
       }
-      const txNow = new Date();
-      if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
-        return { kind: 'locked' as const };
-      }
-      if (fresh.locked) {
-        return { kind: 'disabled' as const };
+      if (okOutcome.kind === 'locked' || okOutcome.kind === 'invalid') {
+        throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
       }
 
-      if (meta.oldSessionToken !== undefined && meta.oldSessionToken.length > 0) {
-        await this.sessionService.revokeByToken(meta.oldSessionToken, tx);
-      }
-
-      const [updatedUser] = await tx
-        .update(users)
-        .set({
-          failed_login_count: 0,
-          locked_until: null,
-          last_login_at: txNow,
-          updated_at: txNow,
-          updated_by: fresh.id,
-        })
-        .where(eq(users.id, fresh.id))
-        .returning();
-
-      if (!updatedUser) {
-        throw new Error('Failed to update user on login');
-      }
-
-      const session = await this.sessionService.create(
-        fresh.id,
-        meta.ip,
-        meta.userAgent,
-        meta.source,
-        tx,
-      );
-
-      await this.auditService.write(tx, { userId: fresh.id, source: meta.source }, [
-        {
-          entity: 'auth',
-          entity_id: String(fresh.id),
-          field: 'LOGIN_OK',
-          old_value: null,
-          new_value: null,
-        },
-      ]);
-
-      const meDto = await this.buildMeDto(updatedUser, session.csrfToken, tx);
-
-      return {
-        kind: 'ok' as const,
-        user: meDto,
-        token: session.token,
-      };
-    });
-
-    if (okOutcome.kind === 'disabled') {
-      throw new ApiError(401, 'ACCOUNT_DISABLED', 'Account is disabled');
-    }
-    if (okOutcome.kind === 'locked' || okOutcome.kind === 'invalid') {
-      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
-    }
-
-    return { user: okOutcome.user, token: okOutcome.token };
+      return { user: okOutcome.user, token: okOutcome.token };
+    }, this.loginTiming);
   }
 
   async logout(userId: number, sessionId: string, actor: AuditActor): Promise<void> {
