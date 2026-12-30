@@ -65,6 +65,9 @@ const GATE_WAITERS = sql`
   WHERE l.locktype = 'advisory' AND l.classid = 9100 AND l.objid = 0 AND l.objsubid = 2
     AND NOT l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
 `;
+const journalOf = (migrationsDir: string) => join(migrationsDir, 'meta', '_journal.json');
+const readJournal = async (migrationsDir: string) =>
+  JSON.parse(await readFile(journalOf(migrationsDir), 'utf8')) as { entries: { when: number }[] };
 const BREAKPOINT = '\n--> statement-breakpoint\n';
 
 describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeout: 60_000 }, () => {
@@ -84,13 +87,19 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
     linesOf(
       testDb.owner.db,
       sql`
-        SELECT row_number() OVER (ORDER BY id), hash FROM drizzle.__drizzle_migrations
+        SELECT row_number() OVER (ORDER BY id), created_at, hash FROM drizzle.__drizzle_migrations
         WHERE id > ${Number(lastMigration)}
       `,
     );
-  /** What it must be after these migrations: one line for each, with the hash of its text. */
-  const historyOf = (...texts: string[]) =>
-    texts.map((text, index) => `${index + 1} ${createHash('sha256').update(text).digest('hex')}`);
+  /** What it must be after these last migrations of a directory: one line for each. */
+  async function historyOf(migrationsDir: string, ...texts: string[]): Promise<string[]> {
+    const { entries } = await readJournal(migrationsDir);
+    const added = entries.slice(-texts.length);
+    return texts.map((text, index) => {
+      const hash = createHash('sha256').update(text).digest('hex');
+      return `${index + 1} ${added[index]!.when} ${hash}`;
+    });
+  }
   /** `null` when the application may start. */
   const appStart = () => sqlCodeOf(() => prepareDb(app, false));
 
@@ -224,7 +233,7 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         expectSafe(result.output === 'MIGRATE LOCK_LOST\n', 'chỉ được in MIGRATE LOCK_LOST');
         expect(result.appStart).toBe('42501');
         expect(await linesOf(db, sql`SELECT note FROM t12_once`)).toEqual(['x']);
-        expect(await extraHistory()).toEqual(historyOf(insert));
+        expect(await extraHistory()).toEqual(await historyOf(quick, insert));
         expect(await appStart()).toBe(null);
       } finally {
         await db.execute(sql`DROP TABLE t12_once`);
@@ -370,11 +379,15 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
           first: 'MIGRATE LOCK_LOST',
           second: 'ROLE BUSY',
           rows: ['x'],
-          history: historyOf(text),
+          history: await historyOf(dir, text),
           appStart: '42501',
         });
         expect(await failureOf(() => migrate(dir))).toBe(null);
-        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(text), appStart: null });
+        expect(await stored()).toEqual({
+          rows: ['x'],
+          history: await historyOf(dir, text),
+          appStart: null,
+        });
       });
 
       it('G1-b: khóa mất ở markNotReady: không chạy migration nào, chạy lại thì xong', async () => {
@@ -384,7 +397,11 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         });
         expect(await stored()).toEqual({ rows: [], history: [], appStart: '42501' });
         expect(await failureOf(() => migrate(dir))).toBe(null);
-        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(INSERT), appStart: null });
+        expect(await stored()).toEqual({
+          rows: ['x'],
+          history: await historyOf(dir, INSERT),
+          appStart: null,
+        });
       });
 
       it('G1-c: khóa mất và phiên khác đang giữ: không chạy migration nào, chạy lại thì xong', async () => {
@@ -407,7 +424,11 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
           await other?.close();
         }
         expect(await failureOf(() => migrate(dir))).toBe(null);
-        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(INSERT), appStart: null });
+        expect(await stored()).toEqual({
+          rows: ['x'],
+          history: await historyOf(dir, INSERT),
+          appStart: null,
+        });
       });
 
       it('G1-d: migration thứ hai hỏng: cả hai và lịch sử đều không lưu, sửa rồi chạy lại thì xong', async () => {
@@ -418,7 +439,7 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         expect(await failureOf(() => migrate(repaired))).toBe(null);
         expect(await stored()).toEqual({
           rows: ['x'],
-          history: historyOf(INSERT, 'SELECT 1;'),
+          history: await historyOf(repaired, INSERT, 'SELECT 1;'),
           appStart: null,
         });
       });
@@ -431,7 +452,11 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         expect(await stored()).toEqual({ rows: [], history: [], appStart: '42501' });
         const repaired = await migrationsWith(INSERT);
         expect(await failureOf(() => migrate(repaired))).toBe(null);
-        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(INSERT), appStart: null });
+        expect(await stored()).toEqual({
+          rows: ['x'],
+          history: await historyOf(repaired, INSERT),
+          appStart: null,
+        });
       });
     });
 
@@ -498,11 +523,10 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
 
     it('S1-5: VERIFY PENDING: không trả quyền, chạy lại thì xong', async () => {
       const dir = await migrationsWith('SELECT 1;');
-      const path = join(dir, 'meta', '_journal.json');
-      const journal = JSON.parse(await readFile(path, 'utf8')) as { entries: { when: number }[] };
+      const journal = await readJournal(dir);
       // Drizzle skips a migration that is older than the last one it ran.
       journal.entries.at(-1)!.when = journal.entries.at(-2)!.when - 1;
-      await writeFile(path, JSON.stringify(journal), 'utf8');
+      await writeFile(journalOf(dir), JSON.stringify(journal), 'utf8');
 
       expect(await failureOf(() => migrate(dir))).toBe('VERIFY PENDING');
       expect(await appStart()).toBe('42501');

@@ -328,8 +328,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     const role = sql.identifier(testDb.role);
     const [name] = await linesOf(db, sql`SELECT quote_ident(current_database())`);
     const database = sql.raw(name!);
-    const SCHEMAS = ['public', 'pgboss', 'drizzle'];
-    const schemas = SCHEMAS.map((schema) => sql.identifier(schema));
+    const schemas = ['public', 'pgboss', 'drizzle'].map((schema) => sql.identifier(schema));
     // Not every schema has an object of every kind.
     for (const schema of schemas) {
       await db.execute(sql`CREATE TABLE ${schema}.t12_extra (id integer)`);
@@ -338,45 +337,57 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         sql`CREATE FUNCTION ${schema}.t12_extra_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
       );
     }
-    // One extra right for each kind of object, in each schema, that `applyAppGrants` must clean up,
-    // and a line that it adds.
-    const extras: [SQL, string][] = [
-      [sql`GRANT CONNECT ON DATABASE ${database} TO ${role}`, 'database current CONNECT'],
-      [sql`GRANT TEMPORARY ON DATABASE ${database} TO ${role}`, 'database current TEMPORARY'],
-      [sql`GRANT CREATE ON DATABASE ${database} TO ${role}`, 'database current CREATE'],
-      [
-        sql`GRANT UPDATE (new_value) ON audit_log TO ${role}`,
-        'column public.audit_log.new_value UPDATE',
-      ],
-      ...SCHEMAS.flatMap((name): [SQL, string][] => {
-        const schema = sql.identifier(name);
-        // PostgreSQL leaves out the schema that is on the search path.
-        const routine = name === 'public' ? 't12_extra_fn()' : `${name}.t12_extra_fn()`;
-        return [
-          [sql`GRANT CREATE ON SCHEMA ${schema} TO ${role}`, `schema ${name} CREATE`],
-          [
-            sql`GRANT ALL ON ALL TABLES IN SCHEMA ${schema} TO ${role}`,
-            `table ${name}.t12_extra TRUNCATE`,
-          ],
-          [
-            sql`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`,
-            `sequence ${name}.t12_extra_seq UPDATE`,
-          ],
-          [
-            sql`GRANT EXECUTE ON ALL ROUTINES IN SCHEMA ${schema} TO ${role}`,
-            `routine ${routine} EXECUTE`,
-          ],
-        ];
-      }),
+    // One extra right for each kind of object, in each schema, that `applyAppGrants` must clean up.
+    const extras = [
+      sql`GRANT CONNECT ON DATABASE ${database} TO ${role}`,
+      sql`GRANT TEMPORARY ON DATABASE ${database} TO ${role}`,
+      sql`GRANT CREATE ON DATABASE ${database} TO ${role}`,
+      sql`GRANT UPDATE (new_value) ON audit_log TO ${role}`,
+      ...schemas.flatMap((schema) => [
+        sql`GRANT CREATE ON SCHEMA ${schema} TO ${role}`,
+        sql`GRANT ALL ON ALL TABLES IN SCHEMA ${schema} TO ${role}`,
+        sql`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`,
+        sql`GRANT EXECUTE ON ALL ROUTINES IN SCHEMA ${schema} TO ${role}`,
+      ]),
+    ];
+    // What these add, but for the tables and sequences of the application. Written out on purpose: a
+    // schema that is missing above must show here.
+    const ALL_ON_TABLE = 'DELETE INSERT MAINTAIN REFERENCES SELECT TRIGGER TRUNCATE UPDATE';
+    const added = [
+      'column public.audit_log.new_value: UPDATE',
+      'database current: CONNECT CREATE TEMPORARY',
+      'routine drizzle.t12_extra_fn(): EXECUTE',
+      'routine pgboss.t12_extra_fn(): EXECUTE',
+      // PostgreSQL leaves out the schema that is on the search path.
+      'routine t12_extra_fn(): EXECUTE',
+      'schema drizzle: CREATE',
+      'schema pgboss: CREATE',
+      'schema public: CREATE',
+      'sequence drizzle.t12_extra_seq: SELECT UPDATE USAGE',
+      'sequence pgboss.t12_extra_seq: SELECT UPDATE USAGE',
+      'sequence public.t12_extra_seq: SELECT UPDATE USAGE',
+      `table drizzle.t12_extra: ${ALL_ON_TABLE}`,
+      `table pgboss.t12_extra: ${ALL_ON_TABLE}`,
+      `table public.t12_extra: ${ALL_ON_TABLE}`,
     ];
     try {
       const everybody = await publicGrants(db);
       expect(everybody).toContain('database current CONNECT');
-      for (const [extra, line] of extras) {
-        expect(await directGrants(db, testDb.role)).not.toContain(line);
+      const before = await directGrants(db, testDb.role);
+      for (const extra of extras) {
         await db.execute(extra);
-        expect(await directGrants(db, testDb.role)).toContain(line);
       }
+      // One line for each object, with every privilege on it.
+      const privileges = new Map<string, string[]>();
+      for (const line of await directGrants(db, testDb.role)) {
+        if (!before.includes(line) && /t12_extra|^(column|database|schema) /.test(line)) {
+          const [kind, object, privilege] = line.split(' ') as [string, string, string];
+          const key = `${kind} ${object}`;
+          privileges.set(key, [...(privileges.get(key) ?? []), privilege]);
+        }
+      }
+      const lines = [...privileges].map(([key, list]) => `${key}: ${list.sort().join(' ')}`);
+      expect(lines.sort()).toEqual([...added].sort());
 
       for (let run = 1; run <= 2; run += 1) {
         await applyAppGrants(db, testDb.role);

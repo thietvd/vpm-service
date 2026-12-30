@@ -58,13 +58,15 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
     opened.push(handle);
     return handle;
   };
-  // PostgreSQL refuses to drop a role that still has rights in a database, so the database goes first.
+  // For what this call has created, and nothing else: a name that was already there is not ours to
+  // drop. The last one goes first, as PostgreSQL refuses to drop a role that still owns a database.
+  const drops: string[] = [];
   const cleanup = (): Promise<void> =>
     runEveryStep(...opened.splice(0).map((handle) => () => handle.close()), () =>
       withAdminClient(serverUrl, async (client) => {
-        await client.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
-        await client.query(`DROP ROLE IF EXISTS "${role}"`);
-        await client.query(`DROP ROLE IF EXISTS "${ownerRole}"`);
+        for (const statement of drops) {
+          await client.query(statement);
+        }
       }),
     );
 
@@ -72,6 +74,7 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
     const password = randomBytes(18).toString('hex');
     // Only what the server stores: a statement can end up in its log.
     await client.query(`CREATE ROLE "${name}" ${flags} PASSWORD '${scramVerifier(password)}'`);
+    drops.unshift(`DROP ROLE IF EXISTS "${name}"`);
     return pgUrlOf(serverUrl, { user: name, password, database });
   };
 
@@ -82,6 +85,7 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
         appUrl: await createRole(client, role),
       };
       await client.query(`CREATE DATABASE "${database}" OWNER "${ownerRole}"`);
+      drops.unshift(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
       return urls;
     });
     await withAdminClient(ownerUrl, (client) => assertConnectedAs(client, ownerRole));

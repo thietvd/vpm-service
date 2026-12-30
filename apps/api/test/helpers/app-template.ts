@@ -31,10 +31,12 @@ export default async function setup(): Promise<(() => Promise<void>) | undefined
     });
 
   let step = 'CREATE';
+  let isCreated = false;
   let failure: string | null = null;
   try {
     await withAdminClient(adminUrl, async (client) => {
       await client.query(`CREATE DATABASE "${name}"`);
+      isCreated = true;
     });
     step = 'MIGRATE_DATABASE';
     await migrateDatabase({ url });
@@ -48,8 +50,11 @@ export default async function setup(): Promise<(() => Promise<void>) | undefined
     failure = `${step} ${err instanceof MigrateError ? err.message : sqlStateOf(err)}`;
   }
   if (failure !== null) {
-    // The step that failed is worth more than an error of the cleanup.
-    await drop().catch(() => undefined);
+    // A database that this call did not create is not its to drop.
+    if (isCreated) {
+      // The step that failed is worth more than an error of the cleanup.
+      await drop().catch(() => undefined);
+    }
     throw new Error(`Cannot prepare the template database: ${failure}`);
   }
   // Vitest starts the workers after this, with a copy of `process.env`.

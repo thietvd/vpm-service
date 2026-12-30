@@ -70,6 +70,8 @@ interface FakeServer {
   url: string;
   connections: number;
   statements: string[];
+  /** Those of them that did not fail. */
+  succeeded: string[];
   /** The password that each account has logged in with. */
   passwords: Map<string, string>;
 }
@@ -84,7 +86,13 @@ async function startServer(
   answer: (statement: string) => string | null = () => null,
   userOf: (account: string) => string = (account) => account,
 ): Promise<FakeServer> {
-  const state: FakeServer = { url: '', connections: 0, statements: [], passwords: new Map() };
+  const state: FakeServer = {
+    url: '',
+    connections: 0,
+    statements: [],
+    succeeded: [],
+    passwords: new Map(),
+  };
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     state.connections += 1;
@@ -101,6 +109,7 @@ async function startServer(
         socket.write(Buffer.concat([errorAnswer(code), READY]));
         return;
       }
+      state.succeeded.push(statement);
       const name = Buffer.from(userOf(account!));
       const size = Buffer.alloc(6);
       size.writeInt16BE(1);
@@ -169,11 +178,13 @@ const CREATES = {
 
 const isDrop = (statement: string) => statement.startsWith('DROP');
 
-/** Every `DROP` that the server got: of what it was told to create, in this order, each once. */
-function expectDrops(server: FakeServer, ...targets: (keyof typeof CREATES)[]): void {
+type Target = keyof typeof CREATES;
+
+/** Every `DROP` that the server got: of what it has created, in this order, each once. */
+function expectDrops(server: FakeServer, ...targets: Target[]): void {
   const expected = targets.map((target) => {
-    const names = server.statements.flatMap((text) => CREATES[target].exec(text)?.[1] ?? []);
-    expectSafe(names.length === 1, 'mỗi thứ phải có đúng một câu tạo');
+    const names = server.succeeded.flatMap((text) => CREATES[target].exec(text)?.[1] ?? []);
+    expectSafe(names.length === 1, 'mỗi thứ phải được tạo thành công đúng một lần');
     return target === 'database'
       ? `DROP DATABASE IF EXISTS "${names[0]}" WITH (FORCE)`
       : `DROP ROLE IF EXISTS "${names[0]}"`;
@@ -206,13 +217,13 @@ function serverError(code: string): Error {
 type PoolName = 'owner' | 'app';
 
 /**
- * From here every pool still closes, and those with a function here then fail with it. Returns the
+ * From here every pool still closes, and those with a function here then end as it does. Returns the
  * pools in the order in which they were closed, one line for each call, which also tells when a
  * `DROP` came before it. `vi.restoreAllMocks()` ends it.
  */
 function watchPoolEnd(
   server: FakeServer,
-  failures: Partial<Record<PoolName, () => Promise<never>>>,
+  ends: Partial<Record<PoolName, () => Promise<void>>>,
 ): string[] {
   const closed: string[] = [];
   const prototype: { end: (this: pg.Pool) => Promise<void> } = pg.Pool.prototype;
@@ -222,7 +233,7 @@ function watchPoolEnd(
     const name = account.startsWith('vpm_app') ? 'app' : 'owner';
     closed.push(server.statements.some(isDrop) ? `${name} sau DROP` : name);
     const ended = end.call(this);
-    return failures[name]?.() ?? ended;
+    return ends[name]?.() ?? ended;
   });
   return closed;
 }
@@ -357,6 +368,7 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     );
     setEnv({ database: server.url });
     expectOnlyCode(await errorOf(createTestDb), '42P04');
+    expectDrops(server);
   });
 
   it('createTestDb: dọn dẹp hỏng thì chỉ giữ SQLSTATE của lỗi', async () => {
@@ -436,6 +448,78 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     },
   );
 
+  it.each<[string, () => Promise<() => Promise<void>>, Target[]]>([
+    [
+      'createTestDb',
+      async () => {
+        const testDb = await createTestDb();
+        return () => testDb.close();
+      },
+      ['database'],
+    ],
+    [
+      'cleanup của createAppRoleDb',
+      async () => {
+        const testDb = await createAppRoleDb();
+        await testDb.openApp();
+        return () => testDb.cleanup();
+      },
+      ['database', 'appRole', 'ownerRole'],
+    ],
+  ])('J2: %s: còn pool chưa đóng xong thì chưa xóa gì', async (_name, open, targets) => {
+    const server = await startServer();
+    const appRole = server.url.replace('//admin:', '//vpm_app:');
+    setEnv({ database: server.url, appRole, template: newTemplateName() });
+    const close = await open();
+    const [owner, app] = [createDeferred<void>(), createDeferred<void>()];
+    const closed = watchPoolEnd(server, { owner: () => owner.promise, app: () => app.promise });
+    /** By then the server also has what was sent before this. */
+    const roundTrip = () => withAdminClient(server.url, (client) => client.query('SELECT 1'));
+
+    const running = close();
+    await roundTrip();
+    expectDrops(server);
+    owner.resolve();
+    await roundTrip();
+    expectDrops(server);
+    app.resolve();
+    await running;
+    expect(closed).toEqual(['owner', 'app']);
+    expectDrops(server, ...targets);
+  });
+
+  it.each<[string, RegExp, string, Target[]]>([
+    ['tạo vai trò chủ', /^CREATE ROLE "vpm_owner_test_/, '42710', []],
+    ['tạo vai trò ứng dụng', /^CREATE ROLE "vpm_app_test_/, '42710', ['ownerRole']],
+    ['tạo CSDL', /^CREATE DATABASE/, '42P04', ['appRole', 'ownerRole']],
+    ['bước sau khi tạo đủ', /^SELECT current_user/, '57P01', ['database', 'appRole', 'ownerRole']],
+  ])(
+    'J1: createAppRoleDb hỏng ở %s: chỉ xóa thứ lần này đã tạo được',
+    async (_name, broken, code, targets) => {
+      const server = await startServer((statement) => (broken.test(statement) ? code : null));
+      setEnv({ database: server.url });
+      expect((await errorOf(createAppRoleDb)).message).toBe(
+        'Cannot create the roles and the database of the test',
+      );
+      expectDrops(server, ...targets);
+    },
+  );
+
+  it.each<[string, RegExp, string, Target[]]>([
+    ['tạo CSDL', /^CREATE DATABASE/, 'CREATE 42P04', []],
+    ['bước migrate', /^(?!CREATE DATABASE|DROP|$)/, 'MIGRATE_DATABASE ROLE 42P04', ['database']],
+  ])(
+    'J1: CSDL mẫu hỏng ở %s: chỉ xóa CSDL lần này đã tạo được',
+    async (_name, broken, failure, targets) => {
+      const server = await startServer((statement) => (broken.test(statement) ? '42P04' : null));
+      setEnv({ database: server.url, appRole: server.url });
+      expect((await errorOf(setup)).message).toBe(
+        `Cannot prepare the template database: ${failure}`,
+      );
+      expectDrops(server, ...targets);
+    },
+  );
+
   it('G6: createTestDb trên PGlite: hỏng lúc tạo, lúc migrate, lúc đóng thì chỉ giữ SQLSTATE', async () => {
     setEnv({});
     for (const step of ['create', 'migrate', 'close'] as const) {
@@ -505,7 +589,8 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     const err = await errorOf(createAppRoleDb);
     expectNothingHidden(err);
     expect(err.message).toBe('Cannot create the roles and the database of the test');
-    expectDrops(server, 'database');
+    // The database was not created. The first `DROP` fails, and the next one is not sent.
+    expectDrops(server, 'appRole');
   });
 
   it('nối nhầm tài khoản thì dừng: assertConnectedAs, và từng kết nối của createAppRoleDb', async () => {
