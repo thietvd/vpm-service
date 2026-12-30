@@ -6,6 +6,8 @@
 #
 # Script tạo tài khoản quản trị, dừng và dựng lại mọi dịch vụ, nên chỉ làm việc với project
 # `vpm-smoke`, không đụng được vào bản chạy thật (project `vpm`). Không in giá trị bí mật.
+# Đặt SMOKE_SKIP_RESTORE=true để bỏ khối T09 (sao lưu, phục hồi CSDL) khi PR không đụng phần liên quan;
+# mọi giá trị khác (kể cả trống, false, TRUE, 1) đều chạy đủ.
 set -uo pipefail
 
 ENV_FILE=$(realpath "${1:?Usage: smoke.sh <env-file>}")
@@ -458,6 +460,10 @@ same T06-07 'không chạy lại migration' "$BEFORE" "$(sql_admin "$MIGRATIONS"
 same T06-07 'API khỏe sau khi dựng lại' 200 "$(fetch health "$BASE_URL/api/v1/health")"
 
 # --- T09: sao lưu, phục hồi CSDL --------------------------------------------------------------------
+# Giữ nguyên lề bên trong nhánh else để tránh dịch cả nghìn dòng và giữ mốc kết thúc heredoc ở cột 0.
+if [ "${SMOKE_SKIP_RESTORE:-false}" = true ]; then
+  echo 'Bỏ khối T09 (sao lưu, phục hồi CSDL) vì SMOKE_SKIP_RESTORE=true (PR không đụng phần liên quan).'
+else
 
 # Biến đặt như ở deploy/README.md. Mỗi phần của một ca có mã con riêng.
 DB_ENV=(env COMPOSE_PROJECT_NAME=vpm-smoke COMPOSE_FILE=deploy/compose.yaml COMPOSE_ENV_FILES="$ENV_FILE")
@@ -1875,6 +1881,7 @@ same T09-07g 'quản trị cũ đăng nhập lại được' 200 "$(login smoke.
 
 check T09-01h 'xóa được CSDL cũ bằng dropdb như lệnh đã in' logged drop_kept
 same T09-01h 'không để lại CSDL nào' 'postgres:-1:postgres vpm:-1:vpm' "$(databases)"
+fi
 
 # --- T06-08: thiếu biến bắt buộc --------------------------------------------------------------------
 

@@ -12,6 +12,15 @@ import { pathToFileURL } from 'node:url';
 const ROOT_DOCS = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'REVIEW.md']);
 // Trong docs/ có hai chỗ mã đọc tới: bộ thư mẫu của bộ đọc email, và DESIGN.md sinh ra màu của web.
 const READ_BY_CODE = ['docs/test-emails/', 'docs/thiet-ke/giao-dien/'];
+// Chỉ cho phép những vùng không chạy trong máy chủ (mọi thứ dưới apps/api/src/ và các gói shared,
+// email-parser, sla-engine, ticket-rules đều chạy đủ để bảo vệ khối T09).
+const NO_RESTORE_PREFIXES = [
+  'docs/',
+  'scripts/',
+  'apps/web/',
+  'apps/api/test/',
+  'packages/api-client/',
+];
 
 function isDoc(file) {
   if (ROOT_DOCS.has(file)) return true;
@@ -20,6 +29,10 @@ function isDoc(file) {
     file.endsWith('.md') &&
     !READ_BY_CODE.some((prefix) => file.startsWith(prefix))
   );
+}
+
+function canSkipRestore(file) {
+  return isDoc(file) || NO_RESTORE_PREFIXES.some((prefix) => file.startsWith(prefix));
 }
 
 /** Job mỗi job tổng phải thấy trong `needs`. */
@@ -32,18 +45,22 @@ export const TOTALS = {
 export const SKIPPED = {
   full: [],
   docs: ['check-test', 'api-postgres', 'docker', 'web-demo', 'web-real'],
+  'no-restore': [],
   // Nhánh đối chứng cố ý phá mã: chỉ chạy job cần xem, và không bao giờ được gộp.
   'trial-postgres': ['check-static', 'check-test', 'docker', 'web-demo', 'web-real'],
   'trial-docker': ['check-static', 'check-test', 'api-postgres', 'web-demo', 'web-real'],
 };
-const MERGEABLE = ['full', 'docs'];
+const MERGEABLE = ['full', 'docs', 'no-restore'];
 
 export function modeOf(event, branch, files) {
   // Lượt chạy sau khi gộp luôn chạy đủ.
   if (event !== 'pull_request') return 'full';
   if (branch.includes('doi-chung-docker')) return 'trial-docker';
   if (branch.includes('doi-chung')) return 'trial-postgres';
-  return files.length > 0 && files.every(isDoc) ? 'docs' : 'full';
+  if (files.length === 0) return 'full';
+  if (files.every(isDoc)) return 'docs';
+  if (files.every(canSkipRestore)) return 'no-restore';
+  return 'full';
 }
 
 /** @returns {string[]} các lý do không đạt; rỗng là đạt */
