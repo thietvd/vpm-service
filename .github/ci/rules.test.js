@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -228,16 +229,143 @@ test('ci.yml: typecheck và build chỉ được bỏ khi không chạy kiểm t
   }
 });
 
-test('ci.yml: job tổng luôn chạy, chờ đủ job, dùng luật của nhánh đích', () => {
+test('ci.yml: job tổng luôn chạy, chờ đủ job, nhận đủ biến', () => {
   for (const total of ['check', 'web']) {
-    const block = jobs[total];
-    assert.match(block, /^ {4}if: always\(\)$/m, total);
-    assert.ok(block.includes(`needs: [scope, ${NEEDED[total].join(', ')}]`), total);
-    assert.ok(block.includes('NEEDS: ${{ toJSON(needs) }}'), total);
-    assert.ok(block.includes(`node "$rules" verdict ${total}`), total);
+    assert.match(jobs[total], /^ {4}if: always\(\)$/m, total);
+    const needs = /^ {4}needs: \[(.*)\]$/m.exec(jobs[total])?.[1].split(', ');
+    assert.deepEqual(needs, ['scope', ...NEEDED[total]], total);
+    assert.match(jobs[total], /^ {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}$/m, total);
   }
   for (const job of ['scope', 'check', 'web']) {
-    assert.ok(jobs[job].includes('git show HEAD^1:.github/ci/rules.js >"$rules"'), job);
-    assert.ok(jobs[job].includes('fetch-depth: 2'), job);
+    assert.match(jobs[job], /^ {10}EVENT: \$\{\{ github\.event_name \}\}$/m, job);
+    assert.match(jobs[job], /^ {10}BRANCH: \$\{\{ github\.head_ref \}\}$/m, job);
+    // Thiếu dòng này thì commit gộp thử không có cha để so.
+    assert.match(jobs[job], /^ {10}fetch-depth: 2$/m, job);
+  }
+  assert.match(jobs.scope, /^ {6}mode: \$\{\{ steps\.scope\.outputs\.mode \}\}$/m);
+  assert.match(jobs.scope, /^ {6}- id: scope$/m);
+});
+
+// Chạy đúng đoạn lệnh của ci.yml trong một kho tạm có commit gộp thử như của GitHub.
+const RULES = readFileSync(path.join(here, 'rules.js'), 'utf8');
+const scriptOf = (job) =>
+  /^ {8}run: \|\n((?: {10}.*\n|\n)+)/m.exec(`${jobs[job]}\n`)[1].replaceAll(/^ {10}/gm, '');
+
+function withMergeCommit({ baseRules, prRules, file }, use) {
+  const temp = mkdtempSync(path.join(tmpdir(), 'vpm-ci-'));
+  const cwd = path.join(temp, 'repo');
+  const write = (name, text) => {
+    mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+    writeFileSync(path.join(cwd, name), text);
+  };
+  const git = (...args) => {
+    const config = ['user.name=t', 'user.email=t@example.com', 'core.hooksPath=/dev/null'];
+    const { status } = spawnSync('git', [...config.flatMap((c) => ['-c', c]), ...args], { cwd });
+    assert.equal(status, 0, args[0]);
+  };
+  const commit = (rules, name) => {
+    if (rules !== undefined) write('.github/ci/rules.js', rules);
+    write(name, 'x');
+    git('add', '-A');
+    git('commit', '-qm', 'x');
+  };
+  try {
+    mkdirSync(cwd);
+    git('init', '-qb', 'dich');
+    commit(baseRules, 'package.json');
+    git('checkout', '-qb', 'pr');
+    commit(prRules, file);
+    git('checkout', '-q', 'dich');
+    git('merge', '-q', '--no-ff', '-m', 'x', 'pr');
+    let count = 0;
+    use((job, env) => {
+      count += 1;
+      const output = path.join(temp, `out-${count}`);
+      writeFileSync(output, '');
+      const { status } = spawnSync('bash', ['-e', '-c', scriptOf(job)], {
+        cwd,
+        env: {
+          ...process.env,
+          RUNNER_TEMP: temp.replaceAll('\\', '/'),
+          GITHUB_OUTPUT: output.replaceAll('\\', '/'),
+          ...env,
+        },
+      });
+      return { ok: status === 0, output: readFileSync(output, 'utf8') };
+    });
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+// Luật của PR tự cho mình đạt: phân loại nào cũng là tài liệu, kết luận nào cũng đạt.
+const CHEAT = "if (process.argv[2] === 'mode') console.log('mode=docs');\n";
+const TRIALS = { 'gd2/1-doi-chung': 'trial-postgres', 'gd2/1-doi-chung-docker': 'trial-docker' };
+const event = (EVENT, BRANCH = '') => ({ EVENT, BRANCH });
+
+test('ci.yml chạy thật: dùng luật của nhánh đích, PR không tự cho mình đạt', () => {
+  withMergeCommit({ baseRules: RULES, prRules: CHEAT, file: 'a.ts' }, (step) => {
+    const full = event('pull_request', 'gd2/1');
+    assert.deepEqual(step('scope', full), { ok: true, output: 'mode=full\n' });
+    for (const total of ['check', 'web']) {
+      const verdict = (env, needs) => step(total, { ...env, NEEDS: JSON.stringify(needs) }).ok;
+      const [job] = NEEDED[total];
+      assert.equal(verdict(full, needsOf(total, 'full')), true, total);
+      const broken = needsOf(total, 'full', { [job]: { result: 'failure' } });
+      assert.equal(verdict(full, broken), false, total);
+      for (const [branch, mode] of Object.entries(TRIALS)) {
+        const trial = event('pull_request', branch);
+        assert.equal(step('scope', trial).output, `mode=${mode}\n`, branch);
+        assert.equal(verdict(trial, needsOf(total, mode)), false, `${total} ${branch}`);
+      }
+    }
+  });
+});
+
+test('ci.yml chạy thật: nhánh đích chưa có luật thì chạy đủ, vẫn cấm nhánh đối chứng', () => {
+  for (const prRules of [RULES, CHEAT, '']) {
+    withMergeCommit({ prRules, file: 'docs/a.md' }, (step) => {
+      for (const branch of ['gd2/1', ...Object.keys(TRIALS)]) {
+        const env = event('pull_request', branch);
+        assert.deepEqual(step('scope', env), { ok: true, output: 'mode=full\n' }, branch);
+        for (const total of ['check', 'web']) {
+          const verdict = (needs) => step(total, { ...env, NEEDS: JSON.stringify(needs) }).ok;
+          assert.equal(verdict(needsOf(total, 'full')), branch === 'gd2/1', `${total} ${branch}`);
+          const skipped = needsOf(total, 'full', { [NEEDED[total][0]]: { result: 'skipped' } });
+          assert.equal(verdict(skipped), false, `${total} ${branch} bỏ qua`);
+        }
+      }
+    });
+  }
+});
+
+test('ci.yml chạy thật: PR tài liệu, sau khi gộp, chế độ lạ, không đọc được nhánh đích', () => {
+  withMergeCommit({ baseRules: RULES, file: 'docs/a.md' }, (step) => {
+    assert.equal(step('scope', event('pull_request', 'gd2/1')).output, 'mode=docs\n');
+    for (const branch of ['', 'gd2/1-doi-chung']) {
+      assert.equal(step('scope', event('push', branch)).output, 'mode=full\n', branch);
+    }
+    for (const total of ['check', 'web']) {
+      const verdict = (mode) =>
+        step(total, { ...event('push'), NEEDS: JSON.stringify(needsOf(total, mode)) }).ok;
+      assert.deepEqual([verdict('full'), verdict('trial-docker')], [true, false], total);
+    }
+    // GIT_DIR sai: git hỏng ở mọi lệnh.
+    const noGit = { ...event('pull_request', 'gd2/1'), GIT_DIR: '/khong-co' };
+    assert.deepEqual(step('scope', noGit), { ok: false, output: '' });
+    for (const total of ['check', 'web']) {
+      const NEEDS = JSON.stringify(needsOf(total, 'full'));
+      assert.equal(step(total, { ...noGit, NEEDS }).ok, false, total);
+    }
+  });
+  for (const mode of ['DOCS', 'TRIAL-DOCKER', '']) {
+    const baseRules = `console.log('mode=${mode}');\n`;
+    withMergeCommit({ baseRules, file: 'a.ts' }, (step) => {
+      assert.deepEqual(
+        step('scope', event('pull_request', 'gd2/1')),
+        { ok: false, output: '' },
+        mode,
+      );
+    });
   }
 });

@@ -29,18 +29,29 @@ jobs:
           # Tên nhánh do người mở PR đặt, nên đi qua biến chứ không ghép vào lệnh.
           BRANCH: ${{ github.head_ref }}
         run: |
-          set -o pipefail
           rules=$RUNNER_TEMP/rules.mjs
           files=$RUNNER_TEMP/files
-          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:.github/ci/rules.js 2>/dev/null; then
+          if [ "$EVENT" = pull_request ]; then
+            # Không đọc được nhánh đích thì job này hỏng, không dùng luật của PR thay vào.
+            found=$(git ls-tree --name-only HEAD^1 .github/ci/rules.js)
+            if [ -z "$found" ]; then
+              echo 'Nhánh đích chưa có luật: chạy đủ'
+              echo mode=full >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
             git show HEAD^1:.github/ci/rules.js >"$rules"
             git diff --name-only --no-renames -z HEAD^1 HEAD >"$files"
           else
-            # Sau khi gộp, hoặc nhánh đích chưa có luật: danh sách trống thì chạy đủ, nhánh đối chứng vẫn bị cấm gộp.
             cp .github/ci/rules.js "$rules"
             : >"$files"
           fi
-          node "$rules" mode "$EVENT" "$BRANCH" <"$files" | tee -a "$GITHUB_OUTPUT"
+          mode=$(node "$rules" mode "$EVENT" "$BRANCH" <"$files")
+          # `contains` của GitHub không phân biệt hoa thường, nên chỉ nhận đúng bốn giá trị này.
+          case "$mode" in
+            mode=full | mode=docs | mode=trial-postgres | mode=trial-docker) ;;
+            *) echo 'Chế độ lạ'; exit 1 ;;
+          esac
+          echo "$mode" | tee -a "$GITHUB_OUTPUT"
 
   check-static:
     needs: scope
@@ -104,10 +115,18 @@ jobs:
           fetch-depth: 2
       - env:
           EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.head_ref }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           rules=$RUNNER_TEMP/rules.mjs
-          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:.github/ci/rules.js 2>/dev/null; then
+          if [ "$EVENT" = pull_request ]; then
+            found=$(git ls-tree --name-only HEAD^1 .github/ci/rules.js)
+            if [ -z "$found" ]; then
+              # Nhánh đích chưa có luật: mọi job đã chạy đủ, phải xanh hết; nhánh đối chứng vẫn không được gộp.
+              case "$BRANCH" in *doi-chung*) exit 1 ;; esac
+              node -e 'process.exit(Object.values(JSON.parse(process.env.NEEDS)).every((job) => job.result === "success") ? 0 : 1)'
+              exit 0
+            fi
             git show HEAD^1:.github/ci/rules.js >"$rules"
           else
             cp .github/ci/rules.js "$rules"
@@ -159,10 +178,18 @@ jobs:
           fetch-depth: 2
       - env:
           EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.head_ref }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           rules=$RUNNER_TEMP/rules.mjs
-          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:.github/ci/rules.js 2>/dev/null; then
+          if [ "$EVENT" = pull_request ]; then
+            found=$(git ls-tree --name-only HEAD^1 .github/ci/rules.js)
+            if [ -z "$found" ]; then
+              # Nhánh đích chưa có luật: mọi job đã chạy đủ, phải xanh hết; nhánh đối chứng vẫn không được gộp.
+              case "$BRANCH" in *doi-chung*) exit 1 ;; esac
+              node -e 'process.exit(Object.values(JSON.parse(process.env.NEEDS)).every((job) => job.result === "success") ? 0 : 1)'
+              exit 0
+            fi
             git show HEAD^1:.github/ci/rules.js >"$rules"
           else
             cp .github/ci/rules.js "$rules"
