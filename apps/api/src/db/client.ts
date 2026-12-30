@@ -209,7 +209,7 @@ export async function countPendingMigrations(
  */
 function withoutTransactionControl(migrations: MigrationMeta[]): MigrationMeta[] {
   const wrap = (text: string) =>
-    text;
+    `DO ${pg.escapeLiteral(`BEGIN EXECUTE ${pg.escapeLiteral(text)}; END`)}`;
   return migrations.map((migration) => ({ ...migration, sql: migration.sql.map(wrap) }));
 }
 
