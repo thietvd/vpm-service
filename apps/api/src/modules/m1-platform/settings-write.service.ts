@@ -27,7 +27,6 @@ export class SettingsWriteService {
   async update(values: SystemSettingsPatch, caller: WriteCaller): Promise<SystemSettingsResponse> {
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
       await setTransactionTimeout(tx, SETTINGS_TX_TIMEOUT_MS);
-      await setTransactionLockTimeout(tx, this.env.adminLockTimeoutMs);
       await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.M1_SETTINGS_WRITE);
       await this.callerVerification.verifyWriterInTx(tx, caller, 'settings.manage');
       await this.settingsService.setManyInTx(tx, caller.actor, values, {
