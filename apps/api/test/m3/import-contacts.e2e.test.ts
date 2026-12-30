@@ -3,6 +3,7 @@ import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { ApiError } from '../../src/common/errors.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -365,50 +366,54 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
 
     // Trap 1: exact audit_log check (new contact C2 fields + batched equipment_contact links for C1 & C2)
     const auditReal = await getAuditAfter(testApp, auditBeforeReal);
-    expect(auditReal).toEqual([
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'C2',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'MALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000124',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqM1!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(c1!.id),
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqM1!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(c2.id),
-      },
-    ]);
+    expectSafeEqual(
+      auditReal,
+      [
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'C2',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'MALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000124',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqM1!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(c1!.id),
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqM1!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(c2.id),
+        },
+      ],
+      'contact import must audit new contact C2 and equipment_contact links',
+    );
 
     // 2. Missing mobile_phone -> VALIDATION_FAILED at mobile_phone, nothing created/linked
     const auditBeforeBad = await getMaxAuditId(testApp);
@@ -547,78 +552,82 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .where(eq(equipmentContacts.equipment_id, eq00123!.id))
       .orderBy(asc(equipmentContacts.contact_id));
     expect(eq00123Links.map((l) => l.contact_id)).toEqual([cZ1!.id, cZ2!.id]);
-    expect(await getAuditAfter(testApp, auditBeforeZeros)).toEqual([
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'C-Z1',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'MALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000191',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'C-Z2',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'FEMALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000192',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eq00123!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(cZ1!.id),
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eq00123!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(cZ2!.id),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeZeros),
+      [
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'C-Z1',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'MALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000191',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'C-Z2',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'FEMALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000192',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eq00123!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(cZ1!.id),
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eq00123!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(cZ2!.id),
+        },
+      ],
+      'leading-zero S/N contact import must audit both contacts and links',
+    );
 
     // 5. Item 10 (Astra 4): "' 'SN01" -> VALIDATION_FAILED at equipment_serial_no, nothing created/linked
     const auditBeforeQuote = await getMaxAuditId(testApp);
@@ -716,43 +725,47 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .where(eq(contacts.name, 'Contact 200'));
     expect(created200).toBeDefined();
     // Item 12: exact full audit_log array for Contact 200 creation + link (Contact 201 rejected)
-    expect(await getAuditAfter(testApp, auditBeforeLimit)).toEqual([
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'Contact 200',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'MALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000200',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqM1!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(created200!.id),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeLimit),
+      [
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'Contact 200',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'MALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000200',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqM1!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(created200!.id),
+        },
+      ],
+      'max-200 contact import must audit only Contact 200 creation and link',
+    );
   });
 
   it('rolls back entire transaction across all tables AFTER contacts and equipment_contact links are written (Item 4)', async () => {

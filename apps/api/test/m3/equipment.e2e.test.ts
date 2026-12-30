@@ -9,6 +9,7 @@ import type {
 import { asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { StationsService } from '../../src/modules/m1-platform/stations.service.js';
 import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
@@ -487,7 +488,8 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
 
     // Unfiltered audit_log capture (id > maxBeforePut) catches any extra row on any entity/entity_id
     const addedAfterPut = await getAuditRowsAfter(testApp.db, maxBeforePut);
-    expect(normalizeAuditRows(addedAfterPut)).toEqual(
+    expectSafeEqual(
+      normalizeAuditRows(addedAfterPut),
       normalizeAuditRows([
         {
           entity: 'equipment',
@@ -511,6 +513,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
           new_value: 'CDM New',
         },
       ]),
+      'PUT /equipment must audit branch_id, contract_no, and model changes',
     );
 
     // Unchanged PUT -> 0 new audit rows across entire audit_log
@@ -759,7 +762,8 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       contactA2Id,
     ]);
     const attachAuditRows = await getAuditRowsAfter(testApp.db, maxBeforeAttach);
-    expect(normalizeAuditRows(attachAuditRows)).toEqual(
+    expectSafeEqual(
+      normalizeAuditRows(attachAuditRows),
       normalizeAuditRows([
         {
           entity: 'equipment_contact',
@@ -776,6 +780,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
           new_value: String(contactA2Id),
         },
       ]),
+      'attaching contacts must audit both equipment_contact rows',
     );
 
     // Detach A1 ([A1, A2] -> [A2]) -> exact 1 audit row across entire audit_log
@@ -788,15 +793,19 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(setContacts2.status).toBe(200);
     expect((setContacts2.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
     const detachAuditRows = await getAuditRowsAfter(testApp.db, maxBeforeDetach);
-    expect(normalizeAuditRows(detachAuditRows)).toEqual([
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqVtm1.id),
-        field: 'contact_id',
-        old_value: String(contactA1Id),
-        new_value: null,
-      },
-    ]);
+    expectSafeEqual(
+      normalizeAuditRows(detachAuditRows),
+      [
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqVtm1.id),
+          field: 'contact_id',
+          old_value: String(contactA1Id),
+          new_value: null,
+        },
+      ],
+      'detaching contact A1 must audit one removal row',
+    );
 
     const getContacts = await request(server)
       .get(`/api/v1/equipment/${eqVtm1.id}/contacts`)
@@ -812,7 +821,8 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     const contactLogs = normalizeAuditRows(
       (eqLogRes.body as Page<AuditLogDto>).items.filter((r) => r.entity === 'equipment_contact'),
     );
-    expect(contactLogs).toEqual(
+    expectSafeEqual(
+      contactLogs,
       normalizeAuditRows([
         {
           entity: 'equipment_contact',
@@ -836,6 +846,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
           new_value: null,
         },
       ]),
+      'GET /equipment/:id/log must return exact equipment_contact audit rows',
     );
   });
 
@@ -864,15 +875,19 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ contact_ids: [contactA1Id], base_contact_ids: [] });
     expect(linkRes.status).toBe(200);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeLink))).toEqual([
-      {
-        entity: 'equipment_contact',
-        entity_id: String(id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(contactA1Id),
-      },
-    ]);
+    expectSafeEqual(
+      normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeLink)),
+      [
+        {
+          entity: 'equipment_contact',
+          entity_id: String(id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(contactA1Id),
+        },
+      ],
+      'linking contact A1 must audit one equipment_contact row',
+    );
 
     // PUT keeping the SAME customer_id while contacts are linked -> 200, contacts preserved, exact audit row
     const maxBeforeSameCust = await getMaxAuditId(testApp.db);
@@ -898,15 +913,19 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect((sameCustPut.body as EquipmentDetailDto).contacts.map((c) => c.id)).toEqual([
       contactA1Id,
     ]);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeSameCust))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(id),
-        field: 'model',
-        old_value: null,
-        new_value: 'Same Customer Update',
-      },
-    ]);
+    expectSafeEqual(
+      normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeSameCust)),
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(id),
+          field: 'model',
+          old_value: null,
+          new_value: 'Same Customer Update',
+        },
+      ],
+      'same-customer PUT must audit only the model change',
+    );
 
     const maxBeforeBlocked = await getMaxAuditId(testApp.db);
 
@@ -953,15 +972,19 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ contact_ids: [], base_contact_ids: [contactA1Id] });
     expect(unlinkRes.status).toBe(200);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeUnlink))).toEqual([
-      {
-        entity: 'equipment_contact',
-        entity_id: String(id),
-        field: 'contact_id',
-        old_value: String(contactA1Id),
-        new_value: null,
-      },
-    ]);
+    expectSafeEqual(
+      normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeUnlink)),
+      [
+        {
+          entity: 'equipment_contact',
+          entity_id: String(id),
+          field: 'contact_id',
+          old_value: String(contactA1Id),
+          new_value: null,
+        },
+      ],
+      'unlinking contact A1 must audit one removal row',
+    );
 
     const maxBeforeAllowed = await getMaxAuditId(testApp.db);
     const allowedChange = await request(server)
@@ -979,15 +1002,19 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       });
     expect(allowedChange.status).toBe(200);
     expect((allowedChange.body as EquipmentDetailDto).customer_id).toBe(customerBId);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeAllowed))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(id),
-        field: 'customer_id',
-        old_value: String(customerAId),
-        new_value: String(customerBId),
-      },
-    ]);
+    expectSafeEqual(
+      normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeAllowed)),
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(id),
+          field: 'customer_id',
+          old_value: String(customerAId),
+          new_value: String(customerBId),
+        },
+      ],
+      'changing customer_id after unlinking must audit customer_id change',
+    );
   });
 
   it('13V-11: a PUT may keep an inactive sla_level_id but never newly assign one (#166)', async () => {

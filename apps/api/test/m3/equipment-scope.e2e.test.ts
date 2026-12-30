@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { readSheet } from 'read-excel-file/node';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { contacts } from '../../src/modules/m2-customers/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
@@ -203,14 +204,25 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         and(eq(auditLog.entity, 'equipment_contact'), eq(auditLog.entity_id, String(eqHn1Id))),
       );
     expect(contactAudits).toHaveLength(1);
-    expect(contactAudits[0]).toMatchObject({
-      entity: 'equipment_contact',
-      entity_id: String(eqHn1Id),
-      field: 'contact_id',
-      old_value: null,
-      new_value: String(contactId),
-      user_id: coordHn.id,
-    });
+    expectSafeEqual(
+      contactAudits[0] && {
+        entity: contactAudits[0].entity,
+        entity_id: contactAudits[0].entity_id,
+        field: contactAudits[0].field,
+        old_value: contactAudits[0].old_value,
+        new_value: contactAudits[0].new_value,
+        user_id: contactAudits[0].user_id,
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: String(eqHn1Id),
+        field: 'contact_id',
+        old_value: null,
+        new_value: String(contactId),
+        user_id: coordHn.id,
+      },
+      'equipment_contact audit row must match HN link',
+    );
 
     // COORD PUT /equipment/{id}/contacts for HCM -> 404
     const coordContactsHcm = await request(server)

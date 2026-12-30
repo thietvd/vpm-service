@@ -5,6 +5,7 @@ import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { ApiError } from '../../src/common/errors.js';
 import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
 import { auditLog, catalogs, roles } from '../../src/modules/m1-platform/schema.js';
@@ -440,36 +441,40 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .where(eq(equipment.serial_no, 'M-LONG-LBL'));
     expect(longEq?.equipment_type).toBe('LONG_LBL_1');
     // Item 3: full 5-field audit_log assertion for M-LONG-LBL
-    expect(await getAuditAfter(f.testApp, auditBeforeLongLbl)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(longEq!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-LONG-LBL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(longEq!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'LONG_LBL_1',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(longEq!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(longEq!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeLongLbl),
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(longEq!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-LONG-LBL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(longEq!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'LONG_LBL_1',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(longEq!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(longEq!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'M-LONG-LBL import must emit expected equipment audit rows',
+    );
   });
 
   it('enforces equipment.manage, customer.manage for create_missing_branches, and sensitive field permissions (incl. APP source)', async () => {
@@ -531,43 +536,47 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-PERM-1'));
-    expect(await getAuditAfter(f.testApp, auditBeforeOmit)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm1!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-PERM-1',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm1!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm1!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm1!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(cnCu!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm1!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeOmit),
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm1!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-PERM-1',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm1!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm1!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm1!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(cnCu!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm1!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'M-PERM-1 import must emit expected equipment audit rows',
+    );
 
     // Send create_missing_branches=false -> succeeds
     const falseRes = await postEquipmentImport(f.testApp, importer, fileOldBranch, {
@@ -668,57 +677,61 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-PERM-2'));
-    expect(await getAuditAfter(f.testApp, auditBeforeNewBr)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(cnMoi!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(cnMoi!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN Mới',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm2!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-PERM-2',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm2!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm2!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm2!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(cnMoi!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mPerm2!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeNewBr),
+      [
+        {
+          entity: 'branch',
+          entity_id: String(cnMoi!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'branch',
+          entity_id: String(cnMoi!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'CN Mới',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm2!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-PERM-2',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm2!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm2!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm2!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(cnMoi!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mPerm2!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'new-branch import must audit CN Moi and M-PERM-2 rows',
+    );
     // Ensure role table still intact
     expect((await f.testApp.db.select().from(roles)).length).toBeGreaterThan(0);
   });
@@ -800,36 +813,40 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(m1?.branch_id).toBeNull();
     expect(m1?.sla_level_id).toBeNull();
     // Item 12: exact full audit_log array for M1 creation
-    expect(await getAuditAfter(f.testApp, auditBeforeCreate)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(m1!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M1',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(m1!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(m1!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(m1!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeCreate),
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(m1!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M1',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(m1!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(m1!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(m1!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'M1 creation must audit expected equipment rows',
+    );
 
     // Attach CN Cũ + model 'A' + status IN_USE to M1 via DB update, then test blank branch_name & update preservation (dry_run + real)
     await f.testApp.db
@@ -883,15 +900,19 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(m1After?.model).toBe('A');
     expect(m1After?.equipment_status).toBe('SUSPENDED_SERVICE');
     // Trap 1: exact full audit_log diff array (NO branch_id change!)
-    expect(await getAuditAfter(f.testApp, auditBeforeUpdate)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(m1!.id),
-        field: 'equipment_status',
-        old_value: 'IN_USE',
-        new_value: 'SUSPENDED_SERVICE',
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeUpdate),
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(m1!.id),
+          field: 'equipment_status',
+          old_value: 'IN_USE',
+          new_value: 'SUSPENDED_SERVICE',
+        },
+      ],
+      'M1 update with blank branch_name must audit only equipment_status',
+    );
 
     // 2. Item 10 (Astra 4): "' 'SN01" still starts with "'" after normalizeText -> VALIDATION_FAILED (no lookup/write);
     //    "''00123" normalizes to "00123" and succeeds; verbatim bios_password & Task 7 limits (price >= 0, BIOS <= 256)
@@ -1517,43 +1538,47 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(brHoiSoAAfter?.address).toBe('Addr A');
     expect(brHoiSoAAfter?.type).toBe('ONSITE');
     // Item 3: full 5-field audit_log assertion for M-HS-1 (no branch created/updated)
-    expect(await getAuditAfter(f.testApp, auditBeforeHs1)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(mHs1!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-HS-1',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mHs1!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mHs1!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mHs1!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(brHoiSoA!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mHs1!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeHs1),
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(mHs1!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-HS-1',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mHs1!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mHs1!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mHs1!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(brHoiSoA!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mHs1!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'M-HS-1 import must audit only equipment rows without branch changes',
+    );
 
     // Add duplicate "HỘI SỞ" to KH A -> REF_AMBIGUOUS even with create_missing_branches=true (dry_run + real)
     await f.testApp.db
@@ -1674,92 +1699,96 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
 
     // Item 12: exact FULL audit_log array (no filtering) — 1 branch created + 2 equipment creations
     const auditAfterOn = await getAuditAfter(f.testApp, auditBeforeOn);
-    expect(auditAfterOn).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(createdCnA!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(createdCnA!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN A',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna1!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-CNA-1',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna1!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna1!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna1!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(createdCnA!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna1!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna2!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-CNA-2',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna2!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna2!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna2!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(createdCnA!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mCna2!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      auditAfterOn,
+      [
+        {
+          entity: 'branch',
+          entity_id: String(createdCnA!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'branch',
+          entity_id: String(createdCnA!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'CN A',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna1!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-CNA-1',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna1!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna1!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna1!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(createdCnA!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna1!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna2!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-CNA-2',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna2!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna2!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna2!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(createdCnA!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna2!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'two-machine new-branch import must audit 1 branch and 2 equipments',
+    );
 
     // 3. Same new branch name "CN Chung" under KH A and KH B -> 2 branches_created (dry_run + real) + explicit customer_id/branch_id assertions
     const twoCustomersBuf = await buildXlsx(
@@ -1836,106 +1865,110 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(mChungB?.branch_id).toBe(branchB!.id);
     expect(branchA!.id).not.toBe(branchB!.id);
     // Item 12: exact FULL audit_log array for 2 branches + 2 equipments
-    expect(await getAuditAfter(f.testApp, auditBeforeTwoCust)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(branchA!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(branchA!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN Chung',
-      },
-      {
-        entity: 'branch',
-        entity_id: String(branchB!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custBId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(branchB!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN Chung',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungA!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-CHUNG-A',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungA!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungA!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungA!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(branchA!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungA!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungB!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-CHUNG-B',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungB!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungB!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custBId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungB!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(branchB!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mChungB!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeTwoCust),
+      [
+        {
+          entity: 'branch',
+          entity_id: String(branchA!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'branch',
+          entity_id: String(branchA!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'CN Chung',
+        },
+        {
+          entity: 'branch',
+          entity_id: String(branchB!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custBId),
+        },
+        {
+          entity: 'branch',
+          entity_id: String(branchB!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'CN Chung',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungA!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-CHUNG-A',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungA!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungA!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungA!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(branchA!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungA!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungB!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-CHUNG-B',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungB!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungB!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custBId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungB!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(branchB!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mChungB!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'two-customer same-branch-name import must audit 2 branches and 2 equipments',
+    );
 
     // 4. Branch type validation: deactivate TEST, test XYZ (UNKNOWN), TEST (INACTIVE), 2 (OFFSITE, addr NULL) (dry_run + real)
     await f.testApp.db.update(catalogs).set({ active: false }).where(eq(catalogs.code, 'TEST'));
@@ -2033,64 +2066,68 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-BT-3'));
     // Item 3: full 5-field audit_log assertion for CN TypeErr + M-BT-3
-    expect(await getAuditAfter(f.testApp, auditBeforeBt)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(createdBt!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(createdBt!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN TypeErr',
-      },
-      {
-        entity: 'branch',
-        entity_id: String(createdBt!.id),
-        field: 'type',
-        old_value: null,
-        new_value: 'OFFSITE',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mBt3!.id),
-        field: 'serial_no',
-        old_value: null,
-        new_value: 'M-BT-3',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mBt3!.id),
-        field: 'equipment_type',
-        old_value: null,
-        new_value: 'I60XL',
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mBt3!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mBt3!.id),
-        field: 'branch_id',
-        old_value: null,
-        new_value: String(createdBt!.id),
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(mBt3!.id),
-        field: 'station_id',
-        old_value: null,
-        new_value: String(f.hnId),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeBt),
+      [
+        {
+          entity: 'branch',
+          entity_id: String(createdBt!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'branch',
+          entity_id: String(createdBt!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'CN TypeErr',
+        },
+        {
+          entity: 'branch',
+          entity_id: String(createdBt!.id),
+          field: 'type',
+          old_value: null,
+          new_value: 'OFFSITE',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mBt3!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-BT-3',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mBt3!.id),
+          field: 'equipment_type',
+          old_value: null,
+          new_value: 'I60XL',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mBt3!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(f.custAId),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mBt3!.id),
+          field: 'branch_id',
+          old_value: null,
+          new_value: String(createdBt!.id),
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mBt3!.id),
+          field: 'station_id',
+          old_value: null,
+          new_value: String(f.hnId),
+        },
+      ],
+      'branch-type-error import must audit CN TypeErr and M-BT-3 only',
+    );
 
     // Reactivate TEST and verify legacy '1', label_en 'Offsite', legacy '3' -> ONSITE, OFFSITE, TEST (dry_run + real)
     await f.testApp.db.update(catalogs).set({ active: true }).where(eq(catalogs.code, 'TEST'));
@@ -2180,76 +2217,80 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-BT-OK3'));
     // Item 3: full 5-field audit_log assertion for CN T1..T3 + M-BT-OK1..OK3
-    expect(await getAuditAfter(f.testApp, auditBeforeBtOk)).toEqual([
-      ...[
-        { br: b1!, name: 'CN T1', type: 'ONSITE' },
-        { br: b2!, name: 'CN T2', type: 'OFFSITE' },
-        { br: b3!, name: 'CN T3', type: 'TEST' },
-      ].flatMap(({ br, name, type }) => [
-        {
-          entity: 'branch',
-          entity_id: String(br.id),
-          field: 'customer_id',
-          old_value: null,
-          new_value: String(f.custAId),
-        },
-        {
-          entity: 'branch',
-          entity_id: String(br.id),
-          field: 'name',
-          old_value: null,
-          new_value: name,
-        },
-        {
-          entity: 'branch',
-          entity_id: String(br.id),
-          field: 'type',
-          old_value: null,
-          new_value: type,
-        },
-      ]),
-      ...[
-        { eqRow: mBtOk1!, sn: 'M-BT-OK1', brId: b1!.id },
-        { eqRow: mBtOk2!, sn: 'M-BT-OK2', brId: b2!.id },
-        { eqRow: mBtOk3!, sn: 'M-BT-OK3', brId: b3!.id },
-      ].flatMap(({ eqRow, sn, brId }) => [
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'serial_no',
-          old_value: null,
-          new_value: sn,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'equipment_type',
-          old_value: null,
-          new_value: 'I60XL',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'customer_id',
-          old_value: null,
-          new_value: String(f.custAId),
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'branch_id',
-          old_value: null,
-          new_value: String(brId),
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'station_id',
-          old_value: null,
-          new_value: String(f.hnId),
-        },
-      ]),
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeBtOk),
+      [
+        ...[
+          { br: b1!, name: 'CN T1', type: 'ONSITE' },
+          { br: b2!, name: 'CN T2', type: 'OFFSITE' },
+          { br: b3!, name: 'CN T3', type: 'TEST' },
+        ].flatMap(({ br, name, type }) => [
+          {
+            entity: 'branch',
+            entity_id: String(br.id),
+            field: 'customer_id',
+            old_value: null,
+            new_value: String(f.custAId),
+          },
+          {
+            entity: 'branch',
+            entity_id: String(br.id),
+            field: 'name',
+            old_value: null,
+            new_value: name,
+          },
+          {
+            entity: 'branch',
+            entity_id: String(br.id),
+            field: 'type',
+            old_value: null,
+            new_value: type,
+          },
+        ]),
+        ...[
+          { eqRow: mBtOk1!, sn: 'M-BT-OK1', brId: b1!.id },
+          { eqRow: mBtOk2!, sn: 'M-BT-OK2', brId: b2!.id },
+          { eqRow: mBtOk3!, sn: 'M-BT-OK3', brId: b3!.id },
+        ].flatMap(({ eqRow, sn, brId }) => [
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'serial_no',
+            old_value: null,
+            new_value: sn,
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'equipment_type',
+            old_value: null,
+            new_value: 'I60XL',
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'customer_id',
+            old_value: null,
+            new_value: String(f.custAId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'branch_id',
+            old_value: null,
+            new_value: String(brId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'station_id',
+            old_value: null,
+            new_value: String(f.hnId),
+          },
+        ]),
+      ],
+      'branch-type-ok import must audit CN T1..T3 and M-BT-OK1..OK3',
+    );
   });
 
   it('Ca gộp D52: merges branch_address & branch_type independently by ascending Excel row order and emits BRANCH_VALUE_MISMATCH warnings', async () => {
@@ -2363,73 +2404,77 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     const gEqs1 = await f1.testApp.db.select().from(equipment).orderBy(asc(equipment.id));
     expect(gEqs1.map((e) => e.serial_no)).toEqual(['G1', 'G2', 'G3', 'G4']);
     // Item 12: exact FULL audit_log array for Ca gộp D52 (1 branch + 4 equipments)
-    expect(await getAuditAfter(f1.testApp, auditBeforeReal1)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(br1!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f1.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(br1!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN A',
-      },
-      {
-        entity: 'branch',
-        entity_id: String(br1!.id),
-        field: 'address',
-        old_value: null,
-        new_value: 'Phố A',
-      },
-      {
-        entity: 'branch',
-        entity_id: String(br1!.id),
-        field: 'type',
-        old_value: null,
-        new_value: 'ONSITE',
-      },
-      ...gEqs1.flatMap((eqRow) => [
+    expectSafeEqual(
+      await getAuditAfter(f1.testApp, auditBeforeReal1),
+      [
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'serial_no',
-          old_value: null,
-          new_value: eqRow.serial_no,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'equipment_type',
-          old_value: null,
-          new_value: 'I60XL',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
+          entity: 'branch',
+          entity_id: String(br1!.id),
           field: 'customer_id',
           old_value: null,
           new_value: String(f1.custAId),
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'branch_id',
+          entity: 'branch',
+          entity_id: String(br1!.id),
+          field: 'name',
           old_value: null,
-          new_value: String(br1!.id),
+          new_value: 'CN A',
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'station_id',
+          entity: 'branch',
+          entity_id: String(br1!.id),
+          field: 'address',
           old_value: null,
-          new_value: String(f1.hnId),
+          new_value: 'Phố A',
         },
-      ]),
-    ]);
+        {
+          entity: 'branch',
+          entity_id: String(br1!.id),
+          field: 'type',
+          old_value: null,
+          new_value: 'ONSITE',
+        },
+        ...gEqs1.flatMap((eqRow) => [
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'serial_no',
+            old_value: null,
+            new_value: eqRow.serial_no,
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'equipment_type',
+            old_value: null,
+            new_value: 'I60XL',
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'customer_id',
+            old_value: null,
+            new_value: String(f1.custAId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'branch_id',
+            old_value: null,
+            new_value: String(br1!.id),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'station_id',
+            old_value: null,
+            new_value: String(f1.hnId),
+          },
+        ]),
+      ],
+      'D52 merge import must audit 1 branch and 4 equipments',
+    );
   });
 
   it('Ca gộp D52 (swapped rows): chooses first non-empty values after swapping row 2 & row 5', async () => {
@@ -2555,73 +2600,77 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     // #284: new equipment rows are inserted in ascending serial_no order to avoid deadlocks.
     expect(gEqs2.map((e) => e.serial_no)).toEqual(['G1', 'G2', 'G3', 'G4']);
     // Item 3: full 5-field audit_log assertion for swapped Ca gộp D52
-    expect(await getAuditAfter(f2.testApp, auditBeforeSwapped)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(br2!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f2.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(br2!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN A',
-      },
-      {
-        entity: 'branch',
-        entity_id: String(br2!.id),
-        field: 'address',
-        old_value: null,
-        new_value: 'Phố B',
-      },
-      {
-        entity: 'branch',
-        entity_id: String(br2!.id),
-        field: 'type',
-        old_value: null,
-        new_value: 'OFFSITE',
-      },
-      ...gEqs2.flatMap((eqRow) => [
+    expectSafeEqual(
+      await getAuditAfter(f2.testApp, auditBeforeSwapped),
+      [
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'serial_no',
-          old_value: null,
-          new_value: eqRow.serial_no,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'equipment_type',
-          old_value: null,
-          new_value: 'I60XL',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
+          entity: 'branch',
+          entity_id: String(br2!.id),
           field: 'customer_id',
           old_value: null,
           new_value: String(f2.custAId),
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'branch_id',
+          entity: 'branch',
+          entity_id: String(br2!.id),
+          field: 'name',
           old_value: null,
-          new_value: String(br2!.id),
+          new_value: 'CN A',
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'station_id',
+          entity: 'branch',
+          entity_id: String(br2!.id),
+          field: 'address',
           old_value: null,
-          new_value: String(f2.hnId),
+          new_value: 'Phố B',
         },
-      ]),
-    ]);
+        {
+          entity: 'branch',
+          entity_id: String(br2!.id),
+          field: 'type',
+          old_value: null,
+          new_value: 'OFFSITE',
+        },
+        ...gEqs2.flatMap((eqRow) => [
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'serial_no',
+            old_value: null,
+            new_value: eqRow.serial_no,
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'equipment_type',
+            old_value: null,
+            new_value: 'I60XL',
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'customer_id',
+            old_value: null,
+            new_value: String(f2.custAId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'branch_id',
+            old_value: null,
+            new_value: String(br2!.id),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'station_id',
+            old_value: null,
+            new_value: String(f2.hnId),
+          },
+        ]),
+      ],
+      'D52 swapped import must audit branch with Pho B/OFFSITE and 4 equipments',
+    );
   });
 
   it('Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error', async () => {
@@ -2771,59 +2820,63 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     const [eqC1] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C1'));
     const [eqC2] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C2'));
     // Item 3: full 5-field audit_log assertion for voReal (CN A + C1 + C2)
-    expect(await getAuditAfter(f.testApp, auditBeforeVoReal)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(cnA!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(cnA!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN A',
-      },
-      ...[eqC1!, eqC2!].flatMap((eqRow) => [
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeVoReal),
+      [
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'serial_no',
-          old_value: null,
-          new_value: eqRow.serial_no,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'equipment_type',
-          old_value: null,
-          new_value: 'I60XL',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
+          entity: 'branch',
+          entity_id: String(cnA!.id),
           field: 'customer_id',
           old_value: null,
           new_value: String(f.custAId),
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'branch_id',
+          entity: 'branch',
+          entity_id: String(cnA!.id),
+          field: 'name',
           old_value: null,
-          new_value: String(cnA!.id),
+          new_value: 'CN A',
         },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'station_id',
-          old_value: null,
-          new_value: String(f.hnId),
-        },
-      ]),
-    ]);
+        ...[eqC1!, eqC2!].flatMap((eqRow) => [
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'serial_no',
+            old_value: null,
+            new_value: eqRow.serial_no,
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'equipment_type',
+            old_value: null,
+            new_value: 'I60XL',
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'customer_id',
+            old_value: null,
+            new_value: String(f.custAId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'branch_id',
+            old_value: null,
+            new_value: String(cnA!.id),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'station_id',
+            old_value: null,
+            new_value: String(f.hnId),
+          },
+        ]),
+      ],
+      'VALID_ONLY import must audit CN A, C1, and C2 only',
+    );
 
     // 6. Drop row 4 and run ALL_OR_NOTHING on fresh machines (dry_run + real) -> succeeds like VALID_ONLY
     const cleanAonBuf = await buildXlsx(
@@ -2873,59 +2926,63 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     const [eqC4] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C4'));
     const [eqC5] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'C5'));
     // Item 3: full 5-field audit_log assertion for aonOk (CN C + C4 + C5)
-    expect(await getAuditAfter(f.testApp, auditBeforeAonOk)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(cnC!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(cnC!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN C',
-      },
-      ...[eqC4!, eqC5!].flatMap((eqRow) => [
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeAonOk),
+      [
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'serial_no',
-          old_value: null,
-          new_value: eqRow.serial_no,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'equipment_type',
-          old_value: null,
-          new_value: 'I60XL',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
+          entity: 'branch',
+          entity_id: String(cnC!.id),
           field: 'customer_id',
           old_value: null,
           new_value: String(f.custAId),
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'branch_id',
+          entity: 'branch',
+          entity_id: String(cnC!.id),
+          field: 'name',
           old_value: null,
-          new_value: String(cnC!.id),
+          new_value: 'CN C',
         },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'station_id',
-          old_value: null,
-          new_value: String(f.hnId),
-        },
-      ]),
-    ]);
+        ...[eqC4!, eqC5!].flatMap((eqRow) => [
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'serial_no',
+            old_value: null,
+            new_value: eqRow.serial_no,
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'equipment_type',
+            old_value: null,
+            new_value: 'I60XL',
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'customer_id',
+            old_value: null,
+            new_value: String(f.custAId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'branch_id',
+            old_value: null,
+            new_value: String(cnC!.id),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'station_id',
+            old_value: null,
+            new_value: String(f.hnId),
+          },
+        ]),
+      ],
+      'ALL_OR_NOTHING valid import must audit CN C, C4, and C5',
+    );
   });
 
   it('avoids per-row catalog DB queries and enforces max 2 concurrent imports (429 RATE_LIMITED)', async () => {
@@ -3010,90 +3067,94 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-CAT-2'));
-    expect(await getAuditAfter(f.testApp, auditBeforeCat)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(cnCat!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(f.custAId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(cnCat!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN Cat',
-      },
-      {
-        entity: 'branch',
-        entity_id: String(cnCat!.id),
-        field: 'type',
-        old_value: null,
-        new_value: 'ONSITE',
-      },
-      ...[
-        { eqRow: mCat1!, sn: 'M-CAT-1', eqType: 'I60XL' },
-        { eqRow: mCat2!, sn: 'M-CAT-2', eqType: 'H68VL' },
-      ].flatMap(({ eqRow, sn, eqType }) => [
+    expectSafeEqual(
+      await getAuditAfter(f.testApp, auditBeforeCat),
+      [
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'serial_no',
-          old_value: null,
-          new_value: sn,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'equipment_type',
-          old_value: null,
-          new_value: eqType,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
+          entity: 'branch',
+          entity_id: String(cnCat!.id),
           field: 'customer_id',
           old_value: null,
           new_value: String(f.custAId),
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'branch_id',
+          entity: 'branch',
+          entity_id: String(cnCat!.id),
+          field: 'name',
           old_value: null,
-          new_value: String(cnCat!.id),
+          new_value: 'CN Cat',
         },
         {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'station_id',
+          entity: 'branch',
+          entity_id: String(cnCat!.id),
+          field: 'type',
           old_value: null,
-          new_value: String(f.hnId),
+          new_value: 'ONSITE',
         },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'equipment_status',
-          old_value: null,
-          new_value: 'IN_USE',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'service_status',
-          old_value: null,
-          new_value: 'IN_SERVICE',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqRow.id),
-          field: 'os',
-          old_value: null,
-          new_value: 'WIN_10',
-        },
-      ]),
-    ]);
+        ...[
+          { eqRow: mCat1!, sn: 'M-CAT-1', eqType: 'I60XL' },
+          { eqRow: mCat2!, sn: 'M-CAT-2', eqType: 'H68VL' },
+        ].flatMap(({ eqRow, sn, eqType }) => [
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'serial_no',
+            old_value: null,
+            new_value: sn,
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'equipment_type',
+            old_value: null,
+            new_value: eqType,
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'customer_id',
+            old_value: null,
+            new_value: String(f.custAId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'branch_id',
+            old_value: null,
+            new_value: String(cnCat!.id),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'station_id',
+            old_value: null,
+            new_value: String(f.hnId),
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'equipment_status',
+            old_value: null,
+            new_value: 'IN_USE',
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'service_status',
+            old_value: null,
+            new_value: 'IN_SERVICE',
+          },
+          {
+            entity: 'equipment',
+            entity_id: String(eqRow.id),
+            field: 'os',
+            old_value: null,
+            new_value: 'WIN_10',
+          },
+        ]),
+      ],
+      'full-catalog import must audit CN Cat, M-CAT-1, and M-CAT-2',
+    );
 
     // 2. Concurrency limit: 2 in-flight imports -> 3rd returns 429 RATE_LIMITED; after release -> 200 (Item 3)
     const origTransaction = f.testApp.db.transaction.bind(f.testApp.db);

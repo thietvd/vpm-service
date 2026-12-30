@@ -3,6 +3,8 @@ import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
+import { parseAuditJson } from '../helpers/audit-json.js';
 import { ApiError } from '../../src/common/errors.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -385,23 +387,25 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       hardware_version: 'H1',
       software_version: 'S2',
     });
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeOk)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq00123!.id),
-        field: 'module',
-        old_value: null,
-        new_value: expectedOkPayload,
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq00123!.id),
+          field: 'module',
+          old_value: null,
+          new_value: expectedOkPayload,
+        },
+      ],
+      'iService module import must emit expected equipment_module audit row',
+    );
 
     // Change S/N to X2 -> REF_NOT_FOUND at row: 3, column: 'equipment_serial_no'
     const badBuf = await buildRawXlsx([
@@ -444,34 +448,36 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect(longModRes.status).toBe(200);
     expect(longModRes.body).toMatchObject({ imported_rows: 1, created: 1, errors: [] });
     // Item 3: full 5-field audit_log assertion (remove 0012345 + add long800)
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeLong)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq00123!.id),
-        field: 'module',
-        old_value: expectedOkPayload,
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq00123!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload(long800, {
-          description: long800,
-          brand: long800,
-          hardware_version: long800,
-        }),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq00123!.id),
+          field: 'module',
+          old_value: expectedOkPayload,
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq00123!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload(long800, {
+            description: long800,
+            brand: long800,
+            hardware_version: long800,
+          }),
+        },
+      ],
+      '800-char module replacement must audit old removal and new addition',
+    );
 
     const tooLongModBuf = await buildRawXlsx([
       [strCell('equipment_serial_no'), strCell('sparepart_code'), strCell('description')],
@@ -583,44 +589,46 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     // Item 12: exact full audit_log array (1 remove P0 + 3 adds P1, P2, P3, full 13-key JSON payload)
     const audit1 = await getAuditAfter(testApp, auditBefore1);
-    expect(
+    expectSafeEqual(
       audit1.map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P0'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P1'),
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P2'),
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P3'),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P0'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P1'),
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P2'),
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P3'),
+        },
+      ],
+      'replacing P0 with P1..P3 must audit 1 removal and 3 additions',
+    );
 
     // 2. Replace P1, P2, P3 with P4 -> exact 3 remove rows + 1 add row in audit_log AND direct DB check
     const auditBefore2 = await getMaxAuditId(testApp);
@@ -651,44 +659,46 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
 
     // Item 12: exact full audit_log array with full 13-key JSON payload
     const audit2 = await getAuditAfter(testApp, auditBefore2);
-    expect(
+    expectSafeEqual(
       audit2.map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P1'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P2'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P3'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P4'),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P1'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P2'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P3'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P4'),
+        },
+      ],
+      'replacing P1..P3 with P4 must audit 3 removals and 1 addition',
+    );
 
     // 3. 51 modules (P01..P51): dry_run writes nothing across all tables, real import writes exact P01..P51
     const expected51Codes = Array.from(
@@ -744,30 +754,32 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .orderBy(asc(equipmentModules.id));
     expect(m1Mods51.map((m) => m.sparepart_code)).toEqual(expected51Codes);
     // Item 3: full 5-field audit_log assertion generated from input (remove P4 + add P01..P51 in exact order)
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBefore51Real)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P4'),
-        new_value: null,
-      },
-      ...expected51Codes.map((code) => ({
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload(code),
-      })),
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P4'),
+          new_value: null,
+        },
+        ...expected51Codes.map((code) => ({
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload(code),
+        })),
+      ],
+      '51-module import must audit P4 removal and P01..P51 additions in order',
+    );
 
     // Reset M1 and M2 to P0 for error grouping tests
     await testApp.db.delete(equipmentModules).where(eq(equipmentModules.equipment_id, eq1!.id));
@@ -854,30 +866,32 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect(m1Final.map((m) => m.sparepart_code)).toEqual(['P0']);
     expect(m2Final.map((m) => m.sparepart_code)).toEqual(['P2']);
     // Item 12: exact full audit_log array with 13-key JSON payload (only M2 P0 removal + P2 addition, M1 untouched)
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeVo)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq2!.id),
-        field: 'module',
-        old_value: modulePayload('P0'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq2!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P2'),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq2!.id),
+          field: 'module',
+          old_value: modulePayload('P0'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq2!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P2'),
+        },
+      ],
+      'VALID_ONLY mixed import must audit only M2 P0 removal and P2 addition',
+    );
   });
 
   it('rolls back entire transaction across all tables on 500 error or unexpected write-phase ApiError (Item 14)', async () => {
@@ -1046,7 +1060,8 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
 
       // Item 3: compare full 4,000-row 5-field audit_log array in exact order across all batches!
       const audit4k = await getAuditAfter(testApp, auditBefore);
-      expect(audit4k).toEqual(
+      expectSafeEqual(
+        audit4k,
         expected4kCodes.map((code) => ({
           entity: 'equipment_module',
           entity_id: String(eqBig!.id),
@@ -1054,6 +1069,7 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
           old_value: null,
           new_value: JSON.stringify(modulePayload(code)),
         })),
+        '4,000-module import must audit all 4,000 rows in order',
       );
     },
   );

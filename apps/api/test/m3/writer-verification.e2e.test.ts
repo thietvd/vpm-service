@@ -535,23 +535,13 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       const triggerRollback = Promise.withResolvers<void>();
 
       const spy = vi.spyOn(auditService, 'write').mockImplementationOnce(async (tx) => {
-        let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
         try {
           const pid = await getBackendPid(tx);
           afterInsertPid.resolve(pid);
-          await Promise.race([
-            triggerRollback.promise,
-            new Promise<void>((resolve) => {
-              fallbackTimer = setTimeout(resolve, 6000);
-            }),
-          ]);
+          await awaitWithTimeout(triggerRollback.promise, 6000, 'triggerRollback');
         } catch (err) {
           afterInsertPid.reject(err);
           throw err;
-        } finally {
-          if (fallbackTimer !== undefined) {
-            clearTimeout(fallbackTimer);
-          }
         }
         throw new Error('Simulated post-insert rollback failure');
       });
