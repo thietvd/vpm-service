@@ -203,7 +203,10 @@ export class SettingsService {
       return;
     }
     const revokeNow = new Date();
-    await tx.update(userSessions).set({ revoked_at: revokeNow }).where(condition);
+    await tx
+      .update(userSessions)
+      .set({ revoked_at: revokeNow })
+      .where(and(sql`${userSessions.id} = ANY(${sql.param(lockedIds)}::uuid[])`, condition));
   }
 
   private async revokeAbsoluteExpiredSessionsInTx(
@@ -219,8 +222,15 @@ export class SettingsService {
         : cutoffNow.getTime() - oldHours * HOUR_MS + REVOKE_GRACE_MS;
     const cutoff = new Date(cutoffMs);
     const condition = and(isNull(userSessions.revoked_at), lt(userSessions.created_at, cutoff))!;
+    const lockedIds = await this.lockSessionsUnqueued(tx, condition, lockTimeoutMs);
+    if (lockedIds.length === 0) {
+      return;
+    }
     const revokeNow = new Date();
-    await tx.update(userSessions).set({ revoked_at: revokeNow }).where(condition);
+    await tx
+      .update(userSessions)
+      .set({ revoked_at: revokeNow })
+      .where(and(sql`${userSessions.id} = ANY(${sql.param(lockedIds)}::uuid[])`, condition));
   }
 
   async setManyInTx(
