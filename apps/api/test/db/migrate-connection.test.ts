@@ -15,6 +15,8 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
   let statements: string[];
   let dir: string;
   let connection: MigrateConnection;
+  /** What the client does with a statement. */
+  let answer: (text: string, values?: unknown[]) => Promise<unknown>;
 
   /** The names of the statements that are not a migration. */
   const NAMES: [RegExp, string][] = [
@@ -53,16 +55,15 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
     database = new PGlite();
     await database.waitReady;
     statements = [];
-    vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(() => Promise.resolve());
-    vi.spyOn(pg.Client.prototype, 'end').mockImplementation(() => Promise.resolve());
-    const query = async (config: string | { text: string }, values?: unknown[]) => {
-      const text = (typeof config === 'string' ? config : config.text).trim();
+    answer = async (text, values = []) => {
       statements.push(nameOf(text));
-      if (values !== undefined && values.length > 0) {
-        return database.query(text, values);
-      }
-      return (await database.exec(text)).at(-1) ?? { rows: [] };
+      return values.length > 0 ? database.query(text, values) : (await database.exec(text)).at(-1);
     };
+    const done = (() => Promise.resolve()) as never;
+    vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(done);
+    vi.spyOn(pg.Client.prototype, 'end').mockImplementation(done);
+    const query = (config: string | { text: string }, values?: unknown[]) =>
+      answer((typeof config === 'string' ? config : config.text).trim(), values);
     vi.spyOn(pg.Client.prototype, 'query').mockImplementation(query as never);
   }, 60_000);
 
@@ -131,24 +132,14 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
     await open('SELECT 1');
     await database.exec('BEGIN');
     await expect(database.exec('SELECT 1 / 0')).rejects.toThrow();
-    const query = vi.mocked(pg.Client.prototype.query).getMockImplementation()!;
-    // As `pg` gives it: an error of PGlite is of another class, with the same two fields.
-    const failWith = (code: string) =>
-      vi
-        .mocked(pg.Client.prototype.query)
-        .mockImplementation(
-          () =>
-            Promise.reject(Object.assign(new Error('query'), { severity: 'ERROR', code })) as never,
-        );
     expect(await connection.isLost()).toBe(false);
     for (const [code, lost] of [
       ['25P02', false],
       ['57P01', true],
     ] as const) {
-      failWith(code);
+      answer = () => Promise.reject(Object.assign(new Error('query'), { severity: 'ERROR', code }));
       expect(await connection.isLost()).toBe(lost);
     }
-    vi.mocked(pg.Client.prototype.query).mockImplementation(query);
     await database.exec('ROLLBACK');
   });
 });

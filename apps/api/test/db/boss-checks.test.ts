@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasSafeQueueTables } from '../../src/db/boss-checks.js';
-import { createDb, type Db, type DbHandle } from '../../src/db/client.js';
+import { createDb, type DbHandle } from '../../src/db/client.js';
 
 /** 'j' and the SHA-224 of 'part', as `create_queue` of pg-boss makes it. */
 const TABLE_OF_PART = 'jf36a574e88c862826101b1b3cc8698ae500c599a88d0478916e8a4fc';
@@ -28,7 +28,7 @@ describe('G2: hasSafeQueueTables', () => {
         for (const statement of statements) {
           await tx.execute(sql.raw(statement));
         }
-        answer = await hasSafeQueueTables(tx as unknown as Db);
+        answer = await hasSafeQueueTables(tx);
         throw new Rollback();
       })
       .catch((err: unknown) => {

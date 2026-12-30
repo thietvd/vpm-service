@@ -7,7 +7,7 @@ import type pg from 'pg';
 import { resolveMigrationsDir } from '../../src/config/env.js';
 import { createDb, sqlStateOf, type Db, type DbHandle } from '../../src/db/client.js';
 import { extractRows } from '../../src/db/pg-utils.js';
-import { HelperError, safeErrorOf } from './helper-error.js';
+import { HelperError, runEveryStep } from './helper-error.js';
 import { pgUrlOf } from './pg-url.js';
 import { scramVerifier } from './scram.js';
 import { withAdminClient } from './test-db.js';
@@ -59,16 +59,14 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
     return handle;
   };
   // PostgreSQL refuses to drop a role that still has rights in a database, so the database goes first.
-  const cleanup = async (): Promise<void> => {
-    await Promise.all(opened.splice(0).map((handle) => handle.close())).catch((err: unknown) => {
-      throw safeErrorOf(err);
-    });
-    await withAdminClient(serverUrl, async (client) => {
-      await client.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
-      await client.query(`DROP ROLE IF EXISTS "${role}"`);
-      await client.query(`DROP ROLE IF EXISTS "${ownerRole}"`);
-    });
-  };
+  const cleanup = (): Promise<void> =>
+    runEveryStep(...opened.splice(0).map((handle) => () => handle.close()), () =>
+      withAdminClient(serverUrl, async (client) => {
+        await client.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+        await client.query(`DROP ROLE IF EXISTS "${role}"`);
+        await client.query(`DROP ROLE IF EXISTS "${ownerRole}"`);
+      }),
+    );
 
   const createRole = async (client: pg.Client, name: string): Promise<string> => {
     const password = randomBytes(18).toString('hex');

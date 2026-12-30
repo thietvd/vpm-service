@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import net, { type AddressInfo } from 'node:net';
 import { inspect } from 'node:util';
+import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { migrateDatabase, runMigrateCli } from '../../src/cli/migrate.js';
@@ -170,7 +171,24 @@ function setEnv(values: {
   vi.stubEnv('TEST_REQUIRE_APP_ROLE', values.required);
 }
 
+/** An error as the server, the driver or Drizzle gives it: what must be hidden is everywhere in it. */
+function serverError(code: string): Error {
+  const cause = Object.assign(new Error(HIDDEN), { severity: 'ERROR', code, detail: HIDDEN });
+  return Object.assign(new Error(HIDDEN, { cause }), { query: HIDDEN, params: [HIDDEN] });
+}
+
+/** In place of `createDb`, for the cases that set it. */
+const fakeDb = vi.hoisted((): { create: (() => Promise<unknown>) | null } => ({ create: null }));
+vi.mock('../../src/db/client.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/db/client.js')>();
+  const createDb = (...args: Parameters<typeof real.createDb>) =>
+    fakeDb.create === null ? real.createDb(...args) : fakeDb.create();
+  return { ...real, createDb };
+});
+
 afterEach(async () => {
+  fakeDb.create = null;
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(closers.splice(0).map((close) => close()));
 });
@@ -284,6 +302,56 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     // The step that fails is the migration.
     expectOnlyCode(await errorOf(createTestDb), 'P0001');
     expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
+  });
+
+  it('G6: createTestDb trên PostgreSQL: đóng kết nối hỏng thì vẫn xóa CSDL, chỉ giữ lỗi đầu', async () => {
+    for (const isDropBroken of [false, true]) {
+      const server = await startServer((statement) =>
+        isDropBroken && statement.startsWith('DROP') ? '55006' : null,
+      );
+      setEnv({ database: server.url, appRole: server.url, template: newTemplateName() });
+      const testDb = await createTestDb();
+      const end = vi.spyOn(pg.Pool.prototype, 'end');
+      end.mockImplementation((() => Promise.reject(serverError('08006'))) as never);
+      expectOnlyCode(await errorOf(() => testDb.close()), '08006');
+      expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
+      vi.restoreAllMocks();
+      await Promise.all([testDb.handle!.close(), testDb.owner!.close()]);
+    }
+  });
+
+  it('G6: cleanup của createAppRoleDb: đóng kết nối hỏng thì vẫn xóa CSDL và vai trò, chỉ giữ lỗi đầu', async () => {
+    const server = await startServer();
+    setEnv({ database: server.url });
+    const testDb = await createAppRoleDb();
+    const end = vi.spyOn(pg.Pool.prototype, 'end');
+    end.mockImplementation((() => Promise.reject(serverError('08006'))) as never);
+    expectOnlyCode(await errorOf(testDb.cleanup), '08006');
+    expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(3);
+    vi.restoreAllMocks();
+    await testDb.owner.close();
+  });
+
+  it('G6: createTestDb trên PGlite: hỏng lúc tạo, lúc migrate, lúc đóng thì chỉ giữ SQLSTATE', async () => {
+    setEnv({});
+    for (const step of ['create', 'migrate', 'close'] as const) {
+      const closed: string[] = [];
+      const fail = (name: string) => () => {
+        closed.push(name);
+        return name === step ? Promise.reject(serverError('XX000')) : Promise.resolve();
+      };
+      fakeDb.create = () =>
+        fail('create')().then(() => ({ db: {}, migrate: fail('migrate'), close: fail('close') }));
+      const run = async () => (await createTestDb()).close();
+      expectOnlyCode(await errorOf(run), 'XX000');
+      expect(closed).toEqual(
+        {
+          create: ['create'],
+          migrate: ['create', 'migrate', 'close'],
+          close: ['create', 'migrate', 'close'],
+        }[step],
+      );
+    }
   });
 
   it('createAppRoleDb: tạo hỏng và dọn cũng hỏng thì vẫn là câu cố định', async () => {

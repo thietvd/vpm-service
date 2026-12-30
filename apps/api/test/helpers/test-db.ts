@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { createDb, type Db, type DbHandle, sqlStateOf } from '../../src/db/client.js';
-import { HelperError, safeErrorOf } from './helper-error.js';
+import { HelperError, hidingErrors, runEveryStep } from './helper-error.js';
 import { pgUrlOf } from './pg-url.js';
 
 /** Names the database that `app-template.ts` has prepared. */
@@ -45,33 +45,42 @@ export async function withAdminClient<T>(
     // The error itself names the server and the account.
     throw new HelperError(`Cannot connect to the test server (code=${failure})`);
   }
-  try {
+  return hidingErrors(async () => {
     try {
       return await fn(client);
     } finally {
       await client.end();
     }
-  } catch (err) {
-    throw safeErrorOf(err);
-  }
+  });
 }
 
 /**
  * With `TEST_APP_ROLE_URL`, the database is a copy of one that got its structure and rights like a
  * real one, from the command `migrate`, and `db` and `handle` connect as the role of the
  * application. The copy holds every right but those on the database itself; `migrate` grants none.
+ *
+ * Every error that leaves it, or `close`, is one of `helper-error.ts`. This is the only place that
+ * sees to it, for both kinds of database.
  */
-export async function createTestDb(): Promise<TestDb> {
+export function createTestDb(): Promise<TestDb> {
+  return hidingErrors(async () => {
+    const testDb = await openTestDb();
+    return { ...testDb, close: () => hidingErrors(testDb.close) };
+  });
+}
+
+async function openTestDb(): Promise<TestDb> {
   const testDbUrl = process.env['TEST_DATABASE_URL'];
   if (!testDbUrl) {
     const handle = await createDb({ kind: 'pglite' });
-    await handle.migrate();
-    return {
-      db: handle.db,
-      handle,
-      owner: handle,
-      close: () => handle.close(),
-    };
+    const close = () => handle.close();
+    try {
+      await handle.migrate();
+    } catch (err) {
+      await close().catch(() => undefined);
+      throw err;
+    }
+    return { db: handle.db, handle, owner: handle, close };
   }
 
   const appRoleUrl = process.env['TEST_APP_ROLE_URL'];
@@ -95,14 +104,7 @@ export async function createTestDb(): Promise<TestDb> {
       await client.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
     });
   const opened: DbHandle[] = [];
-  const close = async (): Promise<void> => {
-    try {
-      await Promise.all(opened.map((handle) => handle.close()));
-    } catch (err) {
-      throw safeErrorOf(err);
-    }
-    await dropDatabase();
-  };
+  const close = () => runEveryStep(...opened.map((handle) => () => handle.close()), dropDatabase);
   const open = async (url: string, opts?: { bossMigrate: boolean }): Promise<DbHandle> => {
     // Bounded connect wait: if the pool is exhausted, a race helper fails fast instead of
     // waiting until the Vitest timeout.
@@ -122,6 +124,6 @@ export async function createTestDb(): Promise<TestDb> {
   } catch (err) {
     // The first error is worth more than one of the cleanup.
     await close().catch(() => undefined);
-    throw safeErrorOf(err);
+    throw err;
   }
 }
