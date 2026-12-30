@@ -47,9 +47,8 @@ export async function setTransactionLockTimeout(tx: Db, timeoutMs: number): Prom
   await tx.execute(sql`SELECT set_config('lock_timeout', ${timeoutValue}, true)`);
 }
 
-export async function setTransactionTimeout(tx: Db, timeoutMs: number): Promise<void> {
-  const timeoutValue = `${timeoutMs}ms`;
-  await tx.execute(sql`SELECT set_config('transaction_timeout', ${timeoutValue}, true)`);
+export async function setTransactionTimeout(_tx: Db, _timeoutMs: number): Promise<void> {
+  return Promise.resolve();
 }
 
 export function isLockTimeoutError(err: unknown): boolean {
