@@ -25,7 +25,7 @@ import {
   markMailsRevoked,
 } from './mail-marks';
 import { dropEquipmentSearches, purgeMails, refreshMails } from './mailbox';
-import { evictQuery } from './evict-query';
+import { discardQuery, evictQuery } from './evict-query';
 import { forgetReviewedMail, type ReviewListPage } from './review-cache';
 import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import {
@@ -35,6 +35,8 @@ import {
   useScopedWriteState,
   type ScopedWriteResult,
 } from './scoped-write';
+
+export type { ReviewListPage };
 
 export type ReviewAccessEvent = { type: 'denied'; userId: number | null; error: ApiRequestError };
 
@@ -115,8 +117,9 @@ export function denyReviews(
   purgeMails(queryClient, userId);
   dropEquipmentSearches(queryClient, userId);
   const filter = userReviewFilter(userId);
-  void queryClient.cancelQueries(filter);
-  queryClient.removeQueries(filter);
+  for (const query of queryClient.getQueryCache().findAll(filter)) {
+    discardQuery(queryClient, query);
+  }
   refreshMails(queryClient);
 }
 
@@ -141,7 +144,7 @@ function dropMailFromMailboxCache(
         continue;
       }
       if (target === emailId) {
-        cache.remove(query);
+        discardQuery(queryClient, query);
       } else if (kind === 'detail') {
         evictQuery(queryClient, query);
       }

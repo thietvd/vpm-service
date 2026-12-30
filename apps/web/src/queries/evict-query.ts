@@ -36,3 +36,30 @@ export function evictQuery(queryClient: QueryClient, query: Query): void {
     replaceObservedQuery(queryClient, query);
   }
 }
+
+/** Moves every observer to an empty query under the same key, without reading from the server. */
+function detachObservers(queryClient: QueryClient, query: Query): void {
+  const observers = query.observers.slice();
+  queryClient.getQueryCache().remove(query);
+  for (const observer of observers) {
+    const { options } = observer;
+    // Gắn sang truy vấn mới khi đang tắt thì không GET. Trả lại đúng tùy chọn cũ để lần làm mới sau vẫn tính nơi này.
+    observer.setOptions({ ...options, enabled: false });
+    observer.options = options;
+  }
+}
+
+/** Empties a query and keeps its key for whoever watches it. Nothing is read: the caller refreshes. */
+export function emptyQuery(queryClient: QueryClient, query: Query): void {
+  detachObservers(queryClient, query);
+}
+
+/** Drops a query and its key. Whoever still watches it sees nothing, and a refresh skips it. */
+export function discardQuery(queryClient: QueryClient, query: Query): void {
+  detachObservers(queryClient, query);
+  const cache = queryClient.getQueryCache();
+  const replacement = cache.get(query.queryHash);
+  if (replacement !== undefined) {
+    cache.remove(replacement);
+  }
+}

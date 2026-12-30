@@ -30,7 +30,7 @@ import { isStaleVersionError } from '../api/stale-version';
 import { useSessionReady } from '../session/useSessionReady';
 import { equipmentKeys } from './equipment';
 import { markMailHidden, markMailOutdated } from './mail-marks';
-import { evictQuery, replaceObservedQuery } from './evict-query';
+import { discardQuery, emptyQuery, evictQuery } from './evict-query';
 import { forgetReviewedMail } from './review-cache';
 import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import {
@@ -197,7 +197,6 @@ export function forbidMails(
   triggerQuery?: Query,
 ): number {
   const nextEpoch = startQueueEpoch();
-  const cache = queryClient.getQueryCache();
 
   const queries = new Set<Query>(findUserQueueQueries(queryClient, userId));
   if (triggerQuery !== undefined) {
@@ -210,7 +209,7 @@ export function forbidMails(
   }
 
   for (const query of findUserQueueQueries(queryClient, userId)) {
-    cache.remove(query);
+    discardQuery(queryClient, query);
   }
 
   purgeMails(queryClient, userId);
@@ -233,10 +232,10 @@ export function purgeMails(queryClient: QueryClient, userId: number | null, keep
       continue;
     }
     // Khung thư gốc mất theo chi tiết và tự đọc lại sau. Còn khóa thì lần làm mới sẽ GET thừa.
-    if (kind === 'source' || query.getObserversCount() === 0) {
-      cache.remove(query);
+    if (kind === 'source') {
+      discardQuery(queryClient, query);
     } else {
-      replaceObservedQuery(queryClient, query);
+      emptyQuery(queryClient, query);
     }
   }
 }
@@ -344,9 +343,11 @@ export function useEmailActions(id: number): EmailActionsHandle {
       const hide = (error: ApiRequestError | null) => {
         markMailHidden(userId, expectedScope, id, error);
         forgetReviewedMail(queryClient, userId, id);
-        // Màn đang mở thư này chỉ tắt truy vấn ở lần dựng sau. Còn khóa thì `dropCopies` sẽ GET lại thư vừa mất.
-        queryClient.removeQueries(detail);
         dropCopies();
+        // Màn đang mở thư này chỉ tắt truy vấn ở lần dựng sau. Còn khóa thì lần làm mới sẽ GET lại thư vừa mất.
+        for (const query of queryClient.getQueryCache().findAll(detail)) {
+          discardQuery(queryClient, query);
+        }
       };
       const handleError = async (error: unknown) => {
         if (isDeniedError(error)) {

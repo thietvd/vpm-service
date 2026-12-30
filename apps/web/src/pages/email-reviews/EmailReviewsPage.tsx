@@ -86,6 +86,9 @@ import { ReviewSummary } from './ReviewSummary';
 const PAGE_SIZE = 10;
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 
+const is403 = (error: unknown): error is ApiRequestError =>
+  error instanceof ApiRequestError && error.status === 403;
+
 const isLine = (value: unknown): value is ReviewLine => REVIEW_LINES.some((code) => code === value);
 
 const isStatus = (value: unknown): value is ReviewStatus =>
