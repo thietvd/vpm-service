@@ -7,6 +7,7 @@ import type pg from 'pg';
 import { resolveMigrationsDir } from '../../src/config/env.js';
 import { createDb, sqlStateOf, type Db, type DbHandle } from '../../src/db/client.js';
 import { extractRows } from '../../src/db/pg-utils.js';
+import { HelperError, safeErrorOf } from './helper-error.js';
 import { pgUrlOf } from './pg-url.js';
 import { scramVerifier } from './scram.js';
 import { withAdminClient } from './test-db.js';
@@ -39,7 +40,7 @@ export async function assertConnectedAs(
 ): Promise<void> {
   const { rows } = await client.query<{ name: string }>('SELECT current_user AS name');
   if (rows[0]?.name !== role) {
-    throw new Error('The test is connected as another account');
+    throw new HelperError('The test is connected as another account');
   }
 }
 
@@ -59,7 +60,9 @@ export async function createAppRoleDb(): Promise<AppRoleDb> {
   };
   // PostgreSQL refuses to drop a role that still has rights in a database, so the database goes first.
   const cleanup = async (): Promise<void> => {
-    await Promise.all(opened.splice(0).map((handle) => handle.close()));
+    await Promise.all(opened.splice(0).map((handle) => handle.close())).catch((err: unknown) => {
+      throw safeErrorOf(err);
+    });
     await withAdminClient(serverUrl, async (client) => {
       await client.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
       await client.query(`DROP ROLE IF EXISTS "${role}"`);

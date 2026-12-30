@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { createDb, type Db, type DbHandle, sqlStateOf } from '../../src/db/client.js';
+import { HelperError, safeErrorOf } from './helper-error.js';
 import { pgUrlOf } from './pg-url.js';
 
 /** Names the database that `app-template.ts` has prepared. */
@@ -27,6 +28,7 @@ export interface TestDb {
   close(): Promise<void>;
 }
 
+/** Every error that leaves it is one of `helper-error.ts`, also an error of `fn`. */
 export async function withAdminClient<T>(
   adminUrl: string,
   fn: (client: pg.Client) => Promise<T>,
@@ -41,12 +43,16 @@ export async function withAdminClient<T>(
   );
   if (failure !== null) {
     // The error itself names the server and the account.
-    throw new Error(`Cannot connect to the test server (code=${failure})`);
+    throw new HelperError(`Cannot connect to the test server (code=${failure})`);
   }
   try {
-    return await fn(client);
-  } finally {
-    await client.end();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  } catch (err) {
+    throw safeErrorOf(err);
   }
 }
 
@@ -71,10 +77,10 @@ export async function createTestDb(): Promise<TestDb> {
   const appRoleUrl = process.env['TEST_APP_ROLE_URL'];
   const template = process.env[APP_TEMPLATE_VARIABLE];
   if (appRoleUrl && !template) {
-    throw new Error('TEST_APP_ROLE_URL needs the global setup of Vitest');
+    throw new HelperError('TEST_APP_ROLE_URL needs the global setup of Vitest');
   }
   if (appRoleUrl && !TEMPLATE_NAME_RE.test(template!)) {
-    throw new Error('The name of the template database is not one of app-template.ts');
+    throw new HelperError('The name of the template database is not one of app-template.ts');
   }
   const dbName = `vpm_test_${randomUUID().replace(/-/g, '')}`;
   // Both addresses are read before the first statement: a wrong one leaves nothing to clean up.
@@ -90,7 +96,11 @@ export async function createTestDb(): Promise<TestDb> {
     });
   const opened: DbHandle[] = [];
   const close = async (): Promise<void> => {
-    await Promise.all(opened.map((handle) => handle.close()));
+    try {
+      await Promise.all(opened.map((handle) => handle.close()));
+    } catch (err) {
+      throw safeErrorOf(err);
+    }
     await dropDatabase();
   };
   const open = async (url: string, opts?: { bossMigrate: boolean }): Promise<DbHandle> => {
@@ -112,6 +122,6 @@ export async function createTestDb(): Promise<TestDb> {
   } catch (err) {
     // The first error is worth more than one of the cleanup.
     await close().catch(() => undefined);
-    throw err;
+    throw safeErrorOf(err);
   }
 }

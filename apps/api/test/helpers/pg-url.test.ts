@@ -37,6 +37,9 @@ describe('pgUrlOf', () => {
       `postgres://vpm:${HIDDEN}@127.0.0.1:99999/vpm`,
       `https://vpm:${HIDDEN}@127.0.0.1/vpm`,
       `postgres:///vpm?password=${HIDDEN}`,
+      // Errors of the driver, which reads these two when the client is made.
+      `postgres://vpm:x@127.0.0.1/vpm?sslnegotiation=${HIDDEN}`,
+      `postgres://vpm:x@127.0.0.1/vpm?sslrootcert=${HIDDEN}`,
     ]) {
       let failure: unknown;
       try {

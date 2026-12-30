@@ -1192,6 +1192,7 @@ describe('Email templates API without the schema of pg-boss (#332)', { timeout: 
         }),
       );
       await templates.setMode(SYSTEM, id, 'CHAY_THU');
+      expect(answerOf(await call('get', `/emails/templates/${id}`))).toBe('200');
       const stateOf = async () => ({
         rows: await awaitSensitiveDb('read the templates', db.select().from(emailTemplates)),
         audit: await getMaxAuditId(db),

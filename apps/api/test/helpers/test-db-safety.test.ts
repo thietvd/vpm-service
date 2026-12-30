@@ -4,7 +4,7 @@ import { inspect } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { migrateDatabase, runMigrateCli } from '../../src/cli/migrate.js';
-import { assertConnectedAs, createAppRoleDb, sqlCodeOf } from './app-role.js';
+import { assertConnectedAs, createAppRoleDb } from './app-role.js';
 import setup from './app-template.js';
 import { scramVerifier } from './scram.js';
 import {
@@ -21,6 +21,7 @@ const WRONG_URLS = [
   `postgres://vpm:${HIDDEN}@[bad/vpm`,
   `postgres://vpm:${HIDDEN}@127.0.0.1:99999/vpm`,
   `https://vpm:${HIDDEN}@127.0.0.1/vpm`,
+  `postgres://vpm:x@127.0.0.1/vpm?sslnegotiation=${HIDDEN}`,
 ];
 const NOT_A_URL = 'The address of the test server is not a PostgreSQL URL';
 
@@ -37,6 +38,17 @@ async function errorOf(run: () => Promise<unknown>): Promise<Error> {
 function expectNothingHidden(err: Error): void {
   const text = inspect(err, { depth: null, showHidden: true });
   expectSafe(!text.includes(HIDDEN), 'lỗi không được chứa phần phải giấu');
+}
+
+/** An error of the server, of which only the code may be left. */
+function expectOnlyCode(err: Error, code: string): void {
+  expectNothingHidden(err);
+  expect(Object.getOwnPropertyNames(err).sort()).toEqual(['code', 'message', 'severity', 'stack']);
+  expect(err).toMatchObject({
+    message: `A step of the test database failed (code=${code})`,
+    severity: 'ERROR',
+    code,
+  });
 }
 
 function message(type: string, ...parts: (string | Buffer)[]): Buffer {
@@ -187,7 +199,7 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
 
   it('DATABASE_URL sai: lệnh migrate chỉ in và ném tên bước với mã', async () => {
     // `pg` reads the other two as the name of a server, and would look for it.
-    for (const url of WRONG_URLS.slice(1, 3)) {
+    for (const url of [...WRONG_URLS.slice(1, 3), WRONG_URLS.at(-1)!]) {
       const err = await errorOf(() => migrateDatabase({ url }));
       expectNothingHidden(err);
       expectSafe(/^ROLE [A-Z0-9_]+$/.test(err.message), 'lỗi chỉ được có tên bước và mã');
@@ -212,6 +224,45 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     expect(err.message).toBe('Cannot create the roles and the database of the test');
   });
 
+  it('câu quản trị và hàm truyền vào hỏng: chỉ giữ SQLSTATE của lỗi', async () => {
+    const server = await startServer((statement) => (statement === 'SELECT 1' ? '42501' : null));
+    const run = () =>
+      withAdminClient(server.url, async (client) => {
+        await client.query('SELECT 1');
+      });
+    expectOnlyCode(await errorOf(run), '42501');
+
+    // As Drizzle does it: the error of the server is in `cause`.
+    const cause = Object.assign(new Error(HIDDEN), { severity: 'ERROR', code: '42P01' });
+    const wrapped = Object.assign(new Error(HIDDEN, { cause }), { query: HIDDEN });
+    for (const [err, code] of [
+      [wrapped, '42P01'],
+      [new Error(HIDDEN), 'UNKNOWN'],
+      [HIDDEN, 'UNKNOWN'],
+    ] as const) {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+      const fail = () => withAdminClient(server.url, () => Promise.reject(err));
+      expectOnlyCode(await errorOf(fail), code);
+    }
+  });
+
+  it('createTestDb: tạo CSDL hỏng thì chỉ giữ SQLSTATE của lỗi', async () => {
+    const server = await startServer((statement) =>
+      statement.startsWith('CREATE DATABASE') ? '42P04' : null,
+    );
+    setEnv({ database: server.url });
+    expectOnlyCode(await errorOf(createTestDb), '42P04');
+  });
+
+  it('createTestDb: dọn dẹp hỏng thì chỉ giữ SQLSTATE của lỗi', async () => {
+    const server = await startServer((statement) =>
+      statement.startsWith('DROP') ? '55006' : null,
+    );
+    setEnv({ database: server.url, appRole: server.url, template: newTemplateName() });
+    const testDb = await createTestDb();
+    expectOnlyCode(await errorOf(() => testDb.close()), '55006');
+  });
+
   it('createTestDb: lỗi dọn dẹp không che lỗi đầu', async () => {
     const server = await startServer((statement) =>
       statement.startsWith('DROP')
@@ -221,7 +272,8 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
           : 'P0001',
     );
     setEnv({ database: server.url });
-    expect(await sqlCodeOf(createTestDb)).toBe('P0001');
+    // The step that fails is the migration.
+    expectOnlyCode(await errorOf(createTestDb), 'P0001');
     expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
   });
 

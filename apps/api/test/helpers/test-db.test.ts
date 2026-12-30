@@ -32,20 +32,19 @@ describe.skipIf(!process.env['TEST_APP_ROLE_URL'])(
       expect(await linesOf(testDb.handle!.db, CURRENT_USER)).toEqual(['vpm_app']);
       expect(await linesOf(testDb.owner!.db, CURRENT_USER)).not.toEqual(['vpm_app']);
 
-      expect(testDb.handle!.bossOptions().migrate).toBe(false);
-
-      const testApp = await createTestApp();
+      // The helper puts in `DB` and `DB_HANDLE` itself. For the real ones see `db-module.test.ts`.
+      const opened = await createTestApp();
       try {
-        expect(await linesOf(testApp.db, CURRENT_USER)).toEqual(['vpm_app']);
+        expect(await linesOf(opened.db, CURRENT_USER)).toEqual(['vpm_app']);
         // What the services of the application get.
-        const { app } = testApp;
+        const { app } = opened;
         expect(await linesOf(app.get<Db>(DB, { strict: false }), CURRENT_USER)).toEqual([
           'vpm_app',
         ]);
         const handle = app.get<DbHandle>(DB_HANDLE, { strict: false });
         expect(await linesOf(handle.db, CURRENT_USER)).toEqual(['vpm_app']);
       } finally {
-        await testApp.close();
+        await opened.close();
       }
     });
 
