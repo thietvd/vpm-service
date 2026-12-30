@@ -25,6 +25,10 @@ export function useDeniedQuery(queryKey: QueryKey): DeniedQueryHandle {
       ) {
         return;
       }
+      const current = queryClient.getQueryCache().get(event.query.queryHash);
+      if (current !== undefined && current !== event.query) {
+        return;
+      }
       const error: unknown = event.action.error;
       if (error instanceof ApiRequestError && (error.status === 403 || error.status === 404)) {
         const deniedKey = event.query.queryKey as QueryKey;

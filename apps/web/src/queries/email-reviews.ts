@@ -1,4 +1,4 @@
-import type { QueryClient, UseQueryResult } from '@tanstack/react-query';
+import type { Query, QueryClient, UseQueryResult } from '@tanstack/react-query';
 import {
   ApiRequestError,
   getEmailReviewSummary,
@@ -64,10 +64,22 @@ function notifyReviewAccess(event: ReviewAccessEvent): void {
   }
 }
 
-const userReviewFilter = (userId: number | null) => ({
-  queryKey: ['emailReviews'] as const,
+const userReviewFilter = (
+  userId: number | null,
+  queryKey: readonly ['emailReviews'] | readonly ['emailReviews', 'list'] = ['emailReviews'],
+) => ({
+  queryKey,
   predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey[2] === userId,
 });
+
+/** Replaces an observed query so a fetch that already settled can only write to the orphan. */
+function replaceObservedQuery(queryClient: QueryClient, query: Query): void {
+  const observers = query.observers.slice();
+  queryClient.getQueryCache().remove(query);
+  for (const observer of observers) {
+    observer.setOptions(observer.options);
+  }
+}
 
 export function subscribeReviewAccess(listener: (event: ReviewAccessEvent) => void): () => void {
   reviewAccessListeners.add(listener);
@@ -80,9 +92,13 @@ export function subscribeReviewAccess(listener: (event: ReviewAccessEvent) => vo
  * Cancels every in-flight review query for `userId` and only starts a fresh invalidation after
  * cancellation settles, so an in-flight first GET (`data === undefined`) is never reused.
  */
-export function refreshReviewsAfterCancel(queryClient: QueryClient, userId: number | null): void {
+export function refreshReviewsAfterCancel(
+  queryClient: QueryClient,
+  userId: number | null,
+  queryKey: readonly ['emailReviews'] | readonly ['emailReviews', 'list'] = ['emailReviews'],
+): void {
   const seq = reviewDenySeq;
-  const filter = userReviewFilter(userId);
+  const filter = userReviewFilter(userId, queryKey);
   void queryClient.cancelQueries(filter).then(() => {
     if (reviewDenySeq === seq) {
       void queryClient.invalidateQueries(filter);
@@ -150,15 +166,16 @@ function scrubReviewCacheForMail(
     if (query.getObserversCount() === 0) {
       cache.remove(query);
     } else {
-      query.reset();
+      replaceObservedQuery(queryClient, query);
     }
   }
 }
 
 /**
- * Drops mailbox cache entries for `emailId` and resets/reloads active mailbox views of `userId`.
- * Other emails' detail queries without observers are removed; active ones are reset (cancelling any
- * in-flight GET) and invalidated so the detail page closes any open modal and reloads fresh data.
+ * Drops mailbox cache entries for `emailId` and replaces active mailbox queries of `userId`.
+ * Other emails' detail and list queries without observers are removed; active ones are replaced
+ * with a fresh Query object so a fetch that already settled cannot write stale data to the new
+ * query, and the observer automatically issues one fresh GET when enabled.
  * Other emails' source queries are left intact so open source panels on EM-03 cards are not disrupted.
  */
 function dropMailFromMailboxCache(
@@ -167,7 +184,6 @@ function dropMailFromMailboxCache(
   emailId: number,
 ): void {
   const cache = queryClient.getQueryCache();
-  const activeDetailKeys: (readonly unknown[])[] = [];
 
   for (const prefix of MAILBOX_ITEM_KEYS) {
     for (const query of cache.findAll({ queryKey: prefix })) {
@@ -181,14 +197,12 @@ function dropMailFromMailboxCache(
         if (query.getObserversCount() === 0) {
           cache.remove(query);
         } else {
-          query.reset();
-          activeDetailKeys.push(query.queryKey);
+          replaceObservedQuery(queryClient, query);
         }
       }
     }
   }
 
-  const activeListKeys: (readonly unknown[])[] = [];
   for (const prefix of MAILBOX_LIST_KEYS) {
     for (const query of cache.findAll({ queryKey: prefix })) {
       const [, , owner] = query.queryKey;
@@ -198,23 +212,16 @@ function dropMailFromMailboxCache(
       if (query.getObserversCount() === 0) {
         cache.remove(query);
       } else {
-        query.reset();
-        activeListKeys.push(query.queryKey);
+        replaceObservedQuery(queryClient, query);
       }
     }
-  }
-
-  for (const queryKey of activeListKeys) {
-    void queryClient.invalidateQueries({ queryKey, exact: true });
-  }
-  for (const queryKey of activeDetailKeys) {
-    void queryClient.invalidateQueries({ queryKey, exact: true });
   }
 }
 
 /**
- * Scrubs `emailId` from cached review lists/summary and cancels in-flight review GETs before
- * invalidating. Called by the mounted EM-03 screen when `subscribeMailHidden` fires.
+ * Scrubs `emailId` from cached review lists, replaces active summary queries (which automatically
+ * triggers one fresh summary GET), and cancels in-flight review list GETs before invalidating list
+ * queries. Called by the mounted EM-03 screen when `subscribeMailHidden` fires.
  */
 export function forgetReviewedMail(
   queryClient: QueryClient,
@@ -222,7 +229,7 @@ export function forgetReviewedMail(
   emailId: number,
 ): void {
   scrubReviewCacheForMail(queryClient, userId, emailId);
-  refreshReviewsAfterCancel(queryClient, userId);
+  refreshReviewsAfterCancel(queryClient, userId, ['emailReviews', 'list']);
 }
 
 /**

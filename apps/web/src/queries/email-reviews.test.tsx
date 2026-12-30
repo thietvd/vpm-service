@@ -1,5 +1,11 @@
 import { act, renderHook } from '@testing-library/react';
-import type { EmailDetailDto, EmailReviewItemDto, Page, SaveEmailReviewInput } from '@vpm/shared';
+import type {
+  EmailDetailDto,
+  EmailListItemDto,
+  EmailReviewItemDto,
+  Page,
+  SaveEmailReviewInput,
+} from '@vpm/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
@@ -19,6 +25,14 @@ import {
 import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../test/helpers/safe-expect';
+import {
+  createInitialReviewState,
+  reviewReducer,
+  visibleReviewCards,
+} from '../pages/email-reviews/review-state';
+import { useDeniedQuery } from '../pages/users/useDeniedQuery';
+import { useLatestRecord } from '../pages/users/useLatestRecord';
+import { useSettledQuery } from '../pages/users/useSettledQuery';
 import { equipmentKeys } from './equipment';
 import {
   clearMailMarks,
@@ -26,11 +40,12 @@ import {
   getRevocations,
   isMailHiddenSince,
   markMailHidden,
+  markMailsRevoked,
   subscribeMailHidden,
   useMailMarks,
   type MailHiddenEvent,
 } from './mail-marks';
-import { currentQueueEpoch, mailboxKeys, useEmailMessage } from './mailbox';
+import { currentQueueEpoch, mailboxKeys, useEmailMessage, useListEmailMessages } from './mailbox';
 import {
   denyReviews,
   dropReviewedMail,
@@ -543,8 +558,10 @@ describe('email review query and write hooks', () => {
     const summaryKey = emailReviewKeys.summary(ME_ID, view, { line: 'CRS' });
     queryClient.setQueryData(summaryKey, makeSummary([itemA, itemB]));
 
+    // M24: call markMailsRevoked first so denied !== 0 and markMailsReloaded must preserve it!
+    markMailsRevoked(ME_ID);
     const seqBeforeDrop = currentMarkSeq();
-    const deniedBeforeDrop = getRevocations(ME_ID).denied;
+    expectSafe(seqBeforeDrop > 0, 'markMailsRevoked phải đặt denied khác 0 trước khi gọi drop');
     const { result } = renderHook(
       () => ({
         list: useListEmailReviews(view, q),
@@ -574,10 +591,10 @@ describe('email review query and write hooks', () => {
       [{ userId: ME_ID, scope: 0, emailId: 501, seq: seqBeforeDrop + 1 }],
       'dropReviewedMail phải phát sự kiện qua subscribeMailHidden đúng userId, scope, emailId và seq',
     );
-    expectSafe(
-      getRevocations(ME_ID).mails === seqBeforeDrop + 2 &&
-        getRevocations(ME_ID).denied === deniedBeforeDrop,
-      'dropReviewedMail phải tăng mails qua markMailsReloaded và giữ nguyên denied',
+    expectSafeEqual(
+      getRevocations(ME_ID),
+      { mails: seqBeforeDrop + 2, denied: seqBeforeDrop },
+      'dropReviewedMail phải tăng mails qua markMailsReloaded và giữ nguyên denied khác 0',
     );
     expectSafe(
       accessEvents.length === 0,
@@ -877,5 +894,318 @@ describe('email review query and write hooks', () => {
       'Thư A quay lại với openSeq mới phải lưu thành công',
     );
     expect(putACalls).toBe(2);
+  });
+
+  it('M25 (startedSeq): mark arriving while list GET hangs yields startedSeq < markSeq and keeps mail hidden in reviewReducer', async () => {
+    const firstGet = createDeferred<Page<EmailReviewItemDto>>();
+    let listCalls = 0;
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          return firstGet.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const session = reviewSession(['email.handle']);
+    const queryClient = createTestQueryClient();
+    const wrapper = session.createWrapper(queryClient);
+    const view = nextReviewView();
+    const q = { line: 'CRS' as const, status: 'TODO' as const, page: 1, page_size: 10 };
+
+    const seqWhenGetStarted = currentMarkSeq();
+    const { result } = renderHook(() => useListEmailReviews(view, q), { wrapper });
+    await waitForSafe(() => listCalls === 1, 'GET danh sách phải đã bắt đầu và đang treo');
+
+    // Mark arrives WHILE GET is hanging -> currentMarkSeq increases after GET started!
+    markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
+    const markSeq = currentMarkSeq();
+    expectSafe(markSeq > seqWhenGetStarted, 'Dấu phải lớn hơn số thứ tự lúc GET bắt đầu');
+
+    // Release GET -> startedSeq MUST equal seqWhenGetStarted (< markSeq), NOT markSeq!
+    firstGet.resolve({ total: 2, items: [itemA, itemB] });
+    await waitForSafe(() => result.current.isSuccess, 'GET danh sách phải hoàn tất');
+    const page = result.current.data!;
+    expectSafe(
+      page.startedSeq === seqWhenGetStarted && page.startedSeq < markSeq,
+      'startedSeq phải được chụp trước khi await listEmailReviews nên nhỏ hơn dấu phát lúc GET treo',
+    );
+
+    // Feed into reviewReducer: mail 501 MUST stay hidden!
+    let state = createInitialReviewState(`${ME_ID}:0`, view);
+    state = reviewReducer(state, { type: 'mailGone', id: 501, seq: markSeq });
+    state = reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: `${ME_ID}:0`,
+      view,
+      items: page.items,
+      startedSeq: page.startedSeq,
+    });
+    expectSafe(state.hidden[501] === markSeq, 'Thư 501 phải vẫn giữ dấu ẩn');
+    expectSafeEqual(
+      visibleReviewCards(state, page.items).map((c) => c.email.id),
+      [502],
+      'Thư 501 phải vẫn ẩn vì startedSeq < dấu',
+    );
+  });
+
+  it('M23 (detail & list gap): dropReviewedMail between retryer resolved and setData orphans old Query, leaves cache/hooks empty with 1 new GET, then loads new version cleanly', async () => {
+    // Part 1: Detail query (useEmailMessage + useSettledQuery + useLatestRecord)
+    {
+      const firstGet = createDeferred<EmailDetailDto>();
+      const secondGet = createDeferred<EmailDetailDto>();
+      let detailGets = 0;
+      const detailOldX = { id: 502, version: 3, subject: 'Bản cũ X' } as EmailDetailDto;
+      const detailNewY = { id: 502, version: 4, subject: 'Bản mới Y' } as EmailDetailDto;
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            detailGets += 1;
+            return detailGets === 1 ? firstGet.promise : secondGet.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const session = reviewSession(['email.handle']);
+      const queryClient = createTestQueryClient();
+      const wrapper = session.createWrapper(queryClient);
+      const detailKey = mailboxKeys.detail(ME_ID, 502);
+
+      const hook = renderHook(
+        () => {
+          const query = useEmailMessage(502, true);
+          const settled = useSettledQuery<EmailDetailDto>(detailKey);
+          const latest = useLatestRecord<EmailDetailDto, EmailDetailDto>({
+            queryKey: detailKey,
+            query,
+            pick: (data) => data,
+          });
+          return { query, settled, latest };
+        },
+        { wrapper },
+      );
+
+      await waitForSafe(() => detailGets === 1, 'GET chi tiết #1 phải đã bắt đầu');
+      const oldQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true })!;
+      expectSafe(oldQuery !== undefined, 'Phải có Query cũ trong cache');
+
+      // Resolve GET #1 and step microtasks to the exact gap AFTER retryer resolved and BEFORE query.setData runs!
+      let dataBeforeDrop: unknown = 'UNSET';
+      await act(async () => {
+        firstGet.resolve(detailOldX);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        dataBeforeDrop = oldQuery.state.data;
+        dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+      });
+      await settle();
+
+      expectSafe(
+        dataBeforeDrop === undefined,
+        'Chi tiết: phải phát dấu trước khi setData của GET cũ chạy',
+      );
+      expectSafe(
+        (oldQuery.state.data as EmailDetailDto | undefined)?.version === 3,
+        'Chi tiết: đối chứng rằng retryer đã resolved trước dấu nên setData vẫn chạy vào Query mồ côi',
+      );
+      expectSafe(
+        queryClient.getQueryData(detailKey) === undefined,
+        'Chi tiết: cache đang dùng không được chứa bản cũ X khi GET mới treo',
+      );
+      expectSafe(
+        hook.result.current.query.data === undefined &&
+          hook.result.current.settled === undefined &&
+          hook.result.current.latest.status === 'loading',
+        'Chi tiết: observer, useSettledQuery và useLatestRecord không được thấy bản cũ X',
+      );
+      expect(detailGets).toBe(2);
+
+      // Release GET #2 returning Y -> cache and all hooks show Y with no extra GET!
+      secondGet.resolve(detailNewY);
+      await waitForSafe(
+        () =>
+          hook.result.current.query.data?.version === 4 &&
+          hook.result.current.settled?.version === 4 &&
+          hook.result.current.latest.status === 'ready',
+        'Chi tiết: GET mới trả Y phải cập nhật đúng cả query, useSettledQuery và useLatestRecord',
+      );
+      expectSafeEqual(
+        hook.result.current.latest.status === 'ready' ? hook.result.current.latest.record : null,
+        detailNewY,
+        'useLatestRecord phải trả đúng bản mới Y',
+      );
+      expect(detailGets).toBe(2);
+    }
+
+    // Part 2: List query (useListEmailMessages + useSettledQuery)
+    {
+      const firstList = createDeferred<Page<EmailListItemDto>>();
+      const secondList = createDeferred<Page<EmailListItemDto>>();
+      let listGets = 0;
+      const pageOldX = {
+        total: 1,
+        items: [{ id: 502, subject: 'Danh sách cũ X' } as EmailListItemDto],
+      };
+      const pageNewY = {
+        total: 1,
+        items: [{ id: 503, subject: 'Danh sách mới Y' } as EmailListItemDto],
+      };
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails') {
+            listGets += 1;
+            return listGets === 1 ? firstList.promise : secondList.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const session = reviewSession(['email.handle']);
+      const queryClient = createTestQueryClient();
+      const wrapper = session.createWrapper(queryClient);
+      const listQueryParams = { page: 1, page_size: 20 };
+      const listKey = mailboxKeys.list(ME_ID, listQueryParams);
+
+      const hook = renderHook(
+        () => ({
+          query: useListEmailMessages(listQueryParams, true),
+          settled: useSettledQuery<Page<EmailListItemDto>>(listKey),
+        }),
+        { wrapper },
+      );
+
+      await waitForSafe(() => listGets === 1, 'GET danh sách #1 phải đã bắt đầu');
+      const oldQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true })!;
+      expectSafe(oldQuery !== undefined, 'Phải có Query danh sách cũ trong cache');
+
+      let dataBeforeDrop: unknown = 'UNSET';
+      await act(async () => {
+        firstList.resolve(pageOldX);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        dataBeforeDrop = oldQuery.state.data;
+        dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+      });
+      await settle();
+
+      expectSafe(
+        dataBeforeDrop === undefined,
+        'Danh sách: phải phát dấu trước khi setData của GET cũ chạy',
+      );
+      expectSafe(
+        (oldQuery.state.data as Page<EmailListItemDto> | undefined)?.items[0]?.id === 502,
+        'Danh sách: đối chứng rằng retryer đã resolved trước dấu nên setData vẫn chạy vào Query mồ côi',
+      );
+      expectSafe(
+        queryClient.getQueryData(listKey) === undefined &&
+          hook.result.current.query.data === undefined &&
+          hook.result.current.settled === undefined,
+        'Danh sách: cache, observer và useSettledQuery không được chứa bản cũ X khi GET mới treo',
+      );
+      expect(listGets).toBe(2);
+
+      secondList.resolve(pageNewY);
+      await waitForSafe(
+        () =>
+          hook.result.current.query.data?.items[0]?.id === 503 &&
+          hook.result.current.settled?.items[0]?.id === 503,
+        'Danh sách: GET mới trả Y phải cập nhật đúng cache, observer và useSettledQuery',
+      );
+      expect(listGets).toBe(2);
+    }
+  });
+
+  it('M23 (useDeniedQuery): orphan Query rejecting 404 in gap before replaceObservedQuery does not kill new Query; new Query returning 404 sets deniedError and removes it', async () => {
+    const firstGet = createDeferred<EmailDetailDto>();
+    const secondGet = createDeferred<EmailDetailDto>();
+    let detailGets = 0;
+
+    mockEmailReviewsApi({
+      items: [],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/502') {
+          detailGets += 1;
+          return detailGets === 1 ? firstGet.promise : secondGet.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const session = reviewSession(['email.handle']);
+    const queryClient = createTestQueryClient();
+    const wrapper = session.createWrapper(queryClient);
+    const detailKey = mailboxKeys.detail(ME_ID, 502);
+
+    const hook = renderHook(
+      () => {
+        const denied = useDeniedQuery(detailKey);
+        const query = useEmailMessage(502, denied.deniedError === null);
+        return { denied, query };
+      },
+      { wrapper },
+    );
+
+    await waitForSafe(() => detailGets === 1, 'GET #1 phải đã bắt đầu');
+    const oldQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true })!;
+    expectSafe(oldQuery !== undefined, 'Phải có Query cũ trong cache');
+
+    let statusBeforeDrop: unknown = 'UNSET';
+    await act(async () => {
+      firstGet.reject(apiError(404, 'NOT_FOUND'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      statusBeforeDrop = oldQuery.state.status;
+      dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+    });
+    await settle();
+
+    expectSafe(
+      statusBeforeDrop === 'pending',
+      'Phải phát dấu trước khi nhánh catch của Query cũ chạy dispatch error',
+    );
+    expectSafe(
+      oldQuery.state.status === 'error',
+      'Đối chứng rằng retryer của Query cũ đã rejected nên catch vẫn chạy trên Query mồ côi',
+    );
+    const newQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true });
+    expectSafe(
+      newQuery !== undefined && newQuery !== oldQuery,
+      'Query mới phải còn nguyên trong cache và khác Query mồ côi',
+    );
+    expectSafe(
+      hook.result.current.denied.deniedError === null,
+      'Lỗi 404 từ Query mồ côi không được đặt deniedError',
+    );
+    expect(detailGets).toBe(2);
+
+    // Now the NEW Query returns 404 -> deniedError MUST be set and new Query MUST be removed!
+    secondGet.reject(apiError(404, 'NOT_FOUND'));
+    await waitForSafe(
+      () => hook.result.current.denied.deniedError?.status === 404,
+      'GET mới trả 404 phải đặt deniedError = 404',
+    );
+    const afterSecond = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true });
+    expectSafe(
+      afterSecond !== newQuery &&
+        afterSecond?.state.data === undefined &&
+        afterSecond?.state.error === null,
+      'GET mới trả 404 phải gỡ Query mới khỏi cache',
+    );
+    expect(detailGets).toBe(2);
   });
 });
