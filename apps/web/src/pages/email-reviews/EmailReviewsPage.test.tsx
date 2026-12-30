@@ -4246,7 +4246,28 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
     await waitForSafe(() => patchBody !== null, 'Phải lưu được với máy của bản gốc');
-    expectSafe(patchBody!['equipment_id'] === 101, 'PUT phải giữ equipment_id của bản gốc');
+    expectSafeEqual(
+      patchBody,
+      {
+        base_version: 3,
+        equipment_id: 101,
+        reference_no: null,
+        fault_start_time: null,
+        fault_description: null,
+        tower: null,
+        contact_name: null,
+        contact_phone: null,
+      },
+      'PUT phải gửi đủ thân với equipment_id của bản gốc (101)',
+    );
+    await waitForSafe(
+      () => screen.queryByRole('dialog') === null,
+      'Hộp phải đóng sau khi lưu với máy của bản gốc',
+    );
+    expectSafe(
+      (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
+      'Phải hiện thông báo đã lưu sau khi lưu với máy của bản gốc',
+    );
   });
 
   it('T05-32j: modal opened AFTER revocation signal is neither closed (403) nor forced to repick (404)', async () => {
@@ -4389,7 +4410,28 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
       await waitForSafe(() => patchBody !== null, 'Phải lưu được máy chọn sau 404');
-      expectSafe(patchBody!['equipment_id'] === 101, 'PUT phải gửi equipment_id 101');
+      expectSafeEqual(
+        patchBody,
+        {
+          base_version: 3,
+          equipment_id: 101,
+          reference_no: null,
+          fault_start_time: null,
+          fault_description: null,
+          tower: null,
+          contact_name: null,
+          contact_phone: null,
+        },
+        'PUT phải gửi đủ thân với equipment_id 101 sau tín hiệu 404',
+      );
+      await waitForSafe(
+        () => screen.queryByRole('dialog') === null,
+        'Hộp phải đóng sau khi lưu máy chọn sau 404',
+      );
+      expectSafe(
+        (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
+        'Phải hiện thông báo đã lưu sau khi lưu máy chọn sau 404',
+      );
       unmount();
     }
   });

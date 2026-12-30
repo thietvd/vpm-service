@@ -154,13 +154,14 @@ describe('email review query and write hooks', () => {
     expectSafeEqual(outcome1, { status: 'stale' }, 'Đổi phạm vi giữa chừng phải trả về stale');
     expect(invalidateSpy.mock.calls.length).toBe(invalidationsBeforeOldPut);
     const cachedAfter = queryClient.getQueryData<Page<EmailReviewItemDto>>(scope2Key);
-    expectSafe(
-      cachedAfter !== undefined &&
-        cachedAfter.total === 1 &&
-        cachedAfter.items.length === 1 &&
-        cachedAfter.items[0]?.email.id === 502 &&
-        cachedAfter.items[0]?.reading_hash === REVIEW_HASH_2,
-      'Dữ liệu cấy sẵn ở khóa danh sách phiên mới phải còn nguyên sau khi PUT cũ về',
+    const expectedSeededPage: Page<EmailReviewItemDto> = {
+      total: 1,
+      items: [makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 })],
+    };
+    expectSafeEqual(
+      cachedAfter,
+      expectedSeededPage,
+      'Dữ liệu cấy sẵn ở khóa danh sách phiên mới phải còn nguyên toàn trang sau khi PUT cũ về',
     );
   });
 

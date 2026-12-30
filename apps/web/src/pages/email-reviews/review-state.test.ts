@@ -858,7 +858,7 @@ describe('reviewReducer (pure state machine)', () => {
     state = reviewReducer(state, editFrom(renderedBeforeReload, itemB, { note: 'Ghi chú mới' }));
 
     expectEntrySnapshot(state.entries[502], {
-      seq: state.entries[502]!.seq,
+      seq: 2,
       correct: nullCorrect({ tower: false }),
       note: 'Ghi chú mới',
       base_version: 0,
@@ -946,7 +946,7 @@ describe('reviewReducer (pure state machine)', () => {
     state = reviewReducer(state, editFrom(rendered, itemB, { field: 'tower', value: false }));
     state = reviewReducer(state, editFrom(rendered, itemB, { note: 'Ghi chú giữ nguyên' }));
     expectEntrySnapshot(state.entries[502], {
-      seq: state.entries[502]!.seq,
+      seq: 2,
       correct: nullCorrect({ tower: false }),
       note: 'Ghi chú giữ nguyên',
       base_version: 0,
@@ -958,7 +958,7 @@ describe('reviewReducer (pure state machine)', () => {
     // Interleave Mark all correct from the SAME rendered state -> all 7 fields true AND note stays!
     state = reviewReducer(state, editFrom(rendered, itemB, { allCorrect: true }));
     expectEntrySnapshot(state.entries[502], {
-      seq: state.entries[502]!.seq,
+      seq: 3,
       correct: fullCorrect(),
       note: 'Ghi chú giữ nguyên',
       base_version: 0,
@@ -1117,12 +1117,38 @@ describe('reviewReducer (pure state machine)', () => {
       seq: seqDone,
       outcome: { kind: 'succeeded', item: bV2, focus: null },
     });
+    // Reject branch A: saved.item has H1 v2, but edited item has DIFFERENT hash (H2) at v2 -> MUST be rejected!
+    const bV2OtherHash = makeReviewedItem(
+      makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 }),
+      2,
+      { tower: false, note: 'Đã lưu v2' },
+    );
+    const afterWrongHashV2 = reviewReducer(
+      done,
+      editFrom(done, bV2OtherHash, { field: 'contact', value: false }),
+    );
+    expectSafe(
+      afterWrongHashV2 === done && afterWrongHashV2.entries[502] === undefined,
+      'edited v2 khác reading_hash với saved.item phải bị từ chối',
+    );
+
+    // Reject branch B: saved.item has H1 v2, but edited item has HIGHER version (v3) -> MUST be rejected!
+    const bV3 = makeReviewedItem(baseB, 3, { tower: false, note: 'Bản v3' });
+    const afterHigherV3 = reviewReducer(
+      done,
+      editFrom(done, bV3, { field: 'contact', value: false }),
+    );
+    expectSafe(
+      afterHigherV3 === done && afterHigherV3.entries[502] === undefined,
+      'edited bản v3 cao hơn bản vừa lưu v2 phải bị từ chối',
+    );
+
     const afterEditV2 = reviewReducer(
       done,
       editFrom(done, bV2, { field: 'contact', value: false }),
     );
     expectEntrySnapshot(afterEditV2.entries[502], {
-      seq: afterEditV2.entries[502]!.seq,
+      seq: 2,
       correct: fullCorrect({ tower: false, contact: false }),
       note: 'Đã lưu v2',
       base_version: 2,
