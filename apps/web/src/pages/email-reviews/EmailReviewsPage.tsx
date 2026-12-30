@@ -348,6 +348,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
       }
       const { queryHash } = event.query;
       if (event.action.type === 'success' && !event.action.manual && queryHash === listKeyHash) {
+        if (queryClient.getQueryCache().get(queryHash) !== event.query) {
+          return;
+        }
         const data = event.action.data as ReviewListPage | undefined;
         if (data !== undefined) {
           dispatch({

@@ -1208,4 +1208,242 @@ describe('email review query and write hooks', () => {
     );
     expect(detailGets).toBe(2);
   });
+
+  it('M26 (review list gap & gcTime: 0): forgetReviewedMail replaces observed list query with seed, isolates resolved-before-setData GET (with & without data, with & without mail A), removes inactive lists, and drops seeded query immediately on unmount', async () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    // Part 1: background GET with [A, B] resolved-before-setData -> forgetReviewedMail -> hanging & 500 -> unmount drops cache immediately (gcTime: 0)
+    for (const reloadOutcome of ['hanging', '500'] as const) {
+      const bgGet = createDeferred<Page<EmailReviewItemDto>>();
+      const reloadGet = createDeferred<Page<EmailReviewItemDto>>();
+      let listCalls = 0;
+
+      mockEmailReviewsApi({
+        items: [itemA, itemB],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            listCalls += 1;
+            if (listCalls === 1) return { total: 11, items: [itemA, itemB] };
+            if (listCalls === 2) return bgGet.promise;
+            return reloadGet.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const session = reviewSession(['email.handle']);
+      const queryClient = createTestQueryClient();
+      const wrapper = session.createWrapper(queryClient);
+      const view = nextReviewView();
+      const q = { line: 'CRS' as const, status: 'TODO' as const, page: 1, page_size: 10 };
+      const listKey = emailReviewKeys.list(ME_ID, view, q);
+      const inactiveKey = emailReviewKeys.list(ME_ID, view, {
+        line: 'CRS',
+        status: 'DONE',
+        page: 1,
+        page_size: 10,
+      });
+      queryClient.setQueryData<ReviewListPage>(inactiveKey, {
+        total: 1,
+        items: [itemB],
+        startedSeq: 0,
+      });
+
+      const hook = renderHook(() => useListEmailReviews(view, q, true), { wrapper });
+      await waitForSafe(() => hook.result.current.isSuccess, 'GET danh sách #1 phải xong');
+      expect(listCalls).toBe(1);
+
+      const oldQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true })!;
+      expectSafe(oldQuery !== undefined, 'Phải có Query danh sách cũ');
+
+      void queryClient.refetchQueries({ queryKey: listKey, exact: true });
+      await waitForSafe(() => listCalls === 2, 'GET nền #2 phải đang chạy');
+
+      let updateCountBeforeForget = -1;
+      await act(async () => {
+        bgGet.resolve({ total: 11, items: [itemA, itemB] });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        updateCountBeforeForget = oldQuery.state.dataUpdateCount;
+        forgetReviewedMail(queryClient, ME_ID, 501);
+      });
+      await settle();
+
+      expectSafe(
+        updateCountBeforeForget === 1,
+        'Phải gọi forgetReviewedMail trước khi setData của GET nền #2 chạy',
+      );
+      expectSafe(
+        oldQuery.state.dataUpdateCount === 2,
+        'Đối chứng rằng GET nền #2 đã resolved trước forgetReviewedMail nên setData vẫn ghi vào Query mồ côi',
+      );
+      expectSafe(
+        queryClient.getQueryCache().find({ queryKey: inactiveKey, exact: true }) === undefined,
+        'Danh sách không có observer (dù không chứa A) phải bị gỡ hẳn khỏi cache',
+      );
+
+      const freshQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true });
+      expectSafe(
+        freshQuery !== undefined && freshQuery !== oldQuery,
+        'Cache đang dùng phải là Query mới thay thế Query cũ',
+      );
+      const cached = queryClient.getQueryData<ReviewListPage>(listKey);
+      expectSafe(
+        cached !== undefined &&
+          cached.total === 10 &&
+          cached.items.length === 1 &&
+          cached.items[0]?.email.id === 502,
+        'Cache đang dùng phải bỏ A, còn B và giảm total từ 11 xuống 10',
+      );
+      expect(listCalls).toBe(3);
+
+      if (reloadOutcome === '500') {
+        reloadGet.reject(apiError(500, 'INTERNAL_ERROR'));
+        await waitForSafe(
+          () => hook.result.current.isError,
+          'GET #3 trả 500 phải đưa hook vào trạng thái lỗi',
+        );
+        const cachedAfter500 = queryClient.getQueryData<ReviewListPage>(listKey);
+        expectSafe(
+          cachedAfter500 !== undefined &&
+            cachedAfter500.total === 10 &&
+            cachedAfter500.items.length === 1 &&
+            cachedAfter500.items[0]?.email.id === 502,
+          'Sau khi GET #3 trả 500, cache vẫn không có A, còn B và total 10',
+        );
+      } else {
+        // Resolve GET #3 before unmount so fetchStatus is idle and gcTime: 0 runs immediately.
+        reloadGet.resolve({ total: 10, items: [itemB] });
+        await settle();
+      }
+
+      // Unmounting MUST drop the seeded list query immediately (gcTime: 0, NOT 5 min from setQueryData)!
+      hook.unmount();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expectSafe(
+        queryClient.getQueryCache().find({ queryKey: listKey, exact: true }) === undefined,
+        'Tháo màn thì Query danh sách đã gieo phải rời cache ngay (gcTime: 0)',
+      );
+    }
+
+    // Part 2: Initial load in flight (data === undefined) resolved-before-setData -> no seed, orphan isolated, 1 fresh GET
+    {
+      const firstGet = createDeferred<Page<EmailReviewItemDto>>();
+      const secondGet = createDeferred<Page<EmailReviewItemDto>>();
+      let listCalls = 0;
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            listCalls += 1;
+            return listCalls === 1 ? firstGet.promise : secondGet.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const session = reviewSession(['email.handle']);
+      const queryClient = createTestQueryClient();
+      const wrapper = session.createWrapper(queryClient);
+      const view = nextReviewView();
+      const q = { line: 'CRS' as const, status: 'TODO' as const, page: 1, page_size: 10 };
+      const listKey = emailReviewKeys.list(ME_ID, view, q);
+
+      const hook = renderHook(() => useListEmailReviews(view, q, true), { wrapper });
+      await waitForSafe(() => listCalls === 1, 'GET lần đầu #1 phải đang chạy');
+      const oldQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true })!;
+
+      let dataBeforeForget: unknown = 'UNSET';
+      await act(async () => {
+        firstGet.resolve({ total: 2, items: [itemA, itemB] });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        dataBeforeForget = oldQuery.state.data;
+        forgetReviewedMail(queryClient, ME_ID, 501);
+      });
+      await settle();
+
+      expectSafe(dataBeforeForget === undefined, 'Phải gọi forgetReviewedMail khi chưa có dữ liệu');
+      expectSafe(
+        (oldQuery.state.data as ReviewListPage | undefined)?.items.length === 2,
+        'GET lần đầu đã resolved chỉ được ghi vào Query mồ côi',
+      );
+      expectSafe(
+        queryClient.getQueryData(listKey) === undefined && hook.result.current.data === undefined,
+        'Danh sách đang tải lần đầu không được nhận dữ liệu từ Query mồ côi',
+      );
+      expect(listCalls).toBe(2);
+
+      secondGet.resolve({ total: 1, items: [itemB] });
+      await waitForSafe(
+        () => hook.result.current.data?.items[0]?.email.id === 502,
+        'GET #2 trả về phải cập nhật đúng B',
+      );
+      expect(listCalls).toBe(2);
+    }
+
+    // Part 3: Active list NOT containing A with background GET resolved-before-setData -> still replaced so orphan cannot inject A!
+    {
+      const bgGet = createDeferred<Page<EmailReviewItemDto>>();
+      const reloadGet = createDeferred<Page<EmailReviewItemDto>>();
+      let listCalls = 0;
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/reviews') {
+            listCalls += 1;
+            if (listCalls === 1) return { total: 5, items: [itemB] };
+            if (listCalls === 2) return bgGet.promise;
+            return reloadGet.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const session = reviewSession(['email.handle']);
+      const queryClient = createTestQueryClient();
+      const wrapper = session.createWrapper(queryClient);
+      const view = nextReviewView();
+      const q = { line: 'CRS' as const, status: 'TODO' as const, page: 1, page_size: 10 };
+      const listKey = emailReviewKeys.list(ME_ID, view, q);
+
+      const hook = renderHook(() => useListEmailReviews(view, q, true), { wrapper });
+      await waitForSafe(() => hook.result.current.isSuccess, 'GET #1 phải xong');
+      const oldQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true })!;
+
+      void queryClient.refetchQueries({ queryKey: listKey, exact: true });
+      await waitForSafe(() => listCalls === 2, 'GET nền #2 phải đang chạy');
+
+      await act(async () => {
+        bgGet.resolve({ total: 6, items: [itemA, itemB] });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        forgetReviewedMail(queryClient, ME_ID, 501);
+      });
+      await settle();
+
+      expectSafe(
+        oldQuery.state.dataUpdateCount === 2,
+        'GET nền #2 chỉ được ghi vào Query mồ côi',
+      );
+      const cached = queryClient.getQueryData<ReviewListPage>(listKey);
+      expectSafe(
+        cached !== undefined &&
+          cached.total === 5 &&
+          cached.items.length === 1 &&
+          cached.items[0]?.email.id === 502,
+        'Danh sách đang mở không chứa A vẫn phải bị thay Query để GET nền không bơm A vào cache',
+      );
+      expect(listCalls).toBe(3);
+    }
+  });
 });

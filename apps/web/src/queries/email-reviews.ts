@@ -72,10 +72,25 @@ const userReviewFilter = (
   predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey[2] === userId,
 });
 
-/** Replaces an observed query so a fetch that already settled can only write to the orphan. */
-function replaceObservedQuery(queryClient: QueryClient, query: Query): void {
+/**
+ * Replaces an observed query so a fetch that already settled can only write to the orphan.
+ * When `seed` is provided, builds the replacement with the original options (preserving `gcTime: 0`),
+ * writes the filtered seed (`manual: true`), and invalidates it before re-attaching observers so
+ * they render the filtered snapshot and issue exact 1 fresh GET.
+ */
+function replaceObservedQuery<TData = unknown>(
+  queryClient: QueryClient,
+  query: Query,
+  seed?: TData,
+): void {
   const observers = query.observers.slice();
-  queryClient.getQueryCache().remove(query);
+  const cache = queryClient.getQueryCache();
+  cache.remove(query);
+  if (seed !== undefined) {
+    const fresh = cache.build(queryClient, query.options);
+    fresh.setData(seed, { updatedAt: query.state.dataUpdatedAt, manual: true });
+    fresh.invalidate();
+  }
   for (const observer of observers) {
     observer.setOptions(observer.options);
   }
@@ -130,9 +145,11 @@ export function denyReviews(
 }
 
 /**
- * Removes `emailId` from every cached review list of `userId` via `setQueryData` (`manual: true`
- * updates TanStack Query 5.108.7's `#revertState`, so `cancelQueries` cannot bring the removed
- * mail back), and clears summary counts until the server confirms them again.
+ * Isolates every cached review list and summary of `userId` after a mail leaves scope:
+ * inactive queries are removed; observed lists are replaced with a filtered seed (removing `emailId`
+ * and decrementing `total`, or without seed on initial load) so a resolved-before-setData GET can
+ * only write to the orphan, and observed summaries are replaced without seed. Each replacement
+ * automatically triggers exact 1 fresh GET via its attached observer.
  */
 function scrubReviewCacheForMail(
   queryClient: QueryClient,
@@ -144,20 +161,22 @@ function scrubReviewCacheForMail(
     queryKey: ['emailReviews', 'list'],
     predicate: (q) => q.queryKey[2] === userId,
   })) {
+    if (query.getObserversCount() === 0) {
+      cache.remove(query);
+      continue;
+    }
     const data = query.state.data as ReviewListPage | undefined;
     if (data === undefined) {
+      replaceObservedQuery(queryClient, query);
       continue;
     }
     const nextItems = data.items.filter((item) => item.email.id !== emailId);
-    if (nextItems.length !== data.items.length) {
-      const removed = data.items.length - nextItems.length;
-      queryClient.setQueryData<ReviewListPage>(query.queryKey, {
-        ...data,
-        total: Math.max(0, data.total - removed),
-        items: nextItems,
-      });
-      query.invalidate();
-    }
+    const removed = data.items.length - nextItems.length;
+    const seed: ReviewListPage =
+      removed > 0
+        ? { ...data, total: Math.max(0, data.total - removed), items: nextItems }
+        : data;
+    replaceObservedQuery(queryClient, query, seed);
   }
   for (const query of cache.findAll({
     queryKey: ['emailReviews', 'summary'],
@@ -219,9 +238,9 @@ function dropMailFromMailboxCache(
 }
 
 /**
- * Scrubs `emailId` from cached review lists, replaces active summary queries (which automatically
- * triggers one fresh summary GET), and cancels in-flight review list GETs before invalidating list
- * queries. Called by the mounted EM-03 screen when `subscribeMailHidden` fires.
+ * Removes inactive review caches and replaces every observed review list and summary query of
+ * `userId` (triggering exact 1 fresh list GET and 1 fresh summary GET with no duplicate refresh).
+ * Called by the mounted EM-03 screen when `subscribeMailHidden` fires.
  */
 export function forgetReviewedMail(
   queryClient: QueryClient,
@@ -229,7 +248,6 @@ export function forgetReviewedMail(
   emailId: number,
 ): void {
   scrubReviewCacheForMail(queryClient, userId, emailId);
-  refreshReviewsAfterCancel(queryClient, userId, ['emailReviews', 'list']);
 }
 
 /**
