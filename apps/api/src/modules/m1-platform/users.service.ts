@@ -25,6 +25,7 @@ import { generateTempPassword, hashPassword } from './core/password.js';
 import { PermissionService } from './core/permission.service.js';
 import { ScopeService, inScope, type UserScope } from './core/scope.service.js';
 import { SessionService } from './core/session.service.js';
+import { bumpTeamVersions } from './core/team-version.js';
 import {
   rolePermissions,
   roles,
@@ -1014,6 +1015,10 @@ export class UsersService {
         );
       }
 
+      if (teamId !== null) {
+        await bumpTeamVersions(tx, [teamId], now, caller.userId);
+      }
+
       const diff = auditDiff('user', created.id, null, {
         ...created,
         roles: roleCodes,
@@ -1252,6 +1257,13 @@ export class UsersService {
             })),
           );
         }
+      }
+
+      if (existing.team_id !== targetTeamId) {
+        const affectedTeamIds = [existing.team_id, targetTeamId].filter(
+          (tid): tid is number => tid !== null,
+        );
+        await bumpTeamVersions(tx, affectedTeamIds, now, caller.userId);
       }
 
       if (input.locked) {

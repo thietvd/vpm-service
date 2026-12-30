@@ -194,3 +194,127 @@ describe('Migration 0014: record versions (#153)', { timeout: 60_000 }, () => {
     }
   });
 });
+
+const TEAM_STATION_TABLES = ['station', 'team'] as const;
+type TeamStationTableName = (typeof TEAM_STATION_TABLES)[number];
+
+async function insertOneStationAndTeam(db: Db): Promise<void> {
+  const at = new Date('2026-12-01T03:00:00.000Z');
+  const code = await pgErrorCodeOf(async () => {
+    await db.execute(sql`
+      INSERT INTO "station" ("name", "type", "province", "city", "active", "created_at", "updated_at")
+      VALUES ('Migration Station', 'BRANCH', 'Ha Noi', 'Cau Giay', false, ${at}, ${at})
+    `);
+    await db.execute(sql`
+      INSERT INTO "user" ("username", "full_name", "password_hash", "created_at", "updated_at")
+      VALUES ('mig.team.lead', 'Migration Lead', 'not-a-real-hash', ${at}, ${at})
+    `);
+    await db.execute(sql`
+      INSERT INTO "team" ("station_id", "name", "lead_user_id", "active", "created_at", "updated_at")
+      SELECT s.id, 'Migration Team', u.id, false, ${at}, ${at}
+      FROM "station" s CROSS JOIN "user" u
+      WHERE s.name = 'Migration Station' AND u.username = 'mig.team.lead'
+    `);
+  });
+  expect(code, 'insert station and team').toBe('no error');
+}
+
+async function snapshotTableWithoutVersion(
+  db: Db,
+  table: TeamStationTableName,
+): Promise<{ rowCount: number; text: string }> {
+  const rows = extractRows<{ data: string }>(
+    await db.execute(
+      sql`SELECT (to_jsonb(t) - 'version')::text AS data FROM ${sql.identifier(table)} t`,
+    ),
+  );
+  return { rowCount: rows.length, text: rows.map((r) => r.data).join('\n') };
+}
+
+describe('Migration 0022: team and station versions (#134)', { timeout: 60_000 }, () => {
+  const tempDirs: string[] = [];
+  const dbs: RawTestDb[] = [];
+
+  afterEach(async () => {
+    while (dbs.length > 0) {
+      await dbs.pop()!.cleanup();
+    }
+    while (tempDirs.length > 0) {
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('T10-01: upgrades existing station and team rows to version 1 and leaves other columns untouched', async () => {
+    const preDir = await buildMigrationsDirThrough(21);
+    tempDirs.push(preDir);
+    const isolated = await createIsolatedDb(preDir);
+    dbs.push(isolated);
+    expect(await pgErrorCodeOf(() => isolated.handle.migrate())).toBe('no error');
+    await insertOneStationAndTeam(isolated.handle.db);
+
+    const before = new Map<TeamStationTableName, string>();
+    for (const table of TEAM_STATION_TABLES) {
+      const snapshot = await snapshotTableWithoutVersion(isolated.handle.db, table);
+      expectSafe(snapshot.rowCount === 1, 'Each versioned table must have exactly one row before');
+      before.set(table, snapshot.text);
+    }
+
+    const upgraded = await isolated.reopenWithMigrations(resolveMigrationsDir());
+    expect(await pgErrorCodeOf(() => upgraded.migrate())).toBe('no error');
+
+    for (const table of TEAM_STATION_TABLES) {
+      const versions = extractRows<{ version: number }>(
+        await upgraded.db.execute(sql`SELECT version FROM ${sql.identifier(table)}`),
+      );
+      expect(versions, `${table} version`).toEqual([{ version: 1 }]);
+      const after = await snapshotTableWithoutVersion(upgraded.db, table);
+      expectSafe(
+        after.rowCount === 1 && after.text === before.get(table),
+        'Migration 0022 must not change other columns',
+      );
+    }
+  });
+
+  it('T10-01: a fresh database has NOT NULL DEFAULT 1 and CHECK >= 1 on station and team', async () => {
+    const isolated = await createIsolatedDb(resolveMigrationsDir());
+    dbs.push(isolated);
+    expect(await pgErrorCodeOf(() => isolated.handle.migrate())).toBe('no error');
+    const db = isolated.handle.db;
+
+    const columns = extractRows<{
+      table_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      await db.execute(sql`
+        SELECT table_name, data_type, is_nullable, column_default
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND column_name = 'version'
+          AND table_name IN ('station', 'team')
+      `),
+    ).sort((a, b) => a.table_name.localeCompare(b.table_name));
+    expect(columns).toEqual([
+      { table_name: 'station', data_type: 'integer', is_nullable: 'NO', column_default: '1' },
+      { table_name: 'team', data_type: 'integer', is_nullable: 'NO', column_default: '1' },
+    ]);
+
+    await insertOneStationAndTeam(db);
+    for (const table of TEAM_STATION_TABLES) {
+      const target = sql.identifier(table);
+      expect(
+        await pgErrorCodeOf(() => db.execute(sql`UPDATE ${target} SET version = 0`)),
+        `${table} version = 0`,
+      ).toBe('23514');
+      expect(
+        await pgErrorCodeOf(() => db.execute(sql`UPDATE ${target} SET version = NULL`)),
+        `${table} version = NULL`,
+      ).toBe('23502');
+      expect(
+        await pgErrorCodeOf(() => db.execute(sql`UPDATE ${target} SET version = 2`)),
+        `${table} version = 2`,
+      ).toBe('no error');
+    }
+  });
+});

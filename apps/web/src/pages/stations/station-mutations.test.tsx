@@ -71,6 +71,7 @@ function makeStation(overrides: Partial<StationDto> = {}): StationDto {
     province: 'Hà Nội',
     city: 'Hà Nội',
     active: true,
+    version: 1,
     created_at: '2026-12-19T08:00:00+07:00',
     updated_at: '2026-12-19T08:00:00+07:00',
     ...overrides,
@@ -103,6 +104,7 @@ const SAMPLE_UPDATE: UpdateStationInput = {
   province: null,
   city: 'Hải Phòng',
   active: false,
+  base_version: 1,
 };
 
 function expectStationPrefixes(calls: Parameters<typeof queryClient.invalidateQueries>[]) {

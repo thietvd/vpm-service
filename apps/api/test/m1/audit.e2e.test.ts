@@ -129,6 +129,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       roleCodes: ['ADMIN'],
     });
 
+    const hnVersionBefore = await versionOf(testApp.db, 'station', hnStationId);
     const updateRes = await request(server)
       .put(`/api/v1/stations/${hnStationId}`)
       .set('Cookie', adminUser.cookie)
@@ -140,8 +141,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         province: 'Hà Nội',
         city: 'Hà Nội',
         active: true,
+        base_version: hnVersionBefore,
       });
     expect(updateRes.status).toBe(200);
+    const hnVersionAfter = (updateRes.body as { version: number }).version;
 
     // Control rows: second actor updates the EXACT same station in the same time window (A7)
     const otherUpdateRes = await request(server)
@@ -155,6 +158,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         province: 'Hà Nội',
         city: 'Hà Nội',
         active: true,
+        base_version: hnVersionAfter,
       });
     expect(otherUpdateRes.status).toBe(200);
 

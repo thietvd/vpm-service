@@ -216,6 +216,7 @@ export const stations = pgTable(
     province: text('province'),
     city: text('city'),
     active: boolean('active').notNull().default(true),
+    version: integer('version').notNull().default(1),
     created_at: timestamp('created_at', { withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -231,6 +232,7 @@ export const stations = pgTable(
       'station_no_self_parent_check',
       sql`${table.parent_id} IS NULL OR ${table.parent_id} <> ${table.id}`,
     ),
+    check('station_version_check', sql`${table.version} >= 1`),
     index('station_parent_id_idx').on(table.parent_id),
   ],
 );
@@ -295,6 +297,7 @@ export const teams = pgTable(
       .notNull()
       .references((): AnyPgColumn => users.id),
     active: boolean('active').notNull().default(true),
+    version: integer('version').notNull().default(1),
     created_at: timestamp('created_at', { withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -305,6 +308,7 @@ export const teams = pgTable(
     updated_by: integer('updated_by'),
   },
   (table) => [
+    check('team_version_check', sql`${table.version} >= 1`),
     index('team_station_id_idx').on(table.station_id),
     index('team_lead_user_id_idx').on(table.lead_user_id),
   ],

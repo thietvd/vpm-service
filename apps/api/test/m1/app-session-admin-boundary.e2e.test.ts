@@ -158,6 +158,7 @@ describe(
             province: 'Đà Nẵng',
             city: 'Đà Nẵng',
             active: false,
+            base_version: 1,
           }),
       );
       expect(updateRes.status).toBe(403);
@@ -221,6 +222,7 @@ describe(
             name: 'Coord Tampered',
             type: 'BRANCH',
             active: true,
+            base_version: 1,
           }),
       );
       expect(noPermPut.status).toBe(403);
@@ -241,6 +243,7 @@ describe(
         });
       expect(createFromWeb.status).toBe(201);
       const createdId = (createFromWeb.body as { id: number }).id;
+      const createdVersion = (createFromWeb.body as { version: number }).version;
 
       const updateFromWeb = await request(server)
         .put(`/api/v1/stations/${createdId}`)
@@ -254,6 +257,7 @@ describe(
           province: 'Hà Nội',
           city: 'Hà Nội',
           active: true,
+          base_version: createdVersion,
         });
       expect(updateFromWeb.status).toBe(200);
       expect(updateFromWeb.body).toMatchObject({

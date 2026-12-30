@@ -17,6 +17,8 @@ const IGNORED_FIELDS = new Set(['id', 'created_at', 'created_by', 'updated_at', 
  * keep theirs in the audit log (FR-M4-04), so `version` must not go into `IGNORED_FIELDS`.
  */
 const ENTITIES_WITHOUT_VERSION_AUDIT = new Set([
+  'station',
+  'team',
   'user',
   'role',
   'customer',

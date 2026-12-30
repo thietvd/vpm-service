@@ -2,6 +2,26 @@ import type { StationDto } from '@vpm/shared';
 
 export const ROOT_PARENT_VALUE = '__ROOT__';
 
+export function isUsableStation(record: unknown): record is StationDto {
+  if (typeof record !== 'object' || record === null) {
+    return false;
+  }
+  if (
+    !Object.prototype.hasOwnProperty.call(record, 'province') ||
+    !Object.prototype.hasOwnProperty.call(record, 'city')
+  ) {
+    return false;
+  }
+  const candidate = record as Partial<StationDto>;
+  const validVersion =
+    typeof candidate.version === 'number' &&
+    Number.isSafeInteger(candidate.version) &&
+    candidate.version >= 1;
+  const validProvince = candidate.province === null || typeof candidate.province === 'string';
+  const validCity = candidate.city === null || typeof candidate.city === 'string';
+  return validVersion && validProvince && validCity;
+}
+
 export interface StationTreeNode {
   station: StationDto;
   depth: number;
