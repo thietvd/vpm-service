@@ -617,7 +617,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       if (ids.length === 0) return;
       await db
         .update(teams)
-        .set({ updated_at: OLD_TS })
+        .set({ updated_at: OLD_TS, updated_by: scopedStationViewer.id })
         .where(inArray(teams.id, [...ids]));
     };
 
@@ -625,7 +625,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       if (ids.length === 0) return;
       await db
         .update(users)
-        .set({ updated_at: OLD_TS })
+        .set({ updated_at: OLD_TS, updated_by: scopedStationViewer.id })
         .where(inArray(users.id, [...ids]));
     };
 
@@ -1069,6 +1069,10 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
     });
 
     it('T10-07c: concurrent PUT /teams/A (taking from inactive B and C) with PUT /users produces valid state for either serialization order', async () => {
+      expectSafe(
+        scopedStationViewer.id !== admin.id && scopedStationViewer.id !== secondAdmin.id,
+        'T10-07c initial updated_by sentinel must differ from both writers',
+      );
       const lead = await createUser({ role_codes: ['TEAM_LEAD'] });
       const sess1 = await loginFresh(db, server, admin.username, admin.password);
       const sess2 = await loginFresh(db, server, secondAdmin.username, secondAdmin.password);
