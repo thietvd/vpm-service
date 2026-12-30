@@ -842,7 +842,7 @@ test('C354-07: smoke.sh chỉ bỏ T09 khi SMOKE_SKIP_RESTORE=true; ranh giới 
   );
 
   assert.equal(
-    lines.filter((line) => isCodeLine(line) && line.includes('SMOKE_SKIP_RESTORE')).length,
+    lines.filter((line) => isCodeLine(line) && /\$\{?SMOKE_SKIP_RESTORE/.test(line)).length,
     1,
     'chỉ câu if của khối T09 được đọc SMOKE_SKIP_RESTORE',
   );
