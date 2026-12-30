@@ -134,8 +134,11 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const [pending, setPending] = useState<EmailAction | null>(null);
   /** Hộp có thể đã bị đóng khi lệnh ghi đang chờ, nên lúc có kết quả phải xem lại. */
   const isModalOpenRef = useRef(false);
+  /** Tăng mỗi lần thư bị từ chối hoặc ẩn. Bấm thử lại xóa `isDenied` nhưng không giảm số này. */
+  const deniedSeqRef = useRef(0);
 
   const onDetailDenied = useCallback(() => {
+    deniedSeqRef.current += 1;
     isModalOpenRef.current = false;
     setModal(null);
     setIsSourceOpen(false);
@@ -160,6 +163,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
         event.scope === scopeGenAtRender &&
         event.emailId === emailId
       ) {
+        deniedSeqRef.current += 1;
         isModalOpenRef.current = false;
         setModal(null);
         setIsSourceOpen(false);
@@ -207,11 +211,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
   if (isDenied && (isSourceOpen || modal !== null)) {
     setIsSourceOpen(false);
     setModal(null);
-  }
-  // Kết quả Chạy lại có `state`, `reason` là dữ liệu của thư. Phải bỏ hẳn khỏi trạng thái, vì bấm thử
-  // lại thì `isDenied` về sai ngay trong lúc GET còn chờ.
-  if (isDenied && notice?.kind === 'reprocessed') {
-    setNotice({ kind: 'reprocessedHidden' });
   }
   if (modal !== null && email !== undefined && hidesMore(modal.base, email)) {
     setModal(null);
@@ -306,10 +305,11 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const run = async (
     action: EmailAction,
     send: (expectedScope: number) => Promise<ScopedWriteResult<EmailActionResultDto>>,
-    noticeOf: (saved: EmailDetailDto) => Notice,
+    noticeOf: (saved: EmailDetailDto, wasDenied: boolean) => Notice,
   ): Promise<void> => {
     const expectedScope = scopeGenAtRender;
     const sentDenied = getRevocations(userId).denied;
+    const sentDeniedSeq = deniedSeqRef.current;
     // Bị từ chối hoặc phạm vi vừa đổi thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
     if (
       submittingRef.current ||
@@ -337,7 +337,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
           announceLeftScope({ userId, scope: expectedScope });
           returnToList();
         } else {
-          setNotice(noticeOf(result.data.email));
+          setNotice(noticeOf(result.data.email, deniedSeqRef.current !== sentDeniedSeq));
         }
       } else if (result.status === 'error') {
         handleError(result.error);
@@ -366,7 +366,10 @@ function EmailDetail({ emailId }: { emailId: number }) {
     void run(
       'REPROCESS',
       (expectedScope) => actions.reprocess({ expectedScope }),
-      ({ state, reason }) => ({ kind: 'reprocessed', state, reason }),
+      // `state`, `reason` là dữ liệu của thư: thư từng bị từ chối hoặc ẩn trong lúc chờ thì không giữ,
+      // kể cả khi người dùng đã bấm thử lại. Bị từ chối sau lúc này thì thông báo bị xóa ngay.
+      ({ state, reason }, wasDenied) =>
+        wasDenied ? { kind: 'reprocessedHidden' } : { kind: 'reprocessed', state, reason },
     );
 
   const handleLoadLatest = (record: EmailDetailDto) => {

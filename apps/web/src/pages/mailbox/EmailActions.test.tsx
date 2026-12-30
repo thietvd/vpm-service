@@ -810,6 +810,10 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
         page.state.heldGet.reject(apiError(404, 'NOT_FOUND'));
         await flush();
       },
+      'GET 403': async (page: Page) => {
+        page.state.heldGet.reject(apiError(403, 'FORBIDDEN'));
+        await flush();
+      },
       'dấu ẩn': async () => {
         markMailHidden(ME_ID, 0, 301, apiError(404, 'NOT_FOUND'));
         await flush();
@@ -886,6 +890,49 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       expectNoRerunDetail();
       expectWrites(page, [RERUN_COMMAND]);
     });
+
+    it.each(
+      (['GET 403', ...CAUSES] as const).flatMap((cause) =>
+        [404, 500].map((status) => ({
+          cause,
+          status,
+          code: status === 404 ? 'NOT_FOUND' : 'INTERNAL_ERROR',
+        })),
+      ),
+    )(
+      '$cause, bấm Thử lại, rồi mới 200, GET lại lỗi $status: không lộ chi tiết',
+      async ({ cause, status, code }) => {
+        const page = await setupRerun();
+        await page.refetch();
+        await act(() => deny[cause](page));
+        await settle();
+        // Dấu ẩn không hủy GET đang chạy, nên bấm Thử lại dùng tiếp GET đó thay vì gửi thêm.
+        const newGets = cause === 'dấu ẩn' ? 0 : 1;
+        if (newGets === 1) page.state.heldGet = createDeferred<void>();
+        const before = page.detailGets();
+        await clickButton('Thử lại');
+        await settle();
+        expect(page.detailGets()).toBe(before + newGets);
+        expectSafeEqual(noticeTexts(), [], 'Đang tải lại thì chưa có câu nào');
+        await page.release('heldWrite');
+        expectSafeEqual(
+          noticeTexts(),
+          [RERUN_GENERIC],
+          'Chưa xác nhận lại quyền thì chỉ có câu chung',
+        );
+        expectNoRerunDetail();
+        await page.release('heldGet', apiError(status, code));
+        expectSafeEqual(
+          noticeTexts(),
+          status === 404
+            ? [NOT_FOUND]
+            : [RERUN_GENERIC, withRetry('Máy chủ gặp sự cố. Vui lòng thử lại sau.')],
+          'Lỗi của GET mới chỉ thêm lỗi của trang, không đổi câu chung thành chi tiết',
+        );
+        expectNoRerunDetail();
+        expectWrites(page, [RERUN_COMMAND]);
+      },
+    );
   });
 
   it('T06-19: GET nền trả bản mới khi hộp sửa có nháp thì nháp giữ nguyên, lưu theo phiên bản lúc mở', async () => {
