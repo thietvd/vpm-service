@@ -2081,22 +2081,46 @@ describe('T11-14: role change triggers scope clear without affecting reorder', (
         expectedSeq: 2,
       },
       {
+        label: 'replace built-in role with another built-in role (same length)',
+        roles: ['ENG'],
+        expectCleared: true,
+        expectedSeq: 3,
+      },
+      {
+        label: 'replace built-in role with custom role (same length)',
+        roles: ['CUSTOM_OPS'],
+        expectCleared: true,
+        expectedSeq: 4,
+      },
+      {
+        label: 'replace custom role with another custom role (same length)',
+        roles: ['CUSTOM_AUDIT'],
+        expectCleared: true,
+        expectedSeq: 5,
+      },
+      {
+        label: 'replace custom role with built-in role (same length)',
+        roles: ['COORD'],
+        expectCleared: true,
+        expectedSeq: 6,
+      },
+      {
         label: 'add custom role',
         roles: ['COORD', 'CUSTOM_OPS'],
         expectCleared: true,
-        expectedSeq: 3,
+        expectedSeq: 7,
       },
       {
         label: 'reorder roles only',
         roles: ['CUSTOM_OPS', 'COORD'],
         expectCleared: false,
-        expectedSeq: 3,
+        expectedSeq: 7,
       },
       {
         label: 'remove custom role',
         roles: ['COORD'],
         expectCleared: true,
-        expectedSeq: 4,
+        expectedSeq: 8,
       },
     ];
 
