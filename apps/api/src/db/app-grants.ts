@@ -85,7 +85,7 @@ const CAN_CREATE = sql`(
   OR EXISTS (
     SELECT 1 FROM pg_namespace n
     -- PostgreSQL answers for the temporary schema of this session, not for the one of the role.
-    WHERE n.nspname !~ '^pg_(toast_)?temp_' AND has_schema_privilege(app.oid, n.oid, 'CREATE')
+    WHERE n.nspname !~ '^pg_temp_' AND has_schema_privilege(app.oid, n.oid, 'CREATE')
   )
 )`;
 
@@ -93,6 +93,28 @@ const CAN_CREATE = sql`(
 const CAN_CALL_AS_OWNER = sql`EXISTS (
   SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE ${NOT_OF_POSTGRES} AND p.prosecdef AND has_function_privilege(app.oid, p.oid, 'EXECUTE')
+)`;
+
+/**
+ * What is behind a view, a foreign table or a rule is read and written as its owner. That also holds
+ * for a rule on a view with `security_invoker`, unless it is the `SELECT` of the view. The other
+ * rights on them are refused as on every table.
+ */
+const CAN_USE_AS_OWNER = sql`EXISTS (
+  SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE ${NOT_OF_POSTGRES}
+    AND (
+      c.relkind IN ('m', 'f')
+      OR (c.relkind = 'v' AND NOT coalesce((
+        SELECT o.option_value::boolean FROM pg_options_to_table(c.reloptions) o
+        WHERE o.option_name = 'security_invoker'
+      ), false))
+      OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = c.oid AND w.ev_type <> '1')
+    )
+    AND (
+      has_table_privilege(app.oid, c.oid, 'DELETE')
+      OR has_any_column_privilege(app.oid, c.oid, 'SELECT, INSERT, UPDATE')
+    )
 )`;
 
 /** Rights that everybody will have on what is made later. */
@@ -125,9 +147,10 @@ async function revokeDirectGrants(
 }
 
 /**
- * From here until `applyAppGrants`, the role can write nothing and cannot read the migration table.
- * Without that table, the API and the worker stop when they start. Without any write, nothing that
- * the command checks can change before pg-boss uses it as the owner.
+ * From here until `applyAppGrants`, the role can write nothing and cannot read the migration table,
+ * not through an object that works with the rights of its owner either. Without that table, the API
+ * and the worker stop when they start. Without any write, nothing that the command checks can change
+ * before pg-boss uses it as the owner.
  *
  * It takes away what was granted to the role itself. Whatever is left comes from somewhere else:
  * `PUBLIC`, owning an object, default privileges, a grant outside our schemas. Then this throws and
@@ -177,6 +200,7 @@ export async function markNotReady(db: Db, appRole: string = APP_ROLE): Promise<
             WHERE n.nspname = 'drizzle' AND c.relname = '__drizzle_migrations'
               AND has_any_column_privilege(app.oid, c.oid, 'SELECT')
           )
+          OR ${CAN_USE_AS_OWNER}
           OR ${CAN_CALL_AS_OWNER}
           OR ${PUBLIC_GETS_NEW_OBJECTS}
       )`,
@@ -213,7 +237,7 @@ export async function assertNoExtraRights(db: Db, appRole: string = APP_ROLE): P
         WHERE n.nspname IN (${listOf(OUR_SCHEMAS, (name) => sql`${name}`)})
       ),
       rel AS (
-        SELECT c.oid, c.relkind, c.relname, c.reloptions, n.nspname
+        SELECT c.oid, c.relkind, c.relname, n.nspname
         FROM pg_class c JOIN ours n ON n.oid = c.relnamespace
         WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
       )
@@ -246,25 +270,7 @@ export async function assertNoExtraRights(db: Db, appRole: string = APP_ROLE): P
           END
         )
 
-        -- What is behind a view, a foreign table or a rule is read and written as its owner. That also
-        -- holds for a rule on a view with security_invoker, unless it is the SELECT of the view. The
-        -- other rights on them are refused above, as on every table.
-        OR EXISTS (
-          SELECT 1 FROM rel c
-          WHERE c.relkind <> 'S'
-            AND (
-              c.relkind IN ('m', 'f')
-              OR (c.relkind = 'v' AND NOT coalesce((
-                SELECT o.option_value::boolean FROM pg_options_to_table(c.reloptions) o
-                WHERE o.option_name = 'security_invoker'
-              ), false))
-              OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = c.oid AND w.ev_type <> '1')
-            )
-            AND (
-              has_table_privilege(app.oid, c.oid, 'DELETE')
-              OR has_any_column_privilege(app.oid, c.oid, 'SELECT, INSERT, UPDATE')
-            )
-        )
+        OR ${CAN_USE_AS_OWNER}
 
         -- A table that the role may not change: not through a parent, not through rows that a child
         -- adds, and not by a change of the row that a foreign key points to.

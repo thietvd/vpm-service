@@ -10,7 +10,8 @@ import { extractRows } from './pg-utils.js';
  * pg-boss finds the partitions through this table only, and `doctor` does too: a partition that has no
  * row, or a row that says it is not one, gets no new index and nobody reports it. So the rows must
  * name exactly the tables that PostgreSQL has as partitions of `pgboss.job`. pg-boss itself always
- * makes both together. `job_common`, the default partition, has no row.
+ * makes both together. `job_common`, the default partition, has no row. The answer is `true` when
+ * pg-boss has no table at all, and `false` when it has some and `queue` is not one of them.
  *
  * Call it after `markNotReady`: from then on nobody but the owner can start a new write. The lock on
  * every table waits for the writes that have begun, and also for `CREATE INDEX CONCURRENTLY` of an
@@ -18,21 +19,26 @@ import { extractRows } from './pg-utils.js';
  * the ones checked here.
  */
 export async function hasSafeQueueTables(db: Db): Promise<boolean> {
-  const present = await db.execute(sql`SELECT to_regclass('pgboss.queue') IS NOT NULL AS present`);
-  if (extractRows<{ present: boolean }>(present)[0]?.present === false) {
-    return true;
-  }
   return db.transaction(
     async (tx) => {
       const tables = await tx.execute(sql`
-        SELECT c.relname::text AS name FROM pg_class c
-        WHERE c.relnamespace = 'pgboss'::regnamespace AND c.relkind IN ('r', 'p')
+        SELECT c.relname::text AS name
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'pgboss' AND c.relkind IN ('r', 'p')
         ORDER BY c.oid
       `);
-      const names = extractRows<{ name: string }>(tables).map(
-        ({ name }) => sql`pgboss.${sql.identifier(name)}`,
-      );
-      await tx.execute(sql`LOCK TABLE ${sql.join(names, sql`, `)} IN SHARE ROW EXCLUSIVE MODE`);
+      const names = extractRows<{ name: string }>(tables).map(({ name }) => name);
+      if (names.length === 0) {
+        // pg-boss is not installed yet.
+        return true;
+      }
+      const list = names.map((name) => sql`pgboss.${sql.identifier(name)}`);
+      await tx.execute(sql`LOCK TABLE ${sql.join(list, sql`, `)} IN SHARE ROW EXCLUSIVE MODE`);
+      // Only after the lock, so that the command also waits when the answer is no. Without this table,
+      // pg-boss finds no partition, and upgrades the rest.
+      if (!names.includes('queue')) {
+        return false;
+      }
 
       // The cast to `bytea` reads a backslash as an escape and can fail. pg-boss allows none in a name.
       const result = await tx.execute(sql`

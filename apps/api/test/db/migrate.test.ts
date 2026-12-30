@@ -135,32 +135,39 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
       },
     );
 
+    const INVOKER = 'WITH (security_invoker = true)';
+    /** What the view shows, and a write through it that the application may not do on `drizzle`. */
     const VIEW_OF = {
-      'hàng đợi': 'CREATE VIEW t12_view AS SELECT * FROM pgboss.queue',
-      'bảng migration': 'CREATE VIEW t12_view AS SELECT * FROM drizzle.__drizzle_migrations',
-    };
+      'hàng đợi': ['pgboss.queue', 'UPDATE t12_view SET table_name = table_name'],
+      'bảng migration': ['drizzle.__drizzle_migrations', 'UPDATE t12_view SET hash = hash'],
+    } as const;
+    const READ = 'SELECT count(*) FROM t12_view';
     it.each(
-      Object.entries(VIEW_OF).flatMap(([name, create]) => [
-        [name, 'quyền cấp thẳng', create, 'ALL', ':app', 'GRANTS APP_ROLE_UNSAFE'],
-        [name, 'quyền ghi của PUBLIC', create, 'ALL', 'PUBLIC', 'ROLE APP_ROLE_UNSAFE'],
-        // Nothing reads the view when the application starts, so the command goes on until the end.
-        [name, 'quyền đọc của PUBLIC', create, 'SELECT', 'PUBLIC', 'GRANTS APP_ROLE_UNSAFE'],
+      Object.entries(VIEW_OF).flatMap(([name, [table, write]]) => [
+        [name, 'quyền cấp thẳng', table, '', write, 'ALL', ':app', 'GRANTS APP_ROLE_UNSAFE'],
+        [name, 'quyền ghi của PUBLIC', table, '', write, 'ALL', 'PUBLIC', 'ROLE APP_ROLE_UNSAFE'],
+        [name, 'quyền đọc của PUBLIC', table, '', READ, 'SELECT', 'PUBLIC', 'ROLE APP_ROLE_UNSAFE'],
+        // Such a view reads with the rights of the application, which are gone after the step ROLE.
+        [name, 'security_invoker', table, INVOKER, READ, 'SELECT', 'PUBLIC', null],
       ]),
     )(
-      'F1: view của chủ trên %s, %s: dừng',
-      async (_table, _right, create, right, who, expected) => {
+      'F1: view của chủ trên %s, %s: ứng dụng dùng được thì lệnh dừng đúng bước',
+      async (_name, _right, table, option, use, right, who, expected) => {
         const { db } = testDb.owner;
-        await db.execute(sql.raw(create));
+        const useAsApp = () => sqlCodeOf(() => app.db.execute(sql.raw(use)));
+        await db.execute(sql.raw(`CREATE VIEW t12_view ${option} AS SELECT * FROM ${table}`));
         try {
+          expect(await useAsApp()).toBe('42501');
           await db.execute(
             sql.raw(`GRANT ${right} ON t12_view TO ${who === ':app' ? role() : who}`),
           );
+          expect(await useAsApp()).toBe(null);
           expect(
             await failureOf(() => migrateDatabase({ url: testDb.ownerUrl, appRole: testDb.role })),
           ).toBe(expected);
           // Before the step ROLE nothing has changed, after it the application cannot start.
           expect(await sqlCodeOf(() => app.pendingMigrations())).toBe(
-            expected.startsWith('ROLE') ? null : '42501',
+            expected?.startsWith('GRANTS') ? '42501' : null,
           );
         } finally {
           await db.execute(sql`DROP VIEW t12_view`);
@@ -264,9 +271,14 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate trên PostgreSQL', { timeout: 120
         repair: () => indexDefinition,
       },
       {
-        // Here `doctor` cannot read the queues.
+        // Here `doctor` cannot read the queues. The check before pg-boss does not need this column.
         expected: 'BOSS_DOCTOR DRIFT',
         child: ['doctor', 'stderr'],
+        spoil: 'ALTER TABLE pgboss.queue RENAME COLUMN policy TO policy_away',
+        repair: () => 'ALTER TABLE pgboss.queue RENAME COLUMN policy_away TO policy',
+      },
+      {
+        expected: 'BOSS_MIGRATE QUEUE_UNSAFE',
         spoil: 'ALTER TABLE pgboss.queue RENAME TO queue_away',
         repair: () => 'ALTER TABLE pgboss.queue_away RENAME TO queue',
       },

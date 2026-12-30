@@ -4,6 +4,8 @@ import { ADVISORY_LOCKS } from './pg-utils.js';
 
 /** A statement in a failed transaction. The server answers, so the connection is still there. */
 const IN_FAILED_TRANSACTION = '25P02';
+/** Only a name for the reader: the command asks `isLost()` why a step has failed. */
+const LOCK_LOST = 'LOCK_LOST';
 
 /**
  * The one connection of the command `migrate`. It holds the lock of the command for as long as it is
@@ -11,6 +13,12 @@ const IN_FAILED_TRANSACTION = '25P02';
  * also ended the transaction that was running, and nothing can go on beside the next command.
  */
 export interface MigrateConnection extends Pick<DbHandle, 'db' | 'migrate' | 'pendingMigrations'> {
+  /**
+   * One transaction, which also holds the lock of the command by itself. A migration can give back the
+   * lock of the session, but nothing gives back a lock of the transaction before its end. So no other
+   * command reads the history of the migrations or runs one until this one is stored, or undone.
+   */
+  migrate(): Promise<void>;
   /** Aborted as soon as the connection ends. It never connects again. */
   signal: AbortSignal;
   /**
@@ -63,8 +71,22 @@ export async function openMigrateConnection(
     await client.end().catch(() => undefined);
     throw err;
   }
+  const lockTransaction = async (): Promise<void> => {
+    // First: once the transaction has its own lock, `pg_locks` shows one line for both. The session
+    // may have lost its lock before, and another command may have come and gone since.
+    if (!(await holdsLock())) {
+      throw new Error(LOCK_LOST);
+    }
+    const { rows } = await client.query<{ locked: boolean }>(
+      'SELECT pg_try_advisory_xact_lock($1, $2) AS locked',
+      [classId, objectId],
+    );
+    if (rows[0]?.locked !== true) {
+      throw new Error(LOCK_LOST);
+    }
+  };
   return {
-    ...dbOfClient(client, migrationsDir),
+    ...dbOfClient(client, lockTransaction, migrationsDir),
     signal: ended.signal,
     holdsLock,
     isLost: async () => {

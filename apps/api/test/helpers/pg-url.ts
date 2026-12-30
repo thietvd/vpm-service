@@ -13,7 +13,13 @@ const NOT_A_URL = 'The address of the test server is not a PostgreSQL URL';
  */
 export function pgUrlOf(
   address: string,
-  changes: { user?: string; password?: string; database?: string } = {},
+  changes: {
+    user?: string;
+    password?: string;
+    database?: string;
+    /** Set after the others are taken out. They replace one with the same name. */
+    params?: Record<string, string>;
+  } = {},
 ): string {
   let url: URL | null = null;
   try {
@@ -38,6 +44,9 @@ export function pgUrlOf(
   }
   if (changes.database !== undefined) {
     url.pathname = `/${changes.database}`;
+  }
+  for (const [name, value] of Object.entries(changes.params ?? {})) {
+    url.searchParams.set(name, value);
   }
   const result = url.toString();
   try {

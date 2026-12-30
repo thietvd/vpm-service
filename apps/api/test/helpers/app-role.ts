@@ -150,8 +150,8 @@ export function accessListsOf(db: Db): Promise<string[]> {
   );
 }
 
-/** The real migrations and one more after them. The caller removes the directory. */
-export async function buildMigrationsDirWith(statement: string): Promise<{
+/** The real migrations and these after them, one for each text. The caller removes the directory. */
+export async function buildMigrationsDirWith(...texts: string[]): Promise<{
   dir: string;
   remove(): Promise<void>;
 }> {
@@ -162,9 +162,12 @@ export async function buildMigrationsDirWith(statement: string): Promise<{
     entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
   };
   const last = journal.entries.at(-1)!;
-  const tag = '9999_t12_extra';
-  journal.entries.push({ ...last, idx: last.idx + 1, when: last.when + 1, tag });
+  for (const [index, text] of texts.entries()) {
+    const added = index + 1;
+    const tag = `9999_t12_extra_${added}`;
+    journal.entries.push({ ...last, idx: last.idx + added, when: last.when + added, tag });
+    await writeFile(join(dir, `${tag}.sql`), text, 'utf8');
+  }
   await writeFile(journalPath, JSON.stringify(journal), 'utf8');
-  await writeFile(join(dir, `${tag}.sql`), statement, 'utf8');
   return { dir, remove: () => rm(dir, { recursive: true, force: true }) };
 }

@@ -1,11 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator';
-import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import {
+  PgDialect,
+  type PgDatabase,
+  type PgQueryResultHKT,
+  type PgSession,
+} from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
 import { fromPglite, type ConstructorOptions } from 'pg-boss';
@@ -196,9 +202,15 @@ export async function countPendingMigrations(
   return Math.max(0, totalMigrations - appliedMigrations);
 }
 
-/** What `createDb` gives, on the one connection of the caller. The caller opens and closes it. */
+/**
+ * What `createDb` gives, on the one connection of the caller. The caller opens and closes it.
+ *
+ * Here `migrate` is one transaction from its first statement to its last. `begin` runs first in it:
+ * before the history of the migrations is read, and before the first migration.
+ */
 export function dbOfClient(
   client: pg.Client,
+  begin: () => Promise<void>,
   migrationsDir?: string,
 ): Pick<DbHandle, 'db' | 'migrate' | 'pendingMigrations'> {
   const migrationsFolder = resolveMigrationsDir(migrationsDir);
@@ -206,7 +218,22 @@ export function dbOfClient(
   const typedDb = db as unknown as Db;
   return {
     db: typedDb,
-    migrate: () => migratePg(db, { migrationsFolder }),
+    migrate: () =>
+      typedDb.transaction(async (tx) => {
+        await begin();
+        // Drizzle wants a session of its own, and `transaction` of a real one sends `begin` and
+        // `commit`. That `commit` would end this transaction. The one of `tx` makes a savepoint.
+        const session: Pick<PgSession, 'execute' | 'all' | 'transaction'> = {
+          execute: <T>(query: SQL) => tx.execute(query) as Promise<T>,
+          all: async (query) => extractRows(await tx.execute(query)) as never,
+          transaction: (run) => tx.transaction((inner) => run(inner as never)),
+        };
+        await new PgDialect().migrate(
+          readMigrationFiles({ migrationsFolder }),
+          session as PgSession,
+          { migrationsFolder },
+        );
+      }),
     pendingMigrations: () => countPendingMigrations(typedDb, migrationsFolder),
   };
 }

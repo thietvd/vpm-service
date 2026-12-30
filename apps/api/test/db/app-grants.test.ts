@@ -405,6 +405,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
 
   describe('Quyền không đến từ câu cấp thẳng', () => {
     let admin: DbHandle;
+    let database: string;
 
     beforeAll(async () => {
       // Some of these need the administrator of the server.
@@ -414,6 +415,9 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
           database: new URL(testDb.ownerUrl).pathname.slice(1),
         }),
       });
+      [database] = (await linesOf(admin.db, sql`SELECT quote_ident(current_database())`)) as [
+        string,
+      ];
     }, 60_000);
 
     afterAll(async () => {
@@ -421,13 +425,12 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     }, 60_000);
 
     /** `:app`, `:owner` and `:db` stand for the names of this file. */
-    async function statementOf(text: string): Promise<SQL> {
-      const [database] = await linesOf(admin.db, sql`SELECT quote_ident(current_database())`);
+    function statementOf(text: string): SQL {
       return sql.raw(
         text
           .replace(/:app\b/g, `"${testDb.role}"`)
           .replace(/:owner\b/g, `"${testDb.ownerRole}"`)
-          .replace(/:db\b/g, database!),
+          .replace(/:db\b/g, database),
       );
     }
 
@@ -438,12 +441,18 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
      * hold for the whole server, where other files run at the same time.
      */
     async function withStatements(texts: readonly string[], run: (tx: Db) => Promise<void>) {
-      const statements = await Promise.all(texts.map(statementOf));
-      await admin.db
+      await takenBack(admin.db, async (tx) => {
+        for (const text of texts) {
+          await tx.execute(statementOf(text));
+        }
+        await run(tx);
+      });
+    }
+
+    /** `run` in a transaction, or in a savepoint of one, that is undone at the end. */
+    async function takenBack(db: Db, run: (tx: Db) => Promise<void>): Promise<void> {
+      await db
         .transaction(async (tx) => {
-          for (const statement of statements) {
-            await tx.execute(statement);
-          }
           await run(tx);
           throw new Rollback();
         })
@@ -452,6 +461,46 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
             throw err;
           }
         });
+    }
+
+    /**
+     * What a right lets the application do, tried as the application. `prepare` runs before that, as
+     * administrator, and is taken back too.
+     */
+    interface Action {
+      prepare?: string[];
+      run: string;
+    }
+
+    /** For a right that no statement can show: `why` is what the statement still does with it. */
+    interface Question {
+      /** False before the right is there, true after. PostgreSQL answers it to the application. */
+      has: string;
+      why: [statement: string, code: string | null];
+    }
+
+    /** SQLSTATE of the statement when the application runs it, `null` when it may. */
+    async function codeAsApp(tx: Db, { prepare = [], run }: Action): Promise<string | null> {
+      let code: string | null = 'NOT_RUN';
+      await takenBack(tx, async (outer) => {
+        for (const text of prepare) {
+          await outer.execute(statementOf(text));
+        }
+        await outer.execute(statementOf('SET LOCAL ROLE :app'));
+        code = await sqlCodeOf(() => outer.transaction((inner) => inner.execute(statementOf(run))));
+        await outer.execute(sql`RESET ROLE`);
+      });
+      return code;
+    }
+
+    async function answerToApp(tx: Db, question: string): Promise<string[]> {
+      let answer: string[] = [];
+      await takenBack(tx, async (outer) => {
+        await outer.execute(statementOf('SET LOCAL ROLE :app'));
+        answer = await linesOf(outer, sql`SELECT ${statementOf(question)}`);
+        await outer.execute(sql`RESET ROLE`);
+      });
+      return answer;
     }
 
     async function codeOf(run: () => Promise<void>): Promise<string | null> {
@@ -468,6 +517,12 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     }
 
     const DEFINER_FN = `RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`;
+    const DEFINER_TRIGGER_FN = `CREATE FUNCTION t12_fn() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN RETURN NEW; END'`;
+    /** What `GRANT` on a table of another database leaves in the list that all databases share. */
+    const IN_OTHER_DATABASE = `
+      INSERT INTO pg_shdepend (dbid, classid, objid, objsubid, refclassid, refobjid, deptype)
+      SELECT d.oid, 'pg_class'::regclass, 'pg_class'::regclass, 0, 'pg_authid'::regclass, ':app'::regrole, 'a'
+      FROM pg_database d WHERE d.datname = 'template1'`;
     const VIEW = 'VIEW t12_view AS SELECT id, name FROM team';
     const FOREIGN_TABLE = [
       'CREATE FOREIGN DATA WRAPPER t12_fdw',
@@ -476,7 +531,8 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     ];
     const RULE_TABLE = [
       'CREATE TABLE t12_ruled (id integer)',
-      'CREATE RULE t12_rule AS ON INSERT TO t12_ruled DO INSTEAD NOTHING',
+      'CREATE TABLE t12_target (id integer)',
+      'CREATE RULE t12_rule AS ON INSERT TO t12_ruled DO INSTEAD INSERT INTO t12_target VALUES (NEW.id)',
     ];
     it.each<[string, string[]]>([
       ['không có gì dư', []],
@@ -538,6 +594,37 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'vai trò khác được cấp thêm hàm hệ thống',
         ['GRANT EXECUTE ON FUNCTION pg_read_file(text) TO :owner'],
       ],
+      [
+        'trigger dùng hàm SECURITY DEFINER đã thu quyền gọi, trên bảng ngoài ba schema',
+        [
+          'CREATE SCHEMA t12_other',
+          'CREATE TABLE t12_other.t12_table (id integer)',
+          DEFINER_TRIGGER_FN,
+          'REVOKE EXECUTE ON FUNCTION t12_fn() FROM PUBLIC',
+          'CREATE TRIGGER t12_trigger BEFORE INSERT ON t12_other.t12_table FOR EACH ROW EXECUTE FUNCTION t12_fn()',
+        ],
+      ],
+      ['phiên này có bảng tạm', ['CREATE TEMPORARY TABLE t12_temp (id integer)']],
+      [
+        'bảng audit_log ở schema khác',
+        ['CREATE TABLE pgboss.audit_log (id integer)', 'GRANT UPDATE ON pgboss.audit_log TO :app'],
+      ],
+      [
+        'bảng audit_log ở schema khác có khóa ngoại kéo theo',
+        ['CREATE TABLE pgboss.audit_log (id integer REFERENCES team (id) ON DELETE CASCADE)'],
+      ],
+      ['PUBLIC đọc được bảng ở public', ['GRANT SELECT ON "user" TO PUBLIC']],
+      ['PUBLIC đọc được một cột ở public', ['GRANT SELECT (id) ON "user" TO PUBLIC']],
+      [
+        'vai trò khác đặt được tham số máy chủ',
+        ['GRANT SET ON PARAMETER session_replication_role TO :owner'],
+      ],
+      ['cài đặt khác của vai trò', ['ALTER ROLE :app SET work_mem = 65536']],
+      [
+        'phiên vào CSDL khác tắt sẵn trigger',
+        ['ALTER DATABASE template1 SET session_replication_role = replica'],
+      ],
+      ['có tên ở CSDL khác', [IN_OTHER_DATABASE]],
     ])('%s: được chấp nhận', async (_name, texts) => {
       await withStatements(texts, async (tx) => {
         expect(await codeOf(() => assertNoExtraRights(tx, testDb.role))).toBe(null);
@@ -545,7 +632,10 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     });
 
     const OTHER_TABLE = 'CREATE TABLE drizzle.t12_other (id integer, note text)';
-    it.each<[string, ...string[]]>([
+    const PLAIN_TABLE = 'CREATE TABLE t12_table (id integer PRIMARY KEY)';
+    const OTHER_FN = `CREATE FUNCTION t12_other.t12_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1'`;
+    /** The last statement of each is the one that gives the right. */
+    const UNSAFE: [string, ...string[]][] = [
       ['PUBLIC tạo được schema', 'GRANT CREATE ON DATABASE :db TO PUBLIC'],
       ['PUBLIC tạo được bảng ở public', 'GRANT CREATE ON SCHEMA public TO PUBLIC'],
       ['PUBLIC tạo được bảng ở pgboss', 'GRANT CREATE ON SCHEMA pgboss TO PUBLIC'],
@@ -553,6 +643,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       [
         'PUBLIC dùng được schema khác',
         'CREATE SCHEMA t12_other',
+        OTHER_FN,
         'GRANT USAGE ON SCHEMA t12_other TO PUBLIC',
       ],
       [
@@ -560,7 +651,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'CREATE SCHEMA t12_other',
         'GRANT CREATE ON SCHEMA t12_other TO PUBLIC',
       ],
-      ['PUBLIC làm rỗng được bảng ở public', 'GRANT TRUNCATE ON "user" TO PUBLIC'],
+      ['PUBLIC làm rỗng được bảng ở public', PLAIN_TABLE, 'GRANT TRUNCATE ON t12_table TO PUBLIC'],
       ['PUBLIC làm rỗng được bảng ở pgboss', 'GRANT TRUNCATE ON pgboss.job TO PUBLIC'],
       [
         'PUBLIC làm rỗng được bảng ở drizzle',
@@ -619,6 +710,12 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       ['được cấp thẳng một hàm hệ thống', 'GRANT EXECUTE ON FUNCTION pg_read_file(text) TO :app'],
       ['được cấp thẳng một cột', 'GRANT SELECT (id) ON "user" TO :app'],
       [
+        'được cấp thẳng một bảng ở schema khác',
+        'CREATE SCHEMA t12_other',
+        'CREATE TABLE t12_other.t12_table (id integer)',
+        'GRANT SELECT ON t12_other.t12_table TO :app',
+      ],
+      [
         'được đặt session_replication_role',
         'GRANT SET ON PARAMETER session_replication_role TO :app',
       ],
@@ -650,7 +747,21 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'phiên vào CSDL này tắt sẵn trigger',
         'ALTER DATABASE :db SET session_replication_role = replica',
       ],
+      // `PUBLIC` may call a new function without any grant.
       ['gọi được hàm SECURITY DEFINER', `CREATE FUNCTION t12_fn() ${DEFINER_FN}`],
+      [
+        'PUBLIC được cấp hàm SECURITY DEFINER',
+        `CREATE FUNCTION t12_fn() ${DEFINER_FN}`,
+        'REVOKE EXECUTE ON FUNCTION t12_fn() FROM PUBLIC',
+        'GRANT EXECUTE ON FUNCTION t12_fn() TO PUBLIC',
+      ],
+      [
+        'PUBLIC được cấp hàm SECURITY DEFINER ở schema khác',
+        'CREATE SCHEMA t12_other',
+        `CREATE FUNCTION t12_other.t12_fn() ${DEFINER_FN}`,
+        'REVOKE EXECUTE ON FUNCTION t12_other.t12_fn() FROM PUBLIC',
+        'GRANT EXECUTE ON FUNCTION t12_other.t12_fn() TO PUBLIC',
+      ],
       [
         'gọi được hàm SECURITY DEFINER ở schema khác',
         'CREATE SCHEMA t12_other',
@@ -658,7 +769,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       ],
       [
         'trigger dùng hàm SECURITY DEFINER không gọi thẳng được',
-        `CREATE FUNCTION t12_fn() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN RETURN NEW; END'`,
+        DEFINER_TRIGGER_FN,
         'REVOKE EXECUTE ON FUNCTION t12_fn() FROM PUBLIC',
         'CREATE TRIGGER t12_trigger BEFORE INSERT ON pgboss.queue FOR EACH ROW EXECUTE FUNCTION t12_fn()',
       ],
@@ -728,6 +839,10 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'GRANT SELECT (rolpassword) ON pg_catalog.pg_authid TO PUBLIC',
       ],
       ['PUBLIC sửa được bảng hệ thống', 'GRANT UPDATE ON pg_catalog.pg_class TO PUBLIC'],
+      [
+        'PUBLIC đọc được bảng TOAST của hệ thống',
+        'GRANT SELECT ON pg_toast.pg_toast_1255 TO PUBLIC',
+      ],
       ['PUBLIC sửa được view chuẩn', 'GRANT UPDATE ON information_schema.tables TO PUBLIC'],
       [
         'PUBLIC sửa được view chuẩn, theo cột',
@@ -744,6 +859,14 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         `INSERT INTO pg_init_privs (objoid, classoid, objsubid, privtype, initprivs)
          SELECT oid, 'pg_language'::regclass, 0, 'i',
                 ARRAY[makeaclitem(lanowner, lanowner, 'USAGE', false)] FROM pg_language WHERE lanname = 'sql'`,
+      ],
+      [
+        'PUBLIC được cấp ngôn ngữ mà mốc không cho',
+        `INSERT INTO pg_init_privs (objoid, classoid, objsubid, privtype, initprivs)
+         SELECT oid, 'pg_language'::regclass, 0, 'i',
+                ARRAY[makeaclitem(lanowner, lanowner, 'USAGE', false)] FROM pg_language WHERE lanname = 'sql'`,
+        'REVOKE USAGE ON LANGUAGE sql FROM PUBLIC',
+        'GRANT USAGE ON LANGUAGE sql TO PUBLIC',
       ],
       ['PUBLIC tạo được bảng ở tablespace', 'GRANT CREATE ON TABLESPACE pg_default TO PUBLIC'],
       [
@@ -762,8 +885,175 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'SELECT lo_create(120012)',
         'GRANT SELECT ON LARGE OBJECT 120012 TO PUBLIC',
       ],
-    ])('%s: APP_ROLE_UNSAFE', async (_name, ...texts) => {
+    ];
+
+    const INSERT_ONE = (table: string, column: string) =>
+      `INSERT INTO ${table} (${column}) SELECT 'x' WHERE false`;
+    /** A table of the application, which then may point to another one. */
+    const FOREIGN_KEY: Action = {
+      prepare: ['CREATE TABLE t12_ref (id integer)', 'ALTER TABLE t12_ref OWNER TO :app'],
+      run: 'ALTER TABLE t12_ref ADD FOREIGN KEY (id) REFERENCES "user" (id)',
+    };
+    const NEW_BY_OWNER = (...texts: string[]) => ['SET LOCAL ROLE :owner', ...texts];
+    const MIGRATIONS = 'drizzle.__drizzle_migrations';
+
+    /** What each right of `PUBLIC`, and each right on a view, really opens. */
+    const OPENS: Record<string, Action | Question> = {
+      'PUBLIC tạo được schema': { run: 'CREATE SCHEMA t12_probe' },
+      'PUBLIC tạo được bảng ở public': { run: 'CREATE TABLE public.t12_probe ()' },
+      'PUBLIC tạo được bảng ở pgboss': { run: 'CREATE TABLE pgboss.t12_probe ()' },
+      'PUBLIC tạo được bảng ở drizzle': { run: 'CREATE TABLE drizzle.t12_probe ()' },
+      'PUBLIC dùng được schema khác': { run: 'SELECT t12_other.t12_fn()' },
+      'PUBLIC tạo được bảng ở schema khác': { run: 'CREATE TABLE t12_other.t12_probe ()' },
+      'PUBLIC làm rỗng được bảng ở public': { run: 'TRUNCATE t12_table' },
+      'PUBLIC làm rỗng được bảng ở pgboss': { run: 'TRUNCATE pgboss.job' },
+      'PUBLIC làm rỗng được bảng ở drizzle': { run: `TRUNCATE ${MIGRATIONS}` },
+      'PUBLIC tạo được trigger': {
+        run: 'CREATE TRIGGER t12_probe BEFORE DELETE ON "user" FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation()',
+      },
+      'PUBLIC bảo trì được bảng': { run: 'REINDEX TABLE "user"' },
+      'PUBLIC tạo được khóa ngoại': FOREIGN_KEY,
+      'PUBLIC tạo được khóa ngoại trên cột': FOREIGN_KEY,
+      'PUBLIC sửa được nhật ký': { run: `UPDATE audit_log SET new_value = 'x' WHERE false` },
+      'PUBLIC sửa được một cột nhật ký': {
+        run: `UPDATE audit_log SET new_value = 'x' WHERE false`,
+      },
+      'PUBLIC xóa được nhật ký': { run: 'DELETE FROM audit_log WHERE false' },
+      'PUBLIC thêm được migration': { run: INSERT_ONE(MIGRATIONS, 'hash') },
+      'PUBLIC thêm được migration theo cột': { run: INSERT_ONE(MIGRATIONS, 'hash') },
+      'PUBLIC sửa được migration': { run: `UPDATE ${MIGRATIONS} SET hash = 'x'` },
+      'PUBLIC xóa được migration': { run: `DELETE FROM ${MIGRATIONS}` },
+      'PUBLIC đọc được bảng khác ở drizzle': { run: 'SELECT * FROM drizzle.t12_other' },
+      'PUBLIC đọc được một cột của bảng khác ở drizzle': {
+        run: 'SELECT note FROM drizzle.t12_other',
+      },
+      'PUBLIC đặt lại được sequence ở public': { run: `SELECT setval('t12_seq', 5)` },
+      'PUBLIC đặt lại được sequence ở pgboss': { run: `SELECT setval('pgboss.t12_seq', 5)` },
+      'PUBLIC dùng được sequence ở drizzle': { run: `SELECT nextval('${MIGRATIONS}_id_seq')` },
+      'PUBLIC đọc được sequence ở drizzle': { run: `SELECT * FROM ${MIGRATIONS}_id_seq` },
+      'PUBLIC đặt được session_replication_role': {
+        run: 'SET LOCAL session_replication_role = replica',
+      },
+      'quyền mặc định của bảng cho PUBLIC': {
+        prepare: NEW_BY_OWNER('CREATE TABLE public.t12_new (id integer)'),
+        run: 'SELECT * FROM public.t12_new',
+      },
+      'quyền mặc định của sequence cho PUBLIC': {
+        prepare: NEW_BY_OWNER('CREATE SEQUENCE public.t12_new_seq'),
+        run: `SELECT nextval('public.t12_new_seq')`,
+      },
+      'quyền mặc định của schema cho PUBLIC': {
+        prepare: NEW_BY_OWNER('CREATE SCHEMA t12_other', OTHER_FN),
+        run: 'SELECT t12_other.t12_fn()',
+      },
+      'PUBLIC được cấp hàm SECURITY DEFINER': { run: 'SELECT t12_fn()' },
+      'PUBLIC được cấp hàm SECURITY DEFINER ở schema khác': {
+        has: `(SELECT has_function_privilege(oid, 'EXECUTE') FROM pg_proc WHERE proname = 't12_fn')`,
+        // The application cannot name it without a right on its schema.
+        why: ['SELECT t12_other.t12_fn()', '42501'],
+      },
+      'view của chủ, có quyền SELECT': { run: 'SELECT * FROM t12_view' },
+      'view của chủ, có quyền INSERT': { run: INSERT_ONE('t12_view', 'name') },
+      'view của chủ, có quyền UPDATE': { run: `UPDATE t12_view SET name = 'x'` },
+      'view của chủ, có quyền DELETE': { run: 'DELETE FROM t12_view' },
+      'view của chủ, có quyền SELECT trên một cột': { run: 'SELECT name FROM t12_view' },
+      'view của chủ, có quyền INSERT trên một cột': { run: INSERT_ONE('t12_view', 'name') },
+      'view của chủ, có quyền UPDATE trên một cột': { run: `UPDATE t12_view SET name = 'x'` },
+      'view của chủ ở pgboss': { run: 'SELECT * FROM pgboss.t12_view' },
+      'view có security_invoker = false': { run: 'SELECT * FROM t12_view' },
+      'view có security_barrier, không có security_invoker': { run: 'SELECT * FROM t12_view' },
+      'view có security_invoker và một rule ghi': { run: 'SELECT * FROM t12_view' },
+      'view lưu sẵn': { run: 'SELECT * FROM t12_view' },
+      'bảng ngoài': {
+        has: `has_table_privilege('t12_foreign', 'SELECT')`,
+        // The wrapper of these cases has no handler, so nobody can read through it.
+        why: ['SELECT * FROM t12_foreign', '55000'],
+      },
+      'bảng có rule': { run: 'INSERT INTO t12_ruled VALUES (1)' },
+      'PUBLIC đọc được tệp của máy chủ': { run: `SELECT pg_read_file('PG_VERSION')` },
+      'PUBLIC đọc được mật khẩu': {
+        run: 'SELECT count(*) FROM pg_authid WHERE rolpassword <> $$$$',
+      },
+      'PUBLIC đọc được mật khẩu, theo cột': { run: 'SELECT count(rolpassword) FROM pg_authid' },
+      'PUBLIC sửa được bảng hệ thống': {
+        // PostgreSQL gives no write on such a table to an ordinary role, whatever its list says, and
+        // `has_table_privilege` answers the same. So this reads the list.
+        has: `EXISTS (
+          SELECT 1 FROM pg_class c, aclexplode(c.relacl) g
+          WHERE c.oid = 'pg_class'::regclass AND g.grantee = 0 AND g.privilege_type = 'UPDATE'
+        )`,
+        why: ['UPDATE pg_class SET relname = relname WHERE false', '42501'],
+      },
+      'PUBLIC đọc được bảng TOAST của hệ thống': {
+        has: `(SELECT has_table_privilege(oid, 'SELECT') FROM pg_class WHERE relname = 'pg_toast_1255')`,
+        // Nobody but the administrator can name what is in this schema.
+        why: ['SELECT count(*) FROM pg_toast.pg_toast_1255', '42501'],
+      },
+      'PUBLIC sửa được view chuẩn': {
+        has: `has_table_privilege('information_schema.tables', 'UPDATE')`,
+        // This view takes no write from anybody.
+        why: [`UPDATE information_schema.tables SET table_name = 'x'`, '55000'],
+      },
+      'PUBLIC sửa được view chuẩn, theo cột': {
+        has: `has_column_privilege('information_schema.tables', 'table_name', 'UPDATE')`,
+        why: [`UPDATE information_schema.tables SET table_name = 'x'`, '55000'],
+      },
+      'PUBLIC đọc được view nội bộ': {
+        run: 'SELECT count(*) FROM information_schema._pg_user_mappings',
+      },
+      'PUBLIC tạo được hàm hệ thống': {
+        run: `CREATE FUNCTION pg_catalog.t12_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
+      },
+      'PUBLIC được cấp ngôn ngữ mà mốc không cho': {
+        prepare: ['GRANT CREATE ON SCHEMA public TO :app'],
+        run: `CREATE FUNCTION public.t12_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
+      },
+      'PUBLIC tạo được bảng ở tablespace': {
+        has: `has_tablespace_privilege('pg_default', 'CREATE')`,
+        // PostgreSQL does not ask for the right on the tablespace that the database uses anyway.
+        why: ['CREATE TEMPORARY TABLE t12_probe () TABLESPACE pg_default', null],
+      },
+      'PUBLIC dùng được foreign data wrapper': {
+        run: 'CREATE SERVER t12_probe FOREIGN DATA WRAPPER t12_fdw',
+      },
+      'PUBLIC dùng được foreign server': {
+        run: 'CREATE USER MAPPING FOR CURRENT_USER SERVER t12_server',
+      },
+      'PUBLIC đọc được large object': { run: 'SELECT lo_get(120012)' },
+    };
+
+    it('G5: mọi nguồn quyền từ PUBLIC và từ view đều được thử bằng vai trò ứng dụng', () => {
+      const sources = UNSAFE.filter(
+        ([, ...texts]) =>
+          / TO PUBLIC$/.test(texts.at(-1)!) ||
+          texts.some((text) => /\b(VIEW|RULE|FOREIGN TABLE)\b/.test(text)),
+      );
+      expect(sources.length).toBeGreaterThan(0);
+      expect(Object.keys(OPENS).sort()).toEqual(sources.map(([name]) => name).sort());
+    });
+
+    it.each(UNSAFE)('%s: APP_ROLE_UNSAFE', async (name, ...texts) => {
+      const opened = OPENS[name];
+      const right = texts.pop()!;
       await withStatements(texts, async (tx) => {
+        const check = async () => {
+          if (opened === undefined) {
+            return null;
+          }
+          return 'run' in opened ? codeAsApp(tx, opened) : answerToApp(tx, opened.has);
+        };
+        const before = await check();
+        await tx.execute(statementOf(right));
+        const after = await check();
+        if (opened !== undefined) {
+          expect([before, after]).toEqual(
+            'run' in opened ? ['42501', null] : [['false'], ['true']],
+          );
+        }
+        if (opened !== undefined && 'why' in opened) {
+          const [run, code] = opened.why;
+          expect(await codeAsApp(tx, { run })).toBe(code);
+        }
         expect(await codeOf(() => assertNoExtraRights(tx, testDb.role))).toBe('APP_ROLE_UNSAFE');
       });
     });
@@ -859,6 +1149,18 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       ['được cấp thẳng một hàm hệ thống', 'GRANT EXECUTE ON FUNCTION pg_read_file(text) TO :app'],
       ['được cấp thẳng một tablespace', 'GRANT CREATE ON TABLESPACE pg_default TO :app'],
       ['có tên trong một policy', 'CREATE POLICY t12_policy ON team TO :app USING (true)'],
+      ['PUBLIC đọc được view của chủ', `CREATE ${VIEW}`, 'GRANT SELECT ON t12_view TO PUBLIC'],
+      [
+        'PUBLIC đọc được một cột của view của chủ',
+        `CREATE ${VIEW}`,
+        'GRANT SELECT (name) ON t12_view TO PUBLIC',
+      ],
+      [
+        'PUBLIC đọc được view của chủ ở schema khác',
+        OTHER_SCHEMA_TABLE[0]!,
+        'CREATE VIEW t12_other.t12_view AS SELECT id FROM team',
+        'GRANT SELECT ON t12_other.t12_view TO PUBLIC',
+      ],
     ])('markNotReady: %s thì báo lỗi, không đổi quyền nào', async (_name, ...texts) => {
       await withStatements(texts, async (tx) => {
         const before = await accessListsOf(tx);
@@ -918,6 +1220,29 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'quyền mặc định cho vai trò khác',
         ['ALTER DEFAULT PRIVILEGES FOR ROLE :owner GRANT SELECT ON TABLES TO pg_monitor'],
       ],
+      [
+        'PUBLIC đọc được view có security_invoker',
+        [
+          'CREATE VIEW t12_view WITH (security_invoker = true) AS SELECT id FROM team',
+          'GRANT SELECT ON t12_view TO PUBLIC',
+        ],
+      ],
+      [
+        'PUBLIC đọc được bảng khác ở drizzle',
+        [
+          'CREATE TABLE drizzle.t12_other (id integer)',
+          'GRANT SELECT ON drizzle.t12_other TO PUBLIC',
+        ],
+      ],
+      [
+        'PUBLIC đọc được bảng cùng tên bảng migration ở schema khác',
+        [
+          'CREATE TABLE public.__drizzle_migrations (id integer)',
+          'GRANT SELECT ON public.__drizzle_migrations TO PUBLIC',
+        ],
+      ],
+      ['phiên này có bảng tạm', ['CREATE TEMPORARY TABLE t12_temp (id integer)']],
+      ['có tên ở CSDL khác', [IN_OTHER_DATABASE]],
     ])('markNotReady: %s thì thu hết, không đổi quyền của PUBLIC', async (_name, texts) => {
       await withStatements(texts, async (tx) => {
         const everybody = await publicGrants(tx);
@@ -951,7 +1276,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       const { db } = testDb.owner;
       // Now a grant that is not taken back would show.
       await markNotReady(db, testDb.role);
-      await admin.db.execute(await statementOf(spoil));
+      await admin.db.execute(statementOf(spoil));
       try {
         const before = await accessListsOf(db);
         let checks = 0;
@@ -964,7 +1289,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         expect(await accessListsOf(db)).toEqual(before);
         expect(checks).toBe(0);
       } finally {
-        await admin.db.execute(await statementOf(repair));
+        await admin.db.execute(statementOf(repair));
         await applyAppGrants(db, testDb.role);
       }
     });
@@ -977,13 +1302,13 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       const { db } = testDb.owner;
       const limited = await createDb({
         kind: 'pg',
-        url: `${testDb.ownerUrl}?lock_timeout=3000`,
+        url: pgUrlOf(testDb.ownerUrl, { params: { lock_timeout: '3000' } }),
         connectionTimeoutMillis: 3000,
       });
       try {
         await markNotReady(db, testDb.role);
         for (const [text] of EXTRA_GRANTS) {
-          await admin.db.execute(await statementOf(text));
+          await admin.db.execute(statementOf(text));
         }
         expect(await directGrants(db, testDb.role)).toEqual(
           EXTRA_GRANTS.map(([, line]) => line).sort(),
