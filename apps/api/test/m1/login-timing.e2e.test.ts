@@ -682,7 +682,7 @@ describe(
       'Task 11A PostgreSQL timing evidence (500 ms step, 5 branches x 50 runs, p50 spread <= 5 ms)',
       { timeout: 90_000 },
       () => {
-        it('S7: measures p50 and p95 at real 500 ms step across 5 failure branches and asserts unrounded p50 spread <= 5 ms', async () => {
+        it('S7-PG: measures p50 and p95 at real 500 ms step across 5 failure branches and asserts unrounded p50 spread <= 5 ms', async () => {
           const RUNS = 50;
           // Empty override -> uses production default LOGIN_FAILURE_STEP_MS (500 ms), performance.now, setTimeout(Math.ceil)
           const testApp = await createTestApp({
@@ -705,12 +705,25 @@ describe(
               locked: true,
             });
 
+            const readLockState = async (userId: number) => {
+              const [row] = await testApp.db
+                .select({
+                  failed_login_count: users.failed_login_count,
+                  locked_until: users.locked_until,
+                })
+                .from(users)
+                .where(eq(users.id, userId));
+              expect(row).toBeDefined();
+              return row!;
+            };
+
             const measureBranch = async (
               name: string,
               expectedCode: string,
               staggerMs: number,
               prepare: () => Promise<void>,
               runOne: () => Promise<SafeLoginOutcome>,
+              verifyAfter?: () => Promise<void>,
             ): Promise<{ name: string; count: number; p50: number; p95: number }> => {
               if (staggerMs > 0) {
                 await new Promise((resolve) => setTimeout(resolve, staggerMs));
@@ -727,6 +740,9 @@ describe(
                   expectedCode,
                   'S7 branch sample must return expected 401 ApiError code',
                 );
+                if (verifyAfter) {
+                  await verifyAfter();
+                }
                 samples.push(elapsed);
               }
               samples.sort((a, b) => a - b);
@@ -761,12 +777,20 @@ describe(
                     .update(users)
                     .set({ failed_login_count: 0, locked_until: null })
                     .where(eq(users.id, wrongUser.id));
+                  const before = await readLockState(wrongUser.id);
+                  expect(before.failed_login_count).toBe(0);
+                  expect(before.locked_until).toBeNull();
                 },
                 () =>
                   callLoginSafe(authService, {
                     username: wrongUser.username,
                     password: 'WrongPassword123!',
                   }),
+                async () => {
+                  const after = await readLockState(wrongUser.id);
+                  expect(after.failed_login_count).toBe(1);
+                  expect(after.locked_until).toBeNull();
+                },
               ),
               measureBranch(
                 'lockout_trigger',
@@ -777,12 +801,20 @@ describe(
                     .update(users)
                     .set({ failed_login_count: 4, locked_until: null })
                     .where(eq(users.id, lockoutUser.id));
+                  const before = await readLockState(lockoutUser.id);
+                  expect(before.failed_login_count).toBe(4);
+                  expect(before.locked_until).toBeNull();
                 },
                 () =>
                   callLoginSafe(authService, {
                     username: lockoutUser.username,
                     password: 'WrongPassword123!',
                   }),
+                async () => {
+                  const after = await readLockState(lockoutUser.id);
+                  expect(after.failed_login_count).toBe(0);
+                  expect(after.locked_until).toBeInstanceOf(Date);
+                },
               ),
               measureBranch(
                 'locked_until',
@@ -808,20 +840,14 @@ describe(
               ),
             ]);
 
-            const [afterLockout] = await testApp.db
-              .select({ locked_until: users.locked_until })
-              .from(users)
-              .where(eq(users.id, lockoutUser.id));
-            expect(afterLockout?.locked_until).not.toBeNull();
-
             expect(results.length).toBe(5);
             for (const r of results) {
-              expect(r.count).toBe(RUNS);
+              expect(r.count).toBe(50);
             }
             const rawP50s = results.map((r) => r.p50);
             const rawSpreadMs = Math.max(...rawP50s) - Math.min(...rawP50s);
             console.info(
-              `[T11-A PG measurement] stepMs=500 runs=${RUNS} spread_p50_ms=${rawSpreadMs.toFixed(3)} ` +
+              `[T11-A PG measurement] stepMs=500 runs=50 spread_p50_ms=${rawSpreadMs.toFixed(3)} ` +
                 results
                   .map((r) => `${r.name}(p50=${r.p50.toFixed(2)}ms,p95=${r.p95.toFixed(2)}ms)`)
                   .join(' '),

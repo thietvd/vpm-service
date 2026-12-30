@@ -1323,49 +1323,55 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
   it('skips overwriting last_seen_at when a concurrent request already refreshed it within 60s', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    const t0 = new Date('2026-12-13T04:00:00.000Z');
-    vi.setSystemTime(t0);
+    try {
+      const t0 = new Date('2026-12-13T04:00:00.000Z');
+      vi.setSystemTime(t0);
 
-    const user = await insertTestUser(testApp.db, {
-      username: 'lastseen.race',
-      password: 'LastSeenRacePass#1',
-    });
-    const loginRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
-    expect(loginRes.status).toBe(200);
-    const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
+      const user = await insertTestUser(testApp.db, {
+        username: 'lastseen.race',
+        password: 'LastSeenRacePass#1',
+      });
+      const loginRes = await request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password });
+      expect(loginRes.status).toBe(200);
+      const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
 
-    // Advance to +61s so validate() sees stale last_seen_at (t0) and enters UPDATE path,
-    // while simulating another concurrent request having already updated last_seen_at to t0 + 60.5s.
-    const t61s = new Date(t0.getTime() + 61_000);
-    const concurrentSeenAt = new Date(t0.getTime() + 60_500);
-    vi.setSystemTime(t61s);
+      // Advance to +61s so validate() reads stale last_seen_at (t0) in its single snapshot query
+      // and enters the refresh transaction, while simulating another concurrent request having
+      // already updated last_seen_at to t0 + 60.5s right before that refresh transaction begins.
+      const t61s = new Date(t0.getTime() + 61_000);
+      const concurrentSeenAt = new Date(t0.getTime() + 60_500);
+      vi.setSystemTime(t61s);
 
-    const settingsService = testApp.app.get(SettingsService);
-    const origGet = settingsService.get.bind(settingsService);
-    let bumped = false;
-    vi.spyOn(settingsService, 'get').mockImplementation(async (key, tx) => {
-      if (!bumped) {
-        bumped = true;
-        await testApp.db
-          .update(userSessions)
-          .set({ last_seen_at: concurrentSeenAt })
-          .where(eq(userSessions.user_id, user.id));
-      }
-      return origGet(key, tx);
-    });
+      const origTransaction = testApp.db.transaction.bind(testApp.db);
+      let bumped = false;
+      vi.spyOn(testApp.db, 'transaction').mockImplementationOnce(async (fn, config) => {
+        if (!bumped) {
+          bumped = true;
+          await testApp.db
+            .update(userSessions)
+            .set({ last_seen_at: concurrentSeenAt })
+            .where(eq(userSessions.user_id, user.id));
+        }
+        return origTransaction(fn, config);
+      });
 
-    const meRes = await request(testApp.app.getHttpServer())
-      .get('/api/v1/me')
-      .set('Cookie', cookie.cookiePair);
-    expect(meRes.status).toBe(200);
+      const meRes = await request(testApp.app.getHttpServer())
+        .get('/api/v1/me')
+        .set('Cookie', cookie.cookiePair);
+      expect(meRes.status).toBe(200);
+      expect(bumped).toBe(true);
 
-    const [sessionRow] = await testApp.db
-      .select()
-      .from(userSessions)
-      .where(eq(userSessions.user_id, user.id));
-    expect(sessionRow?.last_seen_at.getTime()).toBe(concurrentSeenAt.getTime());
+      const [sessionRow] = await testApp.db
+        .select()
+        .from(userSessions)
+        .where(eq(userSessions.user_id, user.id));
+      expect(sessionRow?.last_seen_at.getTime()).toBe(concurrentSeenAt.getTime());
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   it('rejects a password change if the idle deadline passes while the guard waits to refresh last_seen_at', async () => {
