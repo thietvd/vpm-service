@@ -186,14 +186,50 @@ describe('ReviewCard (M28, A4)', () => {
 
     // Check non-stale review (verifies reviewedBy & reviewed_at are hidden) AND stale review (verifies staleNotice is hidden).
     for (const stale of [false, true] as const) {
-      const { unmount } = renderCard({
+      const { rerenderProps, unmount } = renderCard({
+        item: makeRichItem(stale),
+        isSourceOpen: false,
+        isReadingWithheld: false,
+      });
+
+      const card = screen.getByTestId('review-card-502');
+      const sensitiveTexts = [
+        'Tiêu đề bí mật ReviewCard',
+        receivedTime,
+        ...(stale
+          ? ['Kết quả đọc đã đổi sau lần kiểm trước. Hãy chọn lại Đúng/Sai từ đầu.']
+          : ['Người Kiểm Kín ReviewCard', reviewedTime]),
+        'REF-RC-902',
+        '00909902',
+        'SN-RC-902',
+        'Trạm Kín ReviewCard',
+        faultStartTime,
+        'Mô tả lỗi kín ReviewCard',
+        'Phải',
+        'Liên Hệ Kín ReviewCard',
+        '0900000888',
+        'Tạo ticket mới',
+      ];
+
+      // Positive control: every probe below matches the real wording while the card is NOT withheld.
+      for (const shown of sensitiveTexts) {
+        expectSafe(
+          countText(shown, card) === 1,
+          'Khi chưa ẩn nội dung, thẻ phải hiện đúng một lần từng chữ dùng để dò',
+        );
+      }
+      expect(countText('Nội dung thư đã ẩn', card)).toBe(0);
+      expectSafe(
+        (within(card).queryByTestId('review-meta-502') !== null) === !stale &&
+          within(card).queryByRole('button', { name: 'Xem thư gốc' }) !== null,
+        'Khi chưa ẩn nội dung phải có nút xem thư gốc, và dòng người kiểm nếu bản kiểm còn đúng',
+      );
+
+      rerenderProps({
         item: makeRichItem(stale),
         isSourceOpen: false,
         isReadingWithheld: true,
       });
-
-      const card = screen.getByTestId('review-card-502');
-      const cardText = card.textContent ?? '';
 
       expect(countText('Nội dung thư đã ẩn', card)).toBe(1);
       expect(
@@ -203,25 +239,9 @@ describe('ReviewCard (M28, A4)', () => {
         ),
       ).toBe(1);
 
-      for (const forbidden of [
-        'Tiêu đề bí mật ReviewCard',
-        receivedTime,
-        'Người Kiểm Kín ReviewCard',
-        reviewedTime,
-        'Máy đã đọc lại thư này sau lần kiểm trước',
-        'REF-RC-902',
-        '00909902',
-        'SN-RC-902',
-        'Trạm Kín ReviewCard',
-        faultStartTime,
-        'Mô tả lỗi kín ReviewCard',
-        'Tháp phải',
-        'Liên Hệ Kín ReviewCard',
-        '0900000888',
-        'Tạo mới',
-      ]) {
+      for (const forbidden of sensitiveTexts) {
         expectSafe(
-          !cardText.includes(forbidden),
+          countText(forbidden, card) === 0,
           'Thẻ bị ẩn nội dung không được để lộ tiêu đề, giờ nhận, người kiểm, cảnh báo cũ hay giá trị bảy trường',
         );
       }

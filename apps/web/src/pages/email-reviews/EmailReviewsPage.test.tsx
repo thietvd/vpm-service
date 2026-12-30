@@ -337,6 +337,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       );
     }
 
+    expect(countTextOccurrences('Còn trường chưa chọn Đúng hoặc Sai')).toBe(1);
+
     // Answer 5 fields leaving only tower & contact missing -> only those 2 show error marks, focus tower!
     pickFieldAnswer(501, 'reference_no', true);
     pickFieldAnswer(501, 'equipment', true);
@@ -5035,12 +5037,19 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
   it('T05-40b: when A is marked hidden and returns from fresh GET within the SAME act (never leaving DOM), card remounts via goneGen and still reads source and saves', async () => {
     let sourceAGets = 0;
     let putACalls = 0;
+    let listCalls = 0;
+    const heldAutoGet = createDeferred<Page<EmailReviewItemDto>>();
 
     const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
 
     mockEmailReviewsApi({
       items: [itemA],
       handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          listCalls += 1;
+          // GET #2 is the automatic reload after the hide mark: it must not rebuild the card.
+          return listCalls === 2 ? heldAutoGet.promise : NOT_HANDLED;
+        }
         if (req.method === 'GET' && req.path === '/emails/501/source') {
           sourceAGets += 1;
           return DEFAULT_SOURCE;
@@ -5066,19 +5075,27 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     const { queryClient } = renderEmailReviews();
     await waitForCards([501]);
 
-    const listQuery = queryClient
-      .getQueryCache()
-      .findAll({ queryKey: ['emailReviews', 'list'] })[0]!;
-    expectSafe(listQuery !== undefined, 'Phải có khóa danh sách kiểm tay trong cache');
+    const currentListQuery = () =>
+      queryClient.getQueryCache().findAll({ queryKey: ['emailReviews', 'list'] })[0];
+    const queryBeforeMark = currentListQuery();
+    expectSafe(queryBeforeMark !== undefined, 'Phải có khóa danh sách kiểm tay trong cache');
 
     // Mark A hidden AND deliver fresh list response [A] inside the SAME synchronous act so A never leaves DOM!
+    // The mark replaces the Query, so the response must go to the CURRENT one; the orphan is ignored.
+    let queryAfterMark: ReturnType<typeof currentListQuery>;
     act(() => {
       markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
-      listQuery.setData({ total: 1, items: [itemA], startedSeq: currentMarkSeq() });
+      queryAfterMark = currentListQuery();
+      queryAfterMark?.setData({ total: 1, items: [itemA], startedSeq: currentMarkSeq() });
     });
+    expectSafe(
+      queryAfterMark !== undefined && queryAfterMark !== queryBeforeMark,
+      'Dấu ẩn phải thay Query danh sách, và dữ liệu mới phải ghi vào Query hiện hành',
+    );
     await settle();
 
     expectSafe(cardIds().join() === '501', 'Thẻ A phải đang hiện trên màn');
+    expect(listCalls).toBe(2);
 
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Xem thư gốc' }));
     await waitForSafe(
@@ -5555,13 +5572,14 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           }
           if (req.method === 'GET' && req.path === '/emails/502') {
             detailBGets += 1;
-            return detailBGets === 1 ? firstGetB.promise : secondGetB.promise;
+            if (detailBGets === 1) return firstGetB.promise;
+            return detailBGets === 2 ? secondGetB.promise : detailBX;
           }
           return NOT_HANDLED;
         },
       });
 
-      const { router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
+      const { queryClient, router, unmount } = renderEmailReviews({ realMailboxRoutes: true });
       await waitForCards([501]);
 
       fireEvent.click(cardScope(501).getByRole('button', { name: 'Đánh dấu đúng hết' }));
@@ -5600,6 +5618,13 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       expectSafe(
         !(document.body.textContent ?? '').includes('SN-CU-X'),
         'Sau khi GET mới về vẫn không được có X',
+      );
+
+      // Positive control: the same X payload does show these words when it is the current answer.
+      refetchInBackground(queryClient, mailboxKeys.detail(ME_ID, 502));
+      await waitForSafe(
+        () => countTextOccurrences('SN-CU-X') > 0 && countTextOccurrences('Trạm Cũ X') > 0,
+        'Đối ứng: X là bản hiện hành thì phải hiện máy và trạm X',
       );
       unmount();
     }
@@ -5653,6 +5678,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
       await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+      expectSafe(
+        countTextOccurrences('SN-CHE-X') > 0,
+        'Đối ứng: máy X phải đang hiện trước khi bị che',
+      );
 
       refetchInBackground(queryClient, mailboxKeys.detail(ME_ID, 502));
       await waitForSafe(
@@ -6451,7 +6480,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         handler: (req) => {
           if (req.method === 'GET' && req.path === '/emails/502') {
             detailBGets += 1;
-            return detailBGets === 1 ? firstGetB.promise : secondGetB.promise;
+            if (detailBGets === 1) return firstGetB.promise;
+            return detailBGets === 2 ? secondGetB.promise : detailBX;
           }
           return NOT_HANDLED;
         },
@@ -6506,6 +6536,16 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'Chi tiết: sau khi hiện Y vẫn không được có X',
       );
       expect(detailBGets).toBe(2);
+
+      // Positive control: the same X payload does show these words when it is the current answer.
+      refetchInBackground(queryClient, detailKey);
+      await waitForSafe(
+        () =>
+          ['SN-KHE-X', 'Trạm Khe X', 'Thư chi tiết khe X'].every(
+            (text) => countTextOccurrences(text) > 0,
+          ),
+        'Chi tiết: đối ứng X là bản hiện hành thì phải hiện đủ chữ dùng để dò',
+      );
       unmount();
     }
 
@@ -6557,7 +6597,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           }
           if (req.method === 'GET' && req.path === '/emails') {
             listGets += 1;
-            return listGets === 1 ? firstList.promise : secondList.promise;
+            if (listGets === 1) return firstList.promise;
+            return listGets === 2 ? secondList.promise : { total: 1, items: [rowX] };
           }
           return NOT_HANDLED;
         },
@@ -6597,7 +6638,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       const bodyWhileHanging = document.body.textContent ?? '';
       expectSafe(
         !bodyWhileHanging.includes('Thư danh sách khe X') &&
-          !bodyWhileHanging.includes('SN-LIST-KHE-X') &&
+          !bodyWhileHanging.includes('00908893') &&
           !bodyWhileHanging.includes('REF-KHE-X'),
         'Danh sách: màn hình không được hiện X khi GET mới đang treo',
       );
@@ -6613,6 +6654,16 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'Danh sách: sau khi hiện Y vẫn không được có X',
       );
       expect(listGets).toBe(2);
+
+      // Positive control: the same X row does show these words when it is the current answer.
+      refetchInBackground(queryClient, listKey);
+      await waitForSafe(
+        () =>
+          ['Thư danh sách khe X', '00908893', 'REF-KHE-X'].every(
+            (text) => countTextOccurrences(text) > 0,
+          ),
+        'Danh sách: đối ứng X là bản hiện hành thì phải hiện đủ chữ dùng để dò',
+      );
       unmount();
     }
   });
@@ -7328,7 +7379,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           locked: false,
         });
         expect(
-          countTextOccurrences('Kết quả máy đọc đã đổi nên lựa chọn chưa lưu đã được xóa.'),
+          countTextOccurrences(
+            'Kết quả đọc thư vừa thay đổi nên phần đang chọn đã được xóa để kiểm lại theo bản mới.',
+          ),
         ).toBe(0);
         expect(listCalls).toBe(3);
         expect(summaryCalls).toBe(2);
@@ -7659,6 +7712,48 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     }
   });
 
+  it('T05-46b (A2, key kind): detail GET 403 of the same user while EM-03 holds a draft keeps every card, the draft and the summary, with 0 extra GETs', async () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+    const { requests } = mockEmailReviewsApi({ items: [itemA, itemB] });
+
+    const { queryClient } = renderEmailReviews();
+    await waitForCards([501, 502]);
+    pickFieldAnswer(502, 'tower', false);
+    typeCardNote(502, 'Nháp B khóa chi tiết');
+    await settle();
+    const before = requests.length;
+
+    let detailError: unknown = null;
+    await act(async () => {
+      await queryClient
+        .fetchQuery({
+          queryKey: mailboxKeys.detail(ME_ID, 502),
+          queryFn: () => Promise.reject(apiError(403, 'FORBIDDEN')),
+          retry: false,
+        })
+        .catch((error: unknown) => {
+          detailError = error;
+        });
+    });
+    await settle();
+
+    expectSafe(
+      (detailError as { status?: number } | null)?.status === 403,
+      'Đối chứng: GET chi tiết phải thật sự hỏng vì 403',
+    );
+    expectExactIdSet(cardIds(), [501, 502], 'GET chi tiết trả 403 không được thu hồi màn EM-03');
+    expectCardState(501, { answers: allNullAnswers(), note: '', locked: false });
+    expectCardState(502, {
+      answers: { ...allNullAnswers(), tower: false },
+      note: 'Nháp B khóa chi tiết',
+      locked: false,
+    });
+    expect(countTextOccurrences('Đã kiểm 0/2 thư')).toBe(1);
+    expect(countTextOccurrences('Bạn không có quyền thực hiện thao tác này.')).toBe(0);
+    expect(requests.length).toBe(before);
+  });
+
   it.each([
     'denied-then-200',
     'denied-then-500',
@@ -7667,6 +7762,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     'hidden-then-200',
     'hidden-then-500',
     '200-then-hidden',
+    '200-then-unrelated-hidden',
     '500-then-hidden',
   ] as const)(
     'T05-47 (A3 same-act, %s): GET 404 / markMailHidden and PUT B settling in the same act without intermediate render preserve post-denial result once and clear pre-denial notice',
@@ -7755,7 +7851,11 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       const savedText = 'Đã lưu bản sửa.';
       const serverErrText = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
 
-      if (mode !== '200-then-denied' && mode !== '200-then-hidden') {
+      if (
+        mode !== '200-then-denied' &&
+        mode !== '200-then-hidden' &&
+        mode !== '200-then-unrelated-hidden'
+      ) {
         // Trigger PUT A 404 first so modal closes with scopeChanged notice and GET B #2 is in flight.
         act(() => {
           dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
@@ -7853,30 +7953,34 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         expect(countTextOccurrences(notFoundText)).toBe(1);
         expect(countTextOccurrences(scopeChangedText)).toBe(0);
       } else if (mode === '200-then-hidden') {
-        // PUT B 200 sets saved notice; unrelated markMailHidden keeps it; matching markMailHidden clears it!
+        // PUT B 200 sets the saved notice FIRST, then markMailHidden fires in the SAME act -> it vanishes!
+        // A successful write cancels each mailbox key in turn before run() sets the notice, hence more
+        // rounds. The reload GET proves the write finished before the mark.
+        let detailGetsAtMark = 0;
         await act(async () => {
           putB.resolve({ email: { ...detailB, version: 4 } });
+          await flushMicrotasks(200);
+          detailGetsAtMark = detailBGets;
+          markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
           await flushMicrotasks();
         });
-        await waitForSafe(
-          () => countTextOccurrences(savedText) === 1,
-          'PUT B 200 phải hiện Đã lưu',
-        );
+        await settle();
+        expect(detailGetsAtMark).toBe(2);
+        expect(countTextOccurrences(savedText)).toBe(0);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+      } else if (mode === '200-then-unrelated-hidden') {
         // Non-matching userId / scope / emailId must NOT clear the notice!
-        act(() => {
+        await act(async () => {
+          putB.resolve({ email: { ...detailB, version: 4 } });
+          await flushMicrotasks(200);
           markMailHidden(ME_ID + 1, 0, 502, apiError(404, 'NOT_FOUND'));
           markMailHidden(ME_ID, 99, 502, apiError(404, 'NOT_FOUND'));
           markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
-        });
-        expect(countTextOccurrences(savedText)).toBe(1);
-
-        // Matching markMailHidden clears the old notice immediately!
-        act(() => {
-          markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
+          await flushMicrotasks();
         });
         await settle();
-        expect(countTextOccurrences(savedText)).toBe(0);
-        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(savedText)).toBe(1);
+        expect(countTextOccurrences(notFoundText)).toBe(0);
       } else {
         // 500-then-hidden: PUT B 500 sets error notice FIRST, then markMailHidden fires in the SAME act -> old notice vanishes!
         await act(async () => {
@@ -7899,6 +8003,98 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           !bodyText.includes('Thư B cùng nhịp A3'),
         'Không được hiện lại dữ liệu B trên trang đã bị từ chối/ẩn',
       );
+      expect(putBodies.length).toBe(1);
+    },
+  );
+
+  it.each(['denied', 'hidden'] as const)(
+    'T05-47b (A3, dialog B still open, %s): GET B 404 / hide mark of B then PUT B 500 in the same act, with no prior 404 of A, shows the 500 once on the page instead of losing it in the closed dialog',
+    async (mode) => {
+      clearLeftScope();
+      const putB = createDeferred<{ email: EmailDetailDto | null }>();
+      const secondGetB = createDeferred<EmailDetailDto>();
+      let detailBGets = 0;
+      const putBodies: Record<string, unknown>[] = [];
+      const detailB = makeQueued({ id: 502, subject: 'Thư B hộp còn mở', version: 3 });
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            detailBGets += 1;
+            return detailBGets === 1 ? detailB : secondGetB.promise;
+          }
+          if (req.method === 'GET' && req.path === '/equipment') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+            putBodies.push(req.body);
+            return putB.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { queryClient } = renderEmailReviews({
+        initialPath: '/hop-thu/502',
+        realMailboxRoutes: true,
+        session: reviewSession(['email.handle', 'equipment.view']),
+      });
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết B phải mở xong',
+      );
+      expect(countTextOccurrences('Thư B hộp còn mở')).toBe(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putBodies.length === 1, 'PUT B phải đã gửi');
+
+      if (mode === 'denied') {
+        act(() => refetchInBackground(queryClient, mailboxKeys.detail(ME_ID, 502)));
+        await waitForSafe(() => detailBGets === 2, 'GET B #2 phải đang chạy');
+      }
+      await settle();
+      expectSafe(
+        screen.queryByRole('dialog') !== null && screen.queryByTestId('email-header') !== null,
+        'Ngay trước khi B bị từ chối hoặc ẩn, hộp sửa B phải còn mở',
+      );
+
+      const flushMicrotasks = async (rounds = 20) => {
+        for (let i = 0; i < rounds; i += 1) {
+          await Promise.resolve();
+        }
+      };
+      let isDialogMountedAtPutError = false;
+      await act(async () => {
+        if (mode === 'denied') {
+          secondGetB.reject(apiError(404, 'NOT_FOUND'));
+          await flushMicrotasks();
+        } else {
+          markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
+        }
+        // React has not rendered yet, so only the synchronous ref tells run() that the dialog is gone.
+        isDialogMountedAtPutError = screen.queryByRole('dialog') !== null;
+        putB.reject(apiError(500, 'INTERNAL_ERROR'));
+        await flushMicrotasks();
+      });
+      await settle();
+
+      expectSafe(
+        isDialogMountedAtPutError,
+        'Đối chứng: PUT B hỏng trước khi React dựng lại, lúc hộp còn trên màn',
+      );
+      expectSafe(screen.queryByRole('dialog') === null, 'Hộp sửa B phải đóng');
+      expect(countTextOccurrences('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBe(1);
+      expect(countTextOccurrences('Không tìm thấy dữ liệu yêu cầu.')).toBe(1);
+      expect(countTextOccurrences('Phạm vi xem thư vừa thay đổi')).toBe(0);
+      expect(countTextOccurrences('Thư B hộp còn mở')).toBe(0);
+      expectSafe(
+        screen.queryByTestId('email-header') === null,
+        'Trang đã bị từ chối hoặc ẩn không được hiện lại nội dung B',
+      );
+      expect(detailBGets).toBe(mode === 'denied' ? 2 : 1);
       expect(putBodies.length).toBe(1);
     },
   );
