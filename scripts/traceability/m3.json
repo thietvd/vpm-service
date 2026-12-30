@@ -1,0 +1,12 @@
+{
+  "FR-M3-01": { "status": "pending", "pr": "06b" },
+  "FR-M3-02": { "status": "pending", "pr": "06b" },
+  "FR-M3-03": { "status": "pending", "pr": "06b" },
+  "FR-M3-04": { "status": "pending", "pr": "06b" },
+  "FR-M3-05": { "status": "pending", "pr": "06b" },
+  "FR-M3-06": { "status": "pending", "pr": "06b" },
+  "FR-M3-07": { "status": "pending", "pr": "06b" },
+  "FR-M3-08": { "status": "pending", "pr": "06b" },
+  "FR-M3-09": { "status": "pending", "pr": "06b" },
+  "FR-M3-10": { "status": "later", "phase": "GĐ4" }
+}

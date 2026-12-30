@@ -30,6 +30,7 @@ import { rolePermissions, userSessions } from '../../src/modules/m1-platform/sch
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
+import { emlKeyOf } from '../../src/storage/eml-store.js';
 import {
   captureAdvisoryLocks,
   raceBlockerThenWaiterOnAdvisoryLock,
@@ -737,12 +738,14 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
           .values(
             receivedAt.map((at) => {
               serial += 1;
+              const sourceId = `file:template-${serial}.eml`;
+              const received_at = new Date(at);
               return {
-                gmail_message_id: `file:template-${serial}.eml`,
+                gmail_message_id: sourceId,
                 sender: '',
                 subject: 'Template test',
-                received_at: new Date(at),
-                eml_path: `eml/template-${serial}`,
+                received_at,
+                eml_path: emlKeyOf(sourceId, received_at),
                 state: 'DA_PHAN_TICH' as const,
                 customer_id: dto.customer.id,
                 template_id: dto.id,

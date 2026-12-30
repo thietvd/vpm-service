@@ -609,11 +609,11 @@ interface ParsedEmailV1 {
 2. Hỏi kho giờ ghi tệp của mình. Tệp phải còn, và tuổi tệp theo **giờ của kho** không quá 12 giờ. Việc dọn cũng tính theo giờ đó và chỉ xóa tệp hơn 24 giờ (§14), nên tệp có dòng thư thì chưa từng đủ tuổi bị dọn, kể cả khi kho xóa rất muộn sau lúc lệnh xóa đã báo lỗi. Giờ của kho nhanh hơn máy chủ thì vẫn ghi.
 3. Ngay trước khi ghi dòng thư, sau mọi lần chờ khóa, so giờ hiện tại với giờ đã ghi lại ngay trước lúc lưu tệp: phải trong khoảng 0 tới 1 giờ. Đồng hồ máy chủ lùi lại thì cũng là không đạt.
 
-Tệp không còn, kho không trả lời được, hoặc quá một trong hai hạn thì không ghi dòng thư, xóa tệp của mình và báo lỗi; lần quét hộp thư sau tải lại từ đầu với khóa tệp mới.
+Tệp không còn (`EML_FILE_NOT_THERE`), kho không trả lời được giờ ghi tệp (`EML_FILE_NOT_CHECKED`), hoặc quá một trong hai hạn (`EML_FILE_TOO_OLD`, `EML_ROW_TOO_LATE`) thì không ghi dòng thư, xóa tệp của mình, ghi log đúng mã lý do và báo lỗi `EMAIL_INGEST_FAILED`; lần quét hộp thư sau tải lại từ đầu với khóa tệp mới.
 
-Ngoài các bước trên, mỗi lượt thu nhận ghi khóa tệp của mình vào một danh sách trong bộ nhớ trước khi lưu tệp, và chỉ bỏ ra khi lượt đó đã kết thúc hẳn. Việc dọn của cùng tiến trình không đụng tới tệp trong danh sách (§14).
+Ngoài các bước trên, mỗi lượt thu nhận ghi khóa tệp của mình vào một danh sách trong bộ nhớ ngay trước khi gọi lệnh lưu tệp (sau khi tải xong, để lượt tải treo không nằm trong danh sách), và chỉ bỏ ra khi lượt đó đã kết thúc hẳn (kể cả khi lệnh lưu tệp báo lỗi nhưng tệp vẫn có thể đã được ghi). Việc dọn của cùng tiến trình không đụng tới tệp trong danh sách (§14).
 
-Hệ quả: đồng hồ của kho chậm hơn máy chủ quá 12 giờ thì không thư nào có tệp được lưu, và mỗi lượt quét đều báo lỗi cho tới khi đồng hồ được sửa. Không mất thư, vì thư vẫn ở hộp thư.
+Hệ quả: đồng hồ của kho chậm hơn máy chủ quá 12 giờ thì không thư nào có tệp được lưu, và mỗi lượt quét đều báo lỗi (nhật ký ghi `code=EML_FILE_TOO_OLD`) cho tới khi đồng hồ được sửa. Không mất thư, vì thư vẫn ở hộp thư.
 
 Các giao dịch của bước thu nhận có chờ khóa đều ở mức `read committed`, dù máy chủ CSDL đặt mặc định khác: trong lúc chờ khóa hoặc chờ kho, lượt khác có thể đã ghi xong chính thư đó hay thư trùng, và câu đọc sau đó phải thấy.
 
@@ -672,7 +672,7 @@ Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điề
 - **Xóa thư gốc hết hạn lưu:** tiến trình nền chạy lúc 02:00 (`+07:00`) mỗi ngày, hàng đợi `email.retention`.
   - Xóa tệp của mọi thư nhận trước mốc "bây giờ lùi `eml_retention_months` tháng" theo giờ `+07:00`, không xét trạng thái thư. Ngày không có ở tháng đích thì lấy ngày cuối tháng đó.
   - Xóa tệp trước, rồi mới để trống `eml_path` và ghi `eml_deleted_at`. Hỏng giữa chừng thì lần sau làm tiếp được, vì tệp không còn được coi là đã xóa. Dòng thư, `parsed` và các trường đã trích giữ nguyên.
-  - Chỉ xóa khi khóa tệp đúng là của thư đó (§12.1). Khóa lạ hoặc của thư khác thì không xóa gì, tính là lỗi, log mã `EML_KEY_MISMATCH`.
+  - Chỉ xóa khi khóa tệp đúng là của thư đó (§12.1) và chỉ có đúng một dòng `email_message` trỏ tới khóa đó. Khóa lạ hoặc của thư khác thì không xóa gì, tính là lỗi, log mã `EML_KEY_MISMATCH`. Với mỗi lô có ít nhất một khóa hợp lệ, hệ thống hỏi CSDL một lần để tìm khóa có từ hai dòng `email_message` trở lên cùng `eml_path` (lô mà mọi khóa đều sai `isEmlKeyOf` thì không hỏi); khóa trùng cũng không xóa tệp và không sửa dòng nào, tính là lỗi, log mã `EML_KEY_SHARED` (kiểm `EML_KEY_MISMATCH` trước, mỗi thư chỉ tính một lỗi; câu hỏi này lỗi thì cả lượt dừng như khi đọc lô lỗi). Khi đọc tệp để hiển thị hoặc phân tích lại, hệ thống cũng kiểm khóa đúng của thư (`isEmlKeyOf`) trước khi gọi kho; khóa không khớp thì từ chối an toàn mà không đọc tệp (dòng đúng chủ khóa vẫn đọc bình thường kể cả khi có dòng khác cùng khóa).
   - Thư không xóa được tệp thì bỏ qua để làm thư khác; cuối lượt báo lỗi `EMAIL_RETENTION_INCOMPLETE` để hàng đợi thử lại, tối đa 2 lần.
   - Xong các thư trên thì **dọn tệp không có dòng thư nào trỏ tới** (§12.3):
     - Chỉ xét tệp có khóa đúng mẫu (§12.1), ghi hơn 24 giờ, và tháng trong khóa (theo UTC) trước tháng của mốc xóa. Khóa không ghi ngày, nên tệp cùng tháng với mốc chờ tới tháng sau.
