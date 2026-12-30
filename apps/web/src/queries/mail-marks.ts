@@ -21,6 +21,7 @@ export interface MailHiddenEvent {
   userId: number | null;
   scope: number;
   emailId: number;
+  seq: number;
 }
 
 const NO_MARKS: MailMarks = { hidden: null, outdated: null };
@@ -90,13 +91,14 @@ export function markMailHidden(
   error: ApiRequestError | null,
 ): void {
   lastSeq += 1;
+  const seq = lastSeq;
   patchMarks(keyOf(userId, scope, id), {
     hidden: {
-      seq: lastSeq,
+      seq,
       error: error === null ? null : new ApiRequestError(error.status, error.code, error.code),
     },
   });
-  const event: MailHiddenEvent = { userId, scope, emailId: id };
+  const event: MailHiddenEvent = { userId, scope, emailId: id, seq };
   for (const listener of Array.from(mailHiddenListeners)) {
     listener(event);
   }

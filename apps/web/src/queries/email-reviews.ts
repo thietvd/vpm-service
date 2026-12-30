@@ -34,6 +34,8 @@ import {
   type ScopedWriteResult,
 } from './scoped-write';
 
+export type ReviewListPage = Page<EmailReviewItemDto> & { startedSeq: number };
+
 export type ReviewAccessEvent = { type: 'denied'; userId: number | null; error: ApiRequestError };
 
 const reviewAccessListeners = new Set<(event: ReviewAccessEvent) => void>();
@@ -126,14 +128,14 @@ function scrubReviewCacheForMail(
     queryKey: ['emailReviews', 'list'],
     predicate: (q) => q.queryKey[2] === userId,
   })) {
-    const data = query.state.data as Page<EmailReviewItemDto> | undefined;
+    const data = query.state.data as ReviewListPage | undefined;
     if (data === undefined) {
       continue;
     }
     const nextItems = data.items.filter((item) => item.email.id !== emailId);
     if (nextItems.length !== data.items.length) {
       const removed = data.items.length - nextItems.length;
-      queryClient.setQueryData<Page<EmailReviewItemDto>>(query.queryKey, {
+      queryClient.setQueryData<ReviewListPage>(query.queryKey, {
         ...data,
         total: Math.max(0, data.total - removed),
         items: nextItems,
@@ -264,13 +266,17 @@ export function useListEmailReviews(
   view: number,
   q?: Partial<ListEmailReviewsQuery>,
   enabled = true,
-): UseQueryResult<Page<EmailReviewItemDto>, Error> {
+): UseQueryResult<ReviewListPage, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
-  return useScopedQuery<Page<EmailReviewItemDto>>({
+  return useScopedQuery<ReviewListPage>({
     queryKey: emailReviewKeys.list(userId, view, q),
     ready,
     isReadyNow: () => isReadyNow() && isReviewViewCurrent(userId, view),
-    queryFn: (signal) => listEmailReviews(http, q, signal),
+    queryFn: async (signal) => {
+      const startedSeq = currentMarkSeq();
+      const page = await listEmailReviews(http, q, signal);
+      return { ...page, startedSeq };
+    },
     enabled,
     gcTime: 0,
   });

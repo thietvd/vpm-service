@@ -25,7 +25,6 @@ import {
   type EmailReviewSummaryDto,
   type EmailReviewSummaryQuery,
   type ListEmailReviewsQuery,
-  type Page,
   type ReviewField,
   type ReviewLine,
   type ReviewStatus,
@@ -59,8 +58,9 @@ import {
   useEmailReviewSummary,
   useListEmailReviews,
   type EmailReviewHandle,
+  type ReviewListPage,
 } from '../../queries/email-reviews';
-import { subscribeMailHidden } from '../../queries/mail-marks';
+import { currentMarkSeq, subscribeMailHidden } from '../../queries/mail-marks';
 import { mailboxKeys } from '../../queries/mailbox';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
@@ -180,7 +180,7 @@ export function EmailReviewsPage() {
       if (event.userId !== userId || stateRef.current.denied !== null) {
         return;
       }
-      dispatch({ type: 'mailGone', id: event.emailId });
+      dispatch({ type: 'mailGone', id: event.emailId, seq: event.seq });
       forgetReviewedMail(queryClient, userId, event.emailId);
     });
   }, [queryClient, userId, dispatch]);
@@ -322,7 +322,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
 
   const listQuery = useListEmailReviews(view, listQueryParams, true);
   const summaryQuery = useEmailReviewSummary(view, summaryQueryParams, true);
-  const settledList = useSettledQuery<Page<EmailReviewItemDto>>(listKey);
+  const settledList = useSettledQuery<ReviewListPage>(listKey);
 
   const mountedRef = useRef(true);
   const savingIdsRef = useRef<Set<number>>(new Set());
@@ -347,9 +347,15 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
       }
       const { queryHash } = event.query;
       if (event.action.type === 'success' && !event.action.manual && queryHash === listKeyHash) {
-        const data = event.action.data as Page<EmailReviewItemDto> | undefined;
+        const data = event.action.data as ReviewListPage | undefined;
         if (data !== undefined) {
-          dispatch({ type: 'listLoaded', ownerKey, view, items: data.items });
+          dispatch({
+            type: 'listLoaded',
+            ownerKey,
+            view,
+            items: data.items,
+            startedSeq: data.startedSeq,
+          });
         }
         return;
       }
@@ -545,6 +551,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
             view: sentView,
             id,
             seq: sentSeq,
+            markSeq: currentMarkSeq(),
             outcome: { kind: 'dropped' },
           });
           return;
@@ -558,6 +565,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
             view: sentView,
             id,
             seq: sentSeq,
+            markSeq: currentMarkSeq(),
             outcome: { kind: 'succeeded', item: result.data, focus },
           });
           return;
@@ -588,6 +596,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
             view: sentView,
             id,
             seq: sentSeq,
+            markSeq: currentMarkSeq(),
             outcome,
           });
           return;
@@ -599,6 +608,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
           view: sentView,
           id,
           seq: sentSeq,
+          markSeq: currentMarkSeq(),
           outcome: { kind: 'failed', error: result.error },
         });
       } finally {

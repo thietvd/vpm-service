@@ -60,8 +60,10 @@ export interface ReviewState {
   known: Record<number, { reading_hash: string; version: number }> | null;
   entries: Record<number, ReviewEntry>;
   saving: Record<number, number>;
+  /** Lượt lưu đang gửi nhưng nháp vừa bị `mailGone` bỏ; dùng để xử lý khi `saveFinished` về. */
+  cut: Record<number, number>;
   saved: Record<number, SavedMark>;
-  hidden: Record<number, true>;
+  hidden: Record<number, number>;
   /** Số lần thư bị báo mất, dùng làm phần khóa dựng lại thẻ khi thư quay lại sau 404/422. */
   goneGen: Record<number, number>;
   missing: Record<number, ReviewField[]>;
@@ -84,7 +86,13 @@ export type SaveOutcome =
 
 export type ReviewEvent =
   | { type: 'ownerChanged'; ownerKey: string; view: number }
-  | { type: 'listLoaded'; ownerKey: string; view: number; items: readonly EmailReviewItemDto[] }
+  | {
+      type: 'listLoaded';
+      ownerKey: string;
+      view: number;
+      items: readonly EmailReviewItemDto[];
+      startedSeq: number;
+    }
   | {
       type: 'edited';
       ownerKey: string;
@@ -101,6 +109,7 @@ export type ReviewEvent =
       view: number;
       id: number;
       seq: number;
+      markSeq: number;
       outcome: SaveOutcome;
     }
   | { type: 'loadLatest'; id: number }
@@ -115,7 +124,7 @@ export type ReviewEvent =
   | { type: 'focusDone' }
   | { type: 'sessionNotReady' }
   | { type: 'denied'; error: ApiRequestError }
-  | { type: 'mailGone'; id: number }
+  | { type: 'mailGone'; id: number; seq: number }
   | { type: 'deniedRetry'; view: number };
 
 export function createInitialReviewState(ownerKey: string, view: number, now?: Date): ReviewState {
@@ -136,6 +145,7 @@ export function createInitialReviewState(ownerKey: string, view: number, now?: D
     known: null,
     entries: {},
     saving: {},
+    cut: {},
     saved: {},
     hidden: {},
     goneGen: {},
@@ -261,6 +271,7 @@ function resetScreenState(
     known: null,
     entries: {},
     saving: {},
+    cut: {},
     saved: {},
     hidden: {},
     goneGen: {},
@@ -316,17 +327,21 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       };
 
     case 'mailGone': {
-      const id = event.id;
+      const { id, seq } = event;
       const existing = state.entries[id];
-      const keepUntilSaveFinished = existing !== undefined && state.saving[id] === existing.seq;
+      const nextCut =
+        existing !== undefined && state.saving[id] === existing.seq
+          ? { ...state.cut, [id]: existing.seq }
+          : state.cut;
       return {
         ...state,
-        hidden: { ...state.hidden, [id]: true },
+        hidden: { ...state.hidden, [id]: seq },
         goneGen: { ...state.goneGen, [id]: (state.goneGen[id] ?? 0) + 1 },
+        cut: nextCut,
         saved: omitKey(state.saved, id),
         openSource: omitKey(state.openSource, id),
         missing: omitKey(state.missing, id),
-        entries: keepUntilSaveFinished ? state.entries : omitKey(state.entries, id),
+        entries: omitKey(state.entries, id),
       };
     }
 
@@ -335,18 +350,28 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         return state;
       }
 
+      let nextHidden = state.hidden;
       const incomingById = new Map<number, EmailReviewItemDto>();
       const nextKnown: Record<number, { reading_hash: string; version: number }> = {};
       for (const item of event.items) {
-        incomingById.set(item.email.id, item);
-        nextKnown[item.email.id] = {
+        const id = item.email.id;
+        const hiddenSeq = nextHidden[id];
+        if (hiddenSeq !== undefined) {
+          if (event.startedSeq >= hiddenSeq) {
+            nextHidden = omitKey(nextHidden, id);
+          } else {
+            continue;
+          }
+        }
+        incomingById.set(id, item);
+        nextKnown[id] = {
           reading_hash: item.reading_hash,
           version: item.review?.version ?? 0,
         };
       }
 
       let nextSaved = state.saved;
-      for (const item of event.items) {
+      for (const item of incomingById.values()) {
         const id = item.email.id;
         const mark = nextSaved[id];
         if (mark !== undefined && (item.review?.version ?? 0) >= mark.version) {
@@ -393,7 +418,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       return {
         ...state,
         known: nextKnown,
-        hidden: {},
+        hidden: nextHidden,
         saved: nextSaved,
         entries: nextEntries,
         notice: nextNotice,
@@ -409,7 +434,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         return state;
       }
       const id = event.item.email.id;
-      if (state.hidden[id] || state.saving[id] !== undefined) {
+      if (state.hidden[id] !== undefined || state.saving[id] !== undefined) {
         return state;
       }
       const itemVersion = event.item.review?.version ?? 0;
@@ -530,8 +555,36 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       if (event.ownerKey !== state.ownerKey || event.view !== state.view) {
         return state;
       }
-      const { id, seq, outcome } = event;
+      const { id, seq, markSeq, outcome } = event;
       const nextSaving = state.saving[id] === seq ? omitKey(state.saving, id) : state.saving;
+
+      if (state.cut[id] === seq) {
+        const nextCut = omitKey(state.cut, id);
+        let nextHidden = state.hidden;
+        let nextOpenSource = state.openSource;
+        let nextMissing = state.missing;
+        let nextNotice = state.notice;
+
+        if (outcome.kind === 'gone') {
+          nextHidden = { ...nextHidden, [id]: state.hidden[id] ?? markSeq };
+          nextOpenSource = omitKey(nextOpenSource, id);
+          nextMissing = omitKey(nextMissing, id);
+          nextNotice = { kind: 'error', error: outcome.error };
+        } else if (outcome.kind === 'readingChanged' || outcome.kind === 'failed') {
+          nextNotice = { kind: 'error', error: outcome.error };
+        }
+
+        return {
+          ...state,
+          saving: nextSaving,
+          cut: nextCut,
+          hidden: nextHidden,
+          openSource: nextOpenSource,
+          missing: nextMissing,
+          notice: nextNotice,
+        };
+      }
+
       const entry = state.entries[id];
       const hasMatchingDraft = entry !== undefined && entry.seq === seq;
 
@@ -552,7 +605,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
           },
         };
       } else if (outcome.kind === 'gone') {
-        nextHidden = { ...nextHidden, [id]: true };
+        nextHidden = { ...nextHidden, [id]: state.hidden[id] ?? markSeq };
         nextSaved = omitKey(nextSaved, id);
         nextOpenSource = omitKey(nextOpenSource, id);
         nextMissing = omitKey(nextMissing, id);
@@ -710,7 +763,7 @@ export function visibleReviewCards(
 
   for (const serverItem of items) {
     const id = serverItem.email.id;
-    if (state.hidden[id]) {
+    if (state.hidden[id] !== undefined) {
       continue;
     }
 
@@ -730,7 +783,7 @@ export function visibleReviewCards(
 
   for (const entry of Object.values(state.entries)) {
     const id = entry.item.email.id;
-    if (seen.has(id) || state.hidden[id]) {
+    if (seen.has(id) || state.hidden[id] !== undefined) {
       continue;
     }
     if (state.saving[id] !== undefined || entry.problem === 'STALE_VERSION') {
