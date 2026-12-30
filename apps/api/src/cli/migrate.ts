@@ -56,7 +56,8 @@ function runPgBoss(
         maxBuffer: MAX_OUTPUT_BYTES,
         signal,
       },
-      (err) => {
+      (err, _stdout, stderr) => {
+        process.stderr.write(stderr);
         if (err === null) {
           resolve(null);
         } else if (typeof err.code === 'number') {

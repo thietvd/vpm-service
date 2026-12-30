@@ -40,7 +40,7 @@ export async function openMigrateConnection(
     const { rows } = await client.query<{ held: boolean }>(
       `SELECT EXISTS (
          SELECT 1 FROM pg_locks l
-         WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.granted
+         WHERE l.locktype = 'advisory' AND l.granted
            AND l.mode = 'ExclusiveLock'
            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
            AND l.classid = $1::oid AND l.objid = $2::oid AND l.objsubid = 2
