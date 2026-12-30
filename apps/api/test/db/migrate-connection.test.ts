@@ -2,9 +2,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDb } from '../../src/db/client.js';
+import { extractRows } from '../../src/db/pg-utils.js';
 import { openMigrateConnection, type MigrateConnection } from '../../src/db/migrate-connection.js';
+import { sqlCodeOf } from '../helpers/app-role.js';
+
+const BREAKPOINT = '\n--> statement-breakpoint\n';
 
 /**
  * The connection of the command `migrate`, with a PGlite behind the client of `pg`. So these cases run
@@ -13,7 +19,7 @@ import { openMigrateConnection, type MigrateConnection } from '../../src/db/migr
 describe('G1: migrate() của kết nối giữ khóa', () => {
   let database: PGlite;
   let statements: string[];
-  let dir: string;
+  let dir: string | undefined;
   let connection: MigrateConnection;
   /** What the client does with a statement. */
   let answer: (text: string, values?: unknown[]) => Promise<unknown>;
@@ -27,9 +33,18 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
     [/^select id, hash, created_at from "drizzle"/, 'đọc lịch sử'],
     [/^insert into "drizzle"/, 'ghi lịch sử'],
   ];
-  const nameOf = (text: string) => NAMES.find(([pattern]) => pattern.test(text))?.[1] ?? text;
+  /** A migration without a quote or a backslash, as it is sent. */
+  const WRAPPED = /^DO 'BEGIN EXECUTE ''([^'\\]*)''; END'$/;
+  const nameOf = (text: string) =>
+    NAMES.find(([pattern]) => pattern.test(text))?.[1] ?? text.replace(WRAPPED, 'migration: $1');
 
-  async function open(...migrations: string[]): Promise<void> {
+  /** Without a directory: the real migrations. */
+  async function connect(migrationsDir?: string): Promise<void> {
+    connection = (await openMigrateConnection('postgres://a:b@127.0.0.1:1/x', migrationsDir))!;
+    statements = [];
+  }
+
+  async function open(...migrations: string[]): Promise<string> {
     dir = await mkdtemp(join(tmpdir(), 'vpm-mig-conn-'));
     await mkdir(join(dir, 'meta'));
     const entries = migrations.map((_, idx) => ({
@@ -43,15 +58,23 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
     for (const [idx, text] of migrations.entries()) {
       await writeFile(join(dir, `000${idx}_t12.sql`), text, 'utf8');
     }
-    connection = (await openMigrateConnection('postgres://a:b@127.0.0.1:1/x', dir))!;
-    statements = [];
+    await connect(dir);
+    return dir;
   }
 
   const rowsOf = async (text: string) => (await database.query(text)).rows;
   const isPresent = async (table: string) =>
     (await rowsOf(`SELECT to_regclass('${table}') IS NOT NULL AS present`))[0];
 
+  /** Nothing of the migrations is stored, and the command still holds its lock. */
+  async function expectNothingStored(): Promise<void> {
+    expect(await isPresent('t12_one')).toEqual({ present: false });
+    expect(await isPresent('drizzle.__drizzle_migrations')).toEqual({ present: false });
+    expect([await connection.holdsLock(), await connection.isLost()]).toEqual([true, false]);
+  }
+
   beforeEach(async () => {
+    dir = undefined;
     database = new PGlite();
     await database.waitReady;
     statements = [];
@@ -70,7 +93,9 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await database.close();
-    await rm(dir, { recursive: true, force: true });
+    if (dir !== undefined) {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('G1: một giao dịch, hai khóa trước khi đọc lịch sử, giao dịch của Drizzle là savepoint', async () => {
@@ -84,9 +109,9 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
       'tạo bảng lịch sử',
       'đọc lịch sử',
       'savepoint sp1',
-      'CREATE TABLE t12_one ()',
+      'migration: CREATE TABLE t12_one ()',
       'ghi lịch sử',
-      'CREATE TABLE t12_two ()',
+      'migration: CREATE TABLE t12_two ()',
       'ghi lịch sử',
       'release savepoint sp1',
       'commit',
@@ -122,11 +147,97 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
 
   it('G1: migration thứ hai hỏng: cả hai migration và lịch sử đều không lưu', async () => {
     await open('CREATE TABLE t12_one ()', 'SELECT 1 / 0');
-    await expect(connection.migrate()).rejects.toThrow();
-    expect(await isPresent('t12_one')).toEqual({ present: false });
-    expect(await isPresent('drizzle.__drizzle_migrations')).toEqual({ present: false });
-    expect([await connection.holdsLock(), await connection.isLost()]).toEqual([true, false]);
+    expect(await sqlCodeOf(() => connection.migrate())).toBe('22012');
+    await expectNothingStored();
   });
+
+  it.each([
+    ['false', [{ locked: false }]],
+    ['không có dòng nào', []],
+  ])(
+    'H2: còn khóa mức phiên, xin khóa mức giao dịch trả %s: không đọc lịch sử, không chạy migration',
+    async (_name, rows) => {
+      await open('CREATE TABLE t12_one ()');
+      const real = answer;
+      answer = (text, values) => {
+        if (nameOf(text) !== 'lấy khóa mức giao dịch') {
+          return real(text, values);
+        }
+        statements.push(nameOf(text));
+        return Promise.resolve({ rows });
+      };
+      await expect(connection.migrate()).rejects.toThrow(/^LOCK_LOST$/);
+      expect(statements).toEqual([
+        'begin',
+        'hỏi khóa mức phiên',
+        'lấy khóa mức giao dịch',
+        'rollback',
+      ]);
+      expect(await isPresent('t12_one')).toEqual({ present: false });
+      expect(await isPresent('drizzle.__drizzle_migrations')).toEqual({ present: false });
+    },
+  );
+
+  // PostgreSQL refuses the last two in any transaction. They are here so that it stays so.
+  it.each([
+    ['COMMIT sau một câu khác', '0A000', 'CREATE TABLE t12_one (); COMMIT'],
+    [
+      'COMMIT AND CHAIN sau chú thích',
+      '0A000',
+      `CREATE TABLE t12_one ()${BREAKPOINT}/* x */ CoMMit AND CHAIN`,
+    ],
+    ['COMMIT trong DO', '2D000', 'CREATE TABLE t12_one (); DO $$ BEGIN COMMIT; END $$'],
+    [
+      'COMMIT trong thủ tục',
+      '2D000',
+      `CREATE TABLE t12_one ();
+       CREATE PROCEDURE t12_proc() LANGUAGE plpgsql AS $$ BEGIN COMMIT; END $$;
+       CALL t12_proc()`,
+    ],
+  ])('H1-a: migration có %s: %s, không lưu gì, còn khóa', async (_name, code, text) => {
+    await open(text);
+    expect(await sqlCodeOf(() => connection.migrate())).toBe(code);
+    expect(statements.at(-1)).toBe('rollback');
+    await expectNothingStored();
+  });
+
+  it('H1-b: migration đầu có COMMIT, migration thứ hai hỏng: không lưu gì, còn khóa', async () => {
+    await open('CREATE TABLE t12_one (); COMMIT', 'SELECT 1 / 0');
+    expect(await sqlCodeOf(() => connection.migrate())).toBe('0A000');
+    await expectNothingStored();
+  });
+
+  it('H1-c: nháy, gạch chéo ngược, $$, tiếng Việt, nhiều câu trong một mục: lưu đúng từng ký tự', async () => {
+    await open(
+      String.raw`
+        -- it's a comment with \ and $$
+        CREATE TABLE t12_text (id integer, note text);
+        INSERT INTO t12_text VALUES (1, 'it''s \ $$ ''Đường ưởng''');
+        INSERT INTO t12_text VALUES (2, E'a\\b\'c\nd'), (3, $$'\ $1 ''$$);
+      `,
+    );
+    await connection.migrate();
+    expect(await rowsOf('SELECT id, note FROM t12_text ORDER BY id')).toEqual([
+      { id: 1, note: "it's \\ $$ 'Đường ưởng'" },
+      { id: 2, note: "a\\b'c\nd" },
+      { id: 3, note: "'\\ $1 ''" },
+    ]);
+  });
+
+  it('H1-d: mọi migration thật: lịch sử bằng đúng lịch sử của createDb().migrate', async () => {
+    const HISTORY = 'SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id';
+    await connect();
+    await connection.migrate();
+    const other = await createDb({ kind: 'pglite' });
+    try {
+      await other.migrate();
+      const expected = extractRows(await other.db.execute(sql.raw(HISTORY)));
+      expect(expected.length).toBeGreaterThan(20);
+      expect(await rowsOf(HISTORY)).toEqual(expected);
+    } finally {
+      await other.close();
+    }
+  }, 60_000);
 
   it('F6: lệnh hỏng trong giao dịch hỏng thì khóa chưa mất; kết nối hỏng thì đã mất', async () => {
     await open('SELECT 1');

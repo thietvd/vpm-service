@@ -11,7 +11,7 @@ import {
   type PgSession,
 } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
-import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { readMigrationFiles, type MigrationMeta } from 'drizzle-orm/migrator';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
 import { fromPglite, type ConstructorOptions } from 'pg-boss';
@@ -203,6 +203,17 @@ export async function countPendingMigrations(
 }
 
 /**
+ * PostgreSQL refuses every statement that starts or ends a transaction inside `EXECUTE`. So wrapped
+ * like this, no migration can end the transaction around it, however its text is written. The hash
+ * stays the one of the file: the history must read the same as after a plain run.
+ */
+function withoutTransactionControl(migrations: MigrationMeta[]): MigrationMeta[] {
+  const wrap = (text: string) =>
+    `DO ${pg.escapeLiteral(`BEGIN EXECUTE ${pg.escapeLiteral(text)}; END`)}`;
+  return migrations.map((migration) => ({ ...migration, sql: migration.sql.map(wrap) }));
+}
+
+/**
  * What `createDb` gives, on the one connection of the caller. The caller opens and closes it.
  *
  * Here `migrate` is one transaction from its first statement to its last. `begin` runs first in it:
@@ -229,7 +240,7 @@ export function dbOfClient(
           transaction: (run) => tx.transaction((inner) => run(inner as never)),
         };
         await new PgDialect().migrate(
-          readMigrationFiles({ migrationsFolder }),
+          withoutTransactionControl(readMigrationFiles({ migrationsFolder })),
           session as PgSession,
           { migrationsFolder },
         );
