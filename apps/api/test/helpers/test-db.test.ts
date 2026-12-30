@@ -4,7 +4,8 @@ import path from 'node:path';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrateDatabase } from '../../src/cli/migrate.js';
-import { createDb } from '../../src/db/client.js';
+import { createDb, type Db, type DbHandle } from '../../src/db/client.js';
+import { DB, DB_HANDLE } from '../../src/db/db.module.js';
 import { accessListsOf, linesOf } from './app-role.js';
 import { createTestApp } from './test-app.js';
 import { createTestDb, type TestDb, urlOfDatabase, withAdminClient } from './test-db.js';
@@ -30,9 +31,18 @@ describe.skipIf(!process.env['TEST_APP_ROLE_URL'])(
       expect(await linesOf(testDb.handle!.db, CURRENT_USER)).toEqual(['vpm_app']);
       expect(await linesOf(testDb.owner!.db, CURRENT_USER)).not.toEqual(['vpm_app']);
 
+      expect(testDb.handle!.bossOptions().migrate).toBe(false);
+
       const testApp = await createTestApp();
       try {
         expect(await linesOf(testApp.db, CURRENT_USER)).toEqual(['vpm_app']);
+        // What the services of the application get.
+        const { app } = testApp;
+        expect(await linesOf(app.get<Db>(DB, { strict: false }), CURRENT_USER)).toEqual([
+          'vpm_app',
+        ]);
+        const handle = app.get<DbHandle>(DB_HANDLE, { strict: false });
+        expect(await linesOf(handle.db, CURRENT_USER)).toEqual(['vpm_app']);
       } finally {
         await testApp.close();
       }
