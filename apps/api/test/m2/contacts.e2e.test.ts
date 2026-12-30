@@ -1,6 +1,8 @@
 import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { ContactsService } from '../../src/modules/m2-customers/contacts.service.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
@@ -96,12 +98,21 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
       gender: string;
       mobile_phone: string;
     };
-    expect(contact).toMatchObject({
-      customer_id: customerAId,
-      name: 'Tran Thi B',
-      gender: 'FEMALE',
-      mobile_phone: '0900 000 123',
-    });
+    expectSafeEqual(
+      {
+        customer_id: contact.customer_id,
+        name: contact.name,
+        gender: contact.gender,
+        mobile_phone: contact.mobile_phone,
+      },
+      {
+        customer_id: customerAId,
+        name: 'Tran Thi B',
+        gender: 'FEMALE',
+        mobile_phone: '0900 000 123',
+      },
+      'created contact response must match expected fields',
+    );
 
     const logs = await testApp.db
       .select()
@@ -244,25 +255,43 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
         (i) => i.field === field && i.old_value !== null,
       );
       expect(updateRow, `expected masked update row for ${field}`).toBeDefined();
-      expect(updateRow?.old_value).toBe('***');
-      expect(updateRow?.new_value).toBe('***');
+      expectSafe(
+        updateRow?.old_value === '***',
+        'audit-only caller must see masked old_value on contact update',
+      );
+      expectSafe(
+        updateRow?.new_value === '***',
+        'audit-only caller must see masked new_value on contact update',
+      );
 
       // Dòng tạo liên hệ (old_value null) cũng không được lộ giá trị mới.
       const createRow = auditOnlyContactItems.find(
         (i) => i.field === field && i.old_value === null,
       );
       expect(createRow, `expected masked create row for ${field}`).toBeDefined();
-      expect(createRow?.new_value).toBe('***');
+      expectSafe(
+        createRow?.new_value === '***',
+        'audit-only caller must see masked new_value on contact create',
+      );
     }
-    expect(auditOnlyContactItems.find((i) => i.field === 'name')?.new_value).toBe('Tran Thi B');
+    expectSafe(
+      auditOnlyContactItems.find((i) => i.field === 'name')?.new_value === 'Tran Thi B',
+      'audit-only caller must see unmasked contact name',
+    );
 
     const auditOnlyCustomer = await request(server)
       .get(`/api/v1/audit?entity=customer&entity_id=${customerAId}`)
       .set('Cookie', auditOnlyUser.cookie);
     expect(auditOnlyCustomer.status).toBe(200);
     const auditOnlyCustItems = (auditOnlyCustomer.body as { items: AuditItem[] }).items;
-    expect(auditOnlyCustItems.find((i) => i.field === 'email')?.new_value).toBe('***');
-    expect(auditOnlyCustItems.find((i) => i.field === 'name')?.new_value).toBe('Bank Alpha');
+    expectSafe(
+      auditOnlyCustItems.find((i) => i.field === 'email')?.new_value === '***',
+      'audit-only caller must see masked customer email',
+    );
+    expectSafe(
+      auditOnlyCustItems.find((i) => i.field === 'name')?.new_value === 'Bank Alpha',
+      'audit-only caller must see unmasked customer name',
+    );
 
     // Role with audit.view + customer.view (no contact.manage), COORD, and ADMIN see real values
     for (const permitted of [auditCustViewUser, coordUser, adminUser]) {
@@ -274,8 +303,14 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
       for (const { field, oldVal, newVal } of sensitiveContactFields) {
         const updateRow = items.find((i) => i.field === field && i.old_value !== null);
         expect(updateRow, `expected unmasked update row for ${field}`).toBeDefined();
-        expect(updateRow?.old_value).toBe(oldVal);
-        expect(updateRow?.new_value).toBe(newVal);
+        expectSafe(
+          updateRow?.old_value === oldVal,
+          'permitted caller must see real old_value on contact update',
+        );
+        expectSafe(
+          updateRow?.new_value === newVal,
+          'permitted caller must see real new_value on contact update',
+        );
       }
 
       const custAuditRes = await request(server)
@@ -283,7 +318,10 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
         .set('Cookie', permitted.cookie);
       expect(custAuditRes.status).toBe(200);
       const custItems = (custAuditRes.body as { items: AuditItem[] }).items;
-      expect(custItems.find((i) => i.field === 'email')?.new_value).toBe('alpha@example.com');
+      expectSafe(
+        custItems.find((i) => i.field === 'email')?.new_value === 'alpha@example.com',
+        'permitted caller must see real customer email',
+      );
     }
   });
 });

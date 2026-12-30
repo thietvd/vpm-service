@@ -51,7 +51,10 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .get(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', adminUser.cookie);
     expect(defaultRes.status).toBe(200);
-    expect(defaultRes.body).not.toHaveProperty('signature_stage');
+    expectSafe(
+      !Object.hasOwn(defaultRes.body as object, 'signature_stage'),
+      'GET default config must not return signature_stage',
+    );
     expect((defaultRes.body as CustomerConfigDto).version).toBeNull();
     expectSafe(
       isDeepStrictEqual(defaultRes.body, {
@@ -286,8 +289,14 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         item.old_value !== null,
     );
     expect(coordUpdateRow).toBeDefined();
-    expect(coordUpdateRow?.old_value).toBe('***');
-    expect(coordUpdateRow?.new_value).toBe('***');
+    expectSafe(
+      coordUpdateRow?.old_value === '***',
+      'COORD must see masked bank_notify_config old_value',
+    );
+    expectSafe(
+      coordUpdateRow?.new_value === '***',
+      'COORD must see masked bank_notify_config new_value',
+    );
 
     const adminAudit = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=${customerId}`)
@@ -309,8 +318,16 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         item.old_value !== null,
     );
     expect(adminUpdateRow).toBeDefined();
-    expect(adminUpdateRow?.old_value).toContain('ops@example.com');
-    expect(adminUpdateRow?.new_value).toContain('ops2@example.com');
+    expectSafe(
+      typeof adminUpdateRow?.old_value === 'string' &&
+        adminUpdateRow.old_value.includes('ops@example.com'),
+      'ADMIN must see real bank_notify_config old_value',
+    );
+    expectSafe(
+      typeof adminUpdateRow?.new_value === 'string' &&
+        adminUpdateRow.new_value.includes('ops2@example.com'),
+      'ADMIN must see real bank_notify_config new_value',
+    );
   });
 
   it('accepts exactly one of two concurrent first-time PUT /config requests and returns 409 for the other', async () => {

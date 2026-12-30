@@ -1,6 +1,7 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { BranchesService } from '../../src/modules/m2-customers/branches.service.js';
 import { CustomersService } from '../../src/modules/m2-customers/customers.service.js';
@@ -94,14 +95,25 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       level: string | null;
       active: boolean;
     };
-    expect(created).toMatchObject({
-      name: 'TPBank Test',
-      alias: 'TPB',
-      register_address: '57 Ly Thuong Kiet',
-      email: 'contact@example.com',
-      level: 'VIP',
-      active: true,
-    });
+    expectSafeEqual(
+      {
+        name: created.name,
+        alias: created.alias,
+        register_address: created.register_address,
+        email: created.email,
+        level: created.level,
+        active: created.active,
+      },
+      {
+        name: 'TPBank Test',
+        alias: 'TPB',
+        register_address: '57 Ly Thuong Kiet',
+        email: 'contact@example.com',
+        level: 'VIP',
+        active: true,
+      },
+      'created customer response must match expected fields',
+    );
     customerId = created.id;
 
     // Verify audit_log written
@@ -417,22 +429,26 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
     const [dbA] = await testApp.db.select().from(branches).where(eq(branches.id, branchA.id));
     expect(dbA?.type).toBeNull();
 
-    expect(await getAuditAfter(auditBeforeA)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(branchA.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(d54CustomerId),
-      },
-      {
-        entity: 'branch',
-        entity_id: String(branchA.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'CN A',
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(auditBeforeA),
+      [
+        {
+          entity: 'branch',
+          entity_id: String(branchA.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(d54CustomerId),
+        },
+        {
+          entity: 'branch',
+          entity_id: String(branchA.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'CN A',
+        },
+      ],
+      'creating branch with null type must audit customer_id and name only',
+    );
 
     // 2. POST CN B omitting type
     const resB = await request(server)
@@ -501,15 +517,19 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       });
     expect(upA2.status).toBe(200);
     expect((upA2.body as { type: string | null }).type).toBeNull();
-    expect(await getAuditAfter(auditBeforeClearA)).toEqual([
-      {
-        entity: 'branch',
-        entity_id: String(branchA.id),
-        field: 'type',
-        old_value: 'ONSITE',
-        new_value: null,
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(auditBeforeClearA),
+      [
+        {
+          entity: 'branch',
+          entity_id: String(branchA.id),
+          field: 'type',
+          old_value: 'ONSITE',
+          new_value: null,
+        },
+      ],
+      'clearing branch type to null must audit ONSITE to null',
+    );
 
     const upB2 = await request(server)
       .put(`/api/v1/customers/${d54CustomerId}/branches/${branchB.id}`)
@@ -569,6 +589,10 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
 
     const [dbC] = await testApp.db.select().from(branches).where(eq(branches.id, branchC.id));
     expect(dbC?.type).toBe('ONSITE');
-    expect(await getAuditAfter(auditBeforeBadC)).toEqual([]);
+    expectSafeEqual(
+      await getAuditAfter(auditBeforeBadC),
+      [],
+      'invalid branch type update must write no audit rows',
+    );
   });
 });
