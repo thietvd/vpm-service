@@ -58,6 +58,7 @@ import {
   currentMarkSeq,
   markMailHidden,
   markMailsReloaded,
+  markMailsRevoked,
 } from '../../queries/mail-marks';
 import { currentQueueEpoch, mailboxKeys } from '../../queries/mailbox';
 import { managementRoutes } from '../../routes/management';
@@ -66,6 +67,11 @@ import { clearLeftScope, isLeftScopeAnnounced } from '../mailbox/mail-return';
 import { formatUserDateTime } from '../users/user-helpers';
 
 const SLOW = { timeout: 15_000 };
+
+function countTextOccurrences(needle: string, container: HTMLElement = document.body): number {
+  const text = container.textContent ?? '';
+  return needle.length === 0 ? 0 : text.split(needle).length - 1;
+}
 
 function vnTodayPeriod(): { from: string; to: string } {
   const vnMs = Date.now() + 7 * 60 * 60 * 1000;
@@ -252,6 +258,8 @@ const EXPECTED_REVIEW_I18N_KEYS = [
   'card.saving',
   'card.conflict',
   'card.loadLatest',
+  'card.withheldTitle',
+  'card.withheldNotice',
   'empty.TODO',
   'empty.DONE',
   'empty.STALE',
@@ -5245,10 +5253,11 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         await waitForSafe(
           () =>
             screen.queryByRole('dialog') === null &&
-            (document.body.textContent ?? '').includes(expectedScopeChanged),
-          'PUT A 404 phải đóng hộp B và hiện thông báo scopeChanged đúng ngôn ngữ',
+            countTextOccurrences(expectedScopeChanged) === 1,
+          'PUT A 404 phải đóng hộp B và hiện thông báo scopeChanged đúng một lần theo ngôn ngữ',
         );
         await settle();
+        expect(countTextOccurrences(expectedScopeChanged)).toBe(1);
 
         const bodyText = document.body.textContent ?? '';
         expectSafe(
@@ -5466,17 +5475,14 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           'Thân PUT lưu lại phải khớp đủ toàn bộ giá trị máy chủ và máy Y',
         );
         await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng sau khi lưu');
-        expectSafe(
-          (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
-          'Phải hiện thông báo đã lưu sau khi đóng hộp',
-        );
+        expect(countTextOccurrences('Đã lưu bản sửa.')).toBe(1);
       } else if (branch === '500') {
         secondGetB.reject(apiError(500, 'INTERNAL_ERROR'));
         await waitForSafe(
-          () =>
-            (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
-          'GET B #2 trả 500 phải hiện thông báo lỗi máy chủ',
+          () => countTextOccurrences('Máy chủ gặp sự cố. Vui lòng thử lại sau.') === 1,
+          'GET B #2 trả 500 phải hiện thông báo lỗi máy chủ đúng một lần',
         );
+        expect(countTextOccurrences('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBe(1);
         const bodyText = document.body.textContent ?? '';
         expectSafe(
           !bodyText.includes('SN-GOC-X') && !bodyText.includes('Trạm Gốc X'),
@@ -5486,9 +5492,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       } else {
         secondGetB.reject(apiError(404, 'NOT_FOUND'));
         await waitForSafe(
-          () => (document.body.textContent ?? '').includes('Không tìm thấy dữ liệu yêu cầu.'),
-          'GET B #2 trả 404 phải ẩn thư và báo lỗi 404',
+          () => countTextOccurrences('Không tìm thấy dữ liệu yêu cầu.') === 1,
+          'GET B #2 trả 404 phải ẩn thư và báo lỗi 404 đúng một lần',
         );
+        expect(countTextOccurrences('Không tìm thấy dữ liệu yêu cầu.')).toBe(1);
         const bodyText = document.body.textContent ?? '';
         expectSafe(screen.queryByTestId('email-header') === null, 'Nhánh 404 phải ẩn chi tiết B');
         expectSafe(
@@ -5649,11 +5656,16 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       await waitForSafe(
         () =>
           screen.queryByRole('dialog') === null &&
-          (document.body.textContent ?? '').includes(
+          countTextOccurrences(
             'Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.',
-          ),
-        'hidesMore vẫn phải đóng hộp và báo dataHidden',
+          ) === 1,
+        'hidesMore vẫn phải đóng hộp và báo dataHidden đúng một lần',
       );
+      expect(
+        countTextOccurrences(
+          'Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.',
+        ),
+      ).toBe(1);
       expectSafe(
         !(document.body.textContent ?? '').includes('SN-CHE-X'),
         'Không được còn máy X sau khi hidesMore đóng hộp',
@@ -5724,7 +5736,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       const secondGetB = createDeferred<EmailDetailDto>();
       let putAStarted = false;
       let detailBGets = 0;
-      let patchBody: Record<string, unknown> | null = null;
+      const putBodies: Record<string, unknown>[] = [];
 
       const deviceX = {
         id: 101,
@@ -5763,7 +5775,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
             return { total: 0, items: [] };
           }
           if (req.method === 'PUT' && req.path === '/emails/502/manual') {
-            patchBody = req.body;
+            putBodies.push(req.body);
             return putB.promise;
           }
           return NOT_HANDLED;
@@ -5808,71 +5820,77 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         target: { value: 'Mô tả 43E đủ sáu trường' },
       });
       fireEvent.click(within(dlg).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => patchBody !== null, 'PUT B phải đã gửi');
+      await waitForSafe(() => putBodies.length === 1, 'PUT B phải đã gửi');
+      expect(putBodies.length).toBe(1);
 
+      const expectedPutBody = {
+        base_version: 3,
+        equipment_id: 101,
+        reference_no: 'INC-43E',
+        fault_start_time: '2026-12-27T08:45:00+07:00',
+        fault_description: 'Mô tả 43E đủ sáu trường',
+        tower: 'RIGHT',
+        contact_name: 'Liên Hệ 43E',
+        contact_phone: '0900000043',
+      };
       expectSafeEqual(
-        patchBody,
-        {
-          base_version: 3,
-          equipment_id: 101,
-          reference_no: 'INC-43E',
-          fault_start_time: '2026-12-27T08:45:00+07:00',
-          fault_description: 'Mô tả 43E đủ sáu trường',
-          tower: 'RIGHT',
-          contact_name: 'Liên Hệ 43E',
-          contact_phone: '0900000043',
-        },
-        'Thân PUT B phải khớp đủ toàn bộ trường và base_version',
+        putBodies,
+        [expectedPutBody],
+        'Phải gửi đúng một PUT B với đủ toàn bộ trường và base_version',
       );
 
       // PUT A returns 404 while PUT B is in flight -> closes modal with scopeChanged!
       putA.reject(apiError(404, 'NOT_FOUND'));
+      const scopeChangedText =
+        'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.';
       await waitForSafe(
-        () =>
-          screen.queryByRole('dialog') === null &&
-          (document.body.textContent ?? '').includes(
-            'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.',
-          ),
-        'PUT A 404 phải đóng hộp B và hiện scopeChanged',
+        () => screen.queryByRole('dialog') === null && countTextOccurrences(scopeChangedText) === 1,
+        'PUT A 404 phải đóng hộp B và hiện scopeChanged đúng một lần',
       );
+      expect(countTextOccurrences(scopeChangedText)).toBe(1);
 
       if (branch === '200') {
         putB.resolve({ email: { ...detailB, version: 4 } });
         await waitForSafe(
-          () => (document.body.textContent ?? '').includes('Đã lưu bản sửa.'),
-          'PUT B trả 200 sau 404 vẫn phải báo đã lưu',
+          () => countTextOccurrences('Đã lưu bản sửa.') === 1,
+          'PUT B trả 200 sau 404 vẫn phải báo đã lưu đúng một lần',
         );
+        expect(countTextOccurrences('Đã lưu bản sửa.')).toBe(1);
         expectSafe(screen.queryByRole('dialog') === null, 'Hộp không được mở lại sau 200');
         expectSafe(router().pathname === '/hop-thu/502', 'Vẫn ở trang chi tiết B');
       } else if (branch === '409') {
         putB.reject(apiError(409, 'STALE_VERSION'));
+        const staleMsg = 'Dữ liệu đã được người khác cập nhật. Vui lòng tải lại trước khi lưu.';
         await waitForSafe(
-          () =>
-            (document.body.textContent ?? '').includes(
-              'Dữ liệu đã được người khác cập nhật. Vui lòng tải lại trước khi lưu.',
-            ),
-          'PUT B trả 409 sau 404 phải báo lỗi ở thông báo',
+          () => countTextOccurrences(staleMsg) === 1,
+          'PUT B trả 409 sau 404 phải báo lỗi ở thông báo đúng một lần',
         );
+        expect(countTextOccurrences(staleMsg)).toBe(1);
         expectSafe(screen.queryByRole('dialog') === null, 'Hộp không được mở lại khi 409');
       } else if (branch === '500') {
         putB.reject(apiError(500, 'INTERNAL_ERROR'));
+        const serverErrMsg = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
         await waitForSafe(
-          () =>
-            (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
-          'PUT B trả 500 sau 404 phải báo lỗi ở thông báo',
+          () => countTextOccurrences(serverErrMsg) === 1,
+          'PUT B trả 500 sau 404 phải báo lỗi ở thông báo đúng một lần',
         );
+        expect(countTextOccurrences(serverErrMsg)).toBe(1);
         expectSafe(screen.queryByRole('dialog') === null, 'Hộp không được mở lại khi 500');
       } else {
         putB.resolve({ email: null });
+        const leftMsg = 'Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn.';
         await waitForSafe(
-          () =>
-            router().pathname === '/hop-thu' &&
-            (document.body.textContent ?? '').includes(
-              'Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn.',
-            ),
-          'PUT B trả email null sau 404 phải quay về danh sách và hiện câu báo rời phạm vi',
+          () => router().pathname === '/hop-thu' && countTextOccurrences(leftMsg) === 1,
+          'PUT B trả email null sau 404 phải quay về danh sách và hiện câu báo rời phạm vi đúng một lần',
         );
+        expect(countTextOccurrences(leftMsg)).toBe(1);
       }
+      await settle();
+      expectSafeEqual(
+        putBodies,
+        [expectedPutBody],
+        'Toàn ca T05-43e chỉ được gửi đúng một PUT B với nguyên thân đã kiểm',
+      );
     },
   );
 
@@ -5920,15 +5938,14 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     fireEvent.click(screen.getByRole('button', { name: 'Bỏ qua' }));
     await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp Bỏ qua phải mở');
 
+    const scopeChangedText =
+      'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.';
     putA.reject(apiError(404, 'NOT_FOUND'));
     await waitForSafe(
-      () =>
-        screen.queryByRole('dialog') === null &&
-        (document.body.textContent ?? '').includes(
-          'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.',
-        ),
-      'PUT A 404 phải đóng hộp Bỏ qua và hiện thông báo scopeChanged',
+      () => screen.queryByRole('dialog') === null && countTextOccurrences(scopeChangedText) === 1,
+      'PUT A 404 phải đóng hộp Bỏ qua và hiện thông báo scopeChanged đúng một lần',
     );
+    expect(countTextOccurrences(scopeChangedText)).toBe(1);
   });
 
   it('T05-43f (source): page with only source panel open closes source on PUT A 404 while keeping existing notice intact', async () => {
@@ -5980,8 +5997,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     // Produce an existing notice ("Đã phân tích xong."), then open original email source panel!
     fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
     await waitForSafe(
-      () => (document.body.textContent ?? '').includes('Đã phân tích xong.'),
-      'Phải có thông báo cũ từ lệnh Chạy lại',
+      () => countTextOccurrences('Đã phân tích xong.') === 1,
+      'Phải có thông báo cũ từ lệnh Chạy lại đúng một lần',
     );
     fireEvent.click(screen.getByRole('button', { name: 'Xem thư gốc' }));
     await waitForSafe(
@@ -5997,15 +6014,8 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     );
     await settle();
 
-    const bodyText = document.body.textContent ?? '';
-    expectSafe(
-      bodyText.includes('Đã phân tích xong.'),
-      'Không có hộp mở thì thông báo cũ phải còn nguyên',
-    );
-    expectSafe(
-      !bodyText.includes('Phạm vi xem thư vừa thay đổi'),
-      'Không có hộp mở thì không được hiện scopeChanged đè lên thông báo cũ',
-    );
+    expect(countTextOccurrences('Đã phân tích xong.')).toBe(1);
+    expect(countTextOccurrences('Phạm vi xem thư vừa thay đổi')).toBe(0);
   });
 
   it.each(['404', 'leftScope'] as const)(
@@ -6201,17 +6211,20 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         expectSafe(screen.queryByRole('alert') === null, 'Nhánh cut 409 không hiện câu báo');
       } else if (branch === '500') {
         putA1.reject(apiError(500, 'INTERNAL_ERROR'));
+        const serverErrMsg = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
         await waitForSafe(
-          () =>
-            (document.body.textContent ?? '').includes('Máy chủ gặp sự cố. Vui lòng thử lại sau.'),
-          'Nhánh cut 500 phải báo lỗi máy chủ một lần',
+          () => countTextOccurrences(serverErrMsg) === 1,
+          'Nhánh cut 500 phải báo lỗi máy chủ đúng một lần',
         );
+        expect(countTextOccurrences(serverErrMsg)).toBe(1);
       } else {
         putA1.reject(apiError(404, 'NOT_FOUND'));
+        const notFoundMsg = 'Không tìm thấy dữ liệu yêu cầu.';
         await waitForSafe(
-          () => (document.body.textContent ?? '').includes('Không tìm thấy dữ liệu yêu cầu.'),
-          'Nhánh cut 404 phải báo lỗi 404 một lần',
+          () => countTextOccurrences(notFoundMsg) === 1,
+          'Nhánh cut 404 phải báo lỗi 404 đúng một lần',
         );
+        expect(countTextOccurrences(notFoundMsg)).toBe(1);
       }
 
       // A MUST STILL BE HIDDEN after PUT A #1 finishes!
@@ -6395,5 +6408,788 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     secondListGet.resolve({ total: 1, items: [itemB] });
     await waitForCards([502]);
     expectExactIdSet(cardIds(), [502], 'Sau khi GET mới trả về chỉ hiện B, không có A');
+  });
+
+  it('T05-43g (M23 screen): GET #1 hits exact gap between retryer resolved and setData before 404 mark -> cache and screen never show X, exact 1 new GET -> releasing GET #2 shows Y (both detail and list)', async () => {
+    // Part 1: EmailDetailPage
+    {
+      const firstGetB = createDeferred<EmailDetailDto>();
+      const secondGetB = createDeferred<EmailDetailDto>();
+      let detailBGets = 0;
+
+      const deviceX = {
+        id: 101,
+        serial_no: 'SN-KHE-X',
+        terminal_no: '00908891',
+        equipment_type: 'I60XL',
+        station: { id: 11, name: 'Trạm Khe X' },
+      };
+      const deviceY = {
+        id: 102,
+        serial_no: 'SN-KHE-Y',
+        terminal_no: '00908892',
+        equipment_type: 'I60XL',
+        station: { id: 12, name: 'Trạm Khe Y' },
+      };
+      const detailBX = makeQueued({
+        id: 502,
+        subject: 'Thư chi tiết khe X',
+        version: 3,
+        equipment: deviceX,
+      });
+      const detailBY = makeQueued({
+        id: 502,
+        subject: 'Thư chi tiết khe Y',
+        version: 4,
+        equipment: deviceY,
+      });
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            detailBGets += 1;
+            return detailBGets === 1 ? firstGetB.promise : secondGetB.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { queryClient, unmount } = renderEmailReviews({
+        initialPath: '/hop-thu/502',
+        realMailboxRoutes: true,
+      });
+      await waitForSafe(() => detailBGets === 1, 'GET chi tiết B #1 phải đã bắt đầu');
+      const detailKey = mailboxKeys.detail(ME_ID, 502);
+      const oldQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true })!;
+      expectSafe(oldQuery !== undefined, 'Phải có Query chi tiết cũ trong cache');
+
+      let dataBeforeDrop: unknown = 'UNSET';
+      await act(async () => {
+        firstGetB.resolve(detailBX);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        dataBeforeDrop = oldQuery.state.data;
+        dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+      });
+      await settle();
+
+      expectSafe(dataBeforeDrop === undefined, 'Chi tiết: phải phát dấu trước khi setData chạy');
+      expectSafe(
+        (oldQuery.state.data as EmailDetailDto | undefined)?.subject === 'Thư chi tiết khe X',
+        'Chi tiết: đối chứng retryer đã resolved nên setData ghi vào Query mồ côi',
+      );
+      expectSafe(
+        queryClient.getQueryData(detailKey) === undefined,
+        'Chi tiết: cache đang dùng không được chứa X',
+      );
+      const bodyWhileHanging = document.body.textContent ?? '';
+      expectSafe(
+        screen.queryByTestId('email-header') === null &&
+          !bodyWhileHanging.includes('SN-KHE-X') &&
+          !bodyWhileHanging.includes('Trạm Khe X') &&
+          !bodyWhileHanging.includes('Thư chi tiết khe X'),
+        'Chi tiết: màn hình không được hiện X khi GET mới đang treo',
+      );
+      expect(detailBGets).toBe(2);
+
+      secondGetB.resolve(detailBY);
+      await waitForSafe(
+        () => (document.body.textContent ?? '').includes('SN-KHE-Y'),
+        'Chi tiết: thả GET mới phải hiện bản mới Y',
+      );
+      expectSafe(
+        !(document.body.textContent ?? '').includes('SN-KHE-X'),
+        'Chi tiết: sau khi hiện Y vẫn không được có X',
+      );
+      expect(detailBGets).toBe(2);
+      unmount();
+    }
+
+    // Part 2: MailboxPage list
+    {
+      const firstList = createDeferred<Page<Record<string, unknown>>>();
+      const secondList = createDeferred<Page<Record<string, unknown>>>();
+      let listGets = 0;
+
+      const rowX = {
+        id: 502,
+        subject: 'Thư danh sách khe X',
+        sender: 'tms.mau@example.com',
+        received_at: '2026-12-27T08:00:00+07:00',
+        state: 'HANG_DOI_TAY',
+        reason: 'KHONG_TIM_THAY_THIET_BI',
+        reference_no: 'REF-KHE-X',
+        step: 'Mở',
+        terminal_no: '00908893',
+        equipment: {
+          id: 101,
+          serial_no: 'SN-LIST-KHE-X',
+          terminal_no: '00908893',
+          equipment_type: 'I60XL',
+          station: { id: 11, name: 'Trạm List Khe X' },
+        },
+        equipment_from: 'MAIL',
+      };
+      const rowY = {
+        ...rowX,
+        id: 503,
+        subject: 'Thư danh sách khe Y',
+        reference_no: 'REF-KHE-Y',
+        terminal_no: '00908894',
+        equipment: {
+          id: 102,
+          serial_no: 'SN-LIST-KHE-Y',
+          terminal_no: '00908894',
+          equipment_type: 'I60XL',
+          station: { id: 12, name: 'Trạm List Khe Y' },
+        },
+      };
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/me/preferences') {
+            return { screen_code: 'EM-01', columns_json: null, filters_json: null };
+          }
+          if (req.method === 'GET' && req.path === '/emails') {
+            listGets += 1;
+            return listGets === 1 ? firstList.promise : secondList.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { queryClient, unmount } = renderEmailReviews({
+        initialPath: '/hop-thu',
+        realMailboxRoutes: true,
+      });
+      await waitForSafe(() => listGets === 1, 'GET danh sách hộp thư #1 phải đã bắt đầu');
+      const oldListQuery = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['mailbox', 'list', ME_ID] })[0]!;
+      expectSafe(oldListQuery !== undefined, 'Phải có Query danh sách hộp thư cũ trong cache');
+      const listKey = oldListQuery.queryKey;
+
+      let dataBeforeDrop: unknown = 'UNSET';
+      await act(async () => {
+        firstList.resolve({ total: 1, items: [rowX] });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        dataBeforeDrop = oldListQuery.state.data;
+        dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+      });
+      await settle();
+
+      expectSafe(dataBeforeDrop === undefined, 'Danh sách: phải phát dấu trước khi setData chạy');
+      expectSafe(
+        (oldListQuery.state.data as Page<{ id: number }> | undefined)?.items[0]?.id === 502,
+        'Danh sách: đối chứng retryer đã resolved nên setData ghi vào Query mồ côi',
+      );
+      expectSafe(
+        queryClient.getQueryData(listKey) === undefined,
+        'Danh sách: cache đang dùng không được chứa X',
+      );
+      const bodyWhileHanging = document.body.textContent ?? '';
+      expectSafe(
+        !bodyWhileHanging.includes('Thư danh sách khe X') &&
+          !bodyWhileHanging.includes('SN-LIST-KHE-X') &&
+          !bodyWhileHanging.includes('REF-KHE-X'),
+        'Danh sách: màn hình không được hiện X khi GET mới đang treo',
+      );
+      expect(listGets).toBe(2);
+
+      secondList.resolve({ total: 1, items: [rowY] });
+      await waitForSafe(
+        () => (document.body.textContent ?? '').includes('Thư danh sách khe Y'),
+        'Danh sách: thả GET mới phải hiện bản mới Y',
+      );
+      expectSafe(
+        !(document.body.textContent ?? '').includes('Thư danh sách khe X'),
+        'Danh sách: sau khi hiện Y vẫn không được có X',
+      );
+      expect(listGets).toBe(2);
+      unmount();
+    }
+  });
+
+  it.each(['500', '409'] as const)(
+    'T05-43h (M24 handleError, %s): PUT B error arriving in the SAME tick as 404 mark before React re-renders closes modal and shows PUT error notice once instead of scopeChanged',
+    async (branch) => {
+      const putB = createDeferred<{ email: EmailDetailDto | null }>();
+      const putBodies: Record<string, unknown>[] = [];
+      const detailB = makeQueued({ id: 502, subject: 'Thư B lỗi cùng nhịp', version: 3 });
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            return detailB;
+          }
+          if (req.method === 'GET' && req.path === '/equipment') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+            putBodies.push(req.body);
+            return putB.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      renderEmailReviews({
+        initialPath: '/hop-thu/502',
+        realMailboxRoutes: true,
+        session: reviewSession(['email.handle', 'equipment.view']),
+      });
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết B phải mở xong',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putBodies.length === 1, 'PUT B phải đã gửi');
+
+      const expectedErrText =
+        branch === '500'
+          ? 'Máy chủ gặp sự cố. Vui lòng thử lại sau.'
+          : 'Dữ liệu đã được người khác cập nhật. Vui lòng tải lại trước khi lưu.';
+      const scopeChangedText =
+        'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.';
+
+      // Fire 404 mark AND reject PUT B in the SAME act BEFORE React commits closing the modal!
+      // At the moment handleError runs, isModalOpenRef.current is still true, so ONLY !isMailAllowedNow() routes to notice!
+      await act(async () => {
+        markMailsReloaded(ME_ID);
+        putB.reject(
+          branch === '500' ? apiError(500, 'INTERNAL_ERROR') : apiError(409, 'STALE_VERSION'),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await settle();
+
+      expectSafe(screen.queryByRole('dialog') === null, 'Hộp sửa B phải đóng');
+      expect(countTextOccurrences(expectedErrText)).toBe(1);
+      expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      expect(putBodies.length).toBe(1);
+    },
+  );
+
+  it.each(['200', 'leftScope', '500', '403', '404', 'full403'] as const)(
+    'T05-43i (A3, %s): GET B #2 returns 404 first (clearing prior scopeChanged notice), then PUT B outcome renders cleanly without B data (and full 403 drops PUT result)',
+    async (branch) => {
+      clearLeftScope();
+      const putB = createDeferred<{ email: EmailDetailDto | null }>();
+      const secondGetB = createDeferred<EmailDetailDto>();
+      let detailBGets = 0;
+      const putBodies: Record<string, unknown>[] = [];
+
+      const deviceX = {
+        id: 101,
+        serial_no: 'SN-A3-X',
+        terminal_no: '00908855',
+        equipment_type: 'I60XL',
+        station: { id: 11, name: 'Trạm A3 X' },
+      };
+      const detailB = makeQueued({
+        id: 502,
+        subject: 'Thư B nhánh A3',
+        version: 3,
+        equipment: deviceX,
+        manual: makeManual({ equipment: deviceX }),
+      });
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            detailBGets += 1;
+            return detailBGets === 1 ? detailB : secondGetB.promise;
+          }
+          if (req.method === 'GET' && req.path === '/emails') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'GET' && req.path === '/me/preferences') {
+            return { screen_code: 'EM-01', columns_json: null, filters_json: null };
+          }
+          if (req.method === 'GET' && req.path === '/equipment') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+            putBodies.push(req.body);
+            return putB.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      const { queryClient, router } = renderEmailReviews({
+        initialPath: '/hop-thu/502',
+        realMailboxRoutes: true,
+        session: reviewSession(['email.handle', 'equipment.view']),
+      });
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết B phải mở xong',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putBodies.length === 1, 'PUT B phải đã gửi');
+
+      const scopeChangedText =
+        'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.';
+      const notFoundText = 'Không tìm thấy dữ liệu yêu cầu.';
+      const forbiddenText = 'Bạn không có quyền thực hiện thao tác này.';
+      const savedText = 'Đã lưu bản sửa.';
+      const serverErrText = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
+      const leftScopeText =
+        'Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn.';
+
+      if (branch === 'full403') {
+        // Full 403 revocation bumps denied -> closes modal, clears notice, triggers reload!
+        act(() => {
+          markMailsRevoked(ME_ID);
+          void queryClient.invalidateQueries({
+            queryKey: mailboxKeys.detail(ME_ID, 502),
+            exact: true,
+          });
+        });
+        await waitForSafe(() => screen.queryByRole('dialog') === null, '403 phải đóng hộp B');
+      } else {
+        // PUT A 404 -> closes modal with pre-existing scopeChanged notice and starts GET B #2!
+        act(() => {
+          dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+        });
+        await waitForSafe(
+          () =>
+            screen.queryByRole('dialog') === null &&
+            countTextOccurrences(scopeChangedText) === 1 &&
+            detailBGets === 2,
+          'PUT A 404 phải đóng hộp, hiện scopeChanged và phát GET B #2',
+        );
+      }
+
+      // Now GET B #2 returns 404 FIRST -> page becomes denied, pre-existing scopeChanged notice MUST vanish!
+      secondGetB.reject(apiError(404, 'NOT_FOUND'));
+      await waitForSafe(
+        () =>
+          screen.queryByTestId('email-header') === null && countTextOccurrences(notFoundText) === 1,
+        'GET B #2 trả 404 phải ẩn chi tiết và hiện lỗi 404 của trang đúng một lần',
+      );
+      await settle();
+      expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      expect(countTextOccurrences(notFoundText)).toBe(1);
+
+      // Now PUT B finishes!
+      if (branch === '200') {
+        putB.resolve({ email: { ...detailB, version: 4 } });
+        await waitForSafe(
+          () => countTextOccurrences(savedText) === 1,
+          'PUT B trả 200 sau khi GET B 404 phải hiện Đã lưu đúng một lần',
+        );
+        await settle();
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(savedText)).toBe(1);
+        const bodyText = document.body.textContent ?? '';
+        expectSafe(
+          screen.queryByTestId('email-header') === null &&
+            !bodyText.includes('SN-A3-X') &&
+            !bodyText.includes('Trạm A3 X') &&
+            !bodyText.includes('Thư B nhánh A3'),
+          'Không được hiện lại dữ liệu B khi báo đã lưu trên trang 404',
+        );
+      } else if (branch === 'leftScope') {
+        putB.resolve({ email: null });
+        await waitForSafe(
+          () => router().pathname === '/hop-thu' && countTextOccurrences(leftScopeText) === 1,
+          'PUT B trả email null sau khi GET B 404 phải quay về danh sách',
+        );
+        expect(countTextOccurrences(leftScopeText)).toBe(1);
+      } else if (branch === '500') {
+        putB.reject(apiError(500, 'INTERNAL_ERROR'));
+        await waitForSafe(
+          () => countTextOccurrences(serverErrText) === 1,
+          'PUT B trả 500 sau khi GET B 404 phải hiện lỗi máy chủ đúng một lần',
+        );
+        await settle();
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(serverErrText)).toBe(1);
+        const bodyText = document.body.textContent ?? '';
+        expectSafe(
+          screen.queryByTestId('email-header') === null &&
+            !bodyText.includes('SN-A3-X') &&
+            !bodyText.includes('Trạm A3 X') &&
+            !bodyText.includes('Thư B nhánh A3'),
+          'Không được hiện lại dữ liệu B khi báo lỗi 500 trên trang 404',
+        );
+      } else if (branch === '403') {
+        putB.reject(apiError(403, 'FORBIDDEN'));
+        await waitForSafe(
+          () => countTextOccurrences(forbiddenText) === 1,
+          'PUT B trả 403 sau khi GET B 404 phải chỉ hiện lỗi 403 của trang',
+        );
+        await settle();
+        expect(countTextOccurrences(forbiddenText)).toBe(1);
+        expect(countTextOccurrences(notFoundText)).toBe(0);
+        expect(countTextOccurrences(savedText)).toBe(0);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      } else if (branch === '404') {
+        putB.reject(apiError(404, 'NOT_FOUND'));
+        await settle();
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(savedText)).toBe(0);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      } else {
+        // full403: PUT B returning 200 MUST be dropped completely!
+        putB.resolve({ email: { ...detailB, version: 4 } });
+        await settle();
+        expect(countTextOccurrences(savedText)).toBe(0);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+      }
+      expect(putBodies.length).toBe(1);
+    },
+  );
+
+  it('T05-44f (M18 screen): reprocess A hanging -> DONE PUT A hanging -> switch tab & discard draft -> back to DONE -> reprocess 404 -> fresh GET returns A v1 -> old PUT returns v2 -> card stays on GET v1 with no alert', async () => {
+    const reprocessA = createDeferred<{ email: EmailDetailDto | null }>();
+    const putA = createDeferred<EmailReviewItemDto>();
+    const postPutGet = createDeferred<Page<EmailReviewItemDto>>();
+    let reprocessStarted = false;
+    let putStarted = false;
+    let doneGets = 0;
+
+    const detailA = makeQueued({ id: 501, subject: 'Thư A M18 bỏ nháp', version: 3 });
+    const baseA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const aV1: EmailReviewItemDto = {
+      ...baseA,
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: 'Ghi chú bản GET 1',
+        reviewed_by: { id: ME_ID, full_name: 'Người Kiểm GET' },
+        reviewed_at: '2026-12-28T09:00:00+07:00',
+      },
+    };
+    const aV2: EmailReviewItemDto = {
+      ...baseA,
+      review: {
+        version: 2,
+        stale: false,
+        correct: allCorrect('tower'),
+        note: 'Ghi chú bản PUT 2',
+        reviewed_by: { id: ME_ID, full_name: 'Người Kiểm PUT' },
+        reviewed_at: '2026-12-28T10:00:00+07:00',
+      },
+    };
+
+    mockEmailReviewsApi({
+      items: [],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/501') {
+          return detailA;
+        }
+        if (req.method === 'POST' && req.path === '/emails/501/reprocess') {
+          reprocessStarted = true;
+          return reprocessA.promise;
+        }
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          if (req.query['status'] !== 'DONE') {
+            return { total: 0, items: [] };
+          }
+          doneGets += 1;
+          if (doneGets <= 3) {
+            return { total: 1, items: [aV1] };
+          }
+          return postPutGet.promise;
+        }
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          putStarted = true;
+          return putA.promise;
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { router } = renderEmailReviews({
+      initialPath: '/hop-thu/501',
+      realMailboxRoutes: true,
+    });
+    await waitForSafe(
+      () => screen.queryByTestId('email-actions') !== null,
+      'Trang chi tiết A phải mở xong',
+    );
+
+    // 1. Start reprocess A and hold it.
+    fireEvent.click(screen.getByRole('button', { name: 'Chạy lại' }));
+    await waitForSafe(() => reprocessStarted, 'Chạy lại A phải đã gửi');
+
+    // 2. Navigate to EM-03 -> DONE tab -> edit A -> send PUT A (held).
+    act(() => {
+      router().navigate('/kiem-tra-doc-thu');
+    });
+    await waitForSafe(() => screen.queryByTestId('review-tab-DONE') !== null, 'Tab phải hiện');
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await waitForCards([501]);
+
+    pickFieldAnswer(501, 'tower', false);
+    typeCardNote(501, 'Ghi chú bản PUT 2');
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(() => putStarted, 'PUT A phải đã gửi');
+
+    // 3. Switch tab & confirm Discard -> draft is gone while PUT A is still hanging!
+    fireEvent.click(screen.getByTestId('review-tab-TODO'));
+    await waitForSafe(
+      () => screen.queryByRole('dialog') !== null,
+      'Đổi thẻ phải mở hộp hỏi bỏ nháp',
+    );
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+    await waitForCards([]);
+
+    // 4. Return to DONE tab -> loads aV1 (doneGets === 2).
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await waitForCards([501]);
+    expect(doneGets).toBe(2);
+
+    // 5. Reprocess A returns 404 -> mailGone cuts PUT A even without draft, fresh GET #3 returns aV1!
+    reprocessA.reject(apiError(404, 'NOT_FOUND'));
+    await waitForSafe(
+      () => doneGets === 3 && cardIds().join() === '501',
+      'GET DONE #3 sau dấu 404 phải trả A bản 1',
+    );
+    await settle();
+
+    // 6. Old PUT A resolves with aV2 while post-PUT GET #4 is held!
+    putA.resolve(aV2);
+    await settle();
+
+    // Card 501 MUST keep GET v1 and show NO alert!
+    expectCardState(501, {
+      answers: allCorrect(),
+      note: 'Ghi chú bản GET 1',
+      locked: false,
+    });
+    expectSafe(
+      (screen.getByTestId('review-meta-501').textContent ?? '').includes('Người Kiểm GET'),
+      'Thẻ 501 phải giữ thông tin người kiểm bản GET v1, không bị bản PUT v2 đè',
+    );
+    expect(screen.queryAllByRole('alert').length).toBe(0);
+  });
+
+  it('T05-44g (A4 screen): A and B share device X, B is STALE_VERSION with open source -> PUT A 404 & fresh GET drops both A and B -> B hides all email content & drops source cache while keeping 7 choices, note, conflict alert, and Load latest', async () => {
+    let serverHasItems = true;
+    let sourceBGets = 0;
+
+    const sharedEquipment = {
+      id: 101,
+      serial_no: 'SN-CHUNG-A4-X',
+      terminal_no: '00907777',
+      equipment_type: 'I60XL',
+      station: { id: 11, name: 'Trạm Chung A4 X' },
+    };
+    const itemA = makeReviewItem({
+      id: 501,
+      reading_hash: REVIEW_HASH_1,
+      reading: { equipment: sharedEquipment },
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: null,
+        reviewed_by: { id: 8, full_name: 'Người Kiểm A A4' },
+        reviewed_at: '2026-12-27T12:00:00+07:00',
+      },
+    });
+    const itemB = makeReviewItem({
+      id: 502,
+      reading_hash: REVIEW_HASH_2,
+      email: {
+        id: 502,
+        subject: 'Tiêu đề nhạy cảm B A4',
+        received_at: '2026-12-27T11:22:00+07:00',
+      },
+      reading: {
+        reference_no: 'REF-B-A4',
+        equipment: sharedEquipment,
+        fault_start_time: '2026-12-27T11:00:00+07:00',
+        fault_description: 'Mô tả lỗi nhạy cảm B A4',
+        tower: 'RIGHT',
+        tower_inferred: false,
+        contact: {
+          name: 'Liên Hệ B A4',
+          phone: '0900000999',
+          source: 'EMAIL',
+        },
+        lifecycle: 'TAO_MOI',
+      },
+      review: {
+        version: 1,
+        stale: false,
+        correct: allCorrect(),
+        note: null,
+        reviewed_by: { id: 8, full_name: 'Người Kiểm B A4' },
+        reviewed_at: '2026-12-27T12:00:00+07:00',
+      },
+    });
+    const receivedTimeB = formatUserDateTime('2026-12-27T11:22:00+07:00', '—');
+
+    const api = mockEmailReviewsApi({
+      items: [itemA, itemB],
+      handler: (req) => {
+        if (req.method === 'GET' && req.path === '/emails/reviews') {
+          if (req.query['status'] !== 'DONE') {
+            return { total: 0, items: [] };
+          }
+          return serverHasItems ? { total: 2, items: [itemA, itemB] } : { total: 0, items: [] };
+        }
+        if (req.method === 'GET' && req.path === '/emails/502/source') {
+          sourceBGets += 1;
+          return DEFAULT_SOURCE;
+        }
+        if (req.method === 'PUT' && req.path === '/emails/502/review') {
+          return Promise.reject(apiError(409, 'STALE_VERSION', { current_version: 2 }));
+        }
+        if (req.method === 'PUT' && req.path === '/emails/501/review') {
+          serverHasItems = false;
+          return Promise.reject(apiError(404, 'NOT_FOUND'));
+        }
+        return NOT_HANDLED;
+      },
+    });
+
+    const { queryClient } = renderEmailReviews();
+    fireEvent.click(screen.getByTestId('review-tab-DONE'));
+    await waitForCards([501, 502]);
+
+    // Open source panel on B and verify source is cached.
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Xem thư gốc' }));
+    await waitForSafe(
+      () => cardScope(502).queryByTestId('email-source-content') !== null,
+      'Khung thư gốc B phải mở trước khi mất phạm vi',
+    );
+    expect(sourceBGets).toBe(1);
+
+    // Put B into STALE_VERSION with 7 answers + custom note.
+    pickFieldAnswer(502, 'equipment', false);
+    typeCardNote(502, 'Ghi chú giữ lại của B');
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(
+      () => cardScope(502).queryByRole('button', { name: 'Tải bản mới' }) !== null,
+      'Thẻ B phải vào trạng thái xung đột STALE_VERSION',
+    );
+
+    // Save A -> PUT A returns 404 -> fresh GET returns [] (neither A nor B)!
+    pickFieldAnswer(501, 'tower', false);
+    fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
+    await waitForSafe(
+      () =>
+        cardIds().join() === '502' &&
+        countTextOccurrences('Nội dung thư đã ẩn', screen.getByTestId('review-card-502')) === 1,
+      'Sau PUT A 404 và GET mới không có A lẫn B, thẻ B phải ẩn toàn bộ nội dung thư',
+    );
+    await settle();
+
+    // Assert NO leaked content of B (device, station, contact, subject, time, reviewer, source)!
+    const pageText = document.body.textContent ?? '';
+    for (const leaked of [
+      'SN-CHUNG-A4-X',
+      '00907777',
+      'Trạm Chung A4 X',
+      'Liên Hệ B A4',
+      '0900000999',
+      'Tiêu đề nhạy cảm B A4',
+      receivedTimeB,
+      'Người Kiểm B A4',
+      'REF-B-A4',
+      'Mô tả lỗi nhạy cảm B A4',
+      SOURCE_CANARY,
+    ]) {
+      expectSafe(
+        !pageText.includes(leaked),
+        'Không được còn nội dung thư, máy, trạm, liên hệ, tiêu đề, giờ hay tên người kiểm của B',
+      );
+    }
+
+    const cardB = screen.getByTestId('review-card-502');
+    expect(countTextOccurrences('Nội dung thư đã ẩn', cardB)).toBe(1);
+    expect(
+      countTextOccurrences(
+        'Thư không còn trong danh sách bạn được xem, hoặc nội dung vừa đổi. Các lựa chọn của bạn vẫn giữ.',
+        cardB,
+      ),
+    ).toBe(1);
+    expectSafe(
+      within(cardB).queryByRole('button', { name: 'Xem thư gốc' }) === null &&
+        within(cardB).queryByRole('button', { name: 'Ẩn thư gốc' }) === null &&
+        within(cardB).queryByTestId('email-source-content') === null,
+      'Không được dựng nút xem thư gốc hay EmailSourcePanel khi nội dung đã ẩn',
+    );
+    for (const field of TEST_FIELDS) {
+      const fieldBox = within(cardB).getByTestId(`review-field-502-${field}`);
+      expectSafe(
+        countTextOccurrences('—', fieldBox) === 1,
+        'Giá trị máy đọc của cả bảy trường phải thay bằng dấu gạch ngang',
+      );
+    }
+
+    // Source of B MUST leave cache and NOT be re-fetched!
+    await waitForSafe(
+      () =>
+        queryClient.getQueryCache().find({ queryKey: mailboxKeys.source(ME_ID, 502) }) ===
+        undefined,
+      'Thư gốc của thẻ bị ẩn phải rời khỏi cache như khi đóng khung',
+    );
+    expect(sourceBGets).toBe(1);
+
+    // All 7 choices, note, conflict alert, and Load latest stay intact!
+    expectCardState(502, {
+      answers: allCorrect('equipment'),
+      note: 'Ghi chú giữ lại của B',
+      locked: true,
+      saveDisabled: true,
+      hasConflict: true,
+    });
+
+    // Check en translation as well!
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    try {
+      expect(countTextOccurrences('Email content hidden', cardB)).toBe(1);
+      expect(
+        countTextOccurrences(
+          'This email is no longer in the list you can view, or its content just changed. Your answers are kept.',
+          cardB,
+        ),
+      ).toBe(1);
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('vi');
+      });
+    }
+
+    // Clicking "Tải bản mới" works as before and does not re-GET source!
+    const markLoadLatest = api.mark();
+    fireEvent.click(cardScope(502).getByRole('button', { name: 'Tải bản mới' }));
+    await waitForCards([]);
+    await settle();
+    expectExactRequestsSince(
+      api.requests,
+      markLoadLatest,
+      [listReq({ status: 'DONE' }), summaryReq()],
+      'Bấm Tải bản mới phải gửi đúng 1 GET danh sách và 1 GET tổng hợp',
+    );
+    expect(sourceBGets).toBe(1);
   });
 });

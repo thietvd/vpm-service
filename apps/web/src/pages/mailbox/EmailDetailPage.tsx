@@ -129,6 +129,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const [modal, setModal] = useState<EmailModal | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState<EmailAction | null>(null);
+  const [wasDenied, setWasDenied] = useState(isDenied);
   /**
    * Máy chủ đã báo bản đang hiện là cũ: khóa ba nút tới khi có bản GET mới. Dấu và việc làm cũ cache
    * được đặt cùng lúc, nên bản GET xong từ trước dấu không còn là `ready`.
@@ -163,11 +164,18 @@ function EmailDetail({ emailId }: { emailId: number }) {
       setNotice({ kind: 'scopeChanged' });
     }
   }
-  // Thư vừa ra khỏi phạm vi: thư gốc, hộp và nháp phải mất theo, và không tự mở lại sau khi thử lại.
-  if (isDenied && (isSourceOpen || modal !== null || notice !== null)) {
+  // Thư vừa ra khỏi phạm vi: thư gốc và hộp luôn đóng mỗi khi `isDenied`;
+  // `notice` chỉ xóa một lần lúc `isDenied` chuyển từ sai sang đúng, để kết quả lệnh (200/500)
+  // đặt sau khi đã bị từ chối không bị xóa mất ở lần dựng kế tiếp.
+  if (isDenied !== wasDenied) {
+    setWasDenied(isDenied);
+    if (isDenied && notice !== null) {
+      setNotice(null);
+    }
+  }
+  if (isDenied && (isSourceOpen || modal !== null)) {
     setIsSourceOpen(false);
     setModal(null);
-    setNotice(null);
   }
   if (modal !== null && email !== undefined && hidesMore(modal.base, email)) {
     setModal(null);
