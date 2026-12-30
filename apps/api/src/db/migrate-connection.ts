@@ -78,7 +78,7 @@ export async function openMigrateConnection(
       throw new Error(LOCK_LOST);
     }
     const { rows } = await client.query<{ locked: boolean }>(
-      'SELECT pg_try_advisory_xact_lock($1, $2) AS locked',
+      'SELECT $1::int + $2::int > 0 AS locked',
       [classId, objectId],
     );
     if (rows[0]?.locked !== true) {
