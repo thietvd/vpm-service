@@ -7660,4 +7660,248 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       expect(countTextOccurrences('Bạn không có quyền thực hiện thao tác này.')).toBe(0);
     }
   });
+
+  it.each([
+    'denied-then-200',
+    'denied-then-500',
+    '200-then-denied',
+    '500-then-denied',
+    'hidden-then-200',
+    'hidden-then-500',
+    '200-then-hidden',
+    '500-then-hidden',
+  ] as const)(
+    'T05-47 (A3 same-act, %s): GET 404 / markMailHidden and PUT B settling in the same act without intermediate render preserve post-denial result once and clear pre-denial notice',
+    async (mode) => {
+      clearLeftScope();
+      const putB = createDeferred<{ email: EmailDetailDto | null }>();
+      const secondGetB = createDeferred<EmailDetailDto>();
+      let detailBGets = 0;
+      const putBodies: Record<string, unknown>[] = [];
+
+      const deviceX = {
+        id: 101,
+        serial_no: 'SN-A3-BATCH',
+        terminal_no: '00908866',
+        equipment_type: 'I60XL',
+        station: { id: 11, name: 'Trạm A3 Batch' },
+      };
+      const detailB = makeQueued({
+        id: 502,
+        subject: 'Thư B cùng nhịp A3',
+        version: 3,
+        equipment: deviceX,
+        manual: makeManual({ equipment: deviceX }),
+      });
+
+      mockEmailReviewsApi({
+        items: [],
+        handler: (req) => {
+          if (req.method === 'GET' && req.path === '/emails/502') {
+            detailBGets += 1;
+            if (detailBGets === 1) return detailB;
+            if (mode === '200-then-denied') {
+              return Promise.reject(apiError(404, 'NOT_FOUND'));
+            }
+            return secondGetB.promise;
+          }
+          if (req.method === 'GET' && req.path === '/equipment') {
+            return { total: 0, items: [] };
+          }
+          if (req.method === 'PUT' && req.path === '/emails/502/manual') {
+            putBodies.push(req.body);
+            return putB.promise;
+          }
+          return NOT_HANDLED;
+        },
+      });
+
+      if (mode === 'hidden-then-200' || mode === 'hidden-then-500') {
+        // Attach reaction #1 on updateManual promise BEFORE run() awaits it (reaction #2):
+        // markMailHidden runs in the EXACT same microtask turn right before run() calls setNotice,
+        // so React batches hidden + setNotice into ONE single render with zero renders in between!
+        const realUseEmailActions = mailboxQueries.useEmailActions;
+        vi.spyOn(mailboxQueries, 'useEmailActions').mockImplementation((id) => {
+          const real = realUseEmailActions(id);
+          return {
+            ...real,
+            updateManual: (params) => {
+              const pending = real.updateManual(params);
+              void pending.then(() => {
+                markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
+              });
+              return pending;
+            },
+          };
+        });
+      }
+
+      const { queryClient } = renderEmailReviews({
+        initialPath: '/hop-thu/502',
+        realMailboxRoutes: true,
+        session: reviewSession(['email.handle', 'equipment.view']),
+      });
+      await waitForSafe(
+        () => screen.queryByTestId('email-actions') !== null,
+        'Trang chi tiết B phải mở xong',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa gợi ý' }));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Hộp sửa B phải mở');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => putBodies.length === 1, 'PUT B phải đã gửi');
+
+      const scopeChangedText =
+        'Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.';
+      const notFoundText = 'Không tìm thấy dữ liệu yêu cầu.';
+      const savedText = 'Đã lưu bản sửa.';
+      const serverErrText = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
+
+      if (mode !== '200-then-denied' && mode !== '200-then-hidden') {
+        // Trigger PUT A 404 first so modal closes with scopeChanged notice and GET B #2 is in flight.
+        act(() => {
+          dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+        });
+        await waitForSafe(
+          () =>
+            screen.queryByRole('dialog') === null &&
+            countTextOccurrences(scopeChangedText) === 1 &&
+            detailBGets === 2,
+          'PUT A 404 phải đóng hộp, hiện scopeChanged và phát GET B #2',
+        );
+      }
+
+      const flushMicrotasks = async (rounds = 20) => {
+        for (let i = 0; i < rounds; i += 1) {
+          await Promise.resolve();
+        }
+      };
+
+      if (mode === 'denied-then-200') {
+        // secondGetB rejects 404 on tick 4; putB runs purgeMails on tick +2 -> start secondGetB at
+        // tick 0 and putB at tick 3 so useDeniedQuery runs setDenied+onDenied on tick 4 BEFORE putB
+        // sets saved notice, all in the SAME act without an intermediate render!
+        await act(async () => {
+          secondGetB.reject(apiError(404, 'NOT_FOUND'));
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          putB.resolve({ email: { ...detailB, version: 4 } });
+          await flushMicrotasks();
+        });
+        await settle();
+        expect(detailBGets).toBe(2);
+        expect(countTextOccurrences(savedText)).toBe(1);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      } else if (mode === 'denied-then-500') {
+        // secondGetB rejects 404 first and putB rejects 500 second on the SAME tick -> useDeniedQuery
+        // runs setDenied+onDenied immediately before run() calls setNotice(500) in ONE render batch!
+        await act(async () => {
+          secondGetB.reject(apiError(404, 'NOT_FOUND'));
+          putB.reject(apiError(500, 'INTERNAL_ERROR'));
+          await flushMicrotasks();
+        });
+        await settle();
+        expect(detailBGets).toBe(2);
+        expect(countTextOccurrences(serverErrText)).toBe(1);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      } else if (mode === '200-then-denied') {
+        // PUT B 200 sets saved notice FIRST, then GET B #2 triggered by invalidation returns 404 -> old notice MUST vanish!
+        await act(async () => {
+          putB.resolve({ email: { ...detailB, version: 4 } });
+          await flushMicrotasks();
+        });
+        await waitForSafe(
+          () =>
+            screen.queryByTestId('email-header') === null &&
+            countTextOccurrences(notFoundText) === 1,
+          'GET B #2 trả 404 phải ẩn chi tiết và hiện lỗi 404',
+        );
+        await settle();
+        expect(countTextOccurrences(savedText)).toBe(0);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+      } else if (mode === '500-then-denied') {
+        // PUT B 500 sets error notice FIRST, then GET B 404 arrives in the SAME act -> old 500 notice MUST vanish!
+        await act(async () => {
+          putB.reject(apiError(500, 'INTERNAL_ERROR'));
+          await flushMicrotasks(15);
+          secondGetB.reject(apiError(404, 'NOT_FOUND'));
+          await flushMicrotasks(15);
+        });
+        await settle();
+        expect(countTextOccurrences(serverErrText)).toBe(0);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+      } else if (mode === 'hidden-then-200') {
+        // Spy fires markMailHidden synchronously right before run() calls setNotice(saved) in ONE render batch!
+        await act(async () => {
+          putB.resolve({ email: { ...detailB, version: 4 } });
+          await flushMicrotasks();
+        });
+        await settle();
+        expect(countTextOccurrences(savedText)).toBe(1);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      } else if (mode === 'hidden-then-500') {
+        // Spy fires markMailHidden synchronously right before run() calls setNotice(500) in ONE render batch!
+        await act(async () => {
+          putB.reject(apiError(500, 'INTERNAL_ERROR'));
+          await flushMicrotasks();
+        });
+        await settle();
+        expect(countTextOccurrences(serverErrText)).toBe(1);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+      } else if (mode === '200-then-hidden') {
+        // PUT B 200 sets saved notice; unrelated markMailHidden keeps it; matching markMailHidden clears it!
+        await act(async () => {
+          putB.resolve({ email: { ...detailB, version: 4 } });
+          await flushMicrotasks();
+        });
+        await waitForSafe(
+          () => countTextOccurrences(savedText) === 1,
+          'PUT B 200 phải hiện Đã lưu',
+        );
+        // Non-matching userId / scope / emailId must NOT clear the notice!
+        act(() => {
+          markMailHidden(ME_ID + 1, 0, 502, apiError(404, 'NOT_FOUND'));
+          markMailHidden(ME_ID, 99, 502, apiError(404, 'NOT_FOUND'));
+          markMailHidden(ME_ID, 0, 501, apiError(404, 'NOT_FOUND'));
+        });
+        expect(countTextOccurrences(savedText)).toBe(1);
+
+        // Matching markMailHidden clears the old notice immediately!
+        act(() => {
+          markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
+        });
+        await settle();
+        expect(countTextOccurrences(savedText)).toBe(0);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+      } else {
+        // 500-then-hidden: PUT B 500 sets error notice FIRST, then markMailHidden fires in the SAME act -> old notice vanishes!
+        await act(async () => {
+          putB.reject(apiError(500, 'INTERNAL_ERROR'));
+          await flushMicrotasks(15);
+          markMailHidden(ME_ID, 0, 502, apiError(404, 'NOT_FOUND'));
+          await flushMicrotasks(15);
+        });
+        await settle();
+        expect(countTextOccurrences(serverErrText)).toBe(0);
+        expect(countTextOccurrences(scopeChangedText)).toBe(0);
+        expect(countTextOccurrences(notFoundText)).toBe(1);
+      }
+
+      const bodyText = document.body.textContent ?? '';
+      expectSafe(
+        screen.queryByTestId('email-header') === null &&
+          !bodyText.includes('SN-A3-BATCH') &&
+          !bodyText.includes('Trạm A3 Batch') &&
+          !bodyText.includes('Thư B cùng nhịp A3'),
+        'Không được hiện lại dữ liệu B trên trang đã bị từ chối/ẩn',
+      );
+      expect(putBodies.length).toBe(1);
+    },
+  );
 });

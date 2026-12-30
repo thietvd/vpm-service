@@ -11,7 +11,7 @@ export interface DeniedQueryHandle {
  * GET trả 403 hoặc 404 thì hủy và xóa đúng khóa đó. Màn dùng `deniedError` để tắt truy vấn
  * cho đến khi người dùng bấm thử lại.
  */
-export function useDeniedQuery(queryKey: QueryKey): DeniedQueryHandle {
+export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): DeniedQueryHandle {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
   const [denied, setDenied] = useState<{ keyHash: string; error: ApiRequestError } | null>(null);
@@ -33,11 +33,12 @@ export function useDeniedQuery(queryKey: QueryKey): DeniedQueryHandle {
       if (error instanceof ApiRequestError && (error.status === 403 || error.status === 404)) {
         const deniedKey = event.query.queryKey as QueryKey;
         setDenied({ keyHash, error });
+        onDenied?.();
         void queryClient.cancelQueries({ queryKey: deniedKey, exact: true });
         queryClient.removeQueries({ queryKey: deniedKey, exact: true });
       }
     });
-  }, [queryClient, keyHash]);
+  }, [queryClient, keyHash, onDenied]);
 
   const retry = useCallback(() => setDenied(null), []);
 

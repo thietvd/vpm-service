@@ -10,7 +10,7 @@ import type {
   UpdateEmailManualInput,
 } from '@vpm/shared';
 import type { TFunction } from 'i18next';
-import { useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { isStaleVersionError } from '../../api/stale-version';
@@ -18,7 +18,12 @@ import { AdminAlert, type AdminAlertVariant } from '../../components/admin/Admin
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { getRevocations, useMailMarks, useRevocations } from '../../queries/mail-marks';
+import {
+  getRevocations,
+  subscribeMailHidden,
+  useMailMarks,
+  useRevocations,
+} from '../../queries/mail-marks';
 import {
   dropEquipmentSearches,
   hidesMore,
@@ -114,7 +119,21 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const [seenDeniedRevoked, setSeenDeniedRevoked] = useState(() => revocations.denied);
   const isMailAllowedNow = () => getRevocations(userId).mails === seenMailsRevoked;
 
-  const denied = useDeniedQuery(detailKey);
+  const [isSourceOpen, setIsSourceOpen] = useState(false);
+  const [modal, setModal] = useState<EmailModal | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [pending, setPending] = useState<EmailAction | null>(null);
+  /** Hộp có thể đã bị đóng khi lệnh ghi đang chờ, nên lúc có kết quả phải xem lại. */
+  const isModalOpenRef = useRef(false);
+
+  const onDetailDenied = useCallback(() => {
+    isModalOpenRef.current = false;
+    setModal(null);
+    setIsSourceOpen(false);
+    setNotice(null);
+  }, []);
+
+  const denied = useDeniedQuery(detailKey, onDetailDenied);
   const isDenied = denied.deniedError !== null || hidden !== null;
   const emailQuery = useEmailMessage(emailId, !isDenied);
   const source = toSourceState(emailQuery, denied);
@@ -125,11 +144,20 @@ function EmailDetail({ emailId }: { emailId: number }) {
     pick: (data) => data,
   });
 
-  const [isSourceOpen, setIsSourceOpen] = useState(false);
-  const [modal, setModal] = useState<EmailModal | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [pending, setPending] = useState<EmailAction | null>(null);
-  const [wasDenied, setWasDenied] = useState(isDenied);
+  useLayoutEffect(() => {
+    return subscribeMailHidden((event) => {
+      if (
+        event.userId === userId &&
+        event.scope === scopeGenAtRender &&
+        event.emailId === emailId
+      ) {
+        isModalOpenRef.current = false;
+        setModal(null);
+        setIsSourceOpen(false);
+        setNotice(null);
+      }
+    });
+  }, [userId, scopeGenAtRender, emailId]);
   /**
    * Máy chủ đã báo bản đang hiện là cũ: khóa ba nút tới khi có bản GET mới. Dấu và việc làm cũ cache
    * được đặt cùng lúc, nên bản GET xong từ trước dấu không còn là `ready`.
@@ -164,15 +192,9 @@ function EmailDetail({ emailId }: { emailId: number }) {
       setNotice({ kind: 'scopeChanged' });
     }
   }
-  // Thư vừa ra khỏi phạm vi: thư gốc và hộp luôn đóng mỗi khi `isDenied`;
-  // `notice` chỉ xóa một lần lúc `isDenied` chuyển từ sai sang đúng, để kết quả lệnh (200/500)
-  // đặt sau khi đã bị từ chối không bị xóa mất ở lần dựng kế tiếp.
-  if (isDenied !== wasDenied) {
-    setWasDenied(isDenied);
-    if (isDenied && notice !== null) {
-      setNotice(null);
-    }
-  }
+  // Thư vừa ra khỏi phạm vi: thư gốc và hộp luôn đóng mỗi khi `isDenied`.
+  // Thông báo cũ đã được xóa ngay lúc sự kiện từ chối/ẩn tới (trong `onDetailDenied` và
+  // `subscribeMailHidden`), nên kết quả lệnh đặt sau sự kiện đó luôn được giữ dù React gộp cập nhật.
   if (isDenied && (isSourceOpen || modal !== null)) {
     setIsSourceOpen(false);
     setModal(null);
@@ -211,8 +233,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
   const openSeqRef = useRef(0);
-  /** Hộp có thể đã bị đóng khi lệnh ghi đang chờ, nên lúc có kết quả phải xem lại. */
-  const isModalOpenRef = useRef(false);
   useInsertionEffect(() => {
     isModalOpenRef.current = modal !== null;
   }, [modal]);
