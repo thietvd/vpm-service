@@ -74,6 +74,7 @@ import {
 } from './review-draft';
 import {
   createInitialReviewState,
+  isReadingWithheld,
   reviewReducer,
   visibleReviewCards,
   type FocusTarget,
@@ -806,6 +807,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
                     problem={problem}
                     missingFields={missingFields}
                     isSourceOpen={state.openSource[id] === true}
+                    isReadingWithheld={isReadingWithheld(state, id)}
                     cardRef={(el) => {
                       if (el === null) {
                         cardRefs.current.delete(id);

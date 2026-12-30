@@ -15,7 +15,7 @@ import {
   type ReviewStatus,
 } from '@vpm/shared';
 import type { TFunction } from 'i18next';
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useInsertionEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { translateApiError } from '../../i18n/api-error';
@@ -45,6 +45,7 @@ export interface ReviewCardProps {
   problem: ReviewProblem;
   missingFields: readonly ReviewField[];
   isSourceOpen: boolean;
+  isReadingWithheld: boolean;
   cardRef: (el: HTMLDivElement | null) => void;
   onToggleSource: (emailId: number) => void;
   onChangeField: (item: EmailReviewItemDto, field: ReviewField, value: boolean) => void;
@@ -109,6 +110,7 @@ export function ReviewCard({
   problem,
   missingFields,
   isSourceOpen,
+  isReadingWithheld,
   cardRef,
   onToggleSource,
   onChangeField,
@@ -121,6 +123,10 @@ export function ReviewCard({
   const { me } = useSession();
   const userId = me?.id ?? null;
   const [openSeq] = useState(currentMarkSeq);
+  const isWithheldRef = useRef(isReadingWithheld);
+  useInsertionEffect(() => {
+    isWithheldRef.current = isReadingWithheld;
+  }, [isReadingWithheld]);
   const write = useEmailReviewWrite(item.email.id, view, openSeq);
   const radioRefs = useRef<
     Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>
@@ -176,14 +182,18 @@ export function ReviewCard({
         <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
           <Stack gap={2} style={{ flex: '1 1 220px', minWidth: 0 }}>
             <Text fw={600} size="md" style={{ overflowWrap: 'anywhere' }}>
-              {item.email.subject || t('mailbox:noSubject')}
+              {isReadingWithheld
+                ? t('mailbox:reviews.card.withheldTitle')
+                : item.email.subject || t('mailbox:noSubject')}
             </Text>
-            <Text size="xs" c={tokens.colors.muted}>
-              {t('mailbox:reviews.card.receivedAt', {
-                time: formatUserDateTime(item.email.received_at, dash),
-              })}
-            </Text>
-            {item.review !== null && !item.review.stale ? (
+            {!isReadingWithheld ? (
+              <Text size="xs" c={tokens.colors.muted}>
+                {t('mailbox:reviews.card.receivedAt', {
+                  time: formatUserDateTime(item.email.received_at, dash),
+                })}
+              </Text>
+            ) : null}
+            {!isReadingWithheld && item.review !== null && !item.review.stale ? (
               <Text size="xs" c={tokens.colors.muted} data-testid={`review-meta-${item.email.id}`}>
                 {t('mailbox:reviews.card.reviewedBy', {
                   name: item.review.reviewed_by?.full_name ?? t('mailbox:unknown'),
@@ -192,31 +202,39 @@ export function ReviewCard({
               </Text>
             ) : null}
           </Stack>
-          <Button
-            type="button"
-            variant="default"
-            className="vpm-touch-control"
-            aria-expanded={isSourceOpen}
-            leftSection={
-              isSourceOpen ? (
-                <IconEyeOff size={16} aria-hidden="true" />
-              ) : (
-                <IconEye size={16} aria-hidden="true" />
-              )
-            }
-            onClick={() => onToggleSource(item.email.id)}
-          >
-            {t(`mailbox:detail.source.${isSourceOpen ? 'hide' : 'show'}`)}
-          </Button>
+          {!isReadingWithheld ? (
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              aria-expanded={isSourceOpen}
+              leftSection={
+                isSourceOpen ? (
+                  <IconEyeOff size={16} aria-hidden="true" />
+                ) : (
+                  <IconEye size={16} aria-hidden="true" />
+                )
+              }
+              onClick={() => onToggleSource(item.email.id)}
+            >
+              {t(`mailbox:detail.source.${isSourceOpen ? 'hide' : 'show'}`)}
+            </Button>
+          ) : null}
         </Group>
 
-        {item.review?.stale ? (
+        {isReadingWithheld ? (
+          <AdminAlert variant="warning" role="status">
+            {t('mailbox:reviews.card.withheldNotice')}
+          </AdminAlert>
+        ) : null}
+
+        {!isReadingWithheld && item.review?.stale ? (
           <AdminAlert variant="warning" role="status">
             {t('mailbox:reviews.card.staleNotice')}
           </AdminAlert>
         ) : null}
 
-        {isSourceOpen ? (
+        {isSourceOpen && !isReadingWithheld ? (
           <Box
             p="sm"
             style={{
@@ -228,6 +246,7 @@ export function ReviewCard({
             <EmailSourcePanel
               emailId={item.email.id}
               isAllowedNow={() =>
+                !isWithheldRef.current &&
                 isReviewViewCurrent(userId, view) &&
                 !isMailHiddenSince(userId, write.scopeGenAtRender, item.email.id, openSeq)
               }
@@ -264,7 +283,7 @@ export function ReviewCard({
                       {isRequired ? ` * (${t('mailbox:reviews.summary.required')})` : ''}
                     </Text>
                     <Text size="sm" style={TEXT_WRAP}>
-                      {readingFieldValue(t, item, field)}
+                      {isReadingWithheld ? dash : readingFieldValue(t, item, field)}
                     </Text>
                     {isMissing ? (
                       <Group gap={4} wrap="nowrap" id={errorId}>

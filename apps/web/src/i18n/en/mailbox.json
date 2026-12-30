@@ -602,7 +602,9 @@
       "save": "Save",
       "saving": "Saving...",
       "conflict": "Someone else has just reviewed this email, so your review was not saved. Your choices are kept for comparison.",
-      "loadLatest": "Load latest"
+      "loadLatest": "Load latest",
+      "withheldTitle": "Email content hidden",
+      "withheldNotice": "This email is no longer in the list you can view, or its content just changed. Your answers are kept."
     },
     "empty": {
       "TODO": "No unreviewed emails in this date range.",

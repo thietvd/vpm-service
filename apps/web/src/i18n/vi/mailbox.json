@@ -602,7 +602,9 @@
       "save": "Lưu",
       "saving": "Đang lưu...",
       "conflict": "Người khác vừa kiểm thư này nên chưa lưu được. Các lựa chọn của bạn vẫn được giữ để đối chiếu.",
-      "loadLatest": "Tải bản mới"
+      "loadLatest": "Tải bản mới",
+      "withheldTitle": "Nội dung thư đã ẩn",
+      "withheldNotice": "Thư không còn trong danh sách bạn được xem, hoặc nội dung vừa đổi. Các lựa chọn của bạn vẫn giữ."
     },
     "empty": {
       "TODO": "Không có thư nào chưa kiểm trong khoảng ngày này.",

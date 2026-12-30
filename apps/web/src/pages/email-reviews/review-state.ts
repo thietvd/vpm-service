@@ -49,6 +49,11 @@ export interface SavedMark {
   item: EmailReviewItemDto | null;
 }
 
+export interface CutMark {
+  seq: number;
+  notify: boolean;
+}
+
 export interface ReviewState {
   ownerKey: string;
   view: number;
@@ -60,8 +65,8 @@ export interface ReviewState {
   known: Record<number, { reading_hash: string; version: number }> | null;
   entries: Record<number, ReviewEntry>;
   saving: Record<number, number>;
-  /** Lượt lưu đang gửi nhưng nháp vừa bị `mailGone` bỏ; dùng để xử lý khi `saveFinished` về. */
-  cut: Record<number, number>;
+  /** Lượt lưu đang gửi nhưng thư vừa nhận `mailGone`; dùng để xử lý khi `saveFinished` về. */
+  cut: Record<number, CutMark>;
   saved: Record<number, SavedMark>;
   hidden: Record<number, number>;
   /** Số lần thư bị báo mất, dùng làm phần khóa dựng lại thẻ khi thư quay lại sau 404/422. */
@@ -328,10 +333,16 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
     case 'mailGone': {
       const { id, seq } = event;
-      const existing = state.entries[id];
+      const savingSeq = state.saving[id];
       const nextCut =
-        existing !== undefined && state.saving[id] === existing.seq
-          ? { ...state.cut, [id]: existing.seq }
+        savingSeq !== undefined
+          ? {
+              ...state.cut,
+              [id]:
+                state.cut[id]?.seq === savingSeq
+                  ? state.cut[id]
+                  : { seq: savingSeq, notify: state.entries[id]?.seq === savingSeq },
+            }
           : state.cut;
       return {
         ...state,
@@ -415,12 +426,21 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         }
       }
 
+      let nextOpenSource = state.openSource;
+      for (const [idStr, entry] of Object.entries(nextEntries)) {
+        const id = Number(idStr);
+        if (nextKnown[id]?.reading_hash !== entry.item.reading_hash) {
+          nextOpenSource = omitKey(nextOpenSource, id);
+        }
+      }
+
       return {
         ...state,
         known: nextKnown,
         hidden: nextHidden,
         saved: nextSaved,
         entries: nextEntries,
+        openSource: nextOpenSource,
         notice: nextNotice,
       };
     }
@@ -558,7 +578,8 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       const { id, seq, markSeq, outcome } = event;
       const nextSaving = state.saving[id] === seq ? omitKey(state.saving, id) : state.saving;
 
-      if (state.cut[id] === seq) {
+      const cutMark = state.cut[id];
+      if (cutMark !== undefined && cutMark.seq === seq) {
         const nextCut = omitKey(state.cut, id);
         let nextHidden = state.hidden;
         let nextOpenSource = state.openSource;
@@ -569,9 +590,13 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
           nextHidden = { ...nextHidden, [id]: state.hidden[id] ?? markSeq };
           nextOpenSource = omitKey(nextOpenSource, id);
           nextMissing = omitKey(nextMissing, id);
-          nextNotice = { kind: 'error', error: outcome.error };
+          if (cutMark.notify) {
+            nextNotice = { kind: 'error', error: outcome.error };
+          }
         } else if (outcome.kind === 'readingChanged' || outcome.kind === 'failed') {
-          nextNotice = { kind: 'error', error: outcome.error };
+          if (cutMark.notify) {
+            nextNotice = { kind: 'error', error: outcome.error };
+          }
         }
 
         return {
@@ -731,6 +756,9 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
     case 'sourceToggled': {
       const id = event.id;
+      if (!state.openSource[id] && isReadingWithheld(state, id)) {
+        return state;
+      }
       return {
         ...state,
         openSource: state.openSource[id]
@@ -752,6 +780,17 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
 export function reviewReducer(state: ReviewState, event: ReviewEvent): ReviewState {
   return finalize(reduceEvent(state, event));
+}
+
+export function isReadingWithheld(state: ReviewState, id: number): boolean {
+  if (state.known === null) {
+    return false;
+  }
+  const entry = state.entries[id];
+  if (entry === undefined) {
+    return false;
+  }
+  return state.known[id]?.reading_hash !== entry.item.reading_hash;
 }
 
 export function visibleReviewCards(

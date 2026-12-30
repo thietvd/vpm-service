@@ -11,6 +11,7 @@ import {
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import {
   createInitialReviewState,
+  isReadingWithheld,
   reviewReducer,
   visibleReviewCards,
   type ReviewEdit,
@@ -1545,12 +1546,15 @@ describe('reviewReducer (pure state machine)', () => {
     );
   });
 
-  it('T05-44b/d (reducer): mailGone always drops draft and records cut; repeated mailGone & filter change keep cut; resetScreenState clears cut; saveFinished obeys cut table', () => {
+  it('T05-44b/d (reducer, M18, M25): mailGone cuts in-flight save with or without draft, preserves B state, obeys full 6-cell cut table, and keeps existing hidden seq in both gone branches', () => {
     const baseA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const baseB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
     const aV1 = makeReviewedItem(baseA, 1, { tower: true, note: 'Bản 1' });
     const aV2 = makeReviewedItem(baseA, 2, { tower: false, note: 'Bản 2' });
+    const bV1 = makeReviewedItem(baseB, 1, { tower: true, note: 'Bản B1' });
+    const bV2 = makeReviewedItem(baseB, 2, { tower: false, note: 'Bản B2' });
 
-    const prepareCut = () => {
+    const seedWithB = (mode: 'matchingDraft' | 'discardedDraft' | 'newerDraft') => {
       let s = initState();
       s = reviewReducer(s, {
         type: 'intentRequested',
@@ -1560,43 +1564,113 @@ describe('reviewReducer (pure state machine)', () => {
         type: 'listLoaded',
         ownerKey: OWNER,
         view: VIEW,
-        items: [aV1],
+        items: [aV1, bV1],
         startedSeq: 1,
       });
+      // Seed B with entries, saved, openSource, and missing so we prove mailGone / cut never touch B!
+      s = reviewReducer(s, editFrom(s, bV1, { field: 'tower', value: false }));
+      const bSeq = s.entries[502]!.seq;
+      s = reviewReducer(s, { type: 'saveStarted', id: 502, seq: bSeq });
+      s = reviewReducer(s, {
+        type: 'saveFinished',
+        ownerKey: OWNER,
+        view: VIEW,
+        id: 502,
+        seq: bSeq,
+        markSeq: 2,
+        outcome: { kind: 'succeeded', item: bV2, focus: null },
+      });
+      s = reviewReducer(s, editFrom(s, bV2, { note: 'Nháp B độc lập' }));
+      s = reviewReducer(s, { type: 'sourceToggled', id: 502 });
+      s = { ...s, missing: { ...s.missing, 502: ['tower'] } };
+
+      // Start save on A.
       s = reviewReducer(s, editFrom(s, aV1, { field: 'tower', value: false }));
       const seq = s.entries[501]!.seq;
       s = reviewReducer(s, { type: 'saveStarted', id: 501, seq });
+
+      if (mode === 'discardedDraft') {
+        // User discarded draft A (e.g. switched tabs & confirmed Discard) while PUT A is still in flight;
+        // re-seed B right after so B has all four fields intact when mailGone(501) fires.
+        s = {
+          ...s,
+          entries: { 502: s.entries[502]! },
+        };
+      } else if (mode === 'newerDraft') {
+        // Synthetic newer draft on A with seq > saving[501] to cover the "nháp mới hơn lượt gửi" cell.
+        s = {
+          ...s,
+          nextSeq: s.nextSeq + 1,
+          entries: {
+            ...s.entries,
+            501: { ...s.entries[501]!, seq: s.nextSeq },
+          },
+        };
+      }
+
+      const bBefore = {
+        entry: structuredClone(s.entries[502]!),
+        saved: structuredClone(s.saved[502]!),
+        openSource: s.openSource[502],
+        missing: structuredClone(s.missing[502]!),
+      };
+
       s = reviewReducer(s, { type: 'mailGone', id: 501, seq: 10 });
-      expectSafe(s.entries[501] === undefined, 'mailGone phải luôn bỏ nháp kể cả khi đang lưu');
-      expectSafe(s.saving[501] === seq, 'mailGone giữ saving cho đến khi saveFinished về');
-      expectSafe(s.cut[501] === seq, 'mailGone khi đang lưu phải ghi cut[501] = seq');
-      return { state: s, seq };
+      const expectedNotify = mode === 'matchingDraft';
+      expectSafe(s.entries[501] === undefined, 'mailGone phải luôn bỏ nháp A');
+      expectSafe(s.saving[501] === seq, 'mailGone giữ saving[501] cho đến khi saveFinished về');
+      expectSafeEqual(
+        s.cut[501],
+        { seq, notify: expectedNotify },
+        'mailGone phải ghi cut[501] = { seq, notify } đúng theo trạng thái nháp',
+      );
+      expectSafeEqual(
+        {
+          entry: s.entries[502],
+          saved: s.saved[502],
+          openSource: s.openSource[502],
+          missing: s.missing[502],
+        },
+        bBefore,
+        'mailGone A không được làm thay đổi entries, saved, openSource hay missing của thư B',
+      );
+      return { state: s, seq, bBefore };
     };
 
-    // Repeated mailGone MUST NOT clear cut!
+    // Repeated mailGone MUST preserve cut (including notify: true even though entries[501] is now gone)!
     {
-      const { state, seq } = prepareCut();
+      const { state, seq, bBefore } = seedWithB('matchingDraft');
       const afterSecondGone = reviewReducer(state, { type: 'mailGone', id: 501, seq: 11 });
-      expectSafe(afterSecondGone.cut[501] === seq, 'mailGone lặp lại không được xóa cut có sẵn');
+      expectSafeEqual(
+        afterSecondGone.cut[501],
+        { seq, notify: true },
+        'mailGone lặp lại phải giữ nguyên cut và notify: true có sẵn',
+      );
       expectSafe(afterSecondGone.hidden[501] === 11, 'mailGone lặp lại phải cập nhật số dấu ẩn');
+      expectSafeEqual(
+        {
+          entry: afterSecondGone.entries[502],
+          saved: afterSecondGone.saved[502],
+          openSource: afterSecondGone.openSource[502],
+          missing: afterSecondGone.missing[502],
+        },
+        bBefore,
+        'mailGone lặp lại không được đụng thư B',
+      );
     }
 
     // Filter/page change keeps cut along with saving; resetScreenState (denied / ownerChanged) clears cut.
     {
-      const { state, seq } = prepareCut();
+      const { state, seq } = seedWithB('matchingDraft');
       const afterTab = reviewReducer(state, {
         type: 'intentRequested',
         intent: { kind: 'status', status: 'TODO' },
       });
-      expectSafe(
-        afterTab.cut[501] === seq && afterTab.saving[501] === seq,
-        'Đổi thẻ giữ cut cùng saving',
-      );
-      const afterPage = reviewReducer(afterTab, { type: 'pageClamped', page: 2 });
-      expectSafe(
-        afterPage.cut[501] === seq && afterPage.saving[501] === seq,
-        'Đổi trang giữ cut cùng saving',
-      );
+      const confirmedTab = reviewReducer(afterTab, { type: 'intentConfirmed' });
+      expectSafeEqual(confirmedTab.cut[501], { seq, notify: true }, 'Đổi thẻ giữ cut cùng saving');
+      expectSafe(confirmedTab.saving[501] === seq, 'Đổi thẻ giữ saving');
+      const afterPage = reviewReducer(confirmedTab, { type: 'pageClamped', page: 2 });
+      expectSafeEqual(afterPage.cut[501], { seq, notify: true }, 'Đổi trang giữ cut cùng saving');
       const afterDenied = reviewReducer(afterPage, {
         type: 'denied',
         error: apiError(403, 'FORBIDDEN'),
@@ -1610,79 +1684,282 @@ describe('reviewReducer (pure state machine)', () => {
       expectSafe(Object.keys(afterOwner.cut).length === 0, 'ownerChanged phải xóa sạch cut');
     }
 
-    // All 6 outcomes under cut: release saving, clear cut, never touch saved/entries/focus; notice per table!
+    // Full 6-cell M18 matrix (plus staleVersion & dropped) across matchingDraft, discardedDraft, and newerDraft;
+    // compare ENTIRE resulting state (including untouched B and hidden seq preservation 10 vs markSeq 15)!
     const errGone = apiError(404, 'NOT_FOUND');
     const errReading = apiError(409, 'EMAIL_READING_CHANGED');
     const errFailed = apiError(500, 'INTERNAL_ERROR');
-    const outcomes: Array<{
-      outcome: SaveOutcome;
-      expectedNotice: { kind: 'error'; error: unknown } | null;
-    }> = [
-      {
-        outcome: { kind: 'gone', error: errGone },
-        expectedNotice: { kind: 'error', error: errGone },
-      },
-      {
-        outcome: { kind: 'readingChanged', error: errReading },
-        expectedNotice: { kind: 'error', error: errReading },
-      },
-      {
-        outcome: { kind: 'failed', error: errFailed },
-        expectedNotice: { kind: 'error', error: errFailed },
-      },
-      {
-        outcome: { kind: 'succeeded', item: aV2, focus: { kind: 'card', id: 501 } },
-        expectedNotice: null,
-      },
-      { outcome: { kind: 'staleVersion' }, expectedNotice: null },
-      { outcome: { kind: 'dropped' }, expectedNotice: null },
-    ];
 
-    for (const { outcome, expectedNotice } of outcomes) {
-      const { state, seq } = prepareCut();
-      // Even if a fresh GET already brought A v1 back before PUT returns (T05-44d scenario):
-      const withFreshGet =
-        outcome.kind === 'succeeded'
-          ? reviewReducer(state, {
-              type: 'listLoaded',
-              ownerKey: OWNER,
-              view: VIEW,
-              items: [aV1],
-              startedSeq: 10,
-            })
-          : state;
-      const after = reviewReducer(withFreshGet, {
+    for (const mode of ['matchingDraft', 'discardedDraft', 'newerDraft'] as const) {
+      const notify = mode === 'matchingDraft';
+      const cases: Array<{
+        outcome: SaveOutcome;
+        expectedNotice: { kind: 'error'; error: unknown } | null;
+      }> = [
+        {
+          outcome: { kind: 'succeeded', item: aV2, focus: { kind: 'card', id: 501 } },
+          expectedNotice: null,
+        },
+        {
+          outcome: { kind: 'gone', error: errGone },
+          expectedNotice: notify ? { kind: 'error', error: errGone } : null,
+        },
+        {
+          outcome: { kind: 'readingChanged', error: errReading },
+          expectedNotice: notify ? { kind: 'error', error: errReading } : null,
+        },
+        {
+          outcome: { kind: 'failed', error: errFailed },
+          expectedNotice: notify ? { kind: 'error', error: errFailed } : null,
+        },
+        { outcome: { kind: 'staleVersion' }, expectedNotice: null },
+        { outcome: { kind: 'dropped' }, expectedNotice: null },
+      ];
+
+      for (const { outcome, expectedNotice } of cases) {
+        const { state, seq } = seedWithB(mode);
+        // For 200: simulate fresh GET returning A v1 before old PUT v2 arrives (M18 / T05-44d).
+        const beforeFinish =
+          outcome.kind === 'succeeded'
+            ? reviewReducer(state, {
+                type: 'listLoaded',
+                ownerKey: OWNER,
+                view: VIEW,
+                items: [aV1, bV2],
+                startedSeq: 10,
+              })
+            : state;
+        const expectedFullState: ReviewState = {
+          ...beforeFinish,
+          saving: {},
+          cut: {},
+          hidden:
+            outcome.kind === 'gone' ? { ...beforeFinish.hidden, 501: 10 } : beforeFinish.hidden,
+          notice: expectedNotice,
+        };
+
+        const after = reviewReducer(beforeFinish, {
+          type: 'saveFinished',
+          ownerKey: OWNER,
+          view: VIEW,
+          id: 501,
+          seq,
+          markSeq: 15,
+          outcome,
+        });
+
+        expectSafeEqual(
+          after,
+          expectedFullState,
+          'Toàn bộ state sau saveFinished của lượt bị cắt phải khớp bảng M18 và giữ nguyên B',
+        );
+        if (outcome.kind === 'succeeded') {
+          expectSafe(
+            visibleReviewCards(after, [aV1, bV2])[0]?.review?.version === 1,
+            'Thẻ A phải giữ bản GET v1, không bị bản PUT v2 đè',
+          );
+        }
+      }
+    }
+
+    // M25 #2 (branch 1: cut gone): hidden[501] already 10 vs markSeq 15 -> keeps 10; if un-hidden first -> uses 15!
+    {
+      const { state, seq } = seedWithB('matchingDraft');
+      const withExistingHidden = reviewReducer(state, {
         type: 'saveFinished',
         ownerKey: OWNER,
         view: VIEW,
         id: 501,
         seq,
-        markSeq: 10,
-        outcome,
+        markSeq: 15,
+        outcome: { kind: 'gone', error: errGone },
       });
+      expectSafe(
+        withExistingHidden.hidden[501] === 10,
+        'Nhánh cut gone phải giữ hidden[501] = 10 có sẵn thay vì ghi đè bằng markSeq 15',
+      );
 
-      expectSafe(after.saving[501] === undefined, 'saveFinished của lượt bị cắt phải nhả saving');
-      expectSafe(after.cut[501] === undefined, 'saveFinished của lượt bị cắt phải xóa cut');
+      const unhiddenFirst = reviewReducer(state, {
+        type: 'listLoaded',
+        ownerKey: OWNER,
+        view: VIEW,
+        items: [aV1, bV2],
+        startedSeq: 10,
+      });
+      expectSafe(unhiddenFirst.hidden[501] === undefined, 'listLoaded startedSeq 10 phải gỡ ẩn A');
+      const afterGoneNoPrior = reviewReducer(unhiddenFirst, {
+        type: 'saveFinished',
+        ownerKey: OWNER,
+        view: VIEW,
+        id: 501,
+        seq,
+        markSeq: 15,
+        outcome: { kind: 'gone', error: errGone },
+      });
       expectSafe(
-        after.saved[501] === undefined,
-        'saveFinished của lượt bị cắt không được ghi saved',
+        afterGoneNoPrior.hidden[501] === 15,
+        'Nhánh cut gone khi chưa có hidden[501] phải đặt đúng markSeq 15',
       );
-      expectSafe(
-        after.entries[501] === undefined,
-        'saveFinished của lượt bị cắt không được đụng entries',
-      );
-      expectSafe(after.focus === null, 'saveFinished của lượt bị cắt không được đặt focus');
-      expectSafeEqual(
-        after.notice,
-        expectedNotice,
-        'Thông báo của lượt bị cắt phải khớp đúng bảng',
-      );
-      if (outcome.kind === 'succeeded') {
-        expectSafe(
-          visibleReviewCards(after, [aV1])[0]?.review?.version === 1,
-          'T05-44d: thẻ phải giữ bản GET v1, không bị bản PUT v2 đè',
-        );
-      }
     }
+
+    // M25 #2 (branch 2: non-cut gone): hidden[501] already 10 vs markSeq 15 -> keeps 10; when undefined -> uses 15!
+    {
+      let s = initState();
+      s = reviewReducer(s, {
+        type: 'listLoaded',
+        ownerKey: OWNER,
+        view: VIEW,
+        items: [baseA, baseB],
+        startedSeq: 1,
+      });
+      // mailGone without saving -> sets hidden[501] = 10 and leaves cut empty.
+      s = reviewReducer(s, { type: 'mailGone', id: 501, seq: 10 });
+      expectSafe(
+        s.cut[501] === undefined && s.hidden[501] === 10,
+        'Phải vào nhánh non-cut với hidden 10',
+      );
+      const afterNonCutExisting = reviewReducer(s, {
+        type: 'saveFinished',
+        ownerKey: OWNER,
+        view: VIEW,
+        id: 501,
+        seq: 99,
+        markSeq: 15,
+        outcome: { kind: 'gone', error: errGone },
+      });
+      expectSafe(
+        afterNonCutExisting.hidden[501] === 10,
+        'Nhánh non-cut gone phải giữ hidden[501] = 10 có sẵn thay vì ghi đè bằng markSeq 15',
+      );
+
+      let sFresh = initState();
+      sFresh = reviewReducer(sFresh, {
+        type: 'listLoaded',
+        ownerKey: OWNER,
+        view: VIEW,
+        items: [baseA],
+        startedSeq: 1,
+      });
+      sFresh = applyEdits(sFresh, baseA);
+      const freshSeq = sFresh.entries[501]!.seq;
+      sFresh = reviewReducer(sFresh, { type: 'saveStarted', id: 501, seq: freshSeq });
+      const afterNonCutFresh = reviewReducer(sFresh, {
+        type: 'saveFinished',
+        ownerKey: OWNER,
+        view: VIEW,
+        id: 501,
+        seq: freshSeq,
+        markSeq: 15,
+        outcome: { kind: 'gone', error: apiError(422, 'EMAIL_STATE_NOT_ALLOWED') },
+      });
+      expectSafe(
+        afterNonCutFresh.hidden[501] === 15,
+        'Nhánh non-cut gone khi chưa có hidden[501] phải đặt đúng markSeq 15',
+      );
+    }
+  });
+
+  it('A4 (reducer): isReadingWithheld covers all 4 cases for STALE_VERSION and saving cards, closes openSource when withheld, and blocks sourceToggled while withheld', () => {
+    const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+    const itemAHash2 = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_2 });
+    const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+
+    // Case 1: known === null (chưa có danh sách) -> false even when entry exists!
+    let sNoList = initState();
+    sNoList = applyEdits(sNoList, itemA);
+    expectSafe(sNoList.known === null, 'Ban đầu known phải là null');
+    expectSafe(
+      !isReadingWithheld(sNoList, 501),
+      'Khi chưa có danh sách (known === null) thì isReadingWithheld phải là false',
+    );
+    expectSafe(
+      !isReadingWithheld(sNoList, 999),
+      'Thư không có entry thì isReadingWithheld phải là false',
+    );
+
+    // Prepare STALE_VERSION card on 501 and saving card on 502, both with openSource = true.
+    let s = initState();
+    s = reviewReducer(s, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemA, itemB],
+      startedSeq: 1,
+    });
+    s = applyEdits(s, itemA);
+    s = applyEdits(s, itemB);
+    const seqA = s.entries[501]!.seq;
+    const seqB = s.entries[502]!.seq;
+    s = reviewReducer(s, { type: 'sourceToggled', id: 501 });
+    s = reviewReducer(s, { type: 'sourceToggled', id: 502 });
+    s = reviewReducer(s, { type: 'saveStarted', id: 501, seq: seqA });
+    s = reviewReducer(s, {
+      type: 'saveFinished',
+      ownerKey: OWNER,
+      view: VIEW,
+      id: 501,
+      seq: seqA,
+      markSeq: 2,
+      outcome: { kind: 'staleVersion' },
+    });
+    s = reviewReducer(s, { type: 'saveStarted', id: 502, seq: seqB });
+
+    // Case 2: còn trong danh sách cùng vân tay -> false for both STALE_VERSION and saving!
+    expectSafe(
+      !isReadingWithheld(s, 501),
+      'Thẻ STALE_VERSION còn trong danh sách cùng vân tay phải là false',
+    );
+    expectSafe(
+      !isReadingWithheld(s, 502),
+      'Thẻ đang lưu còn trong danh sách cùng vân tay phải là false',
+    );
+
+    // Case 3: còn trong danh sách nhưng khác vân tay -> true for both, and openSource is closed!
+    const itemBHash3 = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_3 });
+    const sDiffHash = reviewReducer(s, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [itemAHash2, itemBHash3],
+      startedSeq: 3,
+    });
+    expectSafe(
+      isReadingWithheld(sDiffHash, 501),
+      'Thẻ STALE_VERSION khác vân tay trong danh sách mới phải là true',
+    );
+    expectSafe(
+      isReadingWithheld(sDiffHash, 502),
+      'Thẻ đang lưu khác vân tay trong danh sách mới phải là true',
+    );
+    expectSafe(
+      sDiffHash.openSource[501] === undefined && sDiffHash.openSource[502] === undefined,
+      'Khi bị ẩn nội dung phải đóng openSource của thẻ',
+    );
+
+    // Case 4: không còn trong danh sách -> true for both, openSource closed, sourceToggled blocked!
+    const sMissing = reviewReducer(s, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items: [],
+      startedSeq: 4,
+    });
+    expectSafe(
+      isReadingWithheld(sMissing, 501),
+      'Thẻ STALE_VERSION không còn trong danh sách mới phải là true',
+    );
+    expectSafe(
+      isReadingWithheld(sMissing, 502),
+      'Thẻ đang lưu không còn trong danh sách mới phải là true',
+    );
+    expectSafe(
+      sMissing.openSource[501] === undefined && sMissing.openSource[502] === undefined,
+      'Không còn trong danh sách phải đóng openSource của cả hai thẻ',
+    );
+    const toggledWhileWithheld = reviewReducer(sMissing, { type: 'sourceToggled', id: 501 });
+    expectSafe(
+      toggledWhileWithheld === sMissing && toggledWhileWithheld.openSource[501] === undefined,
+      'Đang bị ẩn nội dung thì sourceToggled không được mở lại khung thư gốc',
+    );
   });
 });
