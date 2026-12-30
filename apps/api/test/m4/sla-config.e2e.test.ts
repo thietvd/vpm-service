@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { slaConfigs } from '../../src/modules/m4-sla-config/schema.js';
 import { SlaConfigService } from '../../src/modules/m4-sla-config/sla-config.service.js';
@@ -11,6 +12,7 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 interface SlaConfigResponse {
   customer_id: number;
@@ -92,18 +94,26 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
       .get(`/api/v1/customers/${customerId}/sla-config`)
       .set('Cookie', adminUser.cookie);
     expect(defaultRes.status).toBe(200);
-    expect(defaultRes.body).toEqual({
-      customer_id: customerId,
-      feedback_threshold_minutes: 30,
-      early_arrival_warn_minutes: 180,
-      subtract_pause: false,
-      running_hours_per_day: 13,
-      rule_version: null,
-      is_default: true,
-    });
+    expectSafeEqual(
+      defaultRes.body,
+      {
+        customer_id: customerId,
+        feedback_threshold_minutes: 30,
+        early_arrival_warn_minutes: 180,
+        subtract_pause: false,
+        running_hours_per_day: 13,
+        rule_version: null,
+        is_default: true,
+      },
+      'defaultRes body must equal the expected value (body withheld)',
+    );
 
     // SlaConfigService.current also returns default
-    expect(await slaConfigService.current(customerId)).toEqual(defaultRes.body);
+    expectSafeEqual(
+      await slaConfigService.current(customerId),
+      defaultRes.body,
+      'await slaConfigService.current customerId must match the expected value (value withheld)',
+    );
 
     // 2. First PUT -> rule_version 1 + exact 5 audit rows
     const auditBeforeV1 = await maxAuditId();
@@ -120,66 +130,77 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
       });
     expect(v1Res.status).toBe(200);
     const v1 = v1Res.body as SlaConfigResponse;
-    expect(v1).toEqual({
-      customer_id: customerId,
-      feedback_threshold_minutes: 45,
-      early_arrival_warn_minutes: 150,
-      subtract_pause: true,
-      running_hours_per_day: 14.5,
-      rule_version: 1,
-      is_default: false,
-    });
-    expect(typeof v1.running_hours_per_day).toBe('number');
+    expectSafeEqual(
+      v1,
+      {
+        customer_id: customerId,
+        feedback_threshold_minutes: 45,
+        early_arrival_warn_minutes: 150,
+        subtract_pause: true,
+        running_hours_per_day: 14.5,
+        rule_version: 1,
+        is_default: false,
+      },
+      'v1 must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(typeof v1.running_hours_per_day, 'number'),
+      'typeof v1.running_hours_per_day must match the expected value (value withheld)',
+    );
 
     const v1AuditRows = await auditRowsAfter(auditBeforeV1);
-    expect(v1AuditRows).toHaveLength(5);
-    expect(v1AuditRows).toEqual([
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'early_arrival_warn_minutes',
-        old_value: null,
-        new_value: '150',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'feedback_threshold_minutes',
-        old_value: null,
-        new_value: '45',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'rule_version',
-        old_value: null,
-        new_value: '1',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'running_hours_per_day',
-        old_value: null,
-        new_value: '14.5',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'subtract_pause',
-        old_value: null,
-        new_value: 'true',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expect(v1AuditRows.length).toBe(5);
+    expectSafeEqual(
+      v1AuditRows,
+      [
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'early_arrival_warn_minutes',
+          old_value: null,
+          new_value: '150',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'feedback_threshold_minutes',
+          old_value: null,
+          new_value: '45',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'rule_version',
+          old_value: null,
+          new_value: '1',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'running_hours_per_day',
+          old_value: null,
+          new_value: '14.5',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'subtract_pause',
+          old_value: null,
+          new_value: 'true',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_config v1 must audit all 5 fields',
+    );
 
     // 3. Second PUT with different values -> rule_version 2 + exact 5 audit rows, version 1 immutable in DB
     const auditBeforeV2 = await maxAuditId();
@@ -210,54 +231,58 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
 
     // Verify exact audit_log row set for v2 (no duplicates)
     const v2AuditRows = await auditRowsAfter(auditBeforeV2);
-    expect(v2AuditRows).toHaveLength(5);
-    expect(v2AuditRows).toEqual([
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'early_arrival_warn_minutes',
-        old_value: '150',
-        new_value: '180',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'feedback_threshold_minutes',
-        old_value: '45',
-        new_value: '60',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'rule_version',
-        old_value: '1',
-        new_value: '2',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'running_hours_per_day',
-        old_value: '14.5',
-        new_value: '12',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_config',
-        entity_id: String(customerId),
-        field: 'subtract_pause',
-        old_value: 'true',
-        new_value: 'false',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expect(v2AuditRows.length).toBe(5);
+    expectSafeEqual(
+      v2AuditRows,
+      [
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'early_arrival_warn_minutes',
+          old_value: '150',
+          new_value: '180',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'feedback_threshold_minutes',
+          old_value: '45',
+          new_value: '60',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'rule_version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'running_hours_per_day',
+          old_value: '14.5',
+          new_value: '12',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'subtract_pause',
+          old_value: 'true',
+          new_value: 'false',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_config v2 must audit all 5 fields',
+    );
 
     // 4. Stale base_version: 1 -> 409 STALE_VERSION
     const staleRes = await request(server)
@@ -272,7 +297,10 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
         base_version: 1,
       });
     expect(staleRes.status).toBe(409);
-    expect((staleRes.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((staleRes.body as { code: string }).code, 'STALE_VERSION'),
+      'staleRes.body.code must match the expected value (value withheld)',
+    );
 
     // 5. PUT identical values -> no new version, no new audit rows
     const auditBeforeNoop = await testApp.db
@@ -332,7 +360,10 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
         base_version: 2,
       });
     expect(tinyRunningRes.status).toBe(400);
-    expect((tinyRunningRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((tinyRunningRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'tinyRunningRes.body.code must match the expected value (value withheld)',
+    );
 
     const extraPrecisionRunningRes = await request(server)
       .put(`/api/v1/customers/${customerId}/sla-config`)
@@ -346,7 +377,10 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
         base_version: 2,
       });
     expect(extraPrecisionRunningRes.status).toBe(400);
-    expect((extraPrecisionRunningRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((extraPrecisionRunningRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'extraPrecisionRunningRes.body.code must match the expected value (value withheld)',
+    );
 
     const validDecimalRunningRes = await request(server)
       .put(`/api/v1/customers/${customerId}/sla-config`)
@@ -413,14 +447,17 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
 
     expect([resA.status, resB.status].sort((a, b) => a - b)).toEqual([200, 409]);
     const loser = resA.status === 409 ? resA : resB;
-    expect((loser.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((loser.body as { code: string }).code, 'STALE_VERSION'),
+      'loser.body.code must match the expected value (value withheld)',
+    );
 
     // Verify DB has exactly one version row after concurrent PUT (Item 10)
     const rowsAfterRace = await testApp.db
       .select()
       .from(slaConfigs)
       .where(eq(slaConfigs.customer_id, raceCust.id));
-    expect(rowsAfterRace).toHaveLength(1);
+    expect(rowsAfterRace.length).toBe(1);
     expect(rowsAfterRace[0]?.rule_version).toBe(1);
   });
 });

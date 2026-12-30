@@ -1,11 +1,14 @@
 import { asc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { auditLog, teams, users } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 
@@ -30,27 +33,55 @@ async function waitForAdvisoryWaiter(
   timeoutMs = 2000,
 ): Promise<ObservedWaiter | null> {
   const [classId, objId] = lockKey;
-  const deadline = Date.now() + timeoutMs;
-  while (!isDone() && Date.now() < deadline) {
-    const res = await db.execute<{ pid: number }>(sql`
-      SELECT pid
-      FROM pg_locks
-      WHERE locktype = 'advisory'
-        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        AND classid = ${classId}
-        AND objid = ${objId}
-        AND objsubid = 2
-        AND granted = false
-        AND ${blockerPid} = ANY(pg_blocking_pids(pid))
-      LIMIT 1
-    `);
-    const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
-    if (pid !== undefined) {
-      return { pid: Number(pid), observedAt: Date.now() };
+  let dbError: Error | undefined;
+  try {
+    const observed = await vi.waitFor(
+      async () => {
+        if (isDone()) {
+          return null;
+        }
+        let res: unknown;
+        try {
+          res = await db.execute<{ pid: number }>(sql`
+            SELECT pid
+            FROM pg_locks
+            WHERE locktype = 'advisory'
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND classid = ${classId}
+              AND objid = ${objId}
+              AND objsubid = 2
+              AND granted = false
+              AND ${blockerPid} = ANY(pg_blocking_pids(pid))
+            LIMIT 1
+          `);
+        } catch (err) {
+          dbError = err instanceof Error ? err : new Error(String(err));
+          return null;
+        }
+        const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
+        if (pid !== undefined) {
+          return { pid: Number(pid), observedAt: Date.now() };
+        }
+        throw new Error('advisory waiter not yet observed');
+      },
+      { timeout: timeoutMs, interval: 5 },
+    );
+    if (dbError !== undefined) {
+      throw dbError;
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    return observed;
+  } catch (err) {
+    if (dbError !== undefined) {
+      throw dbError;
+    }
+    if (
+      err instanceof Error &&
+      (err.message === 'advisory waiter not yet observed' || err.message.startsWith('Timed out'))
+    ) {
+      return null;
+    }
+    throw err;
   }
-  return null;
 }
 
 async function waitForRowLockWaiterHoldingAdvisory(
@@ -61,34 +92,62 @@ async function waitForRowLockWaiterHoldingAdvisory(
   timeoutMs = 2000,
 ): Promise<ObservedWaiter | null> {
   const [classId, objId] = advisoryLockKey;
-  const deadline = Date.now() + timeoutMs;
-  while (!isDone() && Date.now() < deadline) {
-    const res = await db.execute<{ pid: number }>(sql`
-      SELECT l.pid
-      FROM pg_locks l
-      WHERE l.granted = false
-        AND l.locktype <> 'advisory'
-        AND ${blockerPid} = ANY(pg_blocking_pids(l.pid))
-        AND EXISTS (
-          SELECT 1
-          FROM pg_locks a
-          WHERE a.pid = l.pid
-            AND a.locktype = 'advisory'
-            AND a.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND a.classid = ${classId}
-            AND a.objid = ${objId}
-            AND a.objsubid = 2
-            AND a.granted = true
-        )
-      LIMIT 1
-    `);
-    const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
-    if (pid !== undefined) {
-      return { pid: Number(pid), observedAt: Date.now() };
+  let dbError: Error | undefined;
+  try {
+    const observed = await vi.waitFor(
+      async () => {
+        if (isDone()) {
+          return null;
+        }
+        let res: unknown;
+        try {
+          res = await db.execute<{ pid: number }>(sql`
+            SELECT l.pid
+            FROM pg_locks l
+            WHERE l.granted = false
+              AND l.locktype <> 'advisory'
+              AND ${blockerPid} = ANY(pg_blocking_pids(l.pid))
+              AND EXISTS (
+                SELECT 1
+                FROM pg_locks a
+                WHERE a.pid = l.pid
+                  AND a.locktype = 'advisory'
+                  AND a.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND a.classid = ${classId}
+                  AND a.objid = ${objId}
+                  AND a.objsubid = 2
+                  AND a.granted = true
+              )
+            LIMIT 1
+          `);
+        } catch (err) {
+          dbError = err instanceof Error ? err : new Error(String(err));
+          return null;
+        }
+        const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
+        if (pid !== undefined) {
+          return { pid: Number(pid), observedAt: Date.now() };
+        }
+        throw new Error('row lock waiter not yet observed');
+      },
+      { timeout: timeoutMs, interval: 5 },
+    );
+    if (dbError !== undefined) {
+      throw dbError;
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    return observed;
+  } catch (err) {
+    if (dbError !== undefined) {
+      throw dbError;
+    }
+    if (
+      err instanceof Error &&
+      (err.message === 'row lock waiter not yet observed' || err.message.startsWith('Timed out'))
+    ) {
+      return null;
+    }
+    throw err;
   }
-  return null;
 }
 
 describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout: 25_000 }, () => {
@@ -185,21 +244,39 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     await blockerPromise;
 
-    expect(waiter).not.toBeNull();
-    expect(waiter!.pid).not.toBe(blockerPid);
+    expectSafe(!Object.is(waiter, null), 'waiter must match the expected value (value withheld)');
+    expectSafe(
+      !Object.is(waiter!.pid, blockerPid),
+      'waiter .pid must match the expected value (value withheld)',
+    );
     expect(res.status).toBe(429);
-    expect(res.body).toMatchObject({
-      code: 'RATE_LIMITED',
-      details: { reason: 'LOCK_TIMEOUT' },
-    });
-    expect(typeof (res.body as { message?: unknown }).message).toBe('string');
+    expectSafeMatch(
+      res.body,
+      {
+        code: 'RATE_LIMITED',
+        details: { reason: 'LOCK_TIMEOUT' },
+      },
+      'res body must match the expected value (body withheld)',
+    );
+    expectSafe(
+      Object.is(typeof (res.body as { message?: unknown }).message, 'string'),
+      'typeof res.body.message must match the expected value (value withheld)',
+    );
     expect(responseAt).toBeLessThan(blockerReleasedAt);
     expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
     const usersAfter = await testApp.db.select().from(users).orderBy(asc(users.id));
     const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expect(usersAfter).toEqual(usersBefore);
-    expect(auditsAfter).toEqual(auditsBefore);
+    expectSafeEqual(
+      usersAfter,
+      usersBefore,
+      'users table must remain unchanged after lock timeout',
+    );
+    expectSafeEqual(
+      auditsAfter,
+      auditsBefore,
+      'audit_log table must remain unchanged after lock timeout',
+    );
   });
 
   it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) when FOR UPDATE on target user times out after RBAC_ADMIN is acquired', async () => {
@@ -255,20 +332,35 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     await blockerPromise;
 
-    expect(waiter).not.toBeNull();
-    expect(waiter!.pid).not.toBe(blockerPid);
+    expectSafe(!Object.is(waiter, null), 'waiter must match the expected value (value withheld)');
+    expectSafe(
+      !Object.is(waiter!.pid, blockerPid),
+      'waiter .pid must match the expected value (value withheld)',
+    );
     expect(res.status).toBe(429);
-    expect(res.body).toMatchObject({
-      code: 'RATE_LIMITED',
-      details: { reason: 'LOCK_TIMEOUT' },
-    });
+    expectSafeMatch(
+      res.body,
+      {
+        code: 'RATE_LIMITED',
+        details: { reason: 'LOCK_TIMEOUT' },
+      },
+      'res body must match the expected value (body withheld)',
+    );
     expect(responseAt).toBeLessThan(blockerReleasedAt);
     expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
     const usersAfter = await testApp.db.select().from(users).orderBy(asc(users.id));
     const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expect(usersAfter).toEqual(usersBefore);
-    expect(auditsAfter).toEqual(auditsBefore);
+    expectSafeEqual(
+      usersAfter,
+      usersBefore,
+      'users table must remain unchanged after lock timeout',
+    );
+    expectSafeEqual(
+      auditsAfter,
+      auditsBefore,
+      'audit_log table must remain unchanged after lock timeout',
+    );
   });
 
   it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) on POST /teams before blocker releases and leaves teams/audit_log unchanged', async () => {
@@ -319,19 +411,34 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
 
     await blockerPromise;
 
-    expect(waiter).not.toBeNull();
-    expect(waiter!.pid).not.toBe(blockerPid);
+    expectSafe(!Object.is(waiter, null), 'waiter must match the expected value (value withheld)');
+    expectSafe(
+      !Object.is(waiter!.pid, blockerPid),
+      'waiter .pid must match the expected value (value withheld)',
+    );
     expect(res.status).toBe(429);
-    expect(res.body).toMatchObject({
-      code: 'RATE_LIMITED',
-      details: { reason: 'LOCK_TIMEOUT' },
-    });
+    expectSafeMatch(
+      res.body,
+      {
+        code: 'RATE_LIMITED',
+        details: { reason: 'LOCK_TIMEOUT' },
+      },
+      'res body must match the expected value (body withheld)',
+    );
     expect(responseAt).toBeLessThan(blockerReleasedAt);
     expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
     const teamsAfter = await testApp.db.select().from(teams).orderBy(asc(teams.id));
     const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expect(teamsAfter).toEqual(teamsBefore);
-    expect(auditsAfter).toEqual(auditsBefore);
+    expectSafeEqual(
+      teamsAfter,
+      teamsBefore,
+      'teams table must remain unchanged after team lock timeout',
+    );
+    expectSafeEqual(
+      auditsAfter,
+      auditsBefore,
+      'audit_log table must remain unchanged after team lock timeout',
+    );
   });
 });

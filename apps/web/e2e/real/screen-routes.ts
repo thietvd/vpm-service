@@ -21,6 +21,7 @@ export const SCREEN_ROUTES = {
   'EM-01': '/hop-thu',
   'EM-01 chi tiết': '/hop-thu/:id',
   'EM-02': '/hang-doi-thu',
+  'EM-03': '/kiem-tra-doc-thu',
   'EM-04': '/mau-email',
   'EM-04 chi tiết': '/mau-email/:id',
   'EM-05': '/giam-sat-thu',

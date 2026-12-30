@@ -21,12 +21,13 @@ export const equipmentKeys = {
 export function useListEquipment(
   query?: Partial<ListEquipmentQuery>,
   enabled = true,
+  isAllowedNow: () => boolean = () => true,
 ): UseQueryResult<Page<EquipmentListItemDto>, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'equipment.view' });
   return useScopedQuery<Page<EquipmentListItemDto>>({
     queryKey: equipmentKeys.listEquipment(userId, query),
     ready,
-    isReadyNow,
+    isReadyNow: () => isReadyNow() && isAllowedNow(),
     queryFn: (signal) => listEquipment(http, query, signal),
     enabled,
   });

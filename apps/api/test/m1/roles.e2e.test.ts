@@ -3,11 +3,15 @@ import { PERMISSIONS } from '@vpm/shared';
 import { asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
+import { parseAuditJson } from '../helpers/audit-json.js';
 import { RequirePermission } from '../../src/modules/m1-platform/core/require-permission.js';
 import { auditLog, rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 @Controller('test-rbac-probe')
 class TestRbacProbeController {
@@ -78,29 +82,51 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       updated_at: string;
     }>;
 
-    expect(items.map((r) => r.code)).toEqual([
-      'ADMIN',
-      'COORD',
-      'TEAM_LEAD',
-      'ENG',
-      'CUSTOMER_SIGNER',
-    ]);
+    expectSafeEqual(
+      items.map((r) => r.code),
+      ['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG', 'CUSTOMER_SIGNER'],
+      'items.map r must match the expected value (value withheld)',
+    );
 
     const byCode = new Map(items.map((r) => [r.code, r]));
-    expect(byCode.get('ADMIN')?.permissions).toEqual([...PERMISSIONS]);
-    expect(byCode.get('COORD')?.permissions).toEqual([
-      'team.view',
-      'team.manage',
-      'audit.view',
-      'customer.view',
-      'contact.manage',
-      'equipment.view',
-      'email.handle',
-    ]);
-    expect(byCode.get('TEAM_LEAD')?.permissions).toEqual(['team.view']);
-    expect(byCode.get('ENG')?.permissions).toEqual([]);
-    expect(byCode.get('CUSTOMER_SIGNER')?.permissions).toEqual([]);
-    expect(byCode.get('ADMIN')?.created_at).toMatch(/\+07:00$/);
+    expectSafeEqual(
+      byCode.get('ADMIN')?.permissions,
+      [...PERMISSIONS],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('COORD')?.permissions,
+      [
+        'team.view',
+        'team.manage',
+        'audit.view',
+        'customer.view',
+        'contact.manage',
+        'equipment.view',
+        'email.handle',
+      ],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('TEAM_LEAD')?.permissions,
+      ['team.view'],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('ENG')?.permissions,
+      [],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      byCode.get('CUSTOMER_SIGNER')?.permissions,
+      [],
+      'byCode.get .permissions must match the expected value (value withheld)',
+    );
+    const createdAt = byCode.get('ADMIN')?.created_at;
+    expectSafe(
+      typeof createdAt === 'string' && /\+07:00$/.test(createdAt),
+      'byCode.get .created_at must match the expected value (value withheld)',
+    );
 
     // Verify ADMIN has zero rows in role_permission table (implicit all permissions)
     const adminRole = byCode.get('ADMIN');
@@ -109,7 +135,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       .select()
       .from(rolePermissions)
       .where(eq(rolePermissions.role_id, adminRole!.id));
-    expect(adminPermRows).toHaveLength(0);
+    expectSafeEqual(adminPermRows, [], 'ADMIN must have no role_permission row');
   });
 
   it('rejects non-admin roles calling /roles endpoints with 403 FORBIDDEN', async () => {
@@ -118,7 +144,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     for (const user of [coordUser, engUser, signerUser]) {
       const getRes = await request(server).get('/api/v1/roles').set('Cookie', user.cookie);
       expect(getRes.status).toBe(403);
-      expect(getRes.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        getRes.body,
+        { code: 'FORBIDDEN' },
+        'getRes body must match the expected value (body withheld)',
+      );
 
       const postRes = await request(server)
         .post('/api/v1/roles')
@@ -126,7 +156,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         .set('X-CSRF-Token', user.csrfToken)
         .send({ code: 'NO_ACCESS', name_vi: 'A', name_en: 'A', permissions: [] });
       expect(postRes.status).toBe(403);
-      expect(postRes.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        postRes.body,
+        { code: 'FORBIDDEN' },
+        'postRes body must match the expected value (body withheld)',
+      );
     }
   });
 
@@ -138,7 +172,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       .get('/api/v1/test-rbac-probe/sla-only')
       .set('Cookie', coordUser.cookie);
     expect(beforeSla.status).toBe(403);
-    expect(beforeSla.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      beforeSla.body,
+      { code: 'FORBIDDEN' },
+      'beforeSla body must match the expected value (body withheld)',
+    );
 
     const beforeOr = await request(server)
       .get('/api/v1/test-rbac-probe/sla-or-audit')
@@ -185,14 +223,21 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', coordRole!.id),
       });
     expect(addRes.status).toBe(200);
-    expect((addRes.body as { permissions: string[] }).permissions).toContain('sla.manage');
+    expectSafe(
+      (addRes.body as { permissions: string[] }).permissions.includes('sla.manage'),
+      'added permission must be returned (value withheld)',
+    );
 
     // Without re-login, existing COORD session can now call sla-only!
     const afterAdd = await request(server)
       .get('/api/v1/test-rbac-probe/sla-only')
       .set('Cookie', coordUser.cookie);
     expect(afterAdd.status).toBe(200);
-    expect(afterAdd.body).toEqual({ ok: true });
+    expectSafeEqual(
+      afterAdd.body,
+      { ok: true },
+      'afterAdd body must equal the expected value (body withheld)',
+    );
 
     const expectedCoordBasePerms = [
       'team.view',
@@ -219,12 +264,26 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     const addPermAudits = roleAuditsAfterAdd.filter(
       (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
     );
-    expect(addPermAudits).toHaveLength(1);
+    expect(addPermAudits.length).toBe(1);
     const addPermAudit = addPermAudits[0]!;
-    expect(addPermAudit.old_value).not.toBeNull();
-    expect(addPermAudit.new_value).not.toBeNull();
-    expect(JSON.parse(addPermAudit.old_value!)).toEqual(expectedCoordBasePerms);
-    expect(JSON.parse(addPermAudit.new_value!)).toEqual(expectedCoordWithSlaPerms);
+    expectSafe(
+      !Object.is(addPermAudit.old_value, null),
+      'addPermAudit.old_value must match the expected value (value withheld)',
+    );
+    expectSafe(
+      !Object.is(addPermAudit.new_value, null),
+      'addPermAudit.new_value must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      parseAuditJson(addPermAudit.old_value),
+      expectedCoordBasePerms,
+      'role add-permission audit old_value must match base permissions',
+    );
+    expectSafeEqual(
+      parseAuditJson(addPermAudit.new_value),
+      expectedCoordWithSlaPerms,
+      'role add-permission audit new_value must match updated permissions',
+    );
 
     // Remove sla.manage again -> immediately denied on the same session
     const removeRes = await request(server)
@@ -256,18 +315,36 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     const permAudits = roleAuditsAfterRemove.filter(
       (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
     );
-    expect(permAudits).toHaveLength(2);
+    expect(permAudits.length).toBe(2);
     const removePermAudit = permAudits[1]!;
-    expect(removePermAudit.old_value).not.toBeNull();
-    expect(removePermAudit.new_value).not.toBeNull();
-    expect(JSON.parse(removePermAudit.old_value!)).toEqual(expectedCoordWithSlaPerms);
-    expect(JSON.parse(removePermAudit.new_value!)).toEqual(expectedCoordBasePerms);
+    expectSafe(
+      !Object.is(removePermAudit.old_value, null),
+      'removePermAudit.old_value must match the expected value (value withheld)',
+    );
+    expectSafe(
+      !Object.is(removePermAudit.new_value, null),
+      'removePermAudit.new_value must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      parseAuditJson(removePermAudit.old_value),
+      expectedCoordWithSlaPerms,
+      'role remove-permission audit old_value must match prior permissions',
+    );
+    expectSafeEqual(
+      parseAuditJson(removePermAudit.new_value),
+      expectedCoordBasePerms,
+      'role remove-permission audit new_value must match base permissions',
+    );
 
     const afterRemove = await request(server)
       .get('/api/v1/test-rbac-probe/sla-only')
       .set('Cookie', coordUser.cookie);
     expect(afterRemove.status).toBe(403);
-    expect(afterRemove.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      afterRemove.body,
+      { code: 'FORBIDDEN' },
+      'afterRemove body must match the expected value (body withheld)',
+    );
   });
 
   it('rejects unknown permissions with 400 and protects ADMIN from modification with 422 ROLE_PROTECTED', async () => {
@@ -291,7 +368,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         permissions: ['x.y'],
       });
     expect(badPerm.status).toBe(400);
-    expect(badPerm.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      badPerm.body,
+      { code: 'VALIDATION_FAILED' },
+      'badPerm body must match the expected value (body withheld)',
+    );
 
     const editAdmin = await request(server)
       .put(`/api/v1/roles/${adminRole!.id}`)
@@ -304,7 +385,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', adminRole!.id),
       });
     expect(editAdmin.status).toBe(422);
-    expect(editAdmin.body).toMatchObject({ code: 'ROLE_PROTECTED' });
+    expectSafeMatch(
+      editAdmin.body,
+      { code: 'ROLE_PROTECTED' },
+      'editAdmin body must match the expected value (body withheld)',
+    );
   });
 
   it('creates custom role with audit_log, rejects duplicate code with 409, and rejects changing code on PUT', async () => {
@@ -321,12 +406,16 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         permissions: ['audit.view', 'equipment.view', 'audit.view'],
       });
     expect(createRes.status).toBe(201);
-    expect(createRes.body).toMatchObject({
-      code: 'REPORT_VIEWER',
-      name_vi: 'Xem báo cáo',
-      name_en: 'Report Viewer',
-      permissions: ['audit.view', 'equipment.view'],
-    });
+    expectSafeMatch(
+      createRes.body,
+      {
+        code: 'REPORT_VIEWER',
+        name_vi: 'Xem báo cáo',
+        name_en: 'Report Viewer',
+        permissions: ['audit.view', 'equipment.view'],
+      },
+      'createRes body must match the expected value (body withheld)',
+    );
     const createdId = (createRes.body as { id: number }).id;
 
     // Duplicate code -> 409 CONFLICT with details.field = 'code'
@@ -341,10 +430,14 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         permissions: [],
       });
     expect(dupRes.status).toBe(409);
-    expect(dupRes.body).toMatchObject({
-      code: 'CONFLICT',
-      details: { field: 'code' },
-    });
+    expectSafeMatch(
+      dupRes.body,
+      {
+        code: 'CONFLICT',
+        details: { field: 'code' },
+      },
+      'dupRes body must match the expected value (body withheld)',
+    );
 
     // Attempting to send code on PUT -> 400 (strictObject)
     const putCodeRes = await request(server)
@@ -359,7 +452,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', createdId),
       });
     expect(putCodeRes.status).toBe(400);
-    expect(putCodeRes.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      putCodeRes.body,
+      { code: 'VALIDATION_FAILED' },
+      'putCodeRes body must match the expected value (body withheld)',
+    );
 
     // Unknown id -> 404
     const notFoundRes = await request(server)
@@ -373,7 +470,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: 1,
       });
     expect(notFoundRes.status).toBe(404);
-    expect(notFoundRes.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      notFoundRes.body,
+      { code: 'NOT_FOUND' },
+      'notFoundRes body must match the expected value (body withheld)',
+    );
 
     // Audit log recorded creation
     const audits = await testApp.db
@@ -426,7 +527,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         permissions: ['audit.view', 'settings.manage'],
       });
     expect(createEscalate.status).toBe(403);
-    expect(createEscalate.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      createEscalate.body,
+      { code: 'FORBIDDEN' },
+      'createEscalate body must match the expected value (body withheld)',
+    );
 
     // CAN create a role whose permissions are a subset of caller's permissions -> 201
     const createSubset = await request(server)
@@ -454,7 +559,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', subsetRoleId),
       });
     expect(putEscalate.status).toBe(403);
-    expect(putEscalate.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      putEscalate.body,
+      { code: 'FORBIDDEN' },
+      'putEscalate body must match the expected value (body withheld)',
+    );
 
     // Cannot edit a role that the caller themselves currently holds -> 403
     const editOwnRole = await request(server)
@@ -468,7 +577,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', delegatedRoleId),
       });
     expect(editOwnRole.status).toBe(403);
-    expect(editOwnRole.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      editOwnRole.body,
+      { code: 'FORBIDDEN' },
+      'editOwnRole body must match the expected value (body withheld)',
+    );
   });
 
   it('locks CUSTOMER_SIGNER permissions with 422 ROLE_PROTECTED (after 403 check) while allowing name updates', async () => {
@@ -498,19 +611,26 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', signerRole!.id),
       });
     expect(addPermRes.status).toBe(422);
-    expect(addPermRes.body).toMatchObject({ code: 'ROLE_PROTECTED' });
+    expectSafeMatch(
+      addPermRes.body,
+      { code: 'ROLE_PROTECTED' },
+      'addPermRes body must match the expected value (body withheld)',
+    );
 
     const signerPermRows = await testApp.db
       .select()
       .from(rolePermissions)
       .where(eq(rolePermissions.role_id, signerRole!.id));
-    expect(signerPermRows).toHaveLength(0);
+    expectSafeEqual(signerPermRows, [], 'CUSTOMER_SIGNER must have no role_permission row');
 
     const auditsAfterRejected = await testApp.db
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'role'));
-    expect(auditsAfterRejected).toHaveLength(auditsBefore.length);
+    expectSafe(
+      auditsAfterRejected.length === auditsBefore.length,
+      'rejected role update must not add an audit row',
+    );
 
     // Non-ADMIN role.manage caller lacking customer.view gets 403 FORBIDDEN (checked before 422 ROLE_PROTECTED)
     const narrowRoleRes = await request(server)
@@ -542,7 +662,11 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', signerRole!.id),
       });
     expect(forbiddenFirst.status).toBe(403);
-    expect(forbiddenFirst.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      forbiddenFirst.body,
+      { code: 'FORBIDDEN' },
+      'forbiddenFirst body must match the expected value (body withheld)',
+    );
 
     // Updating only name_vi/name_en with permissions: [] succeeds with 200 and writes audit_log
     const renameRes = await request(server)
@@ -556,12 +680,16 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         base_version: await versionOf(testApp.db, 'role', signerRole!.id),
       });
     expect(renameRes.status).toBe(200);
-    expect(renameRes.body).toMatchObject({
-      code: 'CUSTOMER_SIGNER',
-      name_vi: 'Đại diện khách hàng ký',
-      name_en: 'Customer Signer Updated',
-      permissions: [],
-    });
+    expectSafeMatch(
+      renameRes.body,
+      {
+        code: 'CUSTOMER_SIGNER',
+        name_vi: 'Đại diện khách hàng ký',
+        name_en: 'Customer Signer Updated',
+        permissions: [],
+      },
+      'renameRes body must match the expected value (body withheld)',
+    );
 
     const roleAuditsAfterRename = await testApp.db
       .select()

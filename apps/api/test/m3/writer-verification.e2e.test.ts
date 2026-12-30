@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import * as cryptoModule from '../../src/common/crypto.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import {
@@ -36,6 +37,7 @@ import {
   runWriterFirstRace,
   waitForBlockedByPid,
 } from '../helpers/writer-verification.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 const BIOS_VALUE_BASE = ['bios', 'test', '1'].join('-');
 const BIOS_VALUE_NEW = ['bios', 'test', '2'].join('-');
@@ -209,14 +211,14 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       .select()
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, baseEqId));
-    expect(links).toHaveLength(0);
+    expectSafeEqual(links, [], 'rejected writer must leave no equipment_contact link');
 
     const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
       entity: 'equipment_contact',
       entityId: String(baseEqId),
       userId: m3Writer.id,
     });
-    expect(audits).toHaveLength(0);
+    expectSafeEqual(audits, [], 'rejected writer must not add an audit row (contact attach)');
   });
 
   describe.runIf(HAS_POSTGRES)('PostgreSQL real concurrency races (M3 & GET BIOS)', () => {
@@ -260,13 +262,16 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
 
       expect(res.status).toBe(404);
       const [row] = await testApp.db.select().from(equipment).where(eq(equipment.id, baseEqId));
-      expect(row?.terminal_no).toBeNull();
+      expectSafe(
+        Object.is(row?.terminal_no, null),
+        'row.terminal_no must match the expected value (value withheld)',
+      );
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'equipment',
         entityId: String(baseEqId),
         userId: actor.id,
       });
-      expect(audits).toHaveLength(0);
+      expectSafeEqual(audits, [], 'rejected writer must not add an audit row (terminal update)');
     });
 
     it('revoke-first (GET BIOS permission revoked): blocks on role lock, returns 403 BEFORE decryptSecret and writes zero BIOS_PASSWORD_VIEWED audit', async () => {
@@ -317,7 +322,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           entityId: String(baseEqId),
           userId: actor.id,
         });
-        expect(audits).toHaveLength(0);
+        expectSafeEqual(audits, [], 'rejected writer must not add an audit row (BIOS read)');
       } finally {
         decryptSpy.mockRestore();
       }
@@ -360,7 +365,11 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           entityId: String(baseEqId),
           userId: actor.id,
         });
-        expect(audits).toHaveLength(0);
+        expectSafeEqual(
+          audits,
+          [],
+          'rejected writer must not add an audit row (BIOS read after revoke)',
+        );
       } finally {
         decryptSpy.mockRestore();
       }
@@ -535,23 +544,13 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       const triggerRollback = Promise.withResolvers<void>();
 
       const spy = vi.spyOn(auditService, 'write').mockImplementationOnce(async (tx) => {
-        let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
         try {
           const pid = await getBackendPid(tx);
           afterInsertPid.resolve(pid);
-          await Promise.race([
-            triggerRollback.promise,
-            new Promise<void>((resolve) => {
-              fallbackTimer = setTimeout(resolve, 6000);
-            }),
-          ]);
+          await awaitWithTimeout(triggerRollback.promise, 6000, 'triggerRollback');
         } catch (err) {
           afterInsertPid.reject(err);
           throw err;
-        } finally {
-          if (fallbackTimer !== undefined) {
-            clearTimeout(fallbackTimer);
-          }
         }
         throw new Error('Simulated post-insert rollback failure');
       });
@@ -621,7 +620,10 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         if (revokeRes.status !== 200) {
           throw new Error(`Expected revocation HTTP 200, got HTTP ${revokeRes.status}`);
         }
-        expect(revokerWaiter).not.toBeNull();
+        expectSafe(
+          !Object.is(revokerWaiter, null),
+          'revokerWaiter must match the expected value (value withheld)',
+        );
         expect(writeRes.status).toBe(500);
       } finally {
         revokeDone = true;
@@ -638,14 +640,14 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .select()
         .from(equipmentContacts)
         .where(eq(equipmentContacts.equipment_id, eqId));
-      expect(links).toHaveLength(0);
+      expectSafeEqual(links, [], 'rolled back writer must leave no equipment_contact link');
 
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'equipment_contact',
         entityId: String(eqId),
         userId: actor.id,
       });
-      expect(audits).toHaveLength(0);
+      expectSafeEqual(audits, [], 'rolled back writer must not add an audit row');
 
       const followUp = await request(server)
         .put(`/api/v1/equipment/${eqId}/contacts`)

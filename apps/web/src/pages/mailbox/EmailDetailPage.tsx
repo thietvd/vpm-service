@@ -10,7 +10,14 @@ import type {
   UpdateEmailManualInput,
 } from '@vpm/shared';
 import type { TFunction } from 'i18next';
-import { useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { isStaleVersionError } from '../../api/stale-version';
@@ -18,7 +25,12 @@ import { AdminAlert, type AdminAlertVariant } from '../../components/admin/Admin
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { useMailMarks } from '../../queries/mail-marks';
+import {
+  getRevocations,
+  subscribeMailHidden,
+  useMailMarks,
+  useRevocations,
+} from '../../queries/mail-marks';
 import {
   dropEquipmentSearches,
   hidesMore,
@@ -90,8 +102,10 @@ interface EmailModal {
 
 /** Kết quả của lệnh vừa xong, để báo trên trang. */
 type Notice =
-  | { kind: 'saved' | 'ignored' | 'handledElsewhere' | 'dataHidden' }
+  | { kind: 'saved' | 'ignored' | 'handledElsewhere' | 'dataHidden' | 'scopeChanged' }
   | { kind: 'reprocessed'; state: string; reason: string | null }
+  /** Chạy lại xong nhưng thư đã bị từ chối hoặc ẩn: không giữ `state`, `reason` của thư. */
+  | { kind: 'reprocessedHidden' }
   | { kind: 'error'; error: unknown };
 
 function EmailDetail({ emailId }: { emailId: number }) {
@@ -109,8 +123,29 @@ function EmailDetail({ emailId }: { emailId: number }) {
     scopeGenAtRender,
     emailId,
   );
+  const revocations = useRevocations(userId);
+  const [seenMailsRevoked, setSeenMailsRevoked] = useState(() => revocations.mails);
+  const [seenDeniedRevoked, setSeenDeniedRevoked] = useState(() => revocations.denied);
+  const isMailAllowedNow = () => getRevocations(userId).mails === seenMailsRevoked;
 
-  const denied = useDeniedQuery(detailKey);
+  const [isSourceOpen, setIsSourceOpen] = useState(false);
+  const [modal, setModal] = useState<EmailModal | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [pending, setPending] = useState<EmailAction | null>(null);
+  /** Hộp có thể đã bị đóng khi lệnh ghi đang chờ, nên lúc có kết quả phải xem lại. */
+  const isModalOpenRef = useRef(false);
+  /** Tăng mỗi lần thư bị từ chối hoặc ẩn. Bấm thử lại xóa `isDenied` nhưng không giảm số này. */
+  const deniedSeqRef = useRef(0);
+
+  const onDetailDenied = useCallback(() => {
+    deniedSeqRef.current += 1;
+    isModalOpenRef.current = false;
+    setModal(null);
+    setIsSourceOpen(false);
+    setNotice(null);
+  }, []);
+
+  const denied = useDeniedQuery(detailKey, onDetailDenied);
   const isDenied = denied.deniedError !== null || hidden !== null;
   const emailQuery = useEmailMessage(emailId, !isDenied);
   const source = toSourceState(emailQuery, denied);
@@ -121,10 +156,21 @@ function EmailDetail({ emailId }: { emailId: number }) {
     pick: (data) => data,
   });
 
-  const [isSourceOpen, setIsSourceOpen] = useState(false);
-  const [modal, setModal] = useState<EmailModal | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [pending, setPending] = useState<EmailAction | null>(null);
+  useLayoutEffect(() => {
+    return subscribeMailHidden((event) => {
+      if (
+        event.userId === userId &&
+        event.scope === scopeGenAtRender &&
+        event.emailId === emailId
+      ) {
+        deniedSeqRef.current += 1;
+        isModalOpenRef.current = false;
+        setModal(null);
+        setIsSourceOpen(false);
+        setNotice(null);
+      }
+    });
+  }, [userId, scopeGenAtRender, emailId]);
   /**
    * Máy chủ đã báo bản đang hiện là cũ: khóa ba nút tới khi có bản GET mới. Dấu và việc làm cũ cache
    * được đặt cùng lúc, nên bản GET xong từ trước dấu không còn là `ready`.
@@ -136,11 +182,35 @@ function EmailDetail({ emailId }: { emailId: number }) {
       clearOutdated();
     }
   }, [hasFreshEmail, clearOutdated]);
-  // Thư vừa ra khỏi phạm vi: thư gốc, hộp và nháp phải mất theo, và không tự mở lại sau khi thử lại.
-  if (isDenied && (isSourceOpen || modal !== null || notice !== null)) {
+  // Quyền hoặc phạm vi xem thư thay đổi từ luồng khác (403 hoặc 404 ở EM-03):
+  // - 403 (`denied` tăng): đóng hộp, thư gốc và xóa thông báo ngay.
+  // - 404 (chỉ `mails` tăng): đóng hộp (báo `scopeChanged`) và đóng thư gốc; không có hộp thì giữ thông báo đang có.
+  if (revocations.mails > seenMailsRevoked) {
+    const isDeniedBump = revocations.denied > seenDeniedRevoked;
+    setSeenMailsRevoked(revocations.mails);
+    if (isDeniedBump) {
+      setSeenDeniedRevoked(revocations.denied);
+    }
+    if (isSourceOpen) {
+      setIsSourceOpen(false);
+    }
+    if (modal !== null) {
+      setModal(null);
+    }
+    if (isDeniedBump) {
+      if (notice !== null) {
+        setNotice(null);
+      }
+    } else if (modal !== null) {
+      setNotice({ kind: 'scopeChanged' });
+    }
+  }
+  // Thư vừa ra khỏi phạm vi: thư gốc và hộp luôn đóng mỗi khi `isDenied`.
+  // Thông báo cũ đã được xóa ngay lúc sự kiện từ chối/ẩn tới (trong `onDetailDenied` và
+  // `subscribeMailHidden`), nên kết quả lệnh đặt sau sự kiện đó luôn được giữ dù React gộp cập nhật.
+  if (isDenied && (isSourceOpen || modal !== null)) {
     setIsSourceOpen(false);
     setModal(null);
-    setNotice(null);
   }
   if (modal !== null && email !== undefined && hidesMore(modal.base, email)) {
     setModal(null);
@@ -176,8 +246,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
   const openSeqRef = useRef(0);
-  /** Hộp có thể đã bị đóng khi lệnh ghi đang chờ, nên lúc có kết quả phải xem lại. */
-  const isModalOpenRef = useRef(false);
   useInsertionEffect(() => {
     isModalOpenRef.current = modal !== null;
   }, [modal]);
@@ -197,7 +265,13 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const openModal = (kind: EmailModal['kind'], base: EmailDetailDto) => {
     openSeqRef.current += 1;
     setNotice(null);
-    setModal({ kind, openSeq: openSeqRef.current, base, hasConflict: false, error: null });
+    setModal({
+      kind,
+      openSeq: openSeqRef.current,
+      base,
+      hasConflict: false,
+      error: null,
+    });
   };
   const closeModal = () => {
     if (!submittingRef.current) {
@@ -211,7 +285,11 @@ function EmailDetail({ emailId }: { emailId: number }) {
       return;
     }
     const hasConflict = isStaleVersionError(error);
-    if (!isModalOpenRef.current || (isOutdatedMailError(error) && !hasConflict)) {
+    if (
+      !isModalOpenRef.current ||
+      !isMailAllowedNow() ||
+      (isOutdatedMailError(error) && !hasConflict)
+    ) {
       setModal(null);
       setNotice({ kind: 'error', error });
     } else {
@@ -227,11 +305,17 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const run = async (
     action: EmailAction,
     send: (expectedScope: number) => Promise<ScopedWriteResult<EmailActionResultDto>>,
-    noticeOf: (saved: EmailDetailDto) => Notice,
+    noticeOf: (saved: EmailDetailDto, wasDenied: boolean) => Notice,
   ): Promise<void> => {
     const expectedScope = scopeGenAtRender;
-    // Bị từ chối thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
-    if (submittingRef.current || queryClient.getQueryData(detailKey) === undefined) {
+    const sentDenied = getRevocations(userId).denied;
+    const sentDeniedSeq = deniedSeqRef.current;
+    // Bị từ chối hoặc phạm vi vừa đổi thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
+    if (
+      submittingRef.current ||
+      queryClient.getQueryData(detailKey) === undefined ||
+      !isMailAllowedNow()
+    ) {
       return;
     }
     submittingRef.current = true;
@@ -240,7 +324,11 @@ function EmailDetail({ emailId }: { emailId: number }) {
     setModal((prev) => (prev === null ? prev : { ...prev, error: null }));
     try {
       const result = await send(expectedScope);
-      if (!mountedRef.current || deps.getScopeGeneration() !== expectedScope) {
+      if (
+        !mountedRef.current ||
+        deps.getScopeGeneration() !== expectedScope ||
+        getRevocations(userId).denied !== sentDenied
+      ) {
         return;
       }
       if (result.status === 'succeeded') {
@@ -249,7 +337,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
           announceLeftScope({ userId, scope: expectedScope });
           returnToList();
         } else {
-          setNotice(noticeOf(result.data.email));
+          setNotice(noticeOf(result.data.email, deniedSeqRef.current !== sentDeniedSeq));
         }
       } else if (result.status === 'error') {
         handleError(result.error);
@@ -278,7 +366,10 @@ function EmailDetail({ emailId }: { emailId: number }) {
     void run(
       'REPROCESS',
       (expectedScope) => actions.reprocess({ expectedScope }),
-      ({ state, reason }) => ({ kind: 'reprocessed', state, reason }),
+      // `state`, `reason` là dữ liệu của thư: thư từng bị từ chối hoặc ẩn trong lúc chờ thì không giữ,
+      // kể cả khi người dùng đã bấm thử lại. Bị từ chối sau lúc này thì thông báo bị xóa ngay.
+      ({ state, reason }, wasDenied) =>
+        wasDenied ? { kind: 'reprocessedHidden' } : { kind: 'reprocessed', state, reason },
     );
 
   const handleLoadLatest = (record: EmailDetailDto) => {
@@ -506,7 +597,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
         }
       >
         {email.has_source && isSourceOpen ? (
-          <EmailSourcePanel emailId={emailId} />
+          <EmailSourcePanel emailId={emailId} isAllowedNow={isMailAllowedNow} />
         ) : (
           <Text size="sm" c={tokens.colors.muted}>
             {t(`mailbox:detail.source.${sourceNote}`)}
@@ -519,6 +610,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
           key={modal.openSeq}
           base={modal.base}
           error={modal.error}
+          isMailAllowedNow={isMailAllowedNow}
           {...modalProps}
           onSubmit={saveManual}
         />
@@ -567,11 +659,14 @@ function noticeView(t: TFunction, notice: Notice): { variant: AdminAlertVariant;
       return { variant: 'success', text: t(`mailbox:actions.notice.${notice.kind}`) };
     case 'handledElsewhere':
     case 'dataHidden':
+    case 'scopeChanged':
       return { variant: 'warning', text: t(`mailbox:actions.notice.${notice.kind}`) };
     case 'error':
       return { variant: 'danger', text: translateApiError(t, notice.error) };
     case 'reprocessed':
       return reprocessedView(t, notice);
+    case 'reprocessedHidden':
+      return { variant: 'warning', text: `${t('mailbox:actions.notice.reprocessed.other')}.` };
   }
 }
 

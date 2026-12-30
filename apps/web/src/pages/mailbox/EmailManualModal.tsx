@@ -41,16 +41,21 @@ const formOf = (base: EmailDetailDto): ModalForm => ({
   picked: base.manual?.equipment ?? null,
 });
 
+export interface EmailManualModalProps extends EmailModalProps<UpdateEmailManualInput> {
+  isMailAllowedNow?: () => boolean;
+}
+
 export function EmailManualModal({
   base,
   isSubmitting,
   isLocked,
   error,
   conflict,
+  isMailAllowedNow,
   onLoadLatest,
   onClose,
   onSubmit,
-}: EmailModalProps<UpdateEmailManualInput>) {
+}: EmailManualModalProps) {
   const { t } = useTranslation(['mailbox', 'customers']);
   const [stored, setForm] = useState<ModalForm>(() => formOf(base));
   // `base` chỉ đổi khi người dùng bấm "Tải bản mới", lúc đó nháp cũ bị thay.
@@ -62,7 +67,11 @@ export function EmailManualModal({
   const errors = useFieldErrors(MANUAL_FIELDS, error, {
     codeToField: { EMAIL_EQUIPMENT_INVALID: 'equipment_id' },
   });
-  const search = useEquipmentSearch(base.customer?.id ?? null, base.parsed?.terminal_no ?? null);
+  const search = useEquipmentSearch(
+    base.customer?.id ?? null,
+    base.parsed?.terminal_no ?? null,
+    isMailAllowedNow,
+  );
   // Không chọn được máy thì gửi lại máy đang có, nên cũng hiện đúng máy đó.
   const picked = search.isAllowed ? form.picked : (base.manual?.equipment ?? null);
   const timeRef = useRef<HTMLInputElement>(null);

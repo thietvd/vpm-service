@@ -1,10 +1,12 @@
 import { asc, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../web/test/helpers/safe-expect.js';
 import { actorFrom, callerFrom, loginClientType } from '../src/common/request-context.js';
 import { auditDiff } from '../src/modules/m1-platform/core/audit-diff.js';
 import { AuditService } from '../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../src/modules/m1-platform/schema.js';
 import { createTestDb, type TestDb } from './helpers/test-db.js';
+import { expectSafe } from '../../web/e2e/helpers-core.js';
 
 describe('auditDiff', () => {
   it('emits one row per non-null field on create and ignores metadata fields', () => {
@@ -18,15 +20,19 @@ describe('auditDiff', () => {
       updated_by: 1,
     });
 
-    expect(rows).toEqual([
-      {
-        entity: 'customer',
-        entity_id: '7',
-        field: 'name',
-        old_value: null,
-        new_value: 'A',
-      },
-    ]);
+    expectSafeEqual(
+      rows,
+      [
+        {
+          entity: 'customer',
+          entity_id: '7',
+          field: 'name',
+          old_value: null,
+          new_value: 'A',
+        },
+      ],
+      'auditDiff create must emit expected name row',
+    );
   });
 
   it('always masks password_hash and bios_password_enc even without secretFields, and supports extra secretFields', () => {
@@ -38,40 +44,48 @@ describe('auditDiff', () => {
       { secretFields: ['api_key'] },
     );
 
-    expect(rows).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: '1',
-        field: 'password_hash',
-        old_value: '***',
-        new_value: '***',
-      },
-      {
-        entity: 'equipment',
-        entity_id: '1',
-        field: 'bios_password_enc',
-        old_value: '***',
-        new_value: '***',
-      },
-      {
-        entity: 'equipment',
-        entity_id: '1',
-        field: 'api_key',
-        old_value: '***',
-        new_value: '***',
-      },
-    ]);
+    expectSafeEqual(
+      rows,
+      [
+        {
+          entity: 'equipment',
+          entity_id: '1',
+          field: 'password_hash',
+          old_value: '***',
+          new_value: '***',
+        },
+        {
+          entity: 'equipment',
+          entity_id: '1',
+          field: 'bios_password_enc',
+          old_value: '***',
+          new_value: '***',
+        },
+        {
+          entity: 'equipment',
+          entity_id: '1',
+          field: 'api_key',
+          old_value: '***',
+          new_value: '***',
+        },
+      ],
+      'auditDiff must mask default and extra secret fields',
+    );
 
     const defaultOnly = auditDiff('user', 2, { password_hash: 'x' }, { password_hash: 'y' });
-    expect(defaultOnly).toEqual([
-      {
-        entity: 'user',
-        entity_id: '2',
-        field: 'password_hash',
-        old_value: '***',
-        new_value: '***',
-      },
-    ]);
+    expectSafeEqual(
+      defaultOnly,
+      [
+        {
+          entity: 'user',
+          entity_id: '2',
+          field: 'password_hash',
+          old_value: '***',
+          new_value: '***',
+        },
+      ],
+      'auditDiff must mask password_hash by default',
+    );
   });
 
   it.each([
@@ -109,15 +123,19 @@ describe('auditDiff', () => {
 
   it('expects full records (omitting an existing key from after records a change to null)', () => {
     const rows = auditDiff('customer', 9, { name: 'Bank A', alias: 'BA' }, { name: 'Bank A' });
-    expect(rows).toEqual([
-      {
-        entity: 'customer',
-        entity_id: '9',
-        field: 'alias',
-        old_value: 'BA',
-        new_value: null,
-      },
-    ]);
+    expectSafeEqual(
+      rows,
+      [
+        {
+          entity: 'customer',
+          entity_id: '9',
+          field: 'alias',
+          old_value: 'BA',
+          new_value: null,
+        },
+      ],
+      'auditDiff missing key in after must record change to null',
+    );
   });
 
   it('formats Date as +07:00 ISO and objects/arrays as JSON', () => {
@@ -128,36 +146,44 @@ describe('auditDiff', () => {
       { at: new Date('2026-12-12T02:30:00Z'), tags: ['a', 'b'] },
     );
 
-    expect(rows).toEqual([
-      {
-        entity: 'ticket',
-        entity_id: '42',
-        field: 'at',
-        old_value: '2026-12-12T08:30:00+07:00',
-        new_value: '2026-12-12T09:30:00+07:00',
-      },
-      {
-        entity: 'ticket',
-        entity_id: '42',
-        field: 'tags',
-        old_value: '["a"]',
-        new_value: '["a","b"]',
-      },
-    ]);
+    expectSafeEqual(
+      rows,
+      [
+        {
+          entity: 'ticket',
+          entity_id: '42',
+          field: 'at',
+          old_value: '2026-12-12T08:30:00+07:00',
+          new_value: '2026-12-12T09:30:00+07:00',
+        },
+        {
+          entity: 'ticket',
+          entity_id: '42',
+          field: 'tags',
+          old_value: '["a"]',
+          new_value: '["a","b"]',
+        },
+      ],
+      'auditDiff must format Date as +07:00 ISO and arrays as JSON',
+    );
   });
 
   it('preserves __proto__ own-property changes in JSON values', () => {
     const before = { filters_json: JSON.parse('{"status":{"__proto__":"A"}}') as unknown };
     const after = { filters_json: JSON.parse('{"status":{"__proto__":"B"}}') as unknown };
     const rows = auditDiff('user_preference', 1, before, after);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      entity: 'user_preference',
-      entity_id: '1',
-      field: 'filters_json',
-      old_value: '{"status":{"__proto__":"A"}}',
-      new_value: '{"status":{"__proto__":"B"}}',
-    });
+    expect(rows.length).toBe(1);
+    expectSafeEqual(
+      rows[0],
+      {
+        entity: 'user_preference',
+        entity_id: '1',
+        field: 'filters_json',
+        old_value: '{"status":{"__proto__":"A"}}',
+        new_value: '{"status":{"__proto__":"B"}}',
+      },
+      'auditDiff must preserve __proto__ own-property changes',
+    );
   });
 
   it('handles deeply nested JSON arrays (~3200 levels) without throwing RangeError', () => {
@@ -168,8 +194,11 @@ describe('auditDiff', () => {
       deepB = [deepB];
     }
     const rows = auditDiff('user_preference', 2, { filters_json: deepA }, { filters_json: deepB });
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.field).toBe('filters_json');
+    expect(rows.length).toBe(1);
+    expectSafe(
+      Object.is(rows[0]?.field, 'filters_json'),
+      'rows[0].field must match the expected value (value withheld)',
+    );
   });
 });
 
@@ -221,17 +250,19 @@ describe('loginClientType, actorFrom and callerFrom', () => {
       source: 'APP',
     });
 
-    expect(
+    expectSafeEqual(
       callerFrom({
         headers: { 'x-vpm-client': 'web' },
         user: { id: 9, sessionId: 'sess-app' },
         authSession: appSession,
       }),
-    ).toEqual({
-      userId: 9,
-      sessionId: 'sess-app',
-      actor: { userId: 9, source: 'APP' },
-    });
+      {
+        userId: 9,
+        sessionId: 'sess-app',
+        actor: { userId: 9, source: 'APP' },
+      },
+      'callerFrom headers user id 9 sessionId authSession appSessio must match the expected value (value withheld)',
+    );
 
     expect(() => actorFrom({ headers: { 'x-vpm-client': 'app' }, user: { id: 9 } })).toThrow(
       expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
@@ -256,7 +287,10 @@ async function expectAppendOnlyError(promise: Promise<unknown>): Promise<void> {
   const err = caught as Error & { cause?: unknown };
   const causeMsg = err.cause instanceof Error ? err.cause.message : '';
   const combined = `${err.message}\n${causeMsg}`;
-  expect(combined).toMatch(/append-only/);
+  expectSafe(
+    typeof combined === 'string' && /append-only/.test(combined),
+    'combined must match the expected value (value withheld)',
+  );
 }
 
 describe('AuditService and audit_log append-only enforcement', () => {
@@ -285,13 +319,13 @@ describe('AuditService and audit_log append-only enforcement', () => {
           },
         ]);
         const inTxRows = await tx.select().from(auditLog);
-        expect(inTxRows).toHaveLength(2);
+        expect(inTxRows.length).toBe(2);
         throw new Error('force rollback');
       }),
     ).rejects.toThrow('force rollback');
 
     const rows = await testDb.db.select().from(auditLog);
-    expect(rows).toHaveLength(0);
+    expectSafeEqual(rows, [], 'rolled back transaction must leave no audit row');
   });
 
   it('writes rows on commit, masks default secret fields on write, and rejects UPDATE, DELETE and TRUNCATE as append-only', async () => {
@@ -309,23 +343,45 @@ describe('AuditService and audit_log append-only enforcement', () => {
     });
 
     const rows = await testDb.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({
-      entity: 'customer',
-      entity_id: '11',
-      field: 'name',
-      old_value: null,
-      new_value: 'B',
-      user_id: 1,
-      source: 'SYSTEM',
-    });
-    expect(rows[1]).toMatchObject({
-      entity: 'user',
-      entity_id: '1',
-      field: 'password_hash',
-      old_value: '***',
-      new_value: '***',
-    });
+    expect(rows.length).toBe(2);
+    expectSafeEqual(
+      rows[0] && {
+        entity: rows[0].entity,
+        entity_id: rows[0].entity_id,
+        field: rows[0].field,
+        old_value: rows[0].old_value,
+        new_value: rows[0].new_value,
+        user_id: rows[0].user_id,
+        source: rows[0].source,
+      },
+      {
+        entity: 'customer',
+        entity_id: '11',
+        field: 'name',
+        old_value: null,
+        new_value: 'B',
+        user_id: 1,
+        source: 'SYSTEM',
+      },
+      'committed audit row 0 must match expected customer name change',
+    );
+    expectSafeEqual(
+      rows[1] && {
+        entity: rows[1].entity,
+        entity_id: rows[1].entity_id,
+        field: rows[1].field,
+        old_value: rows[1].old_value,
+        new_value: rows[1].new_value,
+      },
+      {
+        entity: 'user',
+        entity_id: '1',
+        field: 'password_hash',
+        old_value: '***',
+        new_value: '***',
+      },
+      'committed audit row 1 must mask password_hash',
+    );
 
     await expectAppendOnlyError(
       testDb.owner!.db.execute(sql`UPDATE audit_log SET new_value = 'tampered'`),

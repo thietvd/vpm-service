@@ -35,4 +35,7 @@ export default defineConfig({
     },
     conditions: ['@vpm/source'],
   },
+  test: {
+    setupFiles: [path.resolve(import.meta.dirname, './test/setup/safe-request.ts')],
+  },
 });

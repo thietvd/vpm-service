@@ -4,6 +4,7 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
@@ -21,7 +22,11 @@ import { SettingsService } from '../../src/modules/m1-platform/core/settings.ser
 import { systemSettings, userSessions, users } from '../../src/modules/m1-platform/schema.js';
 import { SETTINGS_TX_TIMEOUT_MS } from '../../src/modules/m1-platform/settings-write.service.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
-import { expectSafeErrorCode, isExactErrorBody } from '../helpers/auth-assertions.js';
+import {
+  expectSafeErrorCode,
+  isExactErrorBody,
+  expectSafeMatch,
+} from '../helpers/auth-assertions.js';
 import { assignRolesToUser, createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -706,9 +711,13 @@ describe(
 
       const saveRes = await putSettings(selfAdmin, { 'auth.session_absolute_hours': 4 });
       expect(saveRes.status).toBe(200);
-      expect(saveRes.body).toMatchObject({
-        'auth.session_absolute_hours': { value: 4, default: 12 },
-      });
+      expectSafeMatch(
+        saveRes.body,
+        {
+          'auth.session_absolute_hours': { value: 4, default: 12 },
+        },
+        'saveRes body must match the expected value (body withheld)',
+      );
 
       expect((await getRevokedAt(selfAdmin.sessionId))?.getTime()).toBe(nowMs);
       const nextRes = await getMe(selfAdmin.cookie);
@@ -780,10 +789,14 @@ describe(
       // Verify BOTH setting values were persisted by reading GET /api/v1/settings back
       const readBack = await getSettings(dualAdmin);
       expect(readBack.status).toBe(200);
-      expect(readBack.body).toMatchObject({
-        'auth.session_idle_minutes': { value: 60, default: 30 },
-        'auth.session_absolute_hours': { value: 4, default: 12 },
-      });
+      expectSafeMatch(
+        readBack.body,
+        {
+          'auth.session_idle_minutes': { value: 60, default: 30 },
+          'auth.session_absolute_hours': { value: 4, default: 12 },
+        },
+        'readBack body must match the expected value (body withheld)',
+      );
     });
 
     it('S1 & S2 (SQL order & READ COMMITTED): first query sets transaction_timeout=60000ms, then lock_timeout, M1_SETTINGS_WRITE, verifyWriterInTx, and FOR UPDATE SKIP LOCKED', async () => {
@@ -839,18 +852,32 @@ describe(
       }
 
       // S1: transaction must be READ COMMITTED
-      expect(txIsolation).toBe('read committed');
+      expectSafe(
+        Object.is(txIsolation, 'read committed'),
+        'txIsolation must match the expected value (value withheld)',
+      );
 
       // S2 & B5: VERY FIRST statement of SettingsWriteService.update tx must be local transaction_timeout = '60000ms'
       expect(captured.length).toBeGreaterThan(0);
-      expect(captured[0]!.query).toMatch(/set_config\('transaction_timeout',\s*\$1,\s*true\)/i);
-      expect(captured[0]!.setConfigVal).toBe('60000ms');
+      expectSafe(
+        typeof captured[0]!.query === 'string' &&
+          /set_config\('transaction_timeout',\s*\$1,\s*true\)/i.test(captured[0]!.query),
+        'captured[0] .query must match the expected value (value withheld)',
+      );
+      expectSafe(
+        Object.is(captured[0]!.setConfigVal, '60000ms'),
+        'captured[0] .setConfigVal must match the expected value (value withheld)',
+      );
 
       // B5: transaction_timeout is transaction-local (`true`), so after commit it returns to '0'
       const afterTimeoutRes = await testApp.db.execute(sql`SHOW transaction_timeout`);
-      expect(
-        extractRows<{ transaction_timeout: string }>(afterTimeoutRes)[0]?.transaction_timeout,
-      ).toBe('0');
+      expectSafe(
+        Object.is(
+          extractRows<{ transaction_timeout: string }>(afterTimeoutRes)[0]?.transaction_timeout,
+          '0',
+        ),
+        'extractRows transaction_timeout string afterTimeoutRes [0].t must match the expected value (value withheld)',
+      );
 
       const lockTimeoutIdx = captured.findIndex((e) => /set_config\('lock_timeout'/i.test(e.query));
       const settingsLockIdx = captured.findIndex((e) => /pg_advisory_xact_lock\(/i.test(e.query));
@@ -874,7 +901,11 @@ describe(
 
       expect(lockTimeoutIdx).toBe(1);
       expect(settingsLockIdx).toBeGreaterThan(lockTimeoutIdx);
-      expect(captured[settingsLockIdx]!.advisory).toEqual([1003, 0]);
+      expectSafeEqual(
+        captured[settingsLockIdx]!.advisory,
+        [1003, 0],
+        'captured[settingsLockIdx] .advisory must match the expected value (value withheld)',
+      );
       expect(userShareIdx).toBeGreaterThan(settingsLockIdx);
       expect(sessionUpdateIdx).toBeGreaterThan(userShareIdx);
       // Both idle and absolute revocations must use lockSessionsUnqueued (FOR UPDATE SKIP LOCKED)
@@ -902,17 +933,29 @@ describe(
             .send({ username: user.username, password: user.password }),
         );
         expect(okRes.status).toBe(200);
-        expect(txTraces).toHaveLength(1);
+        expect(txTraces.length).toBe(1);
         expect(txTraces[0]!.length).toBeGreaterThan(0);
-        expect(txTraces[0]![0]!.query.trim()).toMatch(
-          /^SELECT\s+set_config\('transaction_timeout',\s*\$1,\s*true\)$/i,
+        expectSafe(
+          typeof txTraces[0]![0]!.query.trim() === 'string' &&
+            /^SELECT\s+set_config\('transaction_timeout',\s*\$1,\s*true\)$/i.test(
+              txTraces[0]![0]!.query.trim(),
+            ),
+          'txTraces[0] [0] .query.trim must match the expected value (value withheld)',
         );
-        expect(txTraces[0]![0]!.setConfigParams).toEqual(['30000ms']);
+        expectSafeEqual(
+          txTraces[0]![0]!.setConfigParams,
+          ['30000ms'],
+          'txTraces[0] [0] .setConfigParams must match the expected value (value withheld)',
+        );
 
         const afterShowRes = await testApp.db.execute(sql`SHOW transaction_timeout`);
-        expect(
-          extractRows<{ transaction_timeout: string }>(afterShowRes)[0]?.transaction_timeout,
-        ).toBe('0');
+        expectSafe(
+          Object.is(
+            extractRows<{ transaction_timeout: string }>(afterShowRes)[0]?.transaction_timeout,
+            '0',
+          ),
+          'extractRows transaction_timeout string afterShowRes [0].tran must match the expected value (value withheld)',
+        );
 
         // Wrong-password transaction must remain unchanged (no transaction_timeout set)
         txTraces.length = 0;
@@ -924,7 +967,7 @@ describe(
             .send({ username: user.username, password: 'WrongPassword#999!' }),
         );
         expect(failRes.status).toBe(401);
-        expect(txTraces).toHaveLength(1);
+        expect(txTraces.length).toBe(1);
         expect(txTraces[0]!.some((q) => /transaction_timeout/i.test(q.query))).toBe(false);
       } finally {
         restore();
@@ -952,12 +995,18 @@ describe(
           restore();
         }
 
-        expect(txTraces).toHaveLength(1);
-        expect(txTraces[0]![0]?.query.trim()).toBe(
-          "SELECT set_config('transaction_timeout', $1, true)",
+        expect(txTraces.length).toBe(1);
+        expectSafe(
+          Object.is(
+            txTraces[0]![0]?.query.trim(),
+            "SELECT set_config('transaction_timeout', $1, true)",
+          ),
+          'txTraces[0] [0].query.trim must match the expected value (value withheld)',
         );
-        expect(txTraces[0]!.flatMap((q) => (q.setConfigParams ? [q.setConfigParams] : []))).toEqual(
+        expectSafeEqual(
+          txTraces[0]!.flatMap((q) => (q.setConfigParams ? [q.setConfigParams] : [])),
           [['30000ms']],
+          'txTraces[0] .flatMap q must match the expected value (value withheld)',
         );
       } finally {
         await defaultApp.close();
@@ -1037,10 +1086,14 @@ describe(
             timeoutApp,
           );
           expect(res.status).toBe(429);
-          expect(res.body).toMatchObject({
-            code: 'RATE_LIMITED',
-            details: { reason: 'LOCK_TIMEOUT' },
-          });
+          expectSafeMatch(
+            res.body,
+            {
+              code: 'RATE_LIMITED',
+              details: { reason: 'LOCK_TIMEOUT' },
+            },
+            'res body must match the expected value (body withheld)',
+          );
         } finally {
           txSpy.mockRestore();
         }
@@ -1048,9 +1101,13 @@ describe(
         // Setting change and revocation must both be rolled back!
         const readBack = await getSettings(timeoutAdmin, timeoutApp);
         expect(readBack.status).toBe(200);
-        expect(readBack.body).toMatchObject({
-          'auth.session_absolute_hours': { value: 12, default: 12 },
-        });
+        expectSafeMatch(
+          readBack.body,
+          {
+            'auth.session_absolute_hours': { value: 12, default: 12 },
+          },
+          'readBack body must match the expected value (body withheld)',
+        );
         expect(await getRevokedAt(expired.sessionId, timeoutApp)).toBeNull();
       } finally {
         await timeoutApp.close();
@@ -1181,8 +1238,10 @@ describe(
 
         try {
           expect((await putSettings(admin, { [settingKey]: firstValue })).status).toBe(200);
-          expect([...lockedIdsReturned].sort()).toEqual(
+          expectSafeEqual(
+            [...lockedIdsReturned].sort(),
             [sLocked.sessionId, sNoLongerMatches.sessionId].sort(),
+            '[...lockedIdsReturned].sort must match the expected value (value withheld)',
           );
 
           // sLocked: in lockedIds AND still matches condition -> revoked at exact nowMs
@@ -1192,18 +1251,24 @@ describe(
           // sNoLongerMatches: in lockedIds but NO LONGER satisfies condition -> untouched
           expect(await getRevokedAt(sNoLongerMatches.sessionId)).toBeNull();
 
-          expect(updateCalls).toHaveLength(1);
-          expect(updateCalls[0]!.query).toMatch(/=\s*ANY\(\$\d+::uuid\[\]\)/i);
-          expect(updateCalls[0]!.arrayParams).toHaveLength(1);
-          expect([...(updateCalls[0]!.arrayParams[0] as string[])].sort()).toEqual(
+          expect(updateCalls.length).toBe(1);
+          expectSafe(
+            typeof updateCalls[0]!.query === 'string' &&
+              /=\s*ANY\(\$\d+::uuid\[\]\)/i.test(updateCalls[0]!.query),
+            'updateCalls[0] .query must match the expected value (value withheld)',
+          );
+          expect(updateCalls[0]!.arrayParams.length).toBe(1);
+          expectSafeEqual(
+            [...(updateCalls[0]!.arrayParams[0] as string[])].sort(),
             [sLocked.sessionId, sNoLongerMatches.sessionId].sort(),
+            '[... updateCalls[0] .arrayParams[0]].sort must match the expected value (value withheld)',
           );
 
           // Remove lateSessionId so zero sessions match -> empty lockedIds skips UPDATE completely
           await testApp.db.delete(userSessions).where(eq(userSessions.id, lateSessionId));
           updateCalls.length = 0;
           expect((await putSettings(admin, { [settingKey]: secondValue })).status).toBe(200);
-          expect(updateCalls).toEqual([]);
+          expectSafeEqual(updateCalls, [], 'no update statement must be issued');
         } finally {
           txSpy.mockRestore();
         }
@@ -1321,9 +1386,13 @@ describe(
 
           const readBack = await getSettings(timeoutAdmin, timeoutApp);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_absolute_hours': { value: 4, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_absolute_hours': { value: 4, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
           expect((await getRevokedAt(absExpired.sessionId, timeoutApp))?.getTime()).toBe(nowMs);
         } finally {
           await timeoutApp.close();
@@ -1374,10 +1443,14 @@ describe(
               timeoutApp,
             );
             expect(res.status).toBe(429);
-            expect(res.body).toMatchObject({
-              code: 'RATE_LIMITED',
-              details: { reason: 'LOCK_TIMEOUT' },
-            });
+            expectSafeMatch(
+              res.body,
+              {
+                code: 'RATE_LIMITED',
+                details: { reason: 'LOCK_TIMEOUT' },
+              },
+              'res body must match the expected value (body withheld)',
+            );
             expect(passSpy.getCalls()).toBe(2);
           } finally {
             passSpy.restore();
@@ -1386,9 +1459,13 @@ describe(
 
           const readBack = await getSettings(timeoutAdmin, timeoutApp);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_absolute_hours': { value: 12, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_absolute_hours': { value: 12, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
           expect(await getRevokedAt(absExpired.sessionId, timeoutApp)).toBeNull();
         } finally {
           await timeoutApp.close();
@@ -1460,17 +1537,24 @@ describe(
                     ]),
                   )
                   .orderBy(asc(systemSettings.key));
-                expect(inTxSettings).toEqual([
-                  { key: 'auth.session_absolute_hours', value: 4 },
-                  { key: 'auth.session_idle_minutes', value: 60 },
-                ]);
+                expectSafeEqual(
+                  inTxSettings,
+                  [
+                    { key: 'auth.session_absolute_hours', value: 4 },
+                    { key: 'auth.session_idle_minutes', value: 60 },
+                  ],
+                  'inTxSettings must match the expected value (value withheld)',
+                );
                 const inTxSessions = await tx
                   .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
                   .from(userSessions)
                   .where(inArray(userSessions.id, [idleExpired.sessionId, absExpired.sessionId]));
                 const byId = new Map(inTxSessions.map((r) => [r.id, r.revoked_at]));
                 expect(byId.get(idleExpired.sessionId)?.getTime()).toBe(nowMs);
-                expect(byId.get(absExpired.sessionId)).toBeNull();
+                expectSafe(
+                  Object.is(byId.get(absExpired.sessionId), null),
+                  'byId.get absExpired.sessionId must match the expected value (value withheld)',
+                );
                 inTxIdleVerified = true;
                 // Fresh start clock for absolute revocation lock deadline (deadline = 2_120)
                 fakePerfMs = 2_000;
@@ -1503,10 +1587,14 @@ describe(
               timeoutApp,
             );
             expect(res.status).toBe(429);
-            expect(res.body).toMatchObject({
-              code: 'RATE_LIMITED',
-              details: { reason: 'LOCK_TIMEOUT' },
-            });
+            expectSafeMatch(
+              res.body,
+              {
+                code: 'RATE_LIMITED',
+                details: { reason: 'LOCK_TIMEOUT' },
+              },
+              'res body must match the expected value (body withheld)',
+            );
             expect(inTxIdleVerified).toBe(true);
             expect(lockInvocation).toBe(2);
             expect(passSpy.getCalls()).toBe(3);
@@ -1519,13 +1607,17 @@ describe(
           const committedSettings = await timeoutApp.db
             .select({ key: systemSettings.key, value: systemSettings.value })
             .from(systemSettings);
-          expect(committedSettings).toEqual([]);
+          expectSafeEqual(committedSettings, [], 'rolled back settings must not be committed');
           const readBack = await getSettings(timeoutAdmin, timeoutApp);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_idle_minutes': { value: 30, default: 30 },
-            'auth.session_absolute_hours': { value: 12, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_idle_minutes': { value: 30, default: 30 },
+              'auth.session_absolute_hours': { value: 12, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
           expect(await getRevokedAt(idleExpired.sessionId, timeoutApp)).toBeNull();
           expect(await getRevokedAt(absExpired.sessionId, timeoutApp)).toBeNull();
         } finally {
@@ -1596,10 +1688,12 @@ describe(
       process.on('unhandledRejection', onUnhandled);
       try {
         // `txPromise` is left alone on purpose, as in a test that stops at the failed insert
+        const sentinelTokenHash = hashSessionToken('a7-inserted-only-token');
+        const sentinelCsrf = 'a7-inserted-only-csrf';
         const { inserted } = startLateSessionInsertTx(testApp.db, {
           id: '11111111-2222-4333-8444-555555555558',
-          token_hash: hashSessionToken('a7-inserted-only-token'),
-          csrf_token: 'a7-inserted-only-csrf',
+          token_hash: sentinelTokenHash,
+          csrf_token: sentinelCsrf,
           user_id: user.id,
           client_type: 'INVALID_CLIENT',
           created_at: now,
@@ -1609,13 +1703,26 @@ describe(
           ip: null,
           user_agent: null,
         });
-        let insertedRejected = false;
+        let insertedErr: unknown;
         try {
           await awaitWithTimeout(inserted.promise, 5_000, 'A7 deferred rejection');
-        } catch {
-          insertedRejected = true;
+        } catch (err) {
+          insertedErr = err;
         }
-        expect(insertedRejected).toBe(true);
+        expectSafe(insertedErr instanceof Error, 'A7 error must be an Error instance');
+        const e = insertedErr as Error;
+        expectSafe(
+          e.message === 'late login session insert tx: query failed (details withheld)',
+          'A7 error message must contain only the safe label',
+        );
+        expectSafe(e.cause === undefined, 'A7 error must not attach raw cause');
+        const combined = `${e.message}\n${e.stack ?? ''}`;
+        for (const secret of [sentinelTokenHash, sentinelCsrf, 'INVALID_CLIENT']) {
+          expectSafe(
+            !combined.includes(secret),
+            'A7 sanitized error must not contain SQL bind parameters',
+          );
+        }
 
         // Node reports unhandled rejections after the microtasks, before the next event loop turn
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1679,10 +1786,14 @@ describe(
                   .select({ revoked_at: userSessions.revoked_at })
                   .from(userSessions)
                   .where(eq(userSessions.id, target.sessionId));
-                expect(inTxSettings).toEqual([
-                  { key: 'auth.session_absolute_hours', value: 4 },
-                  { key: 'auth.session_idle_minutes', value: 60 },
-                ]);
+                expectSafeEqual(
+                  inTxSettings,
+                  [
+                    { key: 'auth.session_absolute_hours', value: 4 },
+                    { key: 'auth.session_idle_minutes', value: 60 },
+                  ],
+                  'inTxSettings must match the expected value (value withheld)',
+                );
                 expect(inTxSession?.revoked_at?.getTime()).toBe(now.getTime());
                 writesConfirmedInTx = true;
 
@@ -1701,7 +1812,10 @@ describe(
           }
 
           expect(writesConfirmedInTx).toBe(true);
-          expect(sleepErrCode).toBe('25P04');
+          expectSafe(
+            Object.is(sleepErrCode, '25P04'),
+            'sleepErrCode must match the expected value (value withheld)',
+          );
           expectSafe(
             isVerifiedTxTimeoutOuterError(outerErr),
             'outer error must be 25P04 or verified pg closed-connection error',
@@ -1717,7 +1831,7 @@ describe(
                 'auth.session_absolute_hours',
               ]),
             );
-          expect(settingRows).toEqual([]);
+          expectSafeEqual(settingRows, [], 'timed out settings write must leave no setting row');
           expect(await getRevokedAt(target.sessionId)).toBeNull();
 
           // Subsequent normal request succeeds -> pool recovered cleanly from terminated connection
@@ -1744,7 +1858,10 @@ describe(
             };
 
             const beforeState = await showTimeoutAndPid(pinnedDb);
-            expect(beforeState.timeout).toBe('0');
+            expectSafe(
+              Object.is(beforeState.timeout, '0'),
+              'beforeState.timeout must match the expected value (value withheld)',
+            );
 
             let insideState: { timeout: string; pid: number } | undefined;
             await pinnedDb.transaction(async (tx) => {
@@ -1753,8 +1870,16 @@ describe(
             });
 
             const afterState = await showTimeoutAndPid(pinnedDb);
-            expect(insideState).toEqual({ timeout: '300ms', pid: beforeState.pid });
-            expect(afterState).toEqual({ timeout: '0', pid: beforeState.pid });
+            expectSafeEqual(
+              insideState,
+              { timeout: '300ms', pid: beforeState.pid },
+              'insideState must match the expected value (value withheld)',
+            );
+            expectSafeEqual(
+              afterState,
+              { timeout: '0', pid: beforeState.pid },
+              'afterState must match the expected value (value withheld)',
+            );
           } finally {
             pinnedClient.release();
           }
@@ -1829,9 +1954,13 @@ describe(
 
           const readBack = await getSettings(waiterAdmin);
           expect(readBack.status).toBe(200);
-          expect(readBack.body).toMatchObject({
-            'auth.session_absolute_hours': { value: 6, default: 12 },
-          });
+          expectSafeMatch(
+            readBack.body,
+            {
+              'auth.session_absolute_hours': { value: 6, default: 12 },
+            },
+            'readBack body must match the expected value (body withheld)',
+          );
         });
 
         it('S12 PG: bounds waiting on M1_SETTINGS_WRITE with ADMIN_LOCK_TIMEOUT_MS and returns 429 LOCK_TIMEOUT', async () => {
@@ -1897,10 +2026,14 @@ describe(
               }
               expect(hung).toBe(false);
               expect(res?.status).toBe(429);
-              expect(res?.body).toMatchObject({
-                code: 'RATE_LIMITED',
-                details: { reason: 'LOCK_TIMEOUT' },
-              });
+              expectSafeMatch(
+                res?.body,
+                {
+                  code: 'RATE_LIMITED',
+                  details: { reason: 'LOCK_TIMEOUT' },
+                },
+                'response body must match the expected value (body withheld)',
+              );
             } finally {
               releaseLock.resolve();
               await holder;
@@ -1939,10 +2072,11 @@ describe(
               WHERE id IN (${s1.sessionId}, ${s2.sessionId})
               ORDER BY ctid ASC
             `);
-            expect(extractRows<{ id: string }>(ctidCheck).map((r) => r.id)).toEqual([
-              s1.sessionId,
-              s2.sessionId,
-            ]);
+            expectSafeEqual(
+              extractRows<{ id: string }>(ctidCheck).map((r) => r.id),
+              [s1.sessionId, s2.sessionId],
+              'extractRows id string ctidCheck .map r must match the expected value (value withheld)',
+            );
 
             const holdingS2 = createDeferred<void>();
             const proceedRevoke = createDeferred<void>();
@@ -2011,7 +2145,10 @@ describe(
               ]);
 
               expect(changePwRes.status).toBe(204);
-              expect([200, 429]).toContain(settingsRes.status);
+              expectSafe(
+                [200, 429].includes(settingsRes.status),
+                '[200 429] must match the expected value (value withheld)',
+              );
               expectSafe(
                 (await getRevokedAt(s1.sessionId, raceApp)) !== null,
                 's1 must be revoked by changePassword',
@@ -2020,17 +2157,25 @@ describe(
               expect(readBack.status).toBe(200);
               if (settingsRes.status === 429) {
                 expect(await getRevokedAt(s2.sessionId, raceApp)).toBeNull();
-                expect(readBack.body).toMatchObject({
-                  'auth.session_absolute_hours': { value: 12, default: 12 },
-                });
+                expectSafeMatch(
+                  readBack.body,
+                  {
+                    'auth.session_absolute_hours': { value: 12, default: 12 },
+                  },
+                  'readBack body must match the expected value (body withheld)',
+                );
               } else {
                 expectSafe(
                   (await getRevokedAt(s2.sessionId, raceApp)) !== null,
                   's2 must be revoked when settings update succeeds',
                 );
-                expect(readBack.body).toMatchObject({
-                  'auth.session_absolute_hours': { value: 4, default: 12 },
-                });
+                expectSafeMatch(
+                  readBack.body,
+                  {
+                    'auth.session_absolute_hours': { value: 4, default: 12 },
+                  },
+                  'readBack body must match the expected value (body withheld)',
+                );
               }
             } finally {
               skipSpy.restore();
@@ -2097,11 +2242,11 @@ describe(
               WHERE id IN (${highId}, ${midId}, ${lowId})
               ORDER BY ctid ASC
             `);
-            expect(extractRows<{ id: string }>(ctidCheck).map((r) => r.id)).toEqual([
-              highId,
-              midId,
-              lowId,
-            ]);
+            expectSafeEqual(
+              extractRows<{ id: string }>(ctidCheck).map((r) => r.id),
+              [highId, midId, lowId],
+              'extractRows id string ctidCheck .map r must match the expected value (value withheld)',
+            );
 
             // Step 1: helper tx holds sMid (unrelated dummy user's session)
             const midHeld = createDeferred<void>();
@@ -2216,7 +2361,10 @@ describe(
               await midHolder;
 
               const [settingsRes, flowRes] = await Promise.all([settingsPromise, flowPromise]);
-              expect([200, 429]).toContain(settingsRes.status);
+              expectSafe(
+                [200, 429].includes(settingsRes.status),
+                '[200 429] must match the expected value (value withheld)',
+              );
               expect(flowRes.status).toBe(200);
 
               // Verify final DB consistency: target sessions revoked, and unrelated dummy midId revoked ONLY by PUT /settings
@@ -2224,7 +2372,11 @@ describe(
                 .select({ id: userSessions.id, revoked_at: userSessions.revoked_at })
                 .from(userSessions)
                 .where(inArray(userSessions.id, [highId, lowId]));
-              expect(finalSessions.map((s) => s.id).sort()).toEqual([lowId, highId]);
+              expectSafeEqual(
+                finalSessions.map((s) => s.id).sort(),
+                [lowId, highId],
+                'finalSessions.map s must match the expected value (value withheld)',
+              );
               for (const s of finalSessions) {
                 expectSafe(s.revoked_at !== null, 'target session must be revoked');
               }
@@ -2238,12 +2390,16 @@ describe(
 
               const readBack = await getSettings(settingsAdmin, raceApp);
               expect(readBack.status).toBe(200);
-              expect(readBack.body).toMatchObject({
-                'auth.session_absolute_hours': {
-                  value: settingsRes.status === 200 ? 4 : 12,
-                  default: 12,
+              expectSafeMatch(
+                readBack.body,
+                {
+                  'auth.session_absolute_hours': {
+                    value: settingsRes.status === 200 ? 4 : 12,
+                    default: 12,
+                  },
                 },
-              });
+                'readBack body must match the expected value (body withheld)',
+              );
 
               const [finalUser] = await raceApp.db
                 .select({
@@ -2440,13 +2596,20 @@ describe(
 
               // Right before reset-password's revokeAllForUser: H was ALREADY revoked by PUT /settings, L still live
               expect(revokeAllIntercepted).toBe(true);
-              expect([...beforeRevokeAllById.keys()].sort()).toEqual([lowId, highId]);
+              expectSafeEqual(
+                [...beforeRevokeAllById.keys()].sort(),
+                [lowId, highId],
+                '[...beforeRevokeAllById.keys ].sort must match the expected value (value withheld)',
+              );
               const highRevokedBeforeReset = beforeRevokeAllById.get(highId) ?? null;
               expectSafe(
                 highRevokedBeforeReset !== null,
                 'H must already be revoked by PUT /settings before reset-password runs revokeAllForUser',
               );
-              expect(beforeRevokeAllById.get(lowId)).toBeNull();
+              expectSafe(
+                Object.is(beforeRevokeAllById.get(lowId), null),
+                'beforeRevokeAllById.get lowId must match the expected value (value withheld)',
+              );
 
               // After reset-password completes: L is now revoked and H keeps PUT /settings's exact revoked_at
               const afterResetRows = await raceApp.db
@@ -2454,15 +2617,23 @@ describe(
                 .from(userSessions)
                 .where(inArray(userSessions.id, [highId, lowId]));
               const afterResetById = new Map(afterResetRows.map((r) => [r.id, r.revoked_at]));
-              expect([...afterResetById.keys()].sort()).toEqual([lowId, highId]);
+              expectSafeEqual(
+                [...afterResetById.keys()].sort(),
+                [lowId, highId],
+                '[...afterResetById.keys ].sort must match the expected value (value withheld)',
+              );
               expect(afterResetById.get(highId)?.getTime()).toBe(highRevokedBeforeReset!.getTime());
               expectSafe(afterResetById.get(lowId) !== null, 'L must be revoked by reset-password');
 
               const readBack = await getSettings(settingsAdmin, raceApp);
               expect(readBack.status).toBe(200);
-              expect(readBack.body).toMatchObject({
-                'auth.session_idle_minutes': { value: 30, default: 30 },
-              });
+              expectSafeMatch(
+                readBack.body,
+                {
+                  'auth.session_idle_minutes': { value: 30, default: 30 },
+                },
+                'readBack body must match the expected value (body withheld)',
+              );
             } finally {
               commitLate.resolve();
               proceedUpdate.resolve();
@@ -2619,9 +2790,15 @@ describe(
               'aborted login must leave the old session live',
             );
             expect((await getMe(oldSession.cookie, c1App)).status).toBe(200);
-            expect(afterAbort.lastLoginAtMs).toBe(beforeLastLoginAt.getTime());
+            expectSafe(
+              Object.is(afterAbort.lastLoginAtMs, beforeLastLoginAt.getTime()),
+              'afterAbort.lastLoginAtMs must match the expected value (value withheld)',
+            );
             expect(afterAbort.auditCount).toBe(0);
-            expect(sleepErrCode).toBe('25P04');
+            expectSafe(
+              Object.is(sleepErrCode, '25P04'),
+              'sleepErrCode must match the expected value (value withheld)',
+            );
 
             // Response and captured logs must never expose a secret of the new or the old session
             expectSafe(

@@ -1,12 +1,16 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { ApiError } from '../../src/common/errors.js';
 import { extractRows } from '../../src/db/pg-utils.js';
 import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
 import { auditLog, catalogs } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { awaitWithTimeout } from '../helpers/writer-verification.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -57,92 +61,124 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         sort: number;
         active: boolean;
       }>;
-      expect(items.map((i) => i.code)).toEqual([
-        'IN_USE',
-        'TO_BE_INSTALLED',
-        'SUSPENDED_SERVICE',
-        'SCRAPPED',
-        'RETURNED_BACK',
-        'DEMO',
-        'PILOT',
-        'TEST',
-      ]);
-      expect(items[0]).toMatchObject({
-        code: 'IN_USE',
-        label_vi: 'Đang sử dụng',
-        label_en: 'In Use',
-        sort: 1,
-        active: true,
-      });
+      expectSafeEqual(
+        items.map((i) => i.code),
+        [
+          'IN_USE',
+          'TO_BE_INSTALLED',
+          'SUSPENDED_SERVICE',
+          'SCRAPPED',
+          'RETURNED_BACK',
+          'DEMO',
+          'PILOT',
+          'TEST',
+        ],
+        'items.map i must match the expected value (value withheld)',
+      );
+      expectSafeMatch(
+        items[0],
+        {
+          code: 'IN_USE',
+          label_vi: 'Đang sử dụng',
+          label_en: 'In Use',
+          sort: 1,
+          active: true,
+        },
+        'items[0] must match the expected value (value withheld)',
+      );
     }
 
     // Seeded SERVICE_STATUS, BRANCH_TYPE, GENDER, OS, and empty EQUIPMENT_TYPE
     const osRes = await request(server).get('/api/v1/catalog/OS').set('Cookie', adminUser.cookie);
     expect(osRes.status).toBe(200);
-    expect((osRes.body as Array<{ code: string }>).map((i) => i.code)).toEqual([
-      'WIN_XP',
-      'WIN_2000',
-      'WIN_NT',
-      'WIN_XPE',
-      'WIN_7',
-      'WIN_10',
-    ]);
+    expectSafeEqual(
+      (osRes.body as Array<{ code: string }>).map((i) => i.code),
+      ['WIN_XP', 'WIN_2000', 'WIN_NT', 'WIN_XPE', 'WIN_7', 'WIN_10'],
+      'osRes.body.map i must match the expected value (value withheld)',
+    );
 
     const eqLineRes = await request(server)
       .get('/api/v1/catalog/EQUIPMENT_LINE')
       .set('Cookie', adminUser.cookie);
     expect(eqLineRes.status).toBe(200);
-    expect(
+    expectSafeEqual(
       (eqLineRes.body as Array<{ code: string; label_vi: string; label_en: string }>).map((i) => ({
         code: i.code,
         label_vi: i.label_vi,
         label_en: i.label_en,
       })),
-    ).toEqual([
-      { code: 'VTM', label_vi: 'VTM', label_en: 'VTM' },
-      { code: 'CDM', label_vi: 'CDM', label_en: 'CDM' },
-      { code: 'CRS', label_vi: 'CRS', label_en: 'CRS' },
-      { code: 'ATM', label_vi: 'ATM', label_en: 'ATM' },
-      { code: 'EKYC', label_vi: 'eKYC', label_en: 'eKYC' },
-    ]);
+      [
+        { code: 'VTM', label_vi: 'VTM', label_en: 'VTM' },
+        { code: 'CDM', label_vi: 'CDM', label_en: 'CDM' },
+        { code: 'CRS', label_vi: 'CRS', label_en: 'CRS' },
+        { code: 'ATM', label_vi: 'ATM', label_en: 'ATM' },
+        { code: 'EKYC', label_vi: 'eKYC', label_en: 'eKYC' },
+      ],
+      'eqLineRes.body.map i code i.code label_vi i.label_vi label_e must match the expected value (value withheld)',
+    );
 
     const eqTypeRes = await request(server)
       .get('/api/v1/catalog/EQUIPMENT_TYPE')
       .set('Cookie', adminUser.cookie);
     expect(eqTypeRes.status).toBe(200);
     const eqTypes = eqTypeRes.body as Array<{ code: string; parent_code: string | null }>;
-    expect(eqTypes.map((i) => i.code)).toEqual([
-      'CM100VA',
-      'CM200',
-      'CM200V',
-      'CM400',
-      'CM600',
-      'H22T',
-      'H34N',
-      'H34NL',
-      'H68N',
-      'H68NL',
-      'H68V',
-      'i62',
-      'i66',
-      'I93',
-      'PS2800L',
-      'STM1000',
-      'CDMP5500',
-      'I60XL',
-      'I60NL',
-      'H68VL',
-      'CRS',
-      'S005',
-    ]);
+    expectSafeEqual(
+      eqTypes.map((i) => i.code),
+      [
+        'CM100VA',
+        'CM200',
+        'CM200V',
+        'CM400',
+        'CM600',
+        'H22T',
+        'H34N',
+        'H34NL',
+        'H68N',
+        'H68NL',
+        'H68V',
+        'i62',
+        'i66',
+        'I93',
+        'PS2800L',
+        'STM1000',
+        'CDMP5500',
+        'I60XL',
+        'I60NL',
+        'H68VL',
+        'CRS',
+        'S005',
+      ],
+      'eqTypes.map i must match the expected value (value withheld)',
+    );
     const parentByCode = new Map(eqTypes.map((i) => [i.code, i.parent_code]));
-    expect(parentByCode.get('S005')).toBe('EKYC');
-    expect(parentByCode.get('CDMP5500')).toBe('CDM');
-    expect(parentByCode.get('I60XL')).toBe('VTM');
-    expect(parentByCode.get('H68VL')).toBe('VTM');
-    expect(parentByCode.get('CRS')).toBe('CRS');
-    expect(parentByCode.get('CM200')).toBeNull();
-    expect(parentByCode.get('i62')).toBeNull();
+    expectSafe(
+      Object.is(parentByCode.get('S005'), 'EKYC'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('CDMP5500'), 'CDM'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('I60XL'), 'VTM'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('H68VL'), 'VTM'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('CRS'), 'CRS'),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('CM200'), null),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(parentByCode.get('i62'), null),
+      'parentByCode.get must match the expected value (value withheld)',
+    );
   });
 
   it('returns 404 for unknown catalog groups and 403 when non-catalog.manage calls PUT', async () => {
@@ -152,7 +188,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       .get('/api/v1/catalog/UNKNOWN_GROUP')
       .set('Cookie', adminUser.cookie);
     expect(getUnknown.status).toBe(404);
-    expect(getUnknown.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      getUnknown.body,
+      { code: 'NOT_FOUND' },
+      'getUnknown body must match the expected value (body withheld)',
+    );
 
     const putUnknown = await request(server)
       .put('/api/v1/catalog/UNKNOWN_GROUP')
@@ -162,7 +202,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         items: [{ code: 'X', label_vi: 'X', label_en: 'X', sort: 1, active: true }],
       });
     expect(putUnknown.status).toBe(404);
-    expect(putUnknown.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      putUnknown.body,
+      { code: 'NOT_FOUND' },
+      'putUnknown body must match the expected value (body withheld)',
+    );
 
     const engPut = await request(server)
       .put('/api/v1/catalog/OS')
@@ -174,7 +218,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(engPut.status).toBe(403);
-    expect(engPut.body).toMatchObject({ code: 'FORBIDDEN' });
+    expectSafeMatch(
+      engPut.body,
+      { code: 'FORBIDDEN' },
+      'engPut body must match the expected value (body withheld)',
+    );
   });
 
   it('adds WIN_11 to extensible OS group, rejects case-insensitive duplicate win_xp with 409, and preserves unmentioned codes', async () => {
@@ -197,15 +245,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       });
     expect(addRes.status).toBe(200);
     const osItems = addRes.body as Array<{ code: string }>;
-    expect(osItems.map((i) => i.code)).toEqual([
-      'WIN_XP',
-      'WIN_2000',
-      'WIN_NT',
-      'WIN_XPE',
-      'WIN_7',
-      'WIN_10',
-      'WIN_11',
-    ]);
+    expectSafeEqual(
+      osItems.map((i) => i.code),
+      ['WIN_XP', 'WIN_2000', 'WIN_NT', 'WIN_XPE', 'WIN_7', 'WIN_10', 'WIN_11'],
+      'osItems.map i must match the expected value (value withheld)',
+    );
 
     const auditsBeforeConflict = await testApp.db
       .select()
@@ -229,10 +273,14 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(dupRes.status).toBe(409);
-    expect(dupRes.body).toMatchObject({
-      code: 'CONFLICT',
-      details: { field: 'code' },
-    });
+    expectSafeMatch(
+      dupRes.body,
+      {
+        code: 'CONFLICT',
+        details: { field: 'code' },
+      },
+      'dupRes body must match the expected value (body withheld)',
+    );
 
     // Duplicate case-insensitively within the same PUT payload -> 409 CONFLICT
     const dupInPayload = await request(server)
@@ -246,17 +294,24 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(dupInPayload.status).toBe(409);
-    expect(dupInPayload.body).toMatchObject({
-      code: 'CONFLICT',
-      details: { field: 'code' },
-    });
+    expectSafeMatch(
+      dupInPayload.body,
+      {
+        code: 'CONFLICT',
+        details: { field: 'code' },
+      },
+      'dupInPayload body must match the expected value (body withheld)',
+    );
 
     // Failed writes did not write audit_log
     const auditsAfterConflict = await testApp.db
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'catalog'));
-    expect(auditsAfterConflict).toHaveLength(auditsBeforeConflict.length);
+    expectSafe(
+      auditsAfterConflict.length === auditsBeforeConflict.length,
+      'rejected catalog create must not add an audit row',
+    );
   });
 
   it('rejects adding new codes to non-extensible groups (GENDER) with 422 CATALOG_NOT_EXTENSIBLE', async () => {
@@ -283,13 +338,20 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(res.status).toBe(422);
-    expect(res.body).toMatchObject({ code: 'CATALOG_NOT_EXTENSIBLE' });
+    expectSafeMatch(
+      res.body,
+      { code: 'CATALOG_NOT_EXTENSIBLE' },
+      'res body must match the expected value (body withheld)',
+    );
 
     const auditsAfter = await testApp.db
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'catalog'));
-    expect(auditsAfter).toHaveLength(auditsBefore.length);
+    expectSafe(
+      auditsAfter.length === auditsBefore.length,
+      'rejected catalog update must not add an audit row',
+    );
   });
 
   it('updates label_vi with audit_log, deactivates DEMO, respects include_inactive, and enforces CatalogService.assertCode', async () => {
@@ -326,8 +388,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(activeOnly.status).toBe(200);
     const activeCodes = (activeOnly.body as Array<{ code: string }>).map((i) => i.code);
-    expect(activeCodes).not.toContain('DEMO');
-    expect(activeCodes).toContain('IN_USE');
+    expectSafe(
+      !activeCodes.includes('DEMO'),
+      'inactive codes must be hidden by default (value withheld)',
+    );
+    expectSafe(activeCodes.includes('IN_USE'), 'active codes must be listed (value withheld)');
 
     // include_inactive=true returns DEMO with active: false
     const withInactive = await request(server)
@@ -337,7 +402,11 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const demoItem = (withInactive.body as Array<{ code: string; active: boolean }>).find(
       (i) => i.code === 'DEMO',
     );
-    expect(demoItem).toMatchObject({ code: 'DEMO', active: false });
+    expectSafeMatch(
+      demoItem,
+      { code: 'DEMO', active: false },
+      'demoItem must match the expected value (value withheld)',
+    );
 
     // Audit log recorded label_vi change on IN_USE
     const audits = await testApp.db
@@ -365,7 +434,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     }
     expect(unknownErr).toBeInstanceOf(ApiError);
     expect((unknownErr as ApiError).status).toBe(422);
-    expect((unknownErr as ApiError).code).toBe('CATALOG_CODE_UNKNOWN');
+    expectSafe(
+      Object.is((unknownErr as ApiError).code, 'CATALOG_CODE_UNKNOWN'),
+      'unknownErr.code must match the expected value (value withheld)',
+    );
 
     let inactiveErr: unknown;
     try {
@@ -375,7 +447,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     }
     expect(inactiveErr).toBeInstanceOf(ApiError);
     expect((inactiveErr as ApiError).status).toBe(422);
-    expect((inactiveErr as ApiError).code).toBe('CATALOG_CODE_INACTIVE');
+    expectSafe(
+      Object.is((inactiveErr as ApiError).code, 'CATALOG_CODE_INACTIVE'),
+      'inactiveErr.code must match the expected value (value withheld)',
+    );
 
     // With { current: 'DEMO' }, inactive code is accepted and returns canonical code
     expect(await catalogService.assertCode('EQUIPMENT_STATUS', 'demo', { current: 'DEMO' })).toBe(
@@ -407,7 +482,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const x1 = (addWithParent.body as Array<{ code: string; parent_code: string | null }>).find(
       (i) => i.code === 'X1',
     );
-    expect(x1?.parent_code).toBe('VTM');
+    expectSafe(
+      Object.is(x1?.parent_code, 'VTM'),
+      'x1.parent_code must match the expected value (value withheld)',
+    );
 
     // Unknown parent_code -> 422 CATALOG_PARENT_INVALID with details.field = 'parent_code'
     const badParent = await request(server)
@@ -427,10 +505,14 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(badParent.status).toBe(422);
-    expect(badParent.body).toMatchObject({
-      code: 'CATALOG_PARENT_INVALID',
-      details: { field: 'parent_code' },
-    });
+    expectSafeMatch(
+      badParent.body,
+      {
+        code: 'CATALOG_PARENT_INVALID',
+        details: { field: 'parent_code' },
+      },
+      'badParent body must match the expected value (body withheld)',
+    );
 
     // Deactivate ATM line -> assigning ATM as parent_code must also fail with 422 CATALOG_PARENT_INVALID
     const deactivateAtm = await request(server)
@@ -467,10 +549,14 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(inactiveParent.status).toBe(422);
-    expect(inactiveParent.body).toMatchObject({
-      code: 'CATALOG_PARENT_INVALID',
-      details: { field: 'parent_code' },
-    });
+    expectSafeMatch(
+      inactiveParent.body,
+      {
+        code: 'CATALOG_PARENT_INVALID',
+        details: { field: 'parent_code' },
+      },
+      'inactiveParent body must match the expected value (body withheld)',
+    );
 
     // parent_code: null is allowed
     const nullParent = await request(server)
@@ -493,7 +579,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const x1Cleared = (nullParent.body as Array<{ code: string; parent_code: string | null }>).find(
       (i) => i.code === 'X1',
     );
-    expect(x1Cleared?.parent_code).toBeNull();
+    expectSafe(
+      Object.is(x1Cleared?.parent_code, null),
+      'x1Cleared.parent_code must match the expected value (value withheld)',
+    );
 
     // Group without parentGroup (OS) keeps existing behavior with arbitrary parent_code
     const osWithParent = await request(server)
@@ -516,7 +605,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     const osCustom = (
       osWithParent.body as Array<{ code: string; parent_code: string | null }>
     ).find((i) => i.code === 'WIN_CUSTOM');
-    expect(osCustom?.parent_code).toBe('ABC');
+    expectSafe(
+      Object.is(osCustom?.parent_code, 'ABC'),
+      'osCustom.parent_code must match the expected value (value withheld)',
+    );
   });
 });
 
@@ -554,7 +646,7 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
       .select({ id: catalogs.id })
       .from(catalogs)
       .where(eq(catalogs.group, 'OS'));
-    expect(beforeRows).toHaveLength(0);
+    expectSafeEqual(beforeRows, [], 'catalog code must not exist before the first create');
 
     const insertedCodes: string[] = [];
     const origTransaction = testApp.db.transaction.bind(testApp.db);
@@ -601,7 +693,11 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
           ],
         });
       expect(res.status).toBe(200);
-      expect(insertedCodes).toEqual(['a_sort', 'M_SORT', 'Z_SORT']);
+      expectSafeEqual(
+        insertedCodes,
+        ['a_sort', 'M_SORT', 'Z_SORT'],
+        'insertedCodes must match the expected value (value withheld)',
+      );
 
       // Mix exact-match update with unsorted new codes whose `sort` is reversed against `lower(code)`
       // -> updates preserved, new inserts still sorted by lower(code).
@@ -618,11 +714,18 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
           ],
         });
       expect(mixedRes.status).toBe(200);
-      expect(insertedCodes).toEqual(['b_extra', 'Z_EXTRA']);
+      expectSafeEqual(
+        insertedCodes,
+        ['b_extra', 'Z_EXTRA'],
+        'insertedCodes must match the expected value (value withheld)',
+      );
       const aSort = (mixedRes.body as Array<{ code: string; label_vi: string }>).find(
         (i) => i.code === 'a_sort',
       );
-      expect(aSort?.label_vi).toBe('A Updated');
+      expectSafe(
+        Object.is(aSort?.label_vi, 'A Updated'),
+        'aSort.label_vi must match the expected value (value withheld)',
+      );
     } finally {
       testApp.db.transaction = origTransaction;
     }
@@ -640,7 +743,7 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         .select({ id: catalogs.id })
         .from(catalogs)
         .where(eq(catalogs.group, 'OS'));
-      expect(beforeRows).toHaveLength(0);
+      expectSafeEqual(beforeRows, [], 'catalog code must not exist before the second create');
 
       const [maxAuditRow] = await testApp.db
         .select({ maxId: sql<number>`coalesce(max(${auditLog.id}), 0)::int` })
@@ -729,23 +832,11 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
             .send({ items: [itemA, itemB] }),
         );
 
-        let insertTimeoutId: ReturnType<typeof setTimeout> | undefined;
-        let t1Pid: number;
-        try {
-          t1Pid = await Promise.race([
-            t1InsertedA.promise,
-            new Promise<never>((_resolve, reject) => {
-              insertTimeoutId = setTimeout(
-                () => reject(new Error('T1 did not complete INSERT A within timeout')),
-                10_000,
-              );
-            }),
-          ]);
-        } finally {
-          if (insertTimeoutId !== undefined) {
-            clearTimeout(insertTimeoutId);
-          }
-        }
+        const t1Pid = await awaitWithTimeout(
+          t1InsertedA.promise,
+          10_000,
+          'T1 did not complete INSERT A',
+        );
 
         // T2 sends [B, A] from session 2 with reversed `sort` (B=1, A=2), opposite of `lower(code)`.
         const t2Promise = Promise.resolve(
@@ -767,18 +858,43 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         });
 
         // Wait until pg_locks proves T2 is actively blocked by T1, then release T1.
-        const deadline = Date.now() + 10_000;
-        while (!t2CompletedEarly && Date.now() < deadline) {
-          const blocked = await testApp.db.execute(sql`
-            SELECT 1 FROM pg_locks
-            WHERE NOT granted AND ${t1Pid} = ANY(pg_blocking_pids(pid))
-            LIMIT 1
-          `);
-          if (extractRows(blocked).length > 0) {
-            observedWaiter = true;
-            break;
+        let pollError: Error | undefined;
+        try {
+          await vi.waitFor(
+            async () => {
+              if (t2CompletedEarly) {
+                return;
+              }
+              let blocked: unknown;
+              try {
+                blocked = await testApp.db.execute(sql`
+                  SELECT 1 FROM pg_locks
+                  WHERE NOT granted AND ${t1Pid} = ANY(pg_blocking_pids(pid))
+                  LIMIT 1
+                `);
+              } catch (err) {
+                pollError = err instanceof Error ? err : new Error(String(err));
+                return;
+              }
+              if (extractRows(blocked).length > 0) {
+                observedWaiter = true;
+                return;
+              }
+              throw new Error('T2 not yet blocked on pg_locks');
+            },
+            { timeout: 10_000, interval: 15 },
+          );
+        } catch (err) {
+          if (
+            !(err instanceof Error) ||
+            (err.message !== 'T2 not yet blocked on pg_locks' &&
+              !err.message.startsWith('Timed out'))
+          ) {
+            throw err;
           }
-          await new Promise<void>((resolve) => setTimeout(resolve, 15));
+        }
+        if (pollError !== undefined) {
+          throw pollError;
         }
 
         releaseT1.resolve();
@@ -789,10 +905,14 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         expect([res1.status, res2.status]).not.toContain(500);
         expect(res1.status).toBe(200);
         expect(res2.status).toBe(409);
-        expect(res2.body).toMatchObject({
-          code: 'CONFLICT',
-          details: { field: 'code' },
-        });
+        expectSafeMatch(
+          res2.body,
+          {
+            code: 'CONFLICT',
+            details: { field: 'code' },
+          },
+          'res2 body must match the expected value (body withheld)',
+        );
 
         // Exactly two unique codes persisted.
         const persisted = await testApp.db
@@ -800,7 +920,11 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
           .from(catalogs)
           .where(eq(catalogs.group, 'OS'))
           .orderBy(asc(catalogs.code));
-        expect(persisted.map((r) => r.code)).toEqual(['RACE_A', 'RACE_B']);
+        expectSafeEqual(
+          persisted.map((r) => r.code),
+          ['RACE_A', 'RACE_B'],
+          'persisted.map r must match the expected value (value withheld)',
+        );
 
         // Rolled-back T2 wrote zero audit_log rows; only T1's audit rows exist.
         const newAudits = await testApp.db

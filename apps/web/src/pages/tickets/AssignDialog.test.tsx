@@ -87,6 +87,7 @@ beforeEach(() => {
     me: toMeDto(coord, 'csrf-test'),
     status: 'authenticated',
     roles: ['COORD'],
+    getScopeGeneration: () => 0,
   });
 });
 
@@ -592,6 +593,7 @@ describe('AssignDialog (M4 counts loading/error, M5 error recovery, M6 in-flight
       me: toMeDto(coord, 'csrf-test'),
       status: 'authenticated',
       roles: ['COORD'],
+      getScopeGeneration: () => 0,
     });
     rerender(dialog(SAMPLE_TICKET.id));
     expect(confirm().disabled).toBe(false);

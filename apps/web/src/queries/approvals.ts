@@ -20,20 +20,35 @@ import {
 import type { Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
+import { rejectStaleError, StaleScopeError } from './scoped-write';
 
-async function invalidateAfterApprovalWrite(
-  qc: ReturnType<typeof useQueryClient>,
-  userId: number | null,
-  detail: TicketDetail,
-): Promise<void> {
-  qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
-  await Promise.all([
-    qc.invalidateQueries({ queryKey: ['approvals', 'listApprovals'] }),
-    qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
-    qc.invalidateQueries({ queryKey: ['tickets', 'listMyTickets'] }),
-    qc.invalidateQueries({ queryKey: ['dashboard'] }),
-    qc.invalidateQueries({ queryKey: ['reports'] }),
-  ]);
+/**
+ * Mọi lệnh duyệt trả về chi tiết phiếu: ghi chi tiết vào cache rồi làm mới các danh sách.
+ * Kết quả quá phạm vi không được ra khỏi hook: phạm vi đổi trước khi lệnh về, hoặc trong lúc làm mới, thì
+ * ném lỗi, để nơi gọi không gửi lệnh kế tiếp hay hiện dữ liệu của phạm vi cũ.
+ */
+function useApprovalWrite<TVariables>(
+  mutationFn: (variables: TVariables) => Promise<TicketDetail>,
+) {
+  const qc = useQueryClient();
+  const { me, getScopeGeneration } = useSession();
+  const userId = me?.id ?? null;
+  return useMutation<TicketDetail, Error, TVariables, number>({
+    mutationFn: rejectStaleError(getScopeGeneration, mutationFn),
+    onMutate: () => getScopeGeneration(),
+    onSuccess: async (detail, _variables, scopeAtSend) => {
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+      qc.setQueryData(['tickets', 'getTicket', userId, detail.id], detail);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['approvals', 'listApprovals'] }),
+        qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
+        qc.invalidateQueries({ queryKey: ['tickets', 'listMyTickets'] }),
+        qc.invalidateQueries({ queryKey: ['dashboard'] }),
+        qc.invalidateQueries({ queryKey: ['reports'] }),
+      ]);
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+    },
+  });
 }
 
 async function cleanupAfterBankAction(
@@ -48,6 +63,24 @@ async function cleanupAfterBankAction(
     qc.invalidateQueries({ queryKey: ['approvals', 'listBankApprovals'] }),
     qc.invalidateQueries({ queryKey: ['tickets', 'listBankTickets'] }),
   ]);
+}
+
+/** Như `useApprovalWrite`, nhưng ngân hàng chỉ xóa chi tiết của mình, không ghi kết quả vào cache. */
+function useBankWrite<TVariables extends { id: number }>(
+  mutationFn: (variables: TVariables) => Promise<BankTicketView>,
+) {
+  const qc = useQueryClient();
+  const { me, getScopeGeneration } = useSession();
+  const userId = me?.id ?? null;
+  return useMutation<BankTicketView, Error, TVariables, number>({
+    mutationFn: rejectStaleError(getScopeGeneration, mutationFn),
+    onMutate: () => getScopeGeneration(),
+    onSuccess: async (_view, { id }, scopeAtSend) => {
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+      await cleanupAfterBankAction(qc, userId, id);
+      if (scopeAtSend !== getScopeGeneration()) throw new StaleScopeError();
+    },
+  });
 }
 
 export function useListApprovals(query?: { page?: number; page_size?: number }, enabled = true) {
@@ -74,55 +107,31 @@ export function useListBankApprovals(
 }
 
 export function useSignBank() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<
-    BankTicketView,
-    Error,
-    { id: number; input: SignBankInput; idempotencyKey: string }
-  >({
-    mutationFn: ({ id, input, idempotencyKey }) => signBank(http, id, input, idempotencyKey),
-    onSuccess: (_data, variables) => cleanupAfterBankAction(qc, userId, variables.id),
-  });
+  return useBankWrite<{ id: number; input: SignBankInput; idempotencyKey: string }>(
+    ({ id, input, idempotencyKey }) => signBank(http, id, input, idempotencyKey),
+  );
 }
 
 export function useApproveTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: ApproveTicketInput }>({
-    mutationFn: ({ id, input }) => approveTicket(http, id, input),
-    onSuccess: (detail) => invalidateAfterApprovalWrite(qc, userId, detail),
-  });
+  return useApprovalWrite<{ id: number; input: ApproveTicketInput }>(({ id, input }) =>
+    approveTicket(http, id, input),
+  );
 }
 
 export function useSaveReviewComment() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: SaveReviewCommentInput }>({
-    mutationFn: ({ id, input }) => saveReviewComment(http, id, input),
-    onSuccess: (detail) => invalidateAfterApprovalWrite(qc, userId, detail),
-  });
+  return useApprovalWrite<{ id: number; input: SaveReviewCommentInput }>(({ id, input }) =>
+    saveReviewComment(http, id, input),
+  );
 }
 
 export function useRejectTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<TicketDetail, Error, { id: number; input: RejectTicketInput }>({
-    mutationFn: ({ id, input }) => rejectTicket(http, id, input),
-    onSuccess: (detail) => invalidateAfterApprovalWrite(qc, userId, detail),
-  });
+  return useApprovalWrite<{ id: number; input: RejectTicketInput }>(({ id, input }) =>
+    rejectTicket(http, id, input),
+  );
 }
 
 export function useRejectBankTicket() {
-  const qc = useQueryClient();
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useMutation<BankTicketView, Error, { id: number; input: RejectBankTicketInput }>({
-    mutationFn: ({ id, input }) => rejectBankTicket(http, id, input),
-    onSuccess: (_data, variables) => cleanupAfterBankAction(qc, userId, variables.id),
-  });
+  return useBankWrite<{ id: number; input: RejectBankTicketInput }>(({ id, input }) =>
+    rejectBankTicket(http, id, input),
+  );
 }

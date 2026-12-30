@@ -4,10 +4,11 @@ import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-libr
 import { ApiRequestError, login } from '@vpm/api-client';
 import type { EmailActionResultDto, MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useState, useLayoutEffect } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IconUsers } from '@tabler/icons-react';
+import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { makeEmail } from '../../test/helpers/mailbox';
 import { http } from '../api/http';
@@ -135,7 +136,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     expect(uniqueLoginKeys.size).toBe(1);
 
     await http.request('POST', '/after-401', { body: { a: 1 } });
-    expect(capturedWriteCsrf).toBeNull();
+    expectSafe(capturedWriteCsrf === null, 'Sau 401, lệnh ghi không được mang mã CSRF cũ');
 
     unsubscribe();
   });
@@ -513,7 +514,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="user">{session.me?.username ?? 'none'}</div>;
@@ -596,7 +597,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
       user: { username: string; csrf_token: string };
     };
     expect(ktvUser.username).toBe('ktv.mb1');
-    expect(ktvUser.csrf_token).not.toBe(oldToken);
+    expectSafe(ktvUser.csrf_token !== oldToken, 'Đổi vai trò phải cấp mã CSRF mới');
 
     const oldTokenAttempt = await fetch('http://localhost/api/v1/__mock/reset', {
       method: 'POST',
@@ -622,7 +623,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="status">{session.status}</div>;
@@ -880,7 +881,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         save = session.current.updateProfile(profile);
         await request.mock.results[2]!.value;
       });
-      expect(session.current.me?.full_name).toBe('B');
+      expectSafe(session.current.me?.full_name === 'B', 'Phiên phải mang họ tên vừa lưu');
       expect(i18n.language).toBe('en');
       expect(request.mock.calls.length).toBe(3);
 
@@ -888,8 +889,8 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         old.resolve(makeBaseMe({ full_name: 'A', permissions }));
         await old.promise;
       });
-      expect(session.current.me?.full_name).toBe('B');
-      expect(session.current.me?.email).toBeNull();
+      expectSafe(session.current.me?.full_name === 'B', 'Phiên phải mang họ tên vừa lưu');
+      expectSafe(session.current.me?.email === null, 'Phiên phải mang email vừa lưu');
       expect(i18n.language).toBe('en');
       expect(session.current.can('equipment.view')).toBe(!narrow);
       expect(session.current.scopeSeq).toBe(narrow ? 1 : 0);
@@ -921,11 +922,17 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       await old.promise;
     });
     expect(request.mock.calls.length).toBe(2);
-    expect(session.current.me?.full_name).toBe('Scope Tester');
+    expectSafe(
+      session.current.me?.full_name === 'Scope Tester',
+      'Kết quả GET cũ không được ghi vào phiên',
+    );
     await act(async () => {
       fresh.resolve(makeBaseMe({ full_name: 'Fresh' }));
       const results = await Promise.all([first, second, third]);
-      expect(results.map((dto) => dto?.full_name)).toEqual(['Fresh', 'Fresh', 'Fresh']);
+      expectSafe(
+        results.length === 3 && results.every((dto) => dto?.full_name === 'Fresh'),
+        'Cả ba lệnh đang chờ phải nhận hồ sơ từ GET cuối',
+      );
     });
     expect(request.mock.calls.length).toBe(2);
   });
@@ -1101,7 +1108,10 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         ['POST', '/auth/logout'],
         ['GET', '/me'],
       ]);
-      expect(session.current.me?.full_name).toBe(saved.full_name);
+      expectSafe(
+        session.current.me?.full_name === saved.full_name,
+        'Phiên phải mang họ tên vừa lưu',
+      );
     },
   );
 
@@ -1169,7 +1179,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
 
     function Harness() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       if (session.status !== 'authenticated' || session.isRevalidating) {
@@ -1371,7 +1381,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="perms">{session.me?.permissions.join(',') ?? 'none'}</div>;
@@ -1869,7 +1879,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     let sessionRef: ReturnType<typeof useSession> | null = null;
     function Probe() {
       const session = useSession();
-      useEffect(() => {
+      useLayoutEffect(() => {
         sessionRef = session;
       }, [session]);
       return <div data-testid="status">{session.status}</div>;
@@ -1912,10 +1922,10 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       staleGate.resolve();
       freshBox.value = await fresh;
     });
-    expect(freshBox.value?.full_name).toBe('Fresh');
+    expectSafe(freshBox.value?.full_name === 'Fresh', 'Lệnh mới phải nhận hồ sơ từ GET cuối');
 
     const staleResult = await stalePromise;
-    expect(staleResult?.full_name).toBe('Fresh');
+    expectSafe(staleResult?.full_name === 'Fresh', 'Lệnh cũ phải nhận hồ sơ từ GET cuối');
 
     // 3. refreshSession on 401 returns null and transitions to anonymous
     let expiredResult: MeDto | null = makeBaseMe();
@@ -2040,5 +2050,107 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     });
     expect(screen.queryByTestId('header-user-name')).toBeNull();
     unsubscribe();
+  });
+});
+
+describe('T11-14: role change triggers scope clear without affecting reorder', () => {
+  it('clears cache and increments scopeSeq when adding/removing built-in or custom roles, and preserves both on reorder only', async () => {
+    let currentMe = makeBaseMe({ roles: ['COORD'] });
+    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(currentMe)));
+
+    const { result } = renderHook(useSession, {
+      wrapper: ({ children }) => (
+        <MantineProvider theme={vpmTheme}>
+          <QueryClientProvider client={queryClient}>
+            <SessionProvider>{children}</SessionProvider>
+          </QueryClientProvider>
+        </MantineProvider>
+      ),
+    });
+
+    await waitFor(() => expect(result.current.status).toBe('authenticated'));
+    expect(result.current.scopeSeq).toBe(0);
+
+    const steps: Array<{
+      label: string;
+      roles: string[];
+      expectCleared: boolean;
+      expectedSeq: number;
+    }> = [
+      {
+        label: 'add built-in role',
+        roles: ['COORD', 'ENG'],
+        expectCleared: true,
+        expectedSeq: 1,
+      },
+      {
+        label: 'remove built-in role',
+        roles: ['COORD'],
+        expectCleared: true,
+        expectedSeq: 2,
+      },
+      {
+        label: 'replace built-in role with another built-in role (same length)',
+        roles: ['ENG'],
+        expectCleared: true,
+        expectedSeq: 3,
+      },
+      {
+        label: 'replace built-in role with custom role (same length)',
+        roles: ['CUSTOM_OPS'],
+        expectCleared: true,
+        expectedSeq: 4,
+      },
+      {
+        label: 'replace custom role with another custom role (same length)',
+        roles: ['CUSTOM_AUDIT'],
+        expectCleared: true,
+        expectedSeq: 5,
+      },
+      {
+        label: 'replace custom role with built-in role (same length)',
+        roles: ['COORD'],
+        expectCleared: true,
+        expectedSeq: 6,
+      },
+      {
+        label: 'add custom role',
+        roles: ['COORD', 'CUSTOM_OPS'],
+        expectCleared: true,
+        expectedSeq: 7,
+      },
+      {
+        label: 'reorder roles only',
+        roles: ['CUSTOM_OPS', 'COORD'],
+        expectCleared: false,
+        expectedSeq: 7,
+      },
+      {
+        label: 'remove custom role',
+        roles: ['COORD'],
+        expectCleared: true,
+        expectedSeq: 8,
+      },
+    ];
+
+    for (const step of steps) {
+      queryClient.setQueryData(['role-scope-cache'], { marker: step.label });
+      currentMe = makeBaseMe({ roles: step.roles });
+      await act(async () => {
+        await result.current.refreshSession();
+      });
+
+      const cached = queryClient.getQueryData<{ marker: string }>(['role-scope-cache']);
+      expect(result.current.scopeSeq, step.label).toBe(step.expectedSeq);
+      expectSafe(
+        JSON.stringify(result.current.me?.roles ?? []) === JSON.stringify(step.roles),
+        'Roles must match expected list after refreshSession',
+      );
+      if (step.expectCleared) {
+        expect(cached, step.label).toBeUndefined();
+      } else {
+        expect(cached, step.label).toEqual({ marker: step.label });
+      }
+    }
   });
 });

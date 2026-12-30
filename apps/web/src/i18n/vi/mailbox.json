@@ -240,6 +240,7 @@
       "ignored": "Đã bỏ qua thư.",
       "handledElsewhere": "Thư này đã được người khác xử lý, nên không còn thao tác vừa chọn.",
       "dataHidden": "Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.",
+      "scopeChanged": "Phạm vi xem thư vừa thay đổi nên hộp đã đóng và dữ liệu được tải lại. Mở lại hộp để nhập.",
       "reloadFailed": "Chưa tải lại được thư. Tải lại để dùng tiếp các thao tác.",
       "withReason": "{{text}}. Lý do: {{reason}}.",
       "reprocessed": {
@@ -533,6 +534,92 @@
       "dateInvalid": "Ngày không hợp lệ.",
       "dateOrder": "Đến ngày phải bằng hoặc sau Từ ngày.",
       "dateTooLong": "Khoảng ngày dài tối đa {{days}} ngày."
+    }
+  },
+  "reviews": {
+    "title": "Kiểm tra đọc thư",
+    "subtitle": "Đối chiếu từng trường hệ thống đã đọc với thư gốc để tính tỷ lệ chính xác theo dòng máy.",
+    "filters": {
+      "line": "Dòng máy",
+      "from": "Từ ngày",
+      "to": "Đến ngày",
+      "dateRequired": "Chọn ngày.",
+      "invalidDate": "Ngày không hợp lệ.",
+      "invalidRange": "Đến ngày phải bằng hoặc sau Từ ngày.",
+      "rangeTooLarge": "Khoảng ngày dài tối đa {{days}} ngày."
+    },
+    "summary": {
+      "title": "Tổng hợp độ chính xác",
+      "checked": "Đã kiểm {{reviewed}}/{{total}} thư",
+      "counts": "Chưa kiểm: {{unreviewed}} · Cần kiểm lại: {{stale}}",
+      "target": "Mục tiêu: từng trường bắt buộc ≥ 97,0%",
+      "required": "Bắt buộc",
+      "optional": "Tham khảo",
+      "fieldCount": "{{correct}}/{{total}} đúng",
+      "verdict": {
+        "pass": "Đạt",
+        "fail": "Chưa đạt",
+        "empty": "Chưa có dữ liệu"
+      },
+      "unmatched_one": "{{count}} thư giao chưa khớp được máy, không nằm trong tỷ lệ.",
+      "unmatched_other": "{{count}} thư giao chưa khớp được máy, không nằm trong tỷ lệ.",
+      "openQueue": "Mở hàng đợi thư",
+      "unknownLine_one": "{{count}} thư của máy chưa gán dòng CRS, VTM, CDM, không nằm trong tỷ lệ.",
+      "unknownLine_other": "{{count}} thư của máy chưa gán dòng CRS, VTM, CDM, không nằm trong tỷ lệ."
+    },
+    "tabs": {
+      "label": "Trạng thái kiểm tra",
+      "TODO": "Chưa kiểm",
+      "DONE": "Đã kiểm",
+      "STALE": "Cần kiểm lại",
+      "withTotal": "{{label}} ({{total}})"
+    },
+    "fields": {
+      "reference_no": "Mã sự cố",
+      "equipment": "Máy",
+      "fault_start_time": "Giờ lỗi",
+      "fault_description": "Mô tả lỗi",
+      "tower": "Tháp",
+      "contact": "Liên hệ",
+      "lifecycle": "Nhánh xử lý"
+    },
+    "contactSource": {
+      "EMAIL": "từ thư",
+      "DANH_BA": "từ danh bạ"
+    },
+    "card": {
+      "receivedAt": "Nhận lúc {{time}}",
+      "staleNotice": "Kết quả đọc đã đổi sau lần kiểm trước. Hãy chọn lại Đúng/Sai từ đầu.",
+      "reviewedBy": "Đã kiểm bởi {{name}} lúc {{time}}",
+      "correct": "Đúng",
+      "wrong": "Sai",
+      "answerGroupLabel": "Đánh giá trường {{field}}",
+      "missingField": "Chọn Đúng hoặc Sai cho trường này.",
+      "missingSummary": "Còn trường chưa chọn Đúng hoặc Sai. Hãy chọn đủ bảy trường trước khi lưu.",
+      "note": "Ghi chú",
+      "notePlaceholder": "Ghi chú thêm nếu cần (tối đa 500 ký tự)",
+      "markAllCorrect": "Đánh dấu đúng hết",
+      "save": "Lưu",
+      "saving": "Đang lưu...",
+      "conflict": "Người khác vừa kiểm thư này nên chưa lưu được. Các lựa chọn của bạn vẫn được giữ để đối chiếu.",
+      "loadLatest": "Tải bản mới",
+      "withheldTitle": "Nội dung thư đã ẩn",
+      "withheldNotice": "Thư không còn trong danh sách bạn được xem, hoặc nội dung vừa đổi. Các lựa chọn của bạn vẫn giữ."
+    },
+    "empty": {
+      "TODO": "Không có thư nào chưa kiểm trong khoảng ngày này.",
+      "DONE": "Chưa có thư nào đã kiểm trong khoảng ngày này.",
+      "STALE": "Không có thư nào cần kiểm lại trong khoảng ngày này."
+    },
+    "notice": {
+      "readingChanged": "Kết quả đọc thư vừa thay đổi nên phần đang chọn đã được xóa để kiểm lại theo bản mới.",
+      "removedFromPage": "Thư này không còn ở trang đang xem nên phần đang chọn đã bỏ."
+    },
+    "discard": {
+      "title": "Bỏ các lựa chọn chưa lưu?",
+      "body": "Bạn có đánh giá chưa lưu. Tiếp tục sẽ bỏ toàn bộ lựa chọn đang dở.",
+      "confirm": "Bỏ",
+      "stay": "Ở lại"
     }
   }
 }

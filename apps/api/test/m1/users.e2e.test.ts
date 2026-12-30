@@ -6,6 +6,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createAdminUser, runCreateAdminCli } from '../../src/cli/create-admin.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
@@ -32,6 +33,7 @@ import {
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 function hasNoPasswordHash(value: unknown): boolean {
   return value !== null && value !== undefined && !('password_hash' in Object(value));
@@ -142,7 +144,10 @@ describe(
           userStationIds.length === 1 &&
           userStationIds[0] === hn1Id,
       ).toBe(true);
-      expect(body.user['created_at']).toMatch(/\+07:00$/);
+      expectSafe(
+        typeof body.user['created_at'] === 'string' && /\+07:00$/.test(body.user['created_at']),
+        'body.user[] must match the expected value (value withheld)',
+      );
 
       // Login with temp_password
       const loginRes = await request(server)
@@ -179,7 +184,11 @@ describe(
         'equipment.view',
         'email.handle',
       ];
-      expect(loginBody.user.permissions).toEqual(expectedPermissions);
+      expectSafeEqual(
+        loginBody.user.permissions,
+        expectedPermissions,
+        'loginBody.user.permissions must match the expected value (value withheld)',
+      );
 
       const { cookiePair } = extractSessionCookie(loginRes.headers['set-cookie']);
 
@@ -220,7 +229,11 @@ describe(
           all_stations: false,
         });
       expect(dupRes.status).toBe(409);
-      expect(dupRes.body).toMatchObject({ code: 'CONFLICT', details: { field: 'username' } });
+      expectSafeMatch(
+        dupRes.body,
+        { code: 'CONFLICT', details: { field: 'username' } },
+        'dupRes body must match the expected value (body withheld)',
+      );
 
       // A7: Internal user without CUSTOMER_SIGNER with all_stations=false and station_ids=[] -> 400 on POST and PUT
       const postNoStations = await request(server)
@@ -236,7 +249,11 @@ describe(
           all_stations: false,
         });
       expect(postNoStations.status).toBe(400);
-      expect(postNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      expectSafeMatch(
+        postNoStations.body,
+        { code: 'VALIDATION_FAILED' },
+        'postNoStations body must match the expected value (body withheld)',
+      );
 
       const putNoStations = await request(server)
         .put(`/api/v1/users/${body.user.id}`)
@@ -252,7 +269,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', body.user.id),
         });
       expect(putNoStations.status).toBe(400);
-      expect(putNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      expectSafeMatch(
+        putNoStations.body,
+        { code: 'VALIDATION_FAILED' },
+        'putNoStations body must match the expected value (body withheld)',
+      );
     });
 
     it('requires all_stations=true for every user holding ADMIN (422 ADMIN_REQUIRES_ALL_STATIONS)', async () => {
@@ -273,12 +294,16 @@ describe(
           all_stations: false,
         });
       expect(createLimited.status).toBe(422);
-      expect(createLimited.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      expectSafeMatch(
+        createLimited.body,
+        { code: 'ADMIN_REQUIRES_ALL_STATIONS' },
+        'createLimited body must match the expected value (body withheld)',
+      );
       const notCreated = await testApp.db
         .select({ id: users.id })
         .from(users)
         .where(eq(users.username, 'admin.limited'));
-      expect(notCreated).toHaveLength(0);
+      expectSafeEqual(notCreated, [], 'rejected user create must leave no user row');
       expect(await auditCount()).toBe(before);
 
       const createGlobal = await request(server)
@@ -311,7 +336,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', adminId),
         });
       expect(dropAll.status).toBe(422);
-      expect(dropAll.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      expectSafeMatch(
+        dropAll.body,
+        { code: 'ADMIN_REQUIRES_ALL_STATIONS' },
+        'dropAll body must match the expected value (body withheld)',
+      );
       const [still] = await testApp.db
         .select({ all_stations: users.all_stations })
         .from(users)
@@ -347,7 +376,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', engId),
         });
       expect(promote.status).toBe(422);
-      expect(promote.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      expectSafeMatch(
+        promote.body,
+        { code: 'ADMIN_REQUIRES_ALL_STATIONS' },
+        'promote body must match the expected value (body withheld)',
+      );
 
       const promoteOk = await request(server)
         .put(`/api/v1/users/${engId}`)
@@ -399,7 +432,11 @@ describe(
           all_stations: false,
         });
       expect(missingCustomer.status).toBe(422);
-      expect(missingCustomer.body).toMatchObject({ code: 'SIGNER_CUSTOMER_REQUIRED' });
+      expectSafeMatch(
+        missingCustomer.body,
+        { code: 'SIGNER_CUSTOMER_REQUIRED' },
+        'missingCustomer body must match the expected value (body withheld)',
+      );
 
       const withStations = await request(server)
         .post('/api/v1/users')
@@ -415,7 +452,11 @@ describe(
           customer_id: 10,
         });
       expect(withStations.status).toBe(422);
-      expect(withStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
+      expectSafeMatch(
+        withStations.body,
+        { code: 'SIGNER_NO_STATIONS' },
+        'withStations body must match the expected value (body withheld)',
+      );
 
       const withAllStations = await request(server)
         .post('/api/v1/users')
@@ -431,7 +472,11 @@ describe(
           customer_id: 10,
         });
       expect(withAllStations.status).toBe(422);
-      expect(withAllStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
+      expectSafeMatch(
+        withAllStations.body,
+        { code: 'SIGNER_NO_STATIONS' },
+        'withAllStations body must match the expected value (body withheld)',
+      );
 
       const multiRole = await request(server)
         .post('/api/v1/users')
@@ -447,7 +492,11 @@ describe(
           customer_id: 10,
         });
       expect(multiRole.status).toBe(422);
-      expect(multiRole.body).toMatchObject({ code: 'SIGNER_ROLE_EXCLUSIVE' });
+      expectSafeMatch(
+        multiRole.body,
+        { code: 'SIGNER_ROLE_EXCLUSIVE' },
+        'multiRole body must match the expected value (body withheld)',
+      );
 
       const coordWithCust = await request(server)
         .post('/api/v1/users')
@@ -463,7 +512,11 @@ describe(
           customer_id: 10,
         });
       expect(coordWithCust.status).toBe(422);
-      expect(coordWithCust.body).toMatchObject({ code: 'CUSTOMER_ONLY_FOR_SIGNER' });
+      expectSafeMatch(
+        coordWithCust.body,
+        { code: 'CUSTOMER_ONLY_FOR_SIGNER' },
+        'coordWithCust body must match the expected value (body withheld)',
+      );
 
       const signerCust = await insertTestCustomer(testApp.db, { name: 'Signer Bank' });
       const validSigner = await request(server)
@@ -480,12 +533,16 @@ describe(
           customer_id: signerCust.id,
         });
       expect(validSigner.status).toBe(201);
-      expect((validSigner.body as { user: Record<string, unknown> }).user).toMatchObject({
-        roles: ['CUSTOMER_SIGNER'],
-        customer_id: signerCust.id,
-        station_ids: [],
-        all_stations: false,
-      });
+      expectSafeMatch(
+        (validSigner.body as { user: Record<string, unknown> }).user,
+        {
+          roles: ['CUSTOMER_SIGNER'],
+          customer_id: signerCust.id,
+          station_ids: [],
+          all_stations: false,
+        },
+        'validSigner body must match the expected value (body withheld)',
+      );
     });
 
     it('revokes sessions on reset-password (with strict empty body A9) and lock, masks password_hash, and never leaks temp_password', async () => {
@@ -505,7 +562,11 @@ describe(
         .set('X-CSRF-Token', adminUser.csrfToken)
         .send({ extra: 1 });
       expect(badBodyReset.status).toBe(400);
-      expect(badBodyReset.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      expectSafeMatch(
+        badBodyReset.body,
+        { code: 'VALIDATION_FAILED' },
+        'badBodyReset body must match the expected value (body withheld)',
+      );
 
       // Target's session is still valid after rejected reset
       expect((await request(server).get('/api/v1/me').set('Cookie', target.cookie)).status).toBe(
@@ -534,7 +595,11 @@ describe(
       // Old session immediately gets 401
       const oldSessionRes = await request(server).get('/api/v1/me').set('Cookie', target.cookie);
       expect(oldSessionRes.status).toBe(401);
-      expect(oldSessionRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      expectSafeMatch(
+        oldSessionRes.body,
+        { code: 'UNAUTHENTICATED' },
+        'oldSessionRes body must match the expected value (body withheld)',
+      );
 
       // DB flags updated and audit_log masked
       const [dbTarget] = await testApp.db
@@ -544,7 +609,10 @@ describe(
         .limit(1);
       expect(dbTarget?.must_change_password).toBe(true);
       expect(dbTarget?.failed_login_count).toBe(0);
-      expect(dbTarget?.locked_until).toBeNull();
+      expectSafe(
+        Object.is(dbTarget?.locked_until, null),
+        'dbTarget.locked_until must match the expected value (value withheld)',
+      );
 
       const audits = await testApp.db
         .select()
@@ -608,7 +676,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', adminUser.id),
         });
       expect(removeRoleRes.status).toBe(422);
-      expect(removeRoleRes.body).toMatchObject({ code: 'LAST_ADMIN' });
+      expectSafeMatch(
+        removeRoleRes.body,
+        { code: 'LAST_ADMIN' },
+        'removeRoleRes body must match the expected value (body withheld)',
+      );
 
       const lockLastRes = await request(server)
         .put(`/api/v1/users/${adminUser.id}`)
@@ -624,7 +696,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', adminUser.id),
         });
       expect(lockLastRes.status).toBe(422);
-      expect(lockLastRes.body).toMatchObject({ code: 'LAST_ADMIN' });
+      expectSafeMatch(
+        lockLastRes.body,
+        { code: 'LAST_ADMIN' },
+        'lockLastRes body must match the expected value (body withheld)',
+      );
 
       // Create a second real ADMIN; both concurrently attempt to self-demote so neither revokes the other's
       // permission before entering the transaction. Advisory lock serializes them: one gets 200, one gets 422.
@@ -678,7 +754,11 @@ describe(
         const statuses = [res1.status, res2.status].sort((a, b) => a - b);
         expect(statuses).toEqual([200, 422]);
         const rejected = res1.status === 422 ? res1 : res2;
-        expect(rejected.body).toMatchObject({ code: 'LAST_ADMIN' });
+        expectSafeMatch(
+          rejected.body,
+          { code: 'LAST_ADMIN' },
+          'rejected body must match the expected value (body withheld)',
+        );
         survivingAdmin = res1.status === 422 ? adminUser : secondAdmin;
 
         const [adminRole] = await testApp.db
@@ -700,7 +780,7 @@ describe(
               adminLinks.map((a) => a.id),
             ),
           );
-        expect(adminRows.filter((u) => !u.locked)).toHaveLength(1);
+        expect(adminRows.filter((u) => !u.locked).length).toBe(1);
       } finally {
         // Restore adminUser as sole active ADMIN for subsequent tests
         if (survivingAdmin.id !== adminUser.id) {
@@ -740,7 +820,11 @@ describe(
       // COORD cannot access /users
       const coordGet = await request(server).get('/api/v1/users').set('Cookie', coordUser.cookie);
       expect(coordGet.status).toBe(403);
-      expect(coordGet.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        coordGet.body,
+        { code: 'FORBIDDEN' },
+        'coordGet body must match the expected value (body withheld)',
+      );
 
       // Create custom roles:
       // - USER_MGR_LOCAL (user.manage only)
@@ -822,13 +906,34 @@ describe(
         items: Array<Record<string, unknown> & { id: number }>;
       };
       const localIds = localBody.items.map((u) => u.id);
-      expect(localIds).toContain(localMgr.id);
-      expect(localIds).toContain(inScopeEng.id);
-      expect(localIds).not.toContain(outScopeEng.id);
-      expect(localIds).not.toContain(adminUser.id);
-      expect(localIds).not.toContain(scopedAdmin.id);
-      expect(localIds).not.toContain(sameStationHigherPerm.id);
-      expect(localIds).not.toContain(coordUser.id);
+      expectSafe(
+        localIds.includes(localMgr.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        localIds.includes(inScopeEng.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(outScopeEng.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(adminUser.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(scopedAdmin.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(sameStationHigherPerm.id),
+        'localIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !localIds.includes(coordUser.id),
+        'localIds must match the expected value (value withheld)',
+      );
       expect(localBody.total).toBe(localBody.items.length);
       for (const item of localBody.items) {
         expect(hasNoPasswordHash(item)).toBe(true);
@@ -842,9 +947,18 @@ describe(
         globalList.body as { items: Array<Record<string, unknown> & { id: number }> }
       ).items;
       const globalIds = globalItems.map((u) => u.id);
-      expect(globalIds).not.toContain(adminUser.id);
-      expect(globalIds).not.toContain(scopedAdmin.id);
-      expect(globalIds).not.toContain(sameStationHigherPerm.id);
+      expectSafe(
+        !globalIds.includes(adminUser.id),
+        'globalIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !globalIds.includes(scopedAdmin.id),
+        'globalIds must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !globalIds.includes(sameStationHigherPerm.id),
+        'globalIds must match the expected value (value withheld)',
+      );
       for (const item of globalItems) {
         expect(hasNoPasswordHash(item)).toBe(true);
       }
@@ -995,8 +1109,9 @@ describe(
           base_version: await versionOf(testApp.db, 'user', inScopeEng.id),
         });
       expect(validInScopePut.status).toBe(200);
-      expect((validInScopePut.body as { full_name: string }).full_name).toBe(
-        'KTV Chi Nhánh 1a Updated',
+      expectSafe(
+        (validInScopePut.body as { full_name: string }).full_name === 'KTV Chi Nhánh 1a Updated',
+        'PUT /users response must return the updated full_name',
       );
 
       // A13 + A5: Every 403 branch of narrow-scope caller (all_stations: true, ADMIN, CUSTOMER_SIGNER) + out-of-scope station 404
@@ -1072,7 +1187,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', globalNonAdminMgr.id),
         });
       expect(selfAddAdmin.status).toBe(403);
-      expect(selfAddAdmin.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        selfAddAdmin.body,
+        { code: 'FORBIDDEN' },
+        'selfAddAdmin body must match the expected value (body withheld)',
+      );
 
       // A2 + A5: Non-ADMIN manager trying to assign SETTINGS_ROLE (has settings.manage which caller lacks) -> 403 without Argon2
       const postEscalateRole = await request(server)
@@ -1088,7 +1207,11 @@ describe(
           all_stations: false,
         });
       expect(postEscalateRole.status).toBe(403);
-      expect(postEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        postEscalateRole.body,
+        { code: 'FORBIDDEN' },
+        'postEscalateRole body must match the expected value (body withheld)',
+      );
       expect(hashSpy.mock.calls.length).toBe(0);
 
       const putEscalateRole = await request(server)
@@ -1105,7 +1228,11 @@ describe(
           base_version: await versionOf(testApp.db, 'user', inScopeEng.id),
         });
       expect(putEscalateRole.status).toBe(403);
-      expect(putEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        putEscalateRole.body,
+        { code: 'FORBIDDEN' },
+        'putEscalateRole body must match the expected value (body withheld)',
+      );
 
       // B2: GET /users?station_id=X with out-of-scope or non-existent station -> 404
       expect(
@@ -1132,8 +1259,14 @@ describe(
         total: number;
         items: Array<Record<string, unknown> & { id: number }>;
       };
-      expect(hnSubBody.items.map((u) => u.id)).toContain(inScopeEng.id);
-      expect(hnSubBody.items.map((u) => u.id)).not.toContain(outScopeEng.id);
+      expectSafe(
+        hnSubBody.items.map((u) => u.id).includes(inScopeEng.id),
+        'hnSubBody.items.map u must match the expected value (value withheld)',
+      );
+      expectSafe(
+        !hnSubBody.items.map((u) => u.id).includes(outScopeEng.id),
+        'hnSubBody.items.map u must match the expected value (value withheld)',
+      );
       expect(hnSubBody.total).toBe(hnSubBody.items.length);
       for (const item of hnSubBody.items) {
         expect(hasNoPasswordHash(item)).toBe(true);
@@ -1149,7 +1282,11 @@ describe(
         items: Array<Record<string, unknown> & { id: number }>;
       };
       expect(hcmBody.total).toBe(1);
-      expect(hcmBody.items.map((u) => u.id)).toEqual([outScopeEng.id]);
+      expectSafeEqual(
+        hcmBody.items.map((u) => u.id),
+        [outScopeEng.id],
+        'hcmBody.items.map u must match the expected value (value withheld)',
+      );
       expect(hasNoPasswordHash(hcmBody.items[0])).toBe(true);
 
       // Query filters: q, role, locked, wildcard escape
@@ -1157,9 +1294,11 @@ describe(
         .get('/api/v1/users?q=hn1a&role=ENG&locked=false')
         .set('Cookie', adminUser.cookie);
       expect(byQuery.status).toBe(200);
-      expect((byQuery.body as { items: Array<{ id: number }> }).items.map((u) => u.id)).toEqual([
-        inScopeEng.id,
-      ]);
+      expectSafeEqual(
+        (byQuery.body as { items: Array<{ id: number }> }).items.map((u) => u.id),
+        [inScopeEng.id],
+        'byQuery.body.items.map u must match the expected value (value withheld)',
+      );
 
       const pctQuery = await request(server)
         .get('/api/v1/users?q=%25')
@@ -1257,7 +1396,11 @@ describe(
         : await reset();
       expect(hashSpy.mock.calls.length).toBe(1);
       expect(response.status).toBe(404);
-      expect(response.body).toMatchObject({ code: 'NOT_FOUND' });
+      expectSafeMatch(
+        response.body,
+        { code: 'NOT_FOUND' },
+        'response body must match the expected value (body withheld)',
+      );
       expect((await readPassword()) === before).toBe(true);
       const audit = await testApp.db
         .select({ field: auditLog.field })
@@ -1307,24 +1450,41 @@ describe(
             .where(eq(userSessions.user_id, target.id))
             .for('update');
           const response = Promise.resolve(write);
-          const deadline = Date.now() + 5000;
-          while (Date.now() < deadline) {
-            const blocked = await tx.execute(sql`
-              SELECT 1 FROM pg_locks
-              WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-              LIMIT 1
-            `);
-            if (extractRows(blocked).length) {
-              vi.spyOn(Date, 'now').mockReturnValue(caller!.expires.getTime() + 1);
-              return { response };
-            }
-            await new Promise((resolve) => setTimeout(resolve, 15));
+          // `vi.waitFor` retries whatever the callback throws, so a failed query is kept here and
+          // rethrown after it: only "no waiter yet" is polled again.
+          let pollError: Error | undefined;
+          await vi.waitFor(
+            async () => {
+              let blocked: unknown;
+              try {
+                blocked = await tx.execute(sql`
+                  SELECT 1 FROM pg_locks
+                  WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                  LIMIT 1
+                `);
+              } catch (err) {
+                pollError = err instanceof Error ? err : new Error(String(err));
+                return;
+              }
+              if (!extractRows(blocked).length) {
+                throw new Error('Write never waited for the target session');
+              }
+            },
+            { timeout: 5000, interval: 15 },
+          );
+          if (pollError) {
+            throw pollError;
           }
-          throw new Error('Write never waited for the target session');
+          vi.spyOn(Date, 'now').mockReturnValue(caller!.expires.getTime() + 1);
+          return { response };
         });
         const response = await pending.response;
         expect(response.status).toBe(401);
-        expect(response.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+        expectSafeMatch(
+          response.body,
+          { code: 'UNAUTHENTICATED' },
+          'response body must match the expected value (body withheld)',
+        );
         const [state] = await testApp.db
           .select({
             locked: users.locked,
@@ -1334,7 +1494,11 @@ describe(
           .from(users)
           .innerJoin(userSessions, eq(userSessions.user_id, users.id))
           .where(eq(users.id, target.id));
-        expect(state).toEqual({ locked: false, mustChange: false, revoked: null });
+        expectSafeEqual(
+          state,
+          { locked: false, mustChange: false, revoked: null },
+          'state must match the expected value (value withheld)',
+        );
       },
     );
 
@@ -1425,7 +1589,11 @@ describe(
       );
       expect(c1Race.blockerResult.status).toBe(200);
       expect(c1Race.waiterResult.status).toBe(403);
-      expect(c1Race.waiterResult.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        c1Race.waiterResult.body,
+        { code: 'FORBIDDEN' },
+        'waiterResult body must match the expected value (body withheld)',
+      );
       const [shouldNotExist] = await testApp.db
         .select({ id: users.id })
         .from(users)
@@ -1468,13 +1636,21 @@ describe(
       );
       expect(lockRace.blockerResult.status).toBe(200);
       expect(lockRace.waiterResult.status).toBe(401);
-      expect(lockRace.waiterResult.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      expectSafeMatch(
+        lockRace.waiterResult.body,
+        { code: 'UNAUTHENTICATED' },
+        'waiterResult body must match the expected value (body withheld)',
+      );
       const [dbMgr1] = await testApp.db
         .select({ locked: users.locked, full_name: users.full_name })
         .from(users)
         .where(eq(users.id, mgr1.id))
         .limit(1);
-      expect(dbMgr1).toEqual({ locked: true, full_name: 'C2 Manager Lock' });
+      expectSafeEqual(
+        dbMgr1,
+        { locked: true, full_name: 'C2 Manager Lock' },
+        'rejected self update must leave the locked manager unchanged',
+      );
 
       // C2 (ii): ADMIN removes user.manage from C2_BARRIER_MGR while mgr2's PUT /users/{victim} waits on RBAC_ADMIN -> 403
       const barrierRoleVersion = await versionOf(testApp.db, 'role', barrierRoleId);
@@ -1509,13 +1685,20 @@ describe(
       );
       expect(permRace.blockerResult.status).toBe(200);
       expect(permRace.waiterResult.status).toBe(403);
-      expect(permRace.waiterResult.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        permRace.waiterResult.body,
+        { code: 'FORBIDDEN' },
+        'waiterResult body must match the expected value (body withheld)',
+      );
       const [dbVictim] = await testApp.db
         .select({ full_name: users.full_name })
         .from(users)
         .where(eq(users.id, victim.id))
         .limit(1);
-      expect(dbVictim?.full_name).toBe('C2 Victim Original');
+      expectSafe(
+        dbVictim?.full_name === 'C2 Victim Original',
+        'refused PUT /users must leave full_name unchanged',
+      );
     });
 
     it('locks led, existing, and target teams in one ascending FOR SHARE query on PUT /users and enforces detach rules (#53 item 4)', async () => {
@@ -1624,14 +1807,28 @@ describe(
       expect(assignCapture.result.status).toBe(200);
       expect((assignCapture.result.body as { team_id: number | null }).team_id).toBe(targetTeamId);
       const assignLockQueries = assignCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
-      expect(assignLockQueries).toHaveLength(1);
+      expect(assignLockQueries.length).toBe(1);
       const assignSql = assignLockQueries[0]!.sql;
-      expect(assignSql).toMatch(/"lead_user_id"/i);
-      expect(assignSql).toMatch(/"active"/i);
-      expect(assignSql).toMatch(/\bor\b/i);
-      expect(assignSql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
-      expect(assignLockQueries[0]!.params).toEqual(
+      expectSafe(
+        typeof assignSql === 'string' && /"lead_user_id"/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
+      expectSafe(
+        typeof assignSql === 'string' && /"active"/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
+      expectSafe(
+        typeof assignSql === 'string' && /\bor\b/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
+      expectSafe(
+        typeof assignSql === 'string' && /order\s+by\s+"team"\."id"\s+asc/i.test(assignSql),
+        'assignSql must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        assignLockQueries[0]!.params,
         expect.arrayContaining([subjectUser.id, targetTeamId]),
+        'assignLockQueries[0] .params must match the expected value (value withheld)',
       );
 
       // 2. Preserve error precedence: lead rule (422 TEAM_LEAD_NOT_ELIGIBLE with details.team_ids)
@@ -1651,10 +1848,14 @@ describe(
           base_version: await versionOf(testApp.db, 'user', subjectUser.id),
         });
       expect(leadRuleFirst.status).toBe(422);
-      expect(leadRuleFirst.body).toMatchObject({
-        code: 'TEAM_LEAD_NOT_ELIGIBLE',
-        details: { team_ids: [ledTeamId] },
-      });
+      expectSafeMatch(
+        leadRuleFirst.body,
+        {
+          code: 'TEAM_LEAD_NOT_ELIGIBLE',
+          details: { team_ids: [ledTeamId] },
+        },
+        'leadRuleFirst body must match the expected value (body withheld)',
+      );
 
       // 3. Omitting team_id keeps existing targetTeamId; passing team_id: null detaches
       //    and still locks existing team in the single FOR SHARE query.
@@ -1692,12 +1893,21 @@ describe(
           }),
       );
       expect(detachCapture.result.status).toBe(200);
-      expect((detachCapture.result.body as { team_id: number | null }).team_id).toBeNull();
+      expectSafe(
+        Object.is((detachCapture.result.body as { team_id: number | null }).team_id, null),
+        'detachCapture.result.body.team_id must match the expected value (value withheld)',
+      );
       const detachLockQueries = detachCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
-      expect(detachLockQueries).toHaveLength(1);
-      expect(detachLockQueries[0]!.sql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
-      expect(detachLockQueries[0]!.params).toEqual(
+      expect(detachLockQueries.length).toBe(1);
+      expectSafe(
+        typeof detachLockQueries[0]!.sql === 'string' &&
+          /order\s+by\s+"team"\."id"\s+asc/i.test(detachLockQueries[0]!.sql),
+        'detachLockQueries[0] .sql must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        detachLockQueries[0]!.params,
         expect.arrayContaining([subjectUser.id, targetTeamId]),
+        'detachLockQueries[0] .params must match the expected value (value withheld)',
       );
 
       // 4. Detaching from an out-of-scope old team (active or inactive) by a narrow-scope manager
@@ -1766,16 +1976,22 @@ describe(
           }),
       );
       expect(outScopeDetach.result.status).toBe(422);
-      expect(outScopeDetach.result.body).toMatchObject({
-        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
-        details: { user_ids: [attachedEng.id] },
-      });
+      expectSafeMatch(
+        outScopeDetach.result.body,
+        {
+          code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+          details: { user_ids: [attachedEng.id] },
+        },
+        'result body must match the expected value (body withheld)',
+      );
       const outScopeLockQueries = outScopeDetach.queries.filter((q) =>
         /\bfor\s+share\b/i.test(q.sql),
       );
-      expect(outScopeLockQueries).toHaveLength(1);
-      expect(outScopeLockQueries[0]!.params).toEqual(
+      expect(outScopeLockQueries.length).toBe(1);
+      expectSafeEqual(
+        outScopeLockQueries[0]!.params,
         expect.arrayContaining([attachedEng.id, hcmInactiveTeamId]),
+        'outScopeLockQueries[0] .params must match the expected value (value withheld)',
       );
 
       // Clean up attachedEng team_id
@@ -1797,9 +2013,15 @@ describe(
           }),
       );
       expect(postNoTeamCapture.result.status).toBe(201);
-      expect(postNoTeamCapture.queries.filter((q) => /"station_id"/i.test(q.sql))).toHaveLength(0);
-      expect(postNoTeamCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql))).toHaveLength(
-        0,
+      expectSafeEqual(
+        postNoTeamCapture.queries.filter((q) => /"station_id"/i.test(q.sql)),
+        [],
+        'create without team must not read station rows',
+      );
+      expectSafeEqual(
+        postNoTeamCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql)),
+        [],
+        'create without team must not take a shared row lock',
       );
     });
 
@@ -1809,7 +2031,7 @@ describe(
         username: '  CLI.Admin ',
         fullName: 'Quản Trị CLI',
       });
-      expect(created.username).toBe('cli.admin');
+      expectSafe(created.username === 'cli.admin', 'CLI must store the trimmed lowercase username');
       expect(typeof created.tempPassword === 'string' && created.tempPassword.length === 16).toBe(
         true,
       );
@@ -1837,7 +2059,11 @@ describe(
         .select()
         .from(userRoles)
         .where(eq(userRoles.user_id, created.userId));
-      expect(assignedRoles.map((r) => r.role_id)).toEqual([adminRole!.id]);
+      expectSafeEqual(
+        assignedRoles.map((r) => r.role_id),
+        [adminRole!.id],
+        'assignedRoles.map r must match the expected value (value withheld)',
+      );
 
       const audits = await testApp.db
         .select()
@@ -1882,8 +2108,11 @@ describe(
         },
       );
       expect(codeMissingDb).toBe(1);
-      expect(out1).toBe('');
-      expect(err1).toMatch(/DATABASE_URL.*PGLITE_DIR/);
+      expectSafe(Object.is(out1, ''), 'out1 must match the expected value (value withheld)');
+      expectSafe(
+        typeof err1 === 'string' && /DATABASE_URL.*PGLITE_DIR/.test(err1),
+        'err1 must match the expected value (value withheld)',
+      );
 
       // A8: CLI invalid arguments -> non-zero exit
       let err2 = '';

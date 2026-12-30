@@ -6,6 +6,7 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { configVersionOf, errorOf, staleVersion } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 
 describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -51,8 +52,14 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .get(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', adminUser.cookie);
     expect(defaultRes.status).toBe(200);
-    expect(defaultRes.body).not.toHaveProperty('signature_stage');
-    expect((defaultRes.body as CustomerConfigDto).version).toBeNull();
+    expectSafe(
+      !Object.hasOwn(defaultRes.body as object, 'signature_stage'),
+      'GET default config must not return signature_stage',
+    );
+    expectSafe(
+      Object.is((defaultRes.body as CustomerConfigDto).version, null),
+      'defaultRes.body.version must match the expected value (value withheld)',
+    );
     expectSafe(
       isDeepStrictEqual(defaultRes.body, {
         bank_notify_config: {
@@ -119,7 +126,10 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(sigStageRes.status).toBe(400);
-    expect((sigStageRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((sigStageRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'sigStageRes.body.code must match the expected value (value withheld)',
+    );
 
     // PUT with unknown event CLOSE -> 400
     const badEventRes = await request(server)
@@ -286,8 +296,14 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         item.old_value !== null,
     );
     expect(coordUpdateRow).toBeDefined();
-    expect(coordUpdateRow?.old_value).toBe('***');
-    expect(coordUpdateRow?.new_value).toBe('***');
+    expectSafe(
+      coordUpdateRow?.old_value === '***',
+      'COORD must see masked bank_notify_config old_value',
+    );
+    expectSafe(
+      coordUpdateRow?.new_value === '***',
+      'COORD must see masked bank_notify_config new_value',
+    );
 
     const adminAudit = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=${customerId}`)
@@ -309,8 +325,16 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         item.old_value !== null,
     );
     expect(adminUpdateRow).toBeDefined();
-    expect(adminUpdateRow?.old_value).toContain('ops@example.com');
-    expect(adminUpdateRow?.new_value).toContain('ops2@example.com');
+    expectSafe(
+      typeof adminUpdateRow?.old_value === 'string' &&
+        adminUpdateRow.old_value.includes('ops@example.com'),
+      'ADMIN must see real bank_notify_config old_value',
+    );
+    expectSafe(
+      typeof adminUpdateRow?.new_value === 'string' &&
+        adminUpdateRow.new_value.includes('ops2@example.com'),
+      'ADMIN must see real bank_notify_config new_value',
+    );
   });
 
   it('accepts exactly one of two concurrent first-time PUT /config requests and returns 409 for the other', async () => {
@@ -375,7 +399,11 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
     // Approved behaviour change (#153): the second first save is stale instead of overwriting.
     expect([resA.status, resB.status].sort()).toEqual([200, 409]);
     const [winner, loser] = resA.status === 200 ? [payloadA, resB] : [payloadB, resA];
-    expect(errorOf({ status: loser.status, body: loser.body as unknown })).toEqual(staleVersion(1));
+    expectSafeEqual(
+      errorOf({ status: loser.status, body: loser.body as unknown }),
+      staleVersion(1),
+      'loser body must equal the expected value (body withheld)',
+    );
 
     const finalGet = await request(server)
       .get(`/api/v1/customers/${freshId}/config`)

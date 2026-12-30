@@ -11,6 +11,7 @@ import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import {
   createFakeSession,
   makeMe,
@@ -1366,6 +1367,94 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       !(screen.getByTestId('team-row-902').textContent ?? '').includes('#102'),
       'Lead column must never render raw #<id>',
     );
+  });
+
+  it('AD-06: đổi cột, lưu, gỡ màn rồi mở lại thì hiện đúng cột đã lưu ở AD-06', async () => {
+    // Như máy chủ: mỗi mã màn một bản riêng, chưa lưu thì trả null.
+    const saved = new Map<unknown, unknown>([
+      ['CU-01', { screen_code: 'CU-01', columns_json: ['updated_at'], filters_json: {} }],
+    ]);
+    const preferenceReads: unknown[] = [];
+    const preferenceWrites: Array<Record<string, unknown>> = [];
+    vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+      // Như API thật: chỉ GET là đọc, chỉ PUT là lưu.
+      if (reqPath === '/me/preferences' && method === 'PUT') {
+        const body = opts?.body as Record<string, unknown>;
+        preferenceWrites.push(body);
+        saved.set(body['screen_code'], body);
+        return Promise.resolve(body);
+      }
+      if (reqPath === '/me/preferences') {
+        const code = opts?.query?.['screen_code'];
+        preferenceReads.push({ method, path: reqPath, screen_code: code });
+        if (method !== 'GET') {
+          return Promise.reject(new Error('Phương thức tùy chọn ngoài dự kiến'));
+        }
+        return Promise.resolve(
+          saved.get(code) ?? { screen_code: code, columns_json: null, filters_json: null },
+        );
+      }
+      if (method === 'GET' && reqPath === '/stations') {
+        return Promise.resolve([STATION_A]);
+      }
+      if (method === 'GET' && reqPath === '/teams') {
+        return Promise.resolve([makeTeam()]);
+      }
+      return Promise.reject(new Error('Unexpected request'));
+    });
+    const openPage = () =>
+      renderTeamsPage(
+        createFakeSession({ me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }) }),
+        createTestQueryClient(),
+      );
+    const headers = () =>
+      screen.queryAllByRole('columnheader', { hidden: true }).map((cell) => cell.textContent ?? '');
+
+    const first = openPage();
+    await screen.findByTestId('team-row-501');
+    await waitForSafe(() => headers().length === 7, 'Chưa lưu thì phải hiện đủ cột');
+    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    const box = await screen.findByRole('dialog');
+    for (const name of ['Trưởng nhóm', 'Cập nhật lúc']) {
+      fireEvent.click(await within(box).findByRole('checkbox', { name }));
+    }
+    fireEvent.click(within(box).getByRole('button', { name: 'Lưu tùy chọn' }));
+    await waitForSafe(
+      () => preferenceWrites.length === 1 && screen.queryByRole('dialog') === null,
+      'Phải lưu xong',
+    );
+    expectSafeEqual(
+      preferenceWrites[0],
+      {
+        screen_code: 'AD-06',
+        columns_json: ['station', 'members', 'active'],
+        filters_json: {},
+      },
+      'Phải lưu đúng cột đang chọn vào mã màn AD-06',
+    );
+
+    first.unmount();
+    expectSafe(headers().length === 0, 'Màn phải được gỡ');
+    const readsBefore = preferenceReads.length;
+    // Bộ nhớ truy vấn mới, nên cột chỉ có thể lấy từ máy chủ.
+    openPage();
+    const reopened = await screen.findByTestId('team-row-501');
+    await waitForSafe(() => headers().length === 5, 'Mở lại phải ẩn các cột đã bỏ');
+    expectSafeEqual(
+      preferenceReads.slice(readsBefore),
+      [{ method: 'GET', path: '/me/preferences', screen_code: 'AD-06' }],
+      'Mở lại phải đọc tùy chọn của AD-06',
+    );
+    expectSafeEqual(
+      headers(),
+      ['Tên nhóm', 'Trạm', 'Thành viên', 'Trạng thái', 'Thao tác'],
+      'Mở lại phải hiện đúng các cột đã lưu',
+    );
+    expectSafe(
+      !(reopened.textContent ?? '').includes('Trưởng Nhóm A1'),
+      'Cột đã bỏ không được hiện dữ liệu',
+    );
+    expectSafe(preferenceWrites.length === 1, 'Mở lại không được ghi tùy chọn');
   });
 
   it('07B-4 (UI): rendering TeamsPage and TeamFormModal with team.view-only user hides manage controls and sends 0 GET /teams/candidates', async () => {
