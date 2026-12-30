@@ -826,6 +826,7 @@ describe(
                   .map((r) => `${r.name}(p50=${r.p50.toFixed(2)}ms,p95=${r.p95.toFixed(2)}ms)`)
                   .join(' '),
             );
+            expect(Math.min(...rawP50s)).toBeGreaterThanOrEqual(495);
             expect(rawSpreadMs).toBeLessThanOrEqual(5);
           } finally {
             await testApp.close();
