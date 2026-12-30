@@ -4,6 +4,7 @@ import { inspect } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { migrateDatabase, runMigrateCli } from '../../src/cli/migrate.js';
+import { HelperError } from './helper-error.js';
 import { assertConnectedAs, createAppRoleDb } from './app-role.js';
 import setup from './app-template.js';
 import { scramVerifier } from './scram.js';
@@ -244,6 +245,14 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
       const fail = () => withAdminClient(server.url, () => Promise.reject(err));
       expectOnlyCode(await errorOf(fail), code);
     }
+  });
+
+  it('câu cố định của helper thì giữ nguyên', async () => {
+    const server = await startServer();
+    const fixed = new HelperError('A fixed sentence');
+    expect(await errorOf(() => withAdminClient(server.url, () => Promise.reject(fixed)))).toBe(
+      fixed,
+    );
   });
 
   it('createTestDb: tạo CSDL hỏng thì chỉ giữ SQLSTATE của lỗi', async () => {

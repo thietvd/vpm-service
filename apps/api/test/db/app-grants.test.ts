@@ -857,6 +857,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'GRANT SELECT ON t12_other.t12_table TO :app',
       ],
       ['được cấp thẳng một hàm hệ thống', 'GRANT EXECUTE ON FUNCTION pg_read_file(text) TO :app'],
+      ['được cấp thẳng một tablespace', 'GRANT CREATE ON TABLESPACE pg_default TO :app'],
       ['có tên trong một policy', 'CREATE POLICY t12_policy ON team TO :app USING (true)'],
     ])('markNotReady: %s thì báo lỗi, không đổi quyền nào', async (_name, ...texts) => {
       await withStatements(texts, async (tx) => {
@@ -896,6 +897,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         'có view của chủ do cấp thẳng',
         ['CREATE VIEW t12_view AS SELECT * FROM pgboss.queue', 'GRANT ALL ON t12_view TO :app'],
       ],
+      ['có quyền ở CSDL khác', ['GRANT CONNECT ON DATABASE template1 TO :app']],
       ['PUBLIC chỉ đọc được bảng khác', ['GRANT SELECT ON "user" TO PUBLIC']],
       [
         'PUBLIC chỉ đọc được sequence',

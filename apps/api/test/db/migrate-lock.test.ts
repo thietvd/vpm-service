@@ -394,6 +394,9 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         await db.execute(sql`DELETE FROM pgboss.queue WHERE name IN ('t12_missing', ${'t12\\x'})`);
         await db.execute(sql`UPDATE pgboss.queue SET partition = true WHERE name = 't12_part'`);
         await setTable(TABLE_OF_PART)(db);
+        await db.execute(
+          sql`UPDATE pgboss.queue SET table_name = ${TABLE_OF_OTHER} WHERE name = 't12_other'`,
+        );
         await db.execute(sql`DROP TABLE IF EXISTS ${sql.raw(`pgboss.${TABLE_OF_MISSING}`)}`);
       };
       const insert = (name: string, table: string) => (appDb: DbHandle['db']) =>
@@ -408,6 +411,16 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         ['có câu lệnh trong tên', setTable('job (name); DROP TABLE pgboss.job_common CASCADE; --')],
         ['bảng có thật, sai dạng', setTable('job_common')],
         ['đúng dạng, của hàng đợi khác', setTable(TABLE_OF_OTHER)],
+        [
+          // Both tables are partitions, and each has a row. Only the names of the queues are wrong.
+          'hai hàng đợi tráo bảng của nhau',
+          (appDb) =>
+            appDb.execute(sql`
+              UPDATE pgboss.queue
+              SET table_name = CASE name WHEN 't12_part' THEN ${TABLE_OF_OTHER} ELSE ${TABLE_OF_PART} END
+              WHERE name IN ('t12_part', 't12_other')
+            `),
+        ],
         ['đúng tên, không có bảng', insert('t12_missing', TABLE_OF_MISSING)],
         [
           'đúng tên, bảng không gắn vào pgboss.job',
