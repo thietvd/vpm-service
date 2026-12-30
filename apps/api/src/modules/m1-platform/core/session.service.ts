@@ -85,10 +85,7 @@ export class SessionService {
     return { token, csrfToken, sessionId };
   }
 
-  async validate(
-    token: string,
-    opts?: { touch?: boolean },
-  ): Promise<AuthSessionContext | null> {
+  async validate(token: string, opts?: { touch?: boolean }): Promise<AuthSessionContext | null> {
     if (!token || token.length > MAX_TOKEN_LENGTH) {
       return null;
     }
