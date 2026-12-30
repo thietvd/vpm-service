@@ -31,6 +31,7 @@ import { discardQuery, emptyQuery, evictQuery, replaceObservedQuery } from './ev
 import { clearMailMarks, currentMarkSeq, isMailHiddenSince, useMailMarks } from './mail-marks';
 import {
   currentQueueEpoch,
+  dropEquipmentSearches,
   forbidMails,
   mailboxKeys,
   purgeMails,
@@ -42,6 +43,7 @@ import {
   useListEmailMessages,
   useListEmailQueue,
 } from './mailbox';
+import { evictReviews, subscribeReviewsEvicted } from './review-cache';
 import { clearScopedWriteState } from './scoped-write';
 
 afterEach(() => {
@@ -296,6 +298,65 @@ describe('E-01: truy vấn đã rời cache từ trước', () => {
       });
     },
   );
+});
+
+describe('E-01: nơi khác tạo truy vấn cùng khóa ngay trong sự kiện observerAdded', () => {
+  it.each(['emptyQuery', 'discardQuery'] as const)(
+    '%s, hai observer: truy vấn đó còn nguyên dữ liệu và cả hai observer, 0 GET',
+    async (action) => {
+      const { client, gets, old, observers, read } = open([true, true], true);
+      gets[0]!.resolve({ version: 2 });
+      await settle();
+      const cache = client.getQueryCache();
+      const replaced: Query[] = [];
+      let created: Query | undefined;
+      const stop = cache.subscribe((event) => {
+        if (event.type !== 'observerAdded') return;
+        stop();
+        replaced.push(event.query as Query);
+        replaceObservedQuery(client, event.query as Query, SEED);
+        created = cache.find({ queryKey: KEY, exact: true });
+      });
+      ACTIONS[action](client, old);
+      // Đối chứng: nơi nghe đã thay đúng bản trống vừa tạo.
+      expect(replaced.map((query) => [query === old, query === created])).toEqual([[false, false]]);
+      await settle();
+      expect(created !== undefined && cache.find({ queryKey: KEY, exact: true }) === created).toBe(
+        true,
+      );
+      expect(created!.observers.length).toBe(2);
+      expect(created!.observers.every((observer) => observers.includes(observer as never))).toBe(
+        true,
+      );
+      expect(read()).toStrictEqual({
+        cached: { data: { version: 10 }, dataUpdatedAt: 0, isInvalidated: true },
+        shown: [{ version: 10 }, { version: 10 }],
+        watching: ['bản trong cache', 'bản trong cache'],
+        enabled: [true, true],
+        isEnabled: [true, true],
+        gets: 1,
+      });
+    },
+  );
+
+  it('emptyQuery giữ gcTime: 0 của truy vấn gốc: rời màn là mất khóa', async () => {
+    const client = createTestQueryClient();
+    const observer = new QueryObserver<Row>(client, {
+      queryKey: KEY,
+      queryFn: () => Promise.resolve({ version: 1 }),
+      gcTime: 0,
+    });
+    const leave = observer.subscribe(() => undefined);
+    await settle();
+    const find = () => client.getQueryCache().find({ queryKey: KEY, exact: true });
+    const old = find()!;
+    emptyQuery(client, old);
+    const fresh = find();
+    expect([fresh !== undefined && fresh !== old, fresh?.state.data]).toEqual([true, undefined]);
+    leave();
+    await settle();
+    expect(find()).toBeUndefined();
+  });
 });
 
 describe('Observer đã rời màn trước lượt thu hồi, rồi đăng ký lại', () => {
@@ -768,7 +829,10 @@ describe('GET nền nhận 404, màn chưa kịp tắt truy vấn thì EM-03 m�
           await Promise.resolve();
         }
         seen['tùy chọn cũ còn nguyên'] = observer.options === options && options.enabled === true;
+        // Effect của lần dựng trước áp lại tùy chọn cũ, cả trước lẫn sau lượt thu hồi.
+        observer.setOptions(options);
         denyReviews(client, ME_ID, apiError(403, 'FORBIDDEN'));
+        observer.setOptions(options);
         seen['lúc thu hồi'] = read();
         held.write();
         seen['GET muộn đã ghi'] = [labelOf(old.state.data), ...read()];
@@ -797,6 +861,126 @@ describe('GET nền nhận 404, màn chưa kịp tắt truy vấn thì EM-03 m�
       expect(round).toBe(4);
     },
   );
+});
+
+describe('GET vừa bị từ chối, một lượt thu hồi khác chạy trong cùng nhịp, trước khi màn tắt truy vấn', () => {
+  beforeEach(() => {
+    clearMailMarks();
+    clearScopedWriteState();
+  });
+
+  /** Một màn đọc qua `useDeniedQuery`. GET thứ `n` trả lời bằng `replies[n - 1]`. */
+  function openScreen(queryKey: readonly unknown[], useWatched: (enabled: boolean) => unknown) {
+    const replies: ReturnType<typeof createDeferred<unknown>>[] = [];
+    vi.spyOn(http, 'request').mockImplementation(() => {
+      const next = createDeferred<unknown>();
+      replies.push(next);
+      return next.promise;
+    });
+    const client = createTestQueryClient();
+    const hook = renderHook(
+      () => {
+        const denied = useDeniedQuery(queryKey);
+        const data = useWatched(denied.deniedError === null);
+        return { status: denied.deniedError?.status, retry: denied.retry, data };
+      },
+      { wrapper: sessionOf().createWrapper(client) },
+    );
+    const find = () => client.getQueryCache().find({ queryKey, exact: true })!;
+    return { client, hook, replies, find };
+  }
+
+  const LIST_KEY = mailboxKeys.list(ME_ID, LIST_QUERY);
+  const SEARCH_KEY = equipmentKeys.listEquipment(ME_ID, EQUIPMENT_QUERY);
+  const useList = (enabled: boolean) => useListEmailMessages(LIST_QUERY, enabled).data;
+  const useSearch = (enabled: boolean) => useListEquipment(EQUIPMENT_QUERY, enabled).data;
+
+  it.each([
+    {
+      label: 'danh sách EM-01, rồi PUT của EM-03 trả 403',
+      queryKey: LIST_KEY,
+      useWatched: useList,
+      revoke: (client: QueryClient) => denyReviews(client, ME_ID, apiError(403, 'FORBIDDEN')),
+    },
+    {
+      label: 'tìm máy, rồi mọi kết quả tìm máy bị bỏ',
+      queryKey: SEARCH_KEY,
+      useWatched: useSearch,
+      revoke: (client: QueryClient) => dropEquipmentSearches(client, ME_ID),
+    },
+  ])('$label: 0 GET cho tới khi thử lại', async ({ queryKey, useWatched, revoke }) => {
+    const { client, hook, replies, find } = openScreen(queryKey, useWatched);
+    replies[0]!.resolve(copyOf('bản đầu'));
+    await settle();
+    const old = find();
+    const observer = old.observers[0]!;
+    const { options } = observer;
+    act(() => void client.refetchQueries({ queryKey }));
+    expect(replies.length).toBe(2);
+    await act(async () => {
+      replies[1]!.reject(apiError(403, 'FORBIDDEN'));
+      for (let tick = 0; tick < 50 && old.state.status !== 'error'; tick += 1) {
+        await Promise.resolve();
+      }
+      // Áp lại tùy chọn cũ làm khóa có lại, nên lượt thu hồi và làm mới kế tiếp đều thấy khóa này.
+      expect(options.enabled).toBe(true);
+      observer.setOptions(options);
+      expect(find() !== undefined && find() !== old).toBe(true);
+      revoke(client);
+    });
+    await settle();
+    expect(hook.result.current).toMatchObject({ status: 403, data: undefined });
+    expect(replies.length).toBe(2);
+
+    act(() => hook.result.current.retry());
+    await settle();
+    expect(replies.length).toBe(3);
+    replies[2]!.resolve(copyOf('bản mới'));
+    await settle();
+    expect(hook.result.current).toMatchObject({ status: undefined, data: copyOf('bản mới') });
+    expect(replies.length).toBe(3);
+  });
+
+  it('GET cũ nhận 404 nhưng báo muộn, khi bản mới đang chờ: không khóa màn, không hủy GET mới', async () => {
+    const { client, hook, replies, find } = openScreen(LIST_KEY, useList);
+    const old = find();
+    await act(async () => {
+      replies[0]!.reject(apiError(404, 'NOT_FOUND'));
+      for (let tick = 0; tick < 3; tick += 1) await Promise.resolve();
+      // Đối chứng: đã xong ở mạng nên hủy không còn tác dụng, nhưng chưa báo lỗi.
+      expect(old.state.status).toBe('pending');
+      purgeMails(client, ME_ID);
+      refreshMails(client);
+    });
+    await settle();
+    expect((old.state.error as { status?: number } | null)?.status).toBe(404);
+    expect(replies.length).toBe(2);
+    expect(hook.result.current).toMatchObject({ status: undefined, data: undefined });
+    replies[1]!.resolve(copyOf('bản mới'));
+    await settle();
+    expect(hook.result.current).toMatchObject({ status: undefined, data: copyOf('bản mới') });
+    expect(replies.length).toBe(2);
+  });
+});
+
+describe('subscribeReviewsEvicted', () => {
+  it('báo đúng người, một lần mỗi lượt, trước khi dọn cache; thôi nghe thì thôi báo', () => {
+    const client = createTestQueryClient();
+    const key = emailReviewKeys.list(ME_ID, 1);
+    client.setQueryData(key, copyOf('bản cũ'));
+    const isCached = () => client.getQueryData(key) !== undefined;
+    const calls: unknown[] = [];
+    const stop = subscribeReviewsEvicted((userId) => calls.push([userId, isCached()]));
+    evictReviews(client, ME_ID);
+    expect([calls, isCached()]).toEqual([[[ME_ID, true]], false]);
+    evictReviews(client, null);
+    stop();
+    evictReviews(client, ME_ID);
+    expect(calls).toEqual([
+      [ME_ID, true],
+      [null, false],
+    ]);
+  });
 });
 
 describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi bị thu hồi, GET mới lỗi 500', () => {

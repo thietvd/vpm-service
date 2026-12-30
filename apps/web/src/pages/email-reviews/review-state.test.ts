@@ -2165,3 +2165,45 @@ describe('reviewReducer (pure state machine)', () => {
     );
   });
 });
+
+describe('readingRevoked', () => {
+  const itemA = makeReviewItem({ id: 501, reading_hash: REVIEW_HASH_1 });
+  const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+  const listLoaded = (items: EmailReviewItemDto[]): ReviewEvent => ({
+    type: 'listLoaded',
+    ownerKey: OWNER,
+    view: VIEW,
+    items,
+    startedSeq: 0,
+  });
+
+  it('chỉ quên các bản đã xác nhận, mọi phần khác giữ nguyên; danh sách mới xác nhận lại', () => {
+    let state = reviewReducer(createInitialReviewState(OWNER, VIEW), listLoaded([itemA, itemB]));
+    state = applyEdits(state, itemA, { note: 'nháp A' });
+    state = applyEdits(state, itemB, { note: 'nháp B' });
+    state = reviewReducer(state, { type: 'saveStarted', id: 502, seq: state.entries[502]!.seq });
+    state = { ...state, saved: { 503: { version: 2, item: itemA } } };
+    expect([isReadingWithheld(state, 501), isReadingWithheld(state, 502)]).toEqual([false, false]);
+
+    const revoked = reviewReducer(state, { type: 'readingRevoked' });
+    expectSafeEqual(revoked, { ...state, known: {} }, 'Chỉ được đổi phần đã xác nhận');
+    expect([isReadingWithheld(revoked, 501), isReadingWithheld(revoked, 502)]).toEqual([
+      true,
+      true,
+    ]);
+
+    const reloaded = reviewReducer(revoked, listLoaded([itemA, itemB]));
+    expect([isReadingWithheld(reloaded, 501), isReadingWithheld(reloaded, 502)]).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it('màn đã bị thu hồi thì giữ nguyên state', () => {
+    const denied = reviewReducer(createInitialReviewState(OWNER, VIEW), {
+      type: 'denied',
+      error: apiError(403, 'FORBIDDEN'),
+    });
+    expect(reviewReducer(denied, { type: 'readingRevoked' }) === denied).toBe(true);
+  });
+});

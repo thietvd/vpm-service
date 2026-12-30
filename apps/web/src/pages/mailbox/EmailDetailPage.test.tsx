@@ -1,7 +1,7 @@
 import { QueryObserver } from '@tanstack/react-query';
 import { act, screen } from '@testing-library/react';
 import type { EmailDetailDto, EmailSourceDto } from '@vpm/shared';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
@@ -24,12 +24,19 @@ import {
   SOURCE_CANARY,
   waitForDetail,
 } from '../../../test/helpers/mailbox';
-import { beforeFirstRefresh, expectRequestSet } from '../../../test/helpers/revocation';
+import {
+  beforeFirstRefresh,
+  createLabeler,
+  expectRequestSet,
+  holdWrite,
+  readCache,
+} from '../../../test/helpers/revocation';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { http } from '../../api/http';
 import i18n from '../../i18n';
 import { dropReviewedMail, emailReviewKeys } from '../../queries/email-reviews';
+import { equipmentKeys } from '../../queries/equipment';
 import { evictQuery } from '../../queries/evict-query';
 import { markMailHidden, markMailsReloaded } from '../../queries/mail-marks';
 import { mailboxKeys } from '../../queries/mailbox';
@@ -630,15 +637,20 @@ describe('EM-01: thư gốc chỉ được đọc khi chi tiết của chính th
   const SOURCE_B = mailboxKeys.source(ME_ID, 302);
 
   /** Mở A, gửi lệnh rồi sang B và mở thư gốc của B. Lệnh ở A còn chờ trả lời. */
-  async function openSourceOfB() {
+  async function openSourceOfB(nextSource?: EmailSourceDto) {
     const command = createDeferred<unknown>();
     const nextDetail = createDeferred<void>();
     let isDetailHeld = false;
+    let sourceGets = 0;
     const api = mockMailboxApi({
       emails: [makeQueued(), makeQueued({ id: 302, subject: 'Thư mẫu 302' })],
       handler: ({ method, path }, serve) => {
         if (method === 'POST') return command.promise;
         if (isDetailHeld && path === '/emails/302') return nextDetail.promise.then(serve);
+        if (path === '/emails/302/source') {
+          sourceGets += 1;
+          if (sourceGets > 1 && nextSource !== undefined) return nextSource;
+        }
         return NOT_HANDLED;
       },
     });
@@ -773,8 +785,16 @@ describe('EM-01: thư gốc chỉ được đọc khi chi tiết của chính th
     expect(page.paths()).toEqual([]);
   });
 
-  it('chi tiết đang làm mới nền mà còn dữ liệu thì thư gốc vẫn đọc được', async () => {
-    const page = await openSourceOfB();
+  it('chi tiết đang làm mới nền mà còn dữ liệu thì thư gốc vẫn đọc được bản mới', async () => {
+    const NEW_TEXT = 'Nội dung thư gốc bản hai';
+    const newSource = (): EmailSourceDto => ({
+      blocks: [
+        { kind: 'text', lines: [NEW_TEXT] },
+        { kind: 'hidden_table', row_count: 3 },
+      ],
+      truncated: true,
+    });
+    const page = await openSourceOfB(newSource());
     page.holdDetail();
     act(() => {
       void page.queryClient.refetchQueries({ queryKey: DETAIL_B });
@@ -782,7 +802,20 @@ describe('EM-01: thư gốc chỉ được đọc khi chi tiết của chính th
     });
     await settle();
     expect(page.paths()).toEqual(['GET /emails/302', 'GET /emails/302/source']);
-    expectSafe(page.hasSource() && pageShows(SOURCE_CANARY), 'Thư gốc phải vẫn hiện');
+    expectSafeEqual(
+      page.queryClient.getQueryData(SOURCE_B),
+      newSource(),
+      'Cache phải giữ đúng bản thư gốc mới',
+    );
+    expectSafeEqual(
+      page.observer.getCurrentResult().data,
+      newSource(),
+      'Nơi đang xem phải nhận đúng bản thư gốc mới',
+    );
+    expectSafe(
+      pageShows(NEW_TEXT) && !pageShows(SOURCE_CANARY),
+      'Màn phải hiện bản mới, không còn bản cũ',
+    );
   });
 });
 
@@ -821,4 +854,172 @@ describe('EM-01: GET chi tiết bị từ chối thì dữ liệu EM-03 trong ca
     expect(isCached()).toEqual([false, false, true, true]);
     expect(api.requests.filter(({ path }) => path.startsWith('/emails/reviews'))).toEqual([]);
   });
+
+  const REVIEWS_KEY = emailReviewKeys.list(ME_ID, 1);
+  const SUMMARY_KEY = emailReviewKeys.summary(ME_ID, 1);
+  const OTHER_DETAIL = mailboxKeys.detail(ME_ID, 302);
+  const copy = (name: string) => ({ copy: name });
+  const labelOf = createLabeler(
+    Object.fromEntries(
+      [
+        'EM-03#1',
+        'EM-03#2',
+        'tổng hợp#1',
+        'tổng hợp#2',
+        'thư khác#1',
+        'danh sách',
+        'thư gốc khác',
+        'tìm máy',
+      ].map((name) => [name, copy(name)]),
+    ),
+  );
+
+  /** Trang đang mở, GET chi tiết lần hai đang chờ. `deny` cho GET đó bị từ chối rồi chạy `inGap`. */
+  async function openWaiting(status: number, code: string) {
+    const denial = createDeferred<never>();
+    let isHeld = false;
+    const api = mockMailboxApi({
+      handler: ({ path }) => (path === '/emails/301' && isHeld ? denial.promise : NOT_HANDLED),
+    });
+    const view = renderMailbox(PATH);
+    await waitForDetail();
+    isHeld = true;
+    refetchInBackground(view.queryClient, DETAIL_KEY);
+    const query = view.queryClient.getQueryCache().find({ queryKey: DETAIL_KEY, exact: true })!;
+    const mark = api.requests.length;
+    /** Mỗi lượt đọc chi tiết của trang bắt đầu, kể cả lượt bị chặn trước khi ra mạng. */
+    let detailStarts = 0;
+    const stop = view.queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === 'updated' &&
+        event.action.type === 'fetch' &&
+        event.query.queryHash === query.queryHash
+      ) {
+        detailStarts += 1;
+      }
+    });
+    onTestFinished(stop);
+    return {
+      ...view,
+      sent: () => api.requests.slice(mark).map(({ method, path }) => `${method} ${path}`),
+      detailStarts: () => detailStarts,
+      deny: async (inGap: () => void) => {
+        await act(async () => {
+          denial.reject(apiError(status, code));
+          for (let tick = 0; tick < 50 && query.state.status !== 'error'; tick += 1) {
+            await Promise.resolve();
+          }
+          expect(query.state.status).toBe('error');
+          inGap();
+        });
+        await settle();
+      },
+    };
+  }
+
+  const STATUSES = [
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+  ] as const;
+
+  it.each(STATUSES)(
+    'nhận %i rồi trang bị gỡ ngay, React chưa kịp dựng lại: mọi bản đã dọn, 0 GET',
+    async (status, code) => {
+      const page = await openWaiting(status, code);
+      const keys = {
+        'EM-03': REVIEWS_KEY,
+        'tổng hợp': SUMMARY_KEY,
+        'danh sách': mailboxKeys.list(ME_ID, { page: 9 }),
+        'thư gốc khác': mailboxKeys.source(ME_ID, 302),
+        'tìm máy': equipmentKeys.listEquipment(ME_ID, { page: 9 }),
+      };
+      const seeds = {
+        'EM-03': 'EM-03#1',
+        'tổng hợp': 'tổng hợp#1',
+        'danh sách': 'danh sách',
+        'thư gốc khác': 'thư gốc khác',
+        'tìm máy': 'tìm máy',
+      };
+      for (const [name, queryKey] of Object.entries(keys)) {
+        page.queryClient.setQueryData(queryKey, copy(seeds[name as keyof typeof seeds]));
+      }
+      const read = () => readCache(page.queryClient, keys, labelOf);
+      expect(read()).toEqual(seeds);
+      const GONE = {
+        'EM-03': 'mất khóa',
+        'tổng hợp': 'mất khóa',
+        'danh sách': 'mất khóa',
+        'thư gốc khác': 'mất khóa',
+        'tìm máy': 'mất khóa',
+      };
+      let atDenial: unknown;
+      await page.deny(() => {
+        atDenial = read();
+        page.unmount();
+      });
+      expect(atDenial).toEqual(GONE);
+      expect(read()).toEqual(GONE);
+      expect(page.sent()).toEqual([]);
+    },
+  );
+
+  it.each(STATUSES)(
+    'nhận %i khi EM-03 và thư khác đang có người xem, GET cũ của EM-03 ghi muộn: không nơi nào còn bản cũ, mỗi khóa đọc lại một lần, chi tiết của trang không tự đọc',
+    async (status, code) => {
+      const page = await openWaiting(status, code);
+      const cache = page.queryClient.getQueryCache();
+      const keys = { 'EM-03': REVIEWS_KEY, 'tổng hợp': SUMMARY_KEY, 'thư khác': OTHER_DETAIL };
+      const gets: string[] = [];
+      const observers = Object.entries(keys).map(([name, queryKey]) => {
+        page.queryClient.setQueryData(queryKey, copy(`${name}#1`));
+        const observer = new QueryObserver<unknown>(page.queryClient, {
+          queryKey,
+          // GET mới còn chờ, nên bản nào còn thấy được là bản cũ.
+          queryFn: () => {
+            gets.push(name);
+            return new Promise(() => undefined);
+          },
+          staleTime: Infinity,
+        });
+        onTestFinished(observer.subscribe(() => undefined));
+        return observer;
+      });
+      const late = [REVIEWS_KEY, SUMMARY_KEY].map((queryKey, index) => {
+        const query = cache.find({ queryKey, exact: true })!;
+        const name = ['EM-03#2', 'tổng hợp#2'][index]!;
+        const held = holdWrite(query);
+        query
+          .fetch({ ...query.options, queryFn: () => copy(name) }, { cancelRefetch: true })
+          .catch(() => undefined);
+        return { query, held, name };
+      });
+      await settle();
+      expect(late.map(({ held }) => held.isHeld())).toEqual([true, true]);
+      expect(gets).toEqual([]);
+
+      const read = () => ({
+        cache: readCache(page.queryClient, keys, labelOf),
+        observers: observers.map((observer) => labelOf(observer.getCurrentResult().data)),
+      });
+      const EMPTY = {
+        cache: { 'EM-03': 'trống', 'tổng hợp': 'trống', 'thư khác': 'trống' },
+        observers: ['trống', 'trống', 'trống'],
+      };
+      const seen: unknown[] = [];
+      await page.deny(() => {
+        seen.push(read());
+        for (const { held } of late) held.write();
+        seen.push(read());
+      });
+      expect(seen).toEqual([EMPTY, EMPTY]);
+      expect(read()).toEqual(EMPTY);
+      // Đối chứng: GET muộn đã ghi, nhưng vào bản đã gỡ.
+      expect(late.map(({ query, name }) => labelOf(query.state.data) === name)).toEqual([
+        true,
+        true,
+      ]);
+      expect(gets.toSorted()).toEqual(['EM-03', 'thư khác', 'tổng hợp'].toSorted());
+      expect([page.sent(), page.detailStarts()]).toEqual([[], 0]);
+    },
+  );
 });
