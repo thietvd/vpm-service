@@ -1238,7 +1238,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
             }
             // Only `closedBy` stands between the two.
             expect(await codeAsApp(prepared, { run })).toBe(null);
-            expect(await codeAsApp(prepared, { prepare: [closedBy], run })).toBe('42501');
+            expect(await codeAsApp(prepared, { prepare: [], run })).toBe('42501');
           });
         } else {
           expect(await codeAsApp(tx, tried)).toBe('42501');
