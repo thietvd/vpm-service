@@ -3,3 +3,8 @@ packages:
   - 'apps/*'
 
 minimumReleaseAge: 10080
+
+# Bản vá GHSA-p9q2-3w37-w9wr, chủ dự án duyệt 30/12/2026. Bỏ mục này sau 02/01/2027.
+minimumReleaseAgeExclude:
+  - minimatch@11.0.25
+  - '@isaacs/nonrecursive-glob-match@1.1.13'

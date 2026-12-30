@@ -29,8 +29,8 @@
   "pnpm": {
     "overrides": {
       "@esbuild-kit/core-utils>esbuild": "^0.25.0",
-      "archiver-node>minimatch": "^11.0.12",
-      "readdir-glob>minimatch": "^11.0.12",
+      "archiver-node>minimatch": "^11.0.25",
+      "readdir-glob>minimatch": "^11.0.25",
       "htmlparser2@10>domutils": "^4.1.2"
     }
   }
