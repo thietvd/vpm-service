@@ -6291,7 +6291,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     expect(listCalls).toBe(1);
 
     // Edit A on DONE and start PUT A (held)!
-    pickFieldAnswer(501, 'tower', 'wrong');
+    pickFieldAnswer(501, 'tower', false);
     typeCardNote(501, 'Ghi chú bản PUT 2');
     fireEvent.click(cardScope(501).getByRole('button', { name: 'Lưu' }));
     await waitForSafe(() => putStarted, 'PUT A trên thẻ Đã kiểm phải đã gửi');
