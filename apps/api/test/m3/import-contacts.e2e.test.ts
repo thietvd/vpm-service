@@ -2,7 +2,9 @@ import type { ImportResult } from '@vpm/shared';
 import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { ApiError } from '../../src/common/errors.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -14,8 +16,10 @@ import {
 } from '../../src/modules/m3-equipment/schema.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 function textCell(
   v: string | null,
@@ -198,26 +202,48 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect(body.imported_rows).toBe(0);
     expect(body.created).toBe(0);
     expect(body.updated).toBe(0);
-    expect(body.errors).toHaveLength(3);
-    expect(body.errors[0]).toMatchObject({
-      row: 2,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[1]).toMatchObject({
-      row: 3,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[2]).toMatchObject({
-      row: 4,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[0]?.message).toBe(body.errors[1]?.message);
-    expect(body.errors[1]?.message).toBe(body.errors[2]?.message);
+    expect(body.errors.length).toBe(3);
+    expectSafeMatch(
+      body.errors[0],
+      {
+        row: 2,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[0] must match the expected value (value withheld)',
+    );
+    expectSafeMatch(
+      body.errors[1],
+      {
+        row: 3,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[1] must match the expected value (value withheld)',
+    );
+    expectSafeMatch(
+      body.errors[2],
+      {
+        row: 4,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[2] must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(body.errors[0]?.message, body.errors[1]?.message),
+      'body.errors[0].message must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(body.errors[1]?.message, body.errors[2]?.message),
+      'body.errors[1].message must match the expected value (value withheld)',
+    );
 
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeScope);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeScope,
+      'out of scope contact import must leave all tables unchanged',
+    );
   });
 
   it('nhận cột giới tính bằng mã, nhãn tiếng Việt và nhãn tiếng Anh, giá trị lạ vẫn báo lỗi dòng', async () => {
@@ -266,15 +292,23 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     const res = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(res.status).toBe(200);
     const body = res.body as ImportResult;
-    expect(body.errors.map(({ row, column }) => [row, column])).toEqual([
-      [accepted.length + 2, 'gender'],
-      [accepted.length + 3, 'gender'],
-    ]);
+    expectSafeEqual(
+      body.errors.map(({ row, column }) => [row, column]),
+      [
+        [accepted.length + 2, 'gender'],
+        [accepted.length + 3, 'gender'],
+      ],
+      'body.errors.map row column [row column] must match the expected value (value withheld)',
+    );
     const saved = await testApp.db
       .select({ gender: contacts.gender })
       .from(contacts)
       .orderBy(asc(contacts.name));
-    expect(saved.map(({ gender }) => gender)).toEqual(accepted.map(([, code]) => code));
+    expectSafeEqual(
+      saved.map(({ gender }) => gender),
+      accepted.map(([, code]) => code),
+      'saved.map gender gender must match the expected value (value withheld)',
+    );
   });
 
   it('reuses matching contact by normalized name + digitsOnly phone, creates missing, preserves old links, rejects missing mobile_phone and REF_AMBIGUOUS', async () => {
@@ -303,14 +337,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       })
       .returning();
 
-    const [c0] = await testApp.db
-      .insert(contacts)
-      .values({ customer_id: cust!.id, name: 'C0', gender: 'MALE', mobile_phone: '0900000100' })
-      .returning();
-    const [c1] = await testApp.db
-      .insert(contacts)
-      .values({ customer_id: cust!.id, name: 'C1', gender: 'MALE', mobile_phone: '0900 000 123' })
-      .returning();
+    const [c0] = await awaitSensitiveDb(
+      'insert existing contact C0',
+      testApp.db
+        .insert(contacts)
+        .values({ customer_id: cust!.id, name: 'C0', gender: 'MALE', mobile_phone: '0900000100' })
+        .returning(),
+    );
+    const [c1] = await awaitSensitiveDb(
+      'insert existing contact C1',
+      testApp.db
+        .insert(contacts)
+        .values({ customer_id: cust!.id, name: 'C1', gender: 'MALE', mobile_phone: '0900 000 123' })
+        .returning(),
+    );
     await testApp.db
       .insert(equipmentContacts)
       .values({ equipment_id: eqM1!.id, contact_id: c0!.id });
@@ -326,34 +366,50 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     const snapBeforeDry = await snapshotAllTables(testApp);
     const dryRes = await postContactsImport(testApp, admin, buf1, 'VALID_ONLY', 'true');
     expect(dryRes.status).toBe(200);
-    expect(dryRes.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeDry);
+    expectSafeEqual(
+      dryRes.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'dryRes body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeDry,
+      'contact import dry run must leave all tables unchanged',
+    );
 
     const auditBeforeReal = await getMaxAuditId(testApp);
     const realRes = await postContactsImport(testApp, admin, buf1, 'VALID_ONLY', 'false');
     expect(realRes.status).toBe(200);
-    expect(realRes.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 2,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      realRes.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 2,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'realRes body must equal the expected value (body withheld)',
+    );
 
     const allContacts = await testApp.db.select().from(contacts).orderBy(asc(contacts.id));
-    expect(allContacts.map((c) => c.name)).toEqual(['C0', 'C1', 'C2']);
+    expectSafeEqual(
+      allContacts.map((c) => c.name),
+      ['C0', 'C1', 'C2'],
+      'allContacts.map c must match the expected value (value withheld)',
+    );
     const c2 = allContacts[2]!;
 
     const linked = await testApp.db
@@ -361,54 +417,62 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, eqM1!.id))
       .orderBy(asc(equipmentContacts.contact_id));
-    expect(linked.map((l) => l.contact_id)).toEqual([c0!.id, c1!.id, c2.id]);
+    expectSafeEqual(
+      linked.map((l) => l.contact_id),
+      [c0!.id, c1!.id, c2.id],
+      'linked.map l must match the expected value (value withheld)',
+    );
 
     // Trap 1: exact audit_log check (new contact C2 fields + batched equipment_contact links for C1 & C2)
     const auditReal = await getAuditAfter(testApp, auditBeforeReal);
-    expect(auditReal).toEqual([
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'C2',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'MALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(c2.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000124',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqM1!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(c1!.id),
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqM1!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(c2.id),
-      },
-    ]);
+    expectSafeEqual(
+      auditReal,
+      [
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'C2',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'MALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(c2.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000124',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqM1!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(c1!.id),
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqM1!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(c2.id),
+        },
+      ],
+      'contact import must audit new contact C2 and equipment_contact links',
+    );
 
     // 2. Missing mobile_phone -> VALIDATION_FAILED at mobile_phone, nothing created/linked
     const auditBeforeBad = await getMaxAuditId(testApp);
@@ -418,16 +482,31 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     );
     const badRes = await postContactsImport(testApp, admin, badPhoneBuf, 'VALID_ONLY', 'false');
     expect(badRes.status).toBe(200);
-    expect((badRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'mobile_phone', code: 'VALIDATION_FAILED' }),
-    ]);
-    expect(await testApp.db.select().from(contacts)).toHaveLength(3);
-    expect(await getAuditAfter(testApp, auditBeforeBad)).toEqual([]);
+    expectSafeEqual(
+      (badRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'mobile_phone', code: 'VALIDATION_FAILED' })],
+      'badRes body must equal the expected value (body withheld)',
+    );
+    expectSafe(
+      (await testApp.db.select().from(contacts)).length === 3,
+      'invalid contact import must not add a contact',
+    );
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeBad),
+      [],
+      'invalid contact import must not add an audit row',
+    );
 
     // 3a. Item 7 (plan exact data): 2 contacts BOTH named 'C1' with phone '0900000123' under same customer -> REF_AMBIGUOUS at name
-    await testApp.db
-      .insert(contacts)
-      .values({ customer_id: cust!.id, name: 'C1', gender: 'FEMALE', mobile_phone: '0900000123' });
+    await awaitSensitiveDb(
+      'insert exact ambiguous contact',
+      testApp.db.insert(contacts).values({
+        customer_id: cust!.id,
+        name: 'C1',
+        gender: 'FEMALE',
+        mobile_phone: '0900000123',
+      }),
+    );
     const snapBeforeExactAmbig = await snapshotAllTables(testApp);
     const exactAmbigBuf = await buildXlsx(
       ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
@@ -441,16 +520,25 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(exactAmbigRes.status).toBe(200);
-    expect((exactAmbigRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
-    ]);
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeExactAmbig);
+    expectSafeEqual(
+      (exactAmbigRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' })],
+      'exactAmbigRes body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeExactAmbig,
+      'ambiguous contact import must leave all tables unchanged',
+    );
 
     // 3b. Case-insensitive + formatted-phone ambiguous contacts ('C-Case' vs 'c-case' with same digits) -> REF_AMBIGUOUS at name
-    await testApp.db.insert(contacts).values([
-      { customer_id: cust!.id, name: 'C-Case', gender: 'MALE', mobile_phone: '0900 000 125' },
-      { customer_id: cust!.id, name: 'c-case', gender: 'FEMALE', mobile_phone: '0900-000-125' },
-    ]);
+    await awaitSensitiveDb(
+      'insert case ambiguous contacts',
+      testApp.db.insert(contacts).values([
+        { customer_id: cust!.id, name: 'C-Case', gender: 'MALE', mobile_phone: '0900 000 125' },
+        { customer_id: cust!.id, name: 'c-case', gender: 'FEMALE', mobile_phone: '0900-000-125' },
+      ]),
+    );
     const snapBeforeCaseAmbig = await snapshotAllTables(testApp);
     const caseAmbigBuf = await buildXlsx(
       ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
@@ -464,10 +552,16 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(caseAmbigRes.status).toBe(200);
-    expect((caseAmbigRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
-    ]);
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeCaseAmbig);
+    expectSafeEqual(
+      (caseAmbigRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' })],
+      'caseAmbigRes body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeCaseAmbig,
+      'case-ambiguous contact import must leave all tables unchanged',
+    );
 
     // 4. Item 6: BOTH '123' and '00123' exist -> numeric 123 fails CELL_MUST_BE_TEXT (links to neither);
     //    text "00123" and "  ''00123 " link ONLY to '00123' (leaving '123' untouched)
@@ -502,10 +596,22 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(numContactRes.status).toBe(200);
-    expect((numContactRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'CELL_MUST_BE_TEXT' }),
-    ]);
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeNum);
+    expectSafeEqual(
+      (numContactRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'CELL_MUST_BE_TEXT',
+        }),
+      ],
+      'numContactRes body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeNum,
+      'numeric cell contact import must leave all tables unchanged',
+    );
 
     const auditBeforeZeros = await getMaxAuditId(testApp);
     const leadingZeroContactBuf = await buildXlsx(
@@ -523,22 +629,28 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(zerosRes.status).toBe(200);
-    expect(zerosRes.body).toEqual({
-      total_rows: 2,
-      valid_rows: 2,
-      imported_rows: 2,
-      created: 2,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
-    expect(
+    expectSafeEqual(
+      zerosRes.body,
+      {
+        total_rows: 2,
+        valid_rows: 2,
+        imported_rows: 2,
+        created: 2,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'zerosRes body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
       await testApp.db
         .select()
         .from(equipmentContacts)
         .where(eq(equipmentContacts.equipment_id, eq123!.id)),
-    ).toEqual([]);
+      [],
+      'rejected contact import must leave no equipment_contact link',
+    );
     const [cZ1] = await testApp.db.select().from(contacts).where(eq(contacts.name, 'C-Z1'));
     const [cZ2] = await testApp.db.select().from(contacts).where(eq(contacts.name, 'C-Z2'));
     const eq00123Links = await testApp.db
@@ -546,79 +658,87 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, eq00123!.id))
       .orderBy(asc(equipmentContacts.contact_id));
-    expect(eq00123Links.map((l) => l.contact_id)).toEqual([cZ1!.id, cZ2!.id]);
-    expect(await getAuditAfter(testApp, auditBeforeZeros)).toEqual([
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'C-Z1',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'MALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ1!.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000191',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'C-Z2',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'FEMALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(cZ2!.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000192',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eq00123!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(cZ1!.id),
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eq00123!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(cZ2!.id),
-      },
-    ]);
+    expectSafeEqual(
+      eq00123Links.map((l) => l.contact_id),
+      [cZ1!.id, cZ2!.id],
+      'eq00123Links.map l must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeZeros),
+      [
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'C-Z1',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'MALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ1!.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000191',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'C-Z2',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'FEMALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(cZ2!.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000192',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eq00123!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(cZ1!.id),
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eq00123!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(cZ2!.id),
+        },
+      ],
+      'leading-zero S/N contact import must audit both contacts and links',
+    );
 
     // 5. Item 10 (Astra 4): "' 'SN01" -> VALIDATION_FAILED at equipment_serial_no, nothing created/linked
     const auditBeforeQuote = await getMaxAuditId(testApp);
@@ -634,10 +754,22 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(quoteContactRes.status).toBe(200);
-    expect((quoteContactRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'VALIDATION_FAILED' }),
-    ]);
-    expect(await getAuditAfter(testApp, auditBeforeQuote)).toEqual([]);
+    expectSafeEqual(
+      (quoteContactRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'VALIDATION_FAILED',
+        }),
+      ],
+      'quoteContactRes body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeQuote),
+      [],
+      'quoted value contact import must not add an audit row',
+    );
   });
 
   it('enforces max 200 contacts per equipment limit (Task 7 limit)', async () => {
@@ -667,17 +799,20 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .returning();
 
     // Seed 199 existing linked contacts
-    const seededContacts = await testApp.db
-      .insert(contacts)
-      .values(
-        Array.from({ length: 199 }, (_, i) => ({
-          customer_id: cust!.id,
-          name: `Seed ${i + 1}`,
-          gender: 'MALE',
-          mobile_phone: `0900000${String(i).padStart(3, '0')}`,
-        })),
-      )
-      .returning();
+    const seededContacts = await awaitSensitiveDb(
+      'insert 199 seed contacts',
+      testApp.db
+        .insert(contacts)
+        .values(
+          Array.from({ length: 199 }, (_, i) => ({
+            customer_id: cust!.id,
+            name: `Seed ${i + 1}`,
+            gender: 'MALE',
+            mobile_phone: `0900000${String(i).padStart(3, '0')}`,
+          })),
+        )
+        .returning(),
+    );
     await testApp.db.insert(equipmentContacts).values(
       seededContacts.map((c) => ({
         equipment_id: eqM1!.id,
@@ -695,64 +830,72 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeLimit = await getMaxAuditId(testApp);
     const res = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      total_rows: 2,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [expect.objectContaining({ row: 3, column: null, code: 'VALIDATION_FAILED' })],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res.body,
+      {
+        total_rows: 2,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [expect.objectContaining({ row: 3, column: null, code: 'VALIDATION_FAILED' })],
+        warnings: [],
+      },
+      'res body must equal the expected value (body withheld)',
+    );
     const finalLinks = await testApp.db
       .select()
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, eqM1!.id));
-    expect(finalLinks).toHaveLength(200);
+    expect(finalLinks.length).toBe(200);
     const [created200] = await testApp.db
       .select()
       .from(contacts)
       .where(eq(contacts.name, 'Contact 200'));
     expect(created200).toBeDefined();
     // Item 12: exact full audit_log array for Contact 200 creation + link (Contact 201 rejected)
-    expect(await getAuditAfter(testApp, auditBeforeLimit)).toEqual([
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'customer_id',
-        old_value: null,
-        new_value: String(cust!.id),
-      },
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'Contact 200',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'gender',
-        old_value: null,
-        new_value: 'MALE',
-      },
-      {
-        entity: 'contact',
-        entity_id: String(created200!.id),
-        field: 'mobile_phone',
-        old_value: null,
-        new_value: '0900000200',
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqM1!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(created200!.id),
-      },
-    ]);
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeLimit),
+      [
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'customer_id',
+          old_value: null,
+          new_value: String(cust!.id),
+        },
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'Contact 200',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'gender',
+          old_value: null,
+          new_value: 'MALE',
+        },
+        {
+          entity: 'contact',
+          entity_id: String(created200!.id),
+          field: 'mobile_phone',
+          old_value: null,
+          new_value: '0900000200',
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqM1!.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(created200!.id),
+        },
+      ],
+      'max-200 contact import must audit only Contact 200 creation and link',
+    );
   });
 
   it('rolls back entire transaction across all tables AFTER contacts and equipment_contact links are written (Item 4)', async () => {
@@ -811,10 +954,17 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     });
     const resErr = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resErr.status).toBe(500);
-    expect((resErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expectSafe(
+      Object.is((resErr.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'resErr.body.code must match the expected value (value withheld)',
+    );
     expect(observedContactsInTx).toBe(2);
     expect(observedLinksInTx).toBe(2);
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'contact import failing on the second row must roll back all tables',
+    );
 
     // 2. Unexpected write-phase ApiError(422) AFTER links inserted -> 500 INTERNAL_ERROR + full rollback
     observedLinksInTx = 0;
@@ -834,10 +984,17 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     });
     const resApiErr = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resApiErr.status).toBe(500);
-    expect((resApiErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expectSafe(
+      Object.is((resApiErr.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'resApiErr.body.code must match the expected value (value withheld)',
+    );
     expect(observedContactsInTx).toBe(2);
     expect(observedLinksInTx).toBe(2);
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'contact import failing on audit must roll back all tables',
+    );
 
     spy.mockRestore();
   });
@@ -918,13 +1075,17 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
           // Must return 200 REF_NOT_FOUND immediately (NOT 429 LOCK_TIMEOUT, NOT waiting on blocker!)
           expect(res.status).toBe(200);
           expect(elapsedMs).toBeLessThan(3_000);
-          expect((res.body as ImportResult).errors).toEqual([
-            expect.objectContaining({
-              row: 2,
-              column: 'equipment_serial_no',
-              code: 'REF_NOT_FOUND',
-            }),
-          ]);
+          expectSafeEqual(
+            (res.body as ImportResult).errors,
+            [
+              expect.objectContaining({
+                row: 2,
+                column: 'equipment_serial_no',
+                code: 'REF_NOT_FOUND',
+              }),
+            ],
+            'res body must equal the expected value (body withheld)',
+          );
         } finally {
           releaseBlocker.resolve();
           await blocker;

@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { readSheet } from 'read-excel-file/node';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { contacts } from '../../src/modules/m2-customers/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
@@ -12,8 +13,11 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
   let testApp: TestApp;
@@ -82,17 +86,20 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     const cust = await insertTestCustomer(testApp.db, { name: 'Scope Bank Test' });
     customerId = cust.id;
     const now = new Date();
-    const [c] = await testApp.db
-      .insert(contacts)
-      .values({
-        customer_id: customerId,
-        name: 'Scope Contact',
-        gender: 'MALE',
-        mobile_phone: '0900000111',
-        created_at: now,
-        updated_at: now,
-      })
-      .returning({ id: contacts.id });
+    const [c] = await awaitSensitiveDb(
+      'insert scope contact',
+      testApp.db
+        .insert(contacts)
+        .values({
+          customer_id: customerId,
+          name: 'Scope Contact',
+          gender: 'MALE',
+          mobile_phone: '0900000111',
+          created_at: now,
+          updated_at: now,
+        })
+        .returning({ id: contacts.id }),
+    );
     contactId = c!.id;
 
     // Machine in HN-1 (child of HN)
@@ -139,8 +146,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     const listRes = await request(server).get('/api/v1/equipment').set('Cookie', coordHn.cookie);
     expect(listRes.status).toBe(200);
     const listIds = (listRes.body as Page<EquipmentListItemDto>).items.map((i) => i.id);
-    expect(listIds).toContain(eqHn1Id);
-    expect(listIds).not.toContain(eqHcmId);
+    expectSafe(listIds.includes(eqHn1Id), 'listIds must match the expected value (value withheld)');
+    expectSafe(
+      !listIds.includes(eqHcmId),
+      'listIds must match the expected value (value withheld)',
+    );
 
     // GET /equipment/<HN-1> -> 200; GET /equipment/<HCM> -> 404 (never 403)
     const hnDetail = await request(server)
@@ -157,7 +167,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     ]) {
       const res = await request(server).get(url).set('Cookie', coordHn.cookie);
       expect(res.status).toBe(404);
-      expect(res.body).toMatchObject({ code: 'NOT_FOUND' });
+      expectSafeMatch(
+        res.body,
+        { code: 'NOT_FOUND' },
+        'res body must match the expected value (body withheld)',
+      );
     }
 
     // Lookup for HCM machine -> KHONG_TIM_THAY
@@ -165,14 +179,22 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .get('/api/v1/equipment/lookup?no_type=1&code=SN-SCOPE-HCM')
       .set('Cookie', coordHn.cookie);
     expect(lkHcm.status).toBe(200);
-    expect(lkHcm.body).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
+    expectSafeEqual(
+      lkHcm.body,
+      { result: 'KHONG_TIM_THAY', items: [] },
+      'lkHcm body must equal the expected value (body withheld)',
+    );
 
     // Lookup for HN-1 machine -> TIM_THAY
     const lkHn1 = await request(server)
       .get('/api/v1/equipment/lookup?no_type=1&code=SN-SCOPE-HN1')
       .set('Cookie', coordHn.cookie);
     expect(lkHn1.status).toBe(200);
-    expect(lkHn1.body).toMatchObject({ result: 'TIM_THAY' });
+    expectSafeMatch(
+      lkHn1.body,
+      { result: 'TIM_THAY' },
+      'lkHn1 body must match the expected value (body withheld)',
+    );
 
     // COORD POST /equipment -> 403
     const coordPost = await request(server)
@@ -194,7 +216,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .set('X-CSRF-Token', coordHn.csrfToken)
       .send({ contact_ids: [contactId], base_contact_ids: [] });
     expect(coordContactsHn.status).toBe(200);
-    expect((coordContactsHn.body as ContactDto[]).map((c) => c.id)).toEqual([contactId]);
+    expectSafeEqual(
+      (coordContactsHn.body as ContactDto[]).map((c) => c.id),
+      [contactId],
+      'coordContactsHn.body.map c must match the expected value (value withheld)',
+    );
 
     const contactAudits = await testApp.db
       .select()
@@ -202,15 +228,26 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .where(
         and(eq(auditLog.entity, 'equipment_contact'), eq(auditLog.entity_id, String(eqHn1Id))),
       );
-    expect(contactAudits).toHaveLength(1);
-    expect(contactAudits[0]).toMatchObject({
-      entity: 'equipment_contact',
-      entity_id: String(eqHn1Id),
-      field: 'contact_id',
-      old_value: null,
-      new_value: String(contactId),
-      user_id: coordHn.id,
-    });
+    expect(contactAudits.length).toBe(1);
+    expectSafeEqual(
+      contactAudits[0] && {
+        entity: contactAudits[0].entity,
+        entity_id: contactAudits[0].entity_id,
+        field: contactAudits[0].field,
+        old_value: contactAudits[0].old_value,
+        new_value: contactAudits[0].new_value,
+        user_id: contactAudits[0].user_id,
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: String(eqHn1Id),
+        field: 'contact_id',
+        old_value: null,
+        new_value: String(contactId),
+        user_id: coordHn.id,
+      },
+      'equipment_contact audit row must match HN link',
+    );
 
     // COORD PUT /equipment/{id}/contacts for HCM -> 404
     const coordContactsHcm = await request(server)
@@ -236,7 +273,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         station_id: stationHcmId,
       });
     expect(createHcm.status).toBe(404);
-    expect(createHcm.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      createHcm.body,
+      { code: 'NOT_FOUND' },
+      'createHcm body must match the expected value (body withheld)',
+    );
 
     // Move HN-1 machine to HCM -> 404
     const moveToHcm = await request(server)
@@ -253,7 +294,11 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         base_version: await versionOf(testApp.db, 'equipment', eqHn1Id),
       });
     expect(moveToHcm.status).toBe(404);
-    expect(moveToHcm.body).toMatchObject({ code: 'NOT_FOUND' });
+    expectSafeMatch(
+      moveToHcm.body,
+      { code: 'NOT_FOUND' },
+      'moveToHcm body must match the expected value (body withheld)',
+    );
 
     // Update HCM machine -> 404
     const updateHcm = await request(server)
@@ -333,7 +378,10 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
     );
     expect(forUpdateQueries.length).toBe(2);
     for (const q of forUpdateQueries) {
-      expect(q).toMatch(/"station_id"\s+in\s*\(/i);
+      expectSafe(
+        /"station_id"\s+in\s*\(/i.test(q),
+        'FOR UPDATE must filter by station (value withheld)',
+      );
     }
   });
 
@@ -517,88 +565,140 @@ describe(
     }
 
     it('list: parent station returns machines of parent, children and grandchildren with correct total and page 2', async () => {
-      expect(await listSerials(admin, `station_id=${parentId}`)).toEqual({
-        total: 4,
-        serials: ['TREE-1-PARENT', 'TREE-2-CHILD', 'TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
-      });
-      expect(await listSerials(admin, `station_id=${parentId}&page=2&page_size=3`)).toEqual({
-        total: 4,
-        serials: ['TREE-4-SIBLING'],
-      });
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${parentId}`),
+        {
+          total: 4,
+          serials: ['TREE-1-PARENT', 'TREE-2-CHILD', 'TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${parentId}&page=2&page_size=3`),
+        {
+          total: 4,
+          serials: ['TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('list: leaf station returns only its own machines, not siblings or ancestors', async () => {
-      expect(await listSerials(admin, `station_id=${siblingId}`)).toEqual({
-        total: 1,
-        serials: ['TREE-4-SIBLING'],
-      });
-      expect(await listSerials(admin, `station_id=${grandchildId}`)).toEqual({
-        total: 1,
-        serials: ['TREE-3-GRANDCHILD'],
-      });
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${siblingId}`),
+        {
+          total: 1,
+          serials: ['TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${grandchildId}`),
+        {
+          total: 1,
+          serials: ['TREE-3-GRANDCHILD'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('list: caller scoped to a child station filtering by the parent sees only machines in own scope', async () => {
-      expect(await listSerials(coordChild, `station_id=${parentId}`)).toEqual({
-        total: 2,
-        serials: ['TREE-2-CHILD', 'TREE-3-GRANDCHILD'],
-      });
+      expectSafeEqual(
+        await listSerials(coordChild, `station_id=${parentId}`),
+        {
+          total: 2,
+          serials: ['TREE-2-CHILD', 'TREE-3-GRANDCHILD'],
+        },
+        'await listSerials coordChild must match the expected value (value withheld)',
+      );
     });
 
     it('list: station outside caller scope returns 0 rows', async () => {
       for (const stationId of [siblingId, outsideId]) {
-        expect(await listSerials(coordChild, `station_id=${stationId}`)).toEqual({
-          total: 0,
-          serials: [],
-        });
+        expectSafeEqual(
+          await listSerials(coordChild, `station_id=${stationId}`),
+          {
+            total: 0,
+            serials: [],
+          },
+          'await listSerials coordChild must match the expected value (value withheld)',
+        );
       }
     });
 
     it('list: non-existent station returns 0 rows, even for all-stations callers', async () => {
       for (const user of [admin, coordChild]) {
-        expect(await listSerials(user, `station_id=${MISSING_STATION_ID}`)).toEqual({
-          total: 0,
-          serials: [],
-        });
+        expectSafeEqual(
+          await listSerials(user, `station_id=${MISSING_STATION_ID}`),
+          {
+            total: 0,
+            serials: [],
+          },
+          'await listSerials user must match the expected value (value withheld)',
+        );
       }
     });
 
     it('list: parent station combines with another filter', async () => {
-      expect(await listSerials(admin, `station_id=${parentId}&equipment_type=H68VL`)).toEqual({
-        total: 2,
-        serials: ['TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
-      });
+      expectSafeEqual(
+        await listSerials(admin, `station_id=${parentId}&equipment_type=H68VL`),
+        {
+          total: 2,
+          serials: ['TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        },
+        'await listSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('export: parent station returns the same machines as the list', async () => {
       const exported = await exportSerials(admin, `station_id=${parentId}`);
-      expect(exported).toEqual([
-        'TREE-1-PARENT',
-        'TREE-2-CHILD',
-        'TREE-3-GRANDCHILD',
-        'TREE-4-SIBLING',
-      ]);
-      expect(exported).toEqual((await listSerials(admin, `station_id=${parentId}`)).serials);
+      expectSafeEqual(
+        exported,
+        ['TREE-1-PARENT', 'TREE-2-CHILD', 'TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        'exported must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        exported,
+        (await listSerials(admin, `station_id=${parentId}`)).serials,
+        'exported must match the expected value (value withheld)',
+      );
     });
 
     it('export: caller scoped to a child station filtering by the parent gets only machines in own scope', async () => {
-      expect(await exportSerials(coordChild, `station_id=${parentId}`)).toEqual([
-        'TREE-2-CHILD',
-        'TREE-3-GRANDCHILD',
-      ]);
+      expectSafeEqual(
+        await exportSerials(coordChild, `station_id=${parentId}`),
+        ['TREE-2-CHILD', 'TREE-3-GRANDCHILD'],
+        'await exportSerials coordChild must match the expected value (value withheld)',
+      );
     });
 
     it('export: out-of-scope or non-existent station returns 0 rows', async () => {
-      expect(await exportSerials(coordChild, `station_id=${outsideId}`)).toEqual([]);
-      expect(await exportSerials(admin, `station_id=${MISSING_STATION_ID}`)).toEqual([]);
+      expectSafeEqual(
+        await exportSerials(coordChild, `station_id=${outsideId}`),
+        [],
+        'await exportSerials coordChild must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await exportSerials(admin, `station_id=${MISSING_STATION_ID}`),
+        [],
+        'await exportSerials admin must match the expected value (value withheld)',
+      );
     });
 
     it('[Hồi quy] list and export: caller without any station gets 0 rows when filtering by the parent', async () => {
-      expect(await listSerials(coordNoStation, `station_id=${parentId}`)).toEqual({
-        total: 0,
-        serials: [],
-      });
-      expect(await exportSerials(coordNoStation, `station_id=${parentId}`)).toEqual([]);
+      expectSafeEqual(
+        await listSerials(coordNoStation, `station_id=${parentId}`),
+        {
+          total: 0,
+          serials: [],
+        },
+        'await listSerials coordNoStation must match the expected value (value withheld)',
+      );
+      expectSafeEqual(
+        await exportSerials(coordNoStation, `station_id=${parentId}`),
+        [],
+        'await exportSerials coordNoStation must match the expected value (value withheld)',
+      );
     });
 
     it('[Hồi quy] list and export: an empty station_id keeps the caller scope unchanged', async () => {
@@ -615,16 +715,25 @@ describe(
         [coordChild, own],
         [coordNoStation, []],
       ] as const) {
-        expect(await listSerials(user, 'station_id=')).toEqual({ total: serials.length, serials });
-        expect(await exportSerials(user, 'station_id=')).toEqual(serials);
+        expectSafeEqual(
+          await listSerials(user, 'station_id='),
+          { total: serials.length, serials },
+          'await listSerials user must match the expected value (value withheld)',
+        );
+        expectSafeEqual(
+          await exportSerials(user, 'station_id='),
+          serials,
+          'await exportSerials user must match the expected value (value withheld)',
+        );
       }
     });
 
     it('[Hồi quy] export: parent station combines with equipment_type', async () => {
-      expect(await exportSerials(admin, `station_id=${parentId}&equipment_type=H68VL`)).toEqual([
-        'TREE-3-GRANDCHILD',
-        'TREE-4-SIBLING',
-      ]);
+      expectSafeEqual(
+        await exportSerials(admin, `station_id=${parentId}&equipment_type=H68VL`),
+        ['TREE-3-GRANDCHILD', 'TREE-4-SIBLING'],
+        'await exportSerials admin must match the expected value (value withheld)',
+      );
     });
   },
 );

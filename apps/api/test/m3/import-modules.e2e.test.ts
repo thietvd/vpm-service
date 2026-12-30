@@ -3,6 +3,8 @@ import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
+import { parseAuditJson } from '../helpers/audit-json.js';
 import { ApiError } from '../../src/common/errors.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -16,6 +18,8 @@ import {
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 function textCell(
   v: string | null,
@@ -238,30 +242,60 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect(body.imported_rows).toBe(0);
     expect(body.created).toBe(0);
     expect(body.updated).toBe(0);
-    expect(body.branches_created).toEqual([]);
-    expect(body.warnings).toEqual([]);
-    expect(body.errors).toHaveLength(3);
+    expectSafeEqual(
+      body.branches_created,
+      [],
+      'body.branches_created must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      body.warnings,
+      [],
+      'body.warnings must match the expected value (value withheld)',
+    );
+    expect(body.errors.length).toBe(3);
     // All three have identical code, column, and message (no scope leak)
-    expect(body.errors[0]).toMatchObject({
-      row: 2,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[1]).toMatchObject({
-      row: 3,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[2]).toMatchObject({
-      row: 4,
-      column: 'equipment_serial_no',
-      code: 'REF_NOT_FOUND',
-    });
-    expect(body.errors[0]?.message).toBe(body.errors[1]?.message);
-    expect(body.errors[1]?.message).toBe(body.errors[2]?.message);
+    expectSafeMatch(
+      body.errors[0],
+      {
+        row: 2,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[0] must match the expected value (value withheld)',
+    );
+    expectSafeMatch(
+      body.errors[1],
+      {
+        row: 3,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[1] must match the expected value (value withheld)',
+    );
+    expectSafeMatch(
+      body.errors[2],
+      {
+        row: 4,
+        column: 'equipment_serial_no',
+        code: 'REF_NOT_FOUND',
+      },
+      'body.errors[2] must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(body.errors[0]?.message, body.errors[1]?.message),
+      'body.errors[0].message must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(body.errors[1]?.message, body.errors[2]?.message),
+      'body.errors[1].message must match the expected value (value withheld)',
+    );
 
     // X1 modules and all tables + audit_log untouched
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeScope);
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeScope,
+      'out of scope module import must leave all tables unchanged',
+    );
   });
 
   it('imports iService Export Modules Inquiry format (row 1 Model, 10 headers, row 3 data, serial_no & parent_id NULL)', async () => {
@@ -306,15 +340,25 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const numRes = await postModulesImport(testApp, admin, numBuf, 'VALID_ONLY', 'false');
     expect(numRes.status).toBe(200);
-    expect((numRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'CELL_MUST_BE_TEXT' }),
-    ]);
-    expect(
+    expectSafeEqual(
+      (numRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'CELL_MUST_BE_TEXT',
+        }),
+      ],
+      'numRes body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
       await testApp.db
         .select()
         .from(equipmentModules)
         .where(eq(equipmentModules.equipment_id, eq123!.id)),
-    ).toEqual([]);
+      [],
+      'numeric cell module import must write no module',
+    );
 
     const header10 = [
       'No.',
@@ -349,34 +393,42 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeOk = await getMaxAuditId(testApp);
     const res = await postModulesImport(testApp, admin, okBuf, 'VALID_ONLY', 'false');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res body must equal the expected value (body withheld)',
+    );
 
     const mods = await testApp.db
       .select()
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq00123!.id));
-    expect(mods).toHaveLength(1);
-    expect(mods[0]).toMatchObject({
-      equipment_id: eq00123!.id,
-      parent_id: null,
-      sparepart_code: '0012345',
-      description: 'D',
-      brand: 'B',
-      model_type: 'T3',
-      serial_no: null,
-      hardware_version: 'H1',
-      software_version: 'S2',
-      ticket_id: null,
-    });
+    expect(mods.length).toBe(1);
+    expectSafeMatch(
+      mods[0],
+      {
+        equipment_id: eq00123!.id,
+        parent_id: null,
+        sparepart_code: '0012345',
+        description: 'D',
+        brand: 'B',
+        model_type: 'T3',
+        serial_no: null,
+        hardware_version: 'H1',
+        software_version: 'S2',
+        ticket_id: null,
+      },
+      'mods[0] must match the expected value (value withheld)',
+    );
     // Item 3: full 5-field audit_log assertion for iService module import
     const expectedOkPayload = modulePayload('0012345', {
       description: 'D',
@@ -385,23 +437,25 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       hardware_version: 'H1',
       software_version: 'S2',
     });
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeOk)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq00123!.id),
-        field: 'module',
-        old_value: null,
-        new_value: expectedOkPayload,
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq00123!.id),
+          field: 'module',
+          old_value: null,
+          new_value: expectedOkPayload,
+        },
+      ],
+      'iService module import must emit expected equipment_module audit row',
+    );
 
     // Change S/N to X2 -> REF_NOT_FOUND at row: 3, column: 'equipment_serial_no'
     const badBuf = await buildRawXlsx([
@@ -422,9 +476,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const badRes = await postModulesImport(testApp, admin, badBuf, 'VALID_ONLY', 'false');
     expect(badRes.status).toBe(200);
-    expect((badRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 3, column: 'equipment_serial_no', code: 'REF_NOT_FOUND' }),
-    ]);
+    expectSafeEqual(
+      (badRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 3, column: 'equipment_serial_no', code: 'REF_NOT_FOUND' })],
+      'badRes body must equal the expected value (body withheld)',
+    );
 
     // Item 9 (Astra 7): uniform 1,000-char limit for all module text fields (800 OK, 1,001 -> VALIDATION_FAILED)
     const long800 = 'M'.repeat(800);
@@ -442,36 +498,42 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeLong = await getMaxAuditId(testApp);
     const longModRes = await postModulesImport(testApp, admin, longModBuf, 'VALID_ONLY', 'false');
     expect(longModRes.status).toBe(200);
-    expect(longModRes.body).toMatchObject({ imported_rows: 1, created: 1, errors: [] });
+    expectSafeMatch(
+      longModRes.body,
+      { imported_rows: 1, created: 1, errors: [] },
+      'longModRes body must match the expected value (body withheld)',
+    );
     // Item 3: full 5-field audit_log assertion (remove 0012345 + add long800)
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeLong)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq00123!.id),
-        field: 'module',
-        old_value: expectedOkPayload,
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq00123!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload(long800, {
-          description: long800,
-          brand: long800,
-          hardware_version: long800,
-        }),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq00123!.id),
+          field: 'module',
+          old_value: expectedOkPayload,
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq00123!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload(long800, {
+            description: long800,
+            brand: long800,
+            hardware_version: long800,
+          }),
+        },
+      ],
+      '800-char module replacement must audit old removal and new addition',
+    );
 
     const tooLongModBuf = await buildRawXlsx([
       [strCell('equipment_serial_no'), strCell('sparepart_code'), strCell('description')],
@@ -485,9 +547,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(tooLongModRes.status).toBe(200);
-    expect((tooLongModRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'description', code: 'VALIDATION_FAILED' }),
-    ]);
+    expectSafeEqual(
+      (tooLongModRes.body as ImportResult).errors,
+      [expect.objectContaining({ row: 2, column: 'description', code: 'VALIDATION_FAILED' })],
+      'tooLongModRes body must equal the expected value (body withheld)',
+    );
 
     // Item 10 (Astra 4): "' 'SN01" still starts with "'" after normalizeText -> VALIDATION_FAILED (no lookup)
     const leadingQuoteModBuf = await buildRawXlsx([
@@ -502,9 +566,17 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       'false',
     );
     expect(quoteModRes.status).toBe(200);
-    expect((quoteModRes.body as ImportResult).errors).toEqual([
-      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'VALIDATION_FAILED' }),
-    ]);
+    expectSafeEqual(
+      (quoteModRes.body as ImportResult).errors,
+      [
+        expect.objectContaining({
+          row: 2,
+          column: 'equipment_serial_no',
+          code: 'VALIDATION_FAILED',
+        }),
+      ],
+      'quoteModRes body must equal the expected value (body withheld)',
+    );
   });
 
   it('replaces all modules per equipment, writes exact remove/add audit_log rows, supports >50 modules, and skips whole equipment on VALID_ONLY errors', async () => {
@@ -558,69 +630,77 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const res1 = await postModulesImport(testApp, admin, buf1, 'VALID_ONLY', 'false');
     expect(res1.status).toBe(200);
-    expect(res1.body).toEqual({
-      total_rows: 3,
-      valid_rows: 3,
-      imported_rows: 3,
-      created: 3,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res1.body,
+      {
+        total_rows: 3,
+        valid_rows: 3,
+        imported_rows: 3,
+        created: 3,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res1 body must equal the expected value (body withheld)',
+    );
 
     const m1Mods1 = await testApp.db
       .select()
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq1!.id))
       .orderBy(asc(equipmentModules.id));
-    expect(
+    expectSafeEqual(
       m1Mods1.map((m) => ({ code: m.sparepart_code, sn: m.serial_no, parent: m.parent_id })),
-    ).toEqual([
-      { code: 'P1', sn: null, parent: null },
-      { code: 'P2', sn: null, parent: null },
-      { code: 'P3', sn: null, parent: null },
-    ]);
+      [
+        { code: 'P1', sn: null, parent: null },
+        { code: 'P2', sn: null, parent: null },
+        { code: 'P3', sn: null, parent: null },
+      ],
+      'm1Mods1.map m must match the expected value (value withheld)',
+    );
     // Item 12: exact full audit_log array (1 remove P0 + 3 adds P1, P2, P3, full 13-key JSON payload)
     const audit1 = await getAuditAfter(testApp, auditBefore1);
-    expect(
+    expectSafeEqual(
       audit1.map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P0'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P1'),
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P2'),
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P3'),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P0'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P1'),
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P2'),
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P3'),
+        },
+      ],
+      'replacing P0 with P1..P3 must audit 1 removal and 3 additions',
+    );
 
     // 2. Replace P1, P2, P3 with P4 -> exact 3 remove rows + 1 add row in audit_log AND direct DB check
     const auditBefore2 = await getMaxAuditId(testApp);
@@ -630,16 +710,20 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     const res2 = await postModulesImport(testApp, admin, buf2, 'VALID_ONLY', 'false');
     expect(res2.status).toBe(200);
-    expect(res2.body).toEqual({
-      total_rows: 1,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      res2.body,
+      {
+        total_rows: 1,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'res2 body must equal the expected value (body withheld)',
+    );
 
     // Item 14: directly query equipment_module after P4 import
     const m1ModsAfterP4 = await testApp.db
@@ -647,48 +731,54 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq1!.id))
       .orderBy(asc(equipmentModules.id));
-    expect(m1ModsAfterP4.map((m) => m.sparepart_code)).toEqual(['P4']);
+    expectSafeEqual(
+      m1ModsAfterP4.map((m) => m.sparepart_code),
+      ['P4'],
+      'm1ModsAfterP4.map m must match the expected value (value withheld)',
+    );
 
     // Item 12: exact full audit_log array with full 13-key JSON payload
     const audit2 = await getAuditAfter(testApp, auditBefore2);
-    expect(
+    expectSafeEqual(
       audit2.map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P1'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P2'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P3'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P4'),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P1'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P2'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P3'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P4'),
+        },
+      ],
+      'replacing P1..P3 with P4 must audit 3 removals and 1 addition',
+    );
 
     // 3. 51 modules (P01..P51): dry_run writes nothing across all tables, real import writes exact P01..P51
     const expected51Codes = Array.from(
@@ -704,70 +794,90 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
 
     const dry51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'true');
     expect(dry51.status).toBe(200);
-    expect(dry51.body).toEqual({
-      total_rows: 51,
-      valid_rows: 51,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
-    expect(await snapshotAllTables(testApp)).toEqual(snapBefore51Dry);
-    expect(
+    expectSafeEqual(
+      dry51.body,
+      {
+        total_rows: 51,
+        valid_rows: 51,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'dry51 body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBefore51Dry,
+      'module import dry run must leave all tables unchanged',
+    );
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq1!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['P4']);
+      ['P4'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
 
     const auditBefore51Real = await getMaxAuditId(testApp);
     const real51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'false');
     expect(real51.status).toBe(200);
-    expect(real51.body).toEqual({
-      total_rows: 51,
-      valid_rows: 51,
-      imported_rows: 51,
-      created: 51,
-      updated: 0,
-      branches_created: [],
-      errors: [],
-      warnings: [],
-    });
+    expectSafeEqual(
+      real51.body,
+      {
+        total_rows: 51,
+        valid_rows: 51,
+        imported_rows: 51,
+        created: 51,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      },
+      'real51 body must equal the expected value (body withheld)',
+    );
     const m1Mods51 = await testApp.db
       .select()
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq1!.id))
       .orderBy(asc(equipmentModules.id));
-    expect(m1Mods51.map((m) => m.sparepart_code)).toEqual(expected51Codes);
+    expectSafeEqual(
+      m1Mods51.map((m) => m.sparepart_code),
+      expected51Codes,
+      'm1Mods51.map m must match the expected value (value withheld)',
+    );
     // Item 3: full 5-field audit_log assertion generated from input (remove P4 + add P01..P51 in exact order)
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBefore51Real)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: modulePayload('P4'),
-        new_value: null,
-      },
-      ...expected51Codes.map((code) => ({
-        entity: 'equipment_module',
-        entity_id: String(eq1!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload(code),
-      })),
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: modulePayload('P4'),
+          new_value: null,
+        },
+        ...expected51Codes.map((code) => ({
+          entity: 'equipment_module',
+          entity_id: String(eq1!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload(code),
+        })),
+      ],
+      '51-module import must audit P4 removal and P01..P51 additions in order',
+    );
 
     // Reset M1 and M2 to P0 for error grouping tests
     await testApp.db.delete(equipmentModules).where(eq(equipmentModules.equipment_id, eq1!.id));
@@ -784,20 +894,28 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const auditBeforeAllBad = await getMaxAuditId(testApp);
     const resAllBad = await postModulesImport(testApp, admin, allBadBuf, 'VALID_ONLY', 'false');
     expect(resAllBad.status).toBe(200);
-    expect(resAllBad.body).toEqual({
-      total_rows: 2,
-      valid_rows: 0,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [
-        expect.objectContaining({ row: 2, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
-        expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'CELL_MUST_BE_TEXT' }),
-      ],
-      warnings: [],
-    });
-    expect(await getAuditAfter(testApp, auditBeforeAllBad)).toEqual([]);
+    expectSafeEqual(
+      resAllBad.body,
+      {
+        total_rows: 2,
+        valid_rows: 0,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [
+          expect.objectContaining({ row: 2, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
+          expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'CELL_MUST_BE_TEXT' }),
+        ],
+        warnings: [],
+      },
+      'resAllBad body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await getAuditAfter(testApp, auditBeforeAllBad),
+      [],
+      'all-invalid module import must not add an audit row',
+    );
 
     // 5. Mixed: M1 row 2 valid (P1), row 3 empty sparepart_code; M2 row 4 valid (P2)
     const mixedBuf = await buildRawXlsx([
@@ -811,37 +929,49 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const snapBeforeAon = await snapshotAllTables(testApp);
     const resAon = await postModulesImport(testApp, admin, mixedBuf, 'ALL_OR_NOTHING', 'false');
     expect(resAon.status).toBe(200);
-    expect(resAon.body).toEqual({
-      total_rows: 3,
-      valid_rows: 2,
-      imported_rows: 0,
-      created: 0,
-      updated: 0,
-      branches_created: [],
-      errors: [
-        expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
-      ],
-      warnings: [],
-    });
-    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeAon);
+    expectSafeEqual(
+      resAon.body,
+      {
+        total_rows: 3,
+        valid_rows: 2,
+        imported_rows: 0,
+        created: 0,
+        updated: 0,
+        branches_created: [],
+        errors: [
+          expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
+        ],
+        warnings: [],
+      },
+      'resAon body must equal the expected value (body withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      snapBeforeAon,
+      'all-or-nothing module import must leave all tables unchanged',
+    );
 
     // VALID_ONLY -> row 2 gets EQUIPMENT_HAS_ERRORS (column: null), row 3 VALIDATION_FAILED, M1 keeps P0, M2 gets P2
     const auditBeforeVo = await getMaxAuditId(testApp);
     const resVo = await postModulesImport(testApp, admin, mixedBuf, 'VALID_ONLY', 'false');
     expect(resVo.status).toBe(200);
-    expect(resVo.body).toEqual({
-      total_rows: 3,
-      valid_rows: 1,
-      imported_rows: 1,
-      created: 1,
-      updated: 0,
-      branches_created: [],
-      errors: [
-        expect.objectContaining({ row: 2, column: null, code: 'EQUIPMENT_HAS_ERRORS' }),
-        expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
-      ],
-      warnings: [],
-    });
+    expectSafeEqual(
+      resVo.body,
+      {
+        total_rows: 3,
+        valid_rows: 1,
+        imported_rows: 1,
+        created: 1,
+        updated: 0,
+        branches_created: [],
+        errors: [
+          expect.objectContaining({ row: 2, column: null, code: 'EQUIPMENT_HAS_ERRORS' }),
+          expect.objectContaining({ row: 3, column: 'sparepart_code', code: 'VALIDATION_FAILED' }),
+        ],
+        warnings: [],
+      },
+      'resVo body must equal the expected value (body withheld)',
+    );
 
     const m1Final = await testApp.db
       .select()
@@ -851,33 +981,43 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq2!.id));
-    expect(m1Final.map((m) => m.sparepart_code)).toEqual(['P0']);
-    expect(m2Final.map((m) => m.sparepart_code)).toEqual(['P2']);
+    expectSafeEqual(
+      m1Final.map((m) => m.sparepart_code),
+      ['P0'],
+      'm1Final.map m must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      m2Final.map((m) => m.sparepart_code),
+      ['P2'],
+      'm2Final.map m must match the expected value (value withheld)',
+    );
     // Item 12: exact full audit_log array with 13-key JSON payload (only M2 P0 removal + P2 addition, M1 untouched)
-    expect(
+    expectSafeEqual(
       (await getAuditAfter(testApp, auditBeforeVo)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
-        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+        old_value: a.old_value !== null ? parseAuditJson(a.old_value) : null,
+        new_value: a.new_value !== null ? parseAuditJson(a.new_value) : null,
       })),
-    ).toEqual([
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq2!.id),
-        field: 'module',
-        old_value: modulePayload('P0'),
-        new_value: null,
-      },
-      {
-        entity: 'equipment_module',
-        entity_id: String(eq2!.id),
-        field: 'module',
-        old_value: null,
-        new_value: modulePayload('P2'),
-      },
-    ]);
+      [
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq2!.id),
+          field: 'module',
+          old_value: modulePayload('P0'),
+          new_value: null,
+        },
+        {
+          entity: 'equipment_module',
+          entity_id: String(eq2!.id),
+          field: 'module',
+          old_value: null,
+          new_value: modulePayload('P2'),
+        },
+      ],
+      'VALID_ONLY mixed import must audit only M2 P0 removal and P2 addition',
+    );
   });
 
   it('rolls back entire transaction across all tables on 500 error or unexpected write-phase ApiError (Item 14)', async () => {
@@ -940,24 +1080,35 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     });
     const resErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resErr.status).toBe(500);
-    expect((resErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
-    expect(
+    expectSafe(
+      Object.is((resErr.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'resErr.body.code must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'module import failing on insert must roll back all tables',
+    );
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq1!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['OLD-1']);
-    expect(
+      ['OLD-1'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq2!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['OLD-2']);
+      ['OLD-2'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
 
     // 2. Unexpected write-phase ApiError(422) -> 500 INTERNAL_ERROR + full rollback!
     callCount = 0;
@@ -970,16 +1121,25 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     });
     const resApiErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(resApiErr.status).toBe(500);
-    expect((resApiErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
-    expect(await snapshotAllTables(testApp)).toEqual(baseline);
-    expect(
+    expectSafe(
+      Object.is((resApiErr.body as { code: string }).code, 'INTERNAL_ERROR'),
+      'resApiErr.body.code must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      await snapshotAllTables(testApp),
+      baseline,
+      'module import failing on audit must roll back all tables',
+    );
+    expectSafeEqual(
       (
         await testApp.db
           .select()
           .from(equipmentModules)
           .where(eq(equipmentModules.equipment_id, eq1!.id))
       ).map((m) => m.sparepart_code),
-    ).toEqual(['OLD-1']);
+      ['OLD-1'],
+      'await testApp.db .select .from equipmentModules .where eq eq must match the expected value (value withheld)',
+    );
 
     spy.mockRestore();
   });
@@ -1026,27 +1186,36 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       const auditBefore = await getMaxAuditId(testApp);
       const res = await postModulesImport(testApp, admin, buf4k, 'VALID_ONLY', 'false');
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({
-        total_rows: 4_000,
-        valid_rows: 4_000,
-        imported_rows: 4_000,
-        created: 4_000,
-        updated: 0,
-        branches_created: [],
-        errors: [],
-        warnings: [],
-      });
+      expectSafeEqual(
+        res.body,
+        {
+          total_rows: 4_000,
+          valid_rows: 4_000,
+          imported_rows: 4_000,
+          created: 4_000,
+          updated: 0,
+          branches_created: [],
+          errors: [],
+          warnings: [],
+        },
+        'res body must equal the expected value (body withheld)',
+      );
 
       const inserted4k = await testApp.db
         .select({ sparepart_code: equipmentModules.sparepart_code })
         .from(equipmentModules)
         .where(eq(equipmentModules.equipment_id, eqBig!.id))
         .orderBy(asc(equipmentModules.id));
-      expect(inserted4k.map((m) => m.sparepart_code)).toEqual(expected4kCodes);
+      expectSafeEqual(
+        inserted4k.map((m) => m.sparepart_code),
+        expected4kCodes,
+        'inserted4k.map m must match the expected value (value withheld)',
+      );
 
       // Item 3: compare full 4,000-row 5-field audit_log array in exact order across all batches!
       const audit4k = await getAuditAfter(testApp, auditBefore);
-      expect(audit4k).toEqual(
+      expectSafeEqual(
+        audit4k,
         expected4kCodes.map((code) => ({
           entity: 'equipment_module',
           entity_id: String(eqBig!.id),
@@ -1054,6 +1223,7 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
           old_value: null,
           new_value: JSON.stringify(modulePayload(code)),
         })),
+        '4,000-module import must audit all 4,000 rows in order',
       );
     },
   );
@@ -1127,13 +1297,17 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
           // Must return 200 REF_NOT_FOUND immediately (NOT 429 LOCK_TIMEOUT, NOT waiting on blocker!)
           expect(res.status).toBe(200);
           expect(elapsedMs).toBeLessThan(3_000);
-          expect((res.body as ImportResult).errors).toEqual([
-            expect.objectContaining({
-              row: 2,
-              column: 'equipment_serial_no',
-              code: 'REF_NOT_FOUND',
-            }),
-          ]);
+          expectSafeEqual(
+            (res.body as ImportResult).errors,
+            [
+              expect.objectContaining({
+                row: 2,
+                column: 'equipment_serial_no',
+                code: 'REF_NOT_FOUND',
+              }),
+            ],
+            'res body must equal the expected value (body withheld)',
+          );
         } finally {
           releaseBlocker.resolve();
           await blocker;

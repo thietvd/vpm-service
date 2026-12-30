@@ -1,11 +1,14 @@
 import { and, asc, desc, eq, gt } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { slaCommitments, slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { SlaLevelsService } from '../../src/modules/m4-sla-config/sla-levels.service.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 interface CommitmentResponse {
   id: number;
@@ -97,15 +100,18 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     const listRes = await request(server).get('/api/v1/sla/levels').set('Cookie', adminUser.cookie);
     expect(listRes.status).toBe(200);
     const seeded = listRes.body as SlaLevelResponse[];
-    expect(seeded.map((l) => l.name)).toEqual([
-      'Service Level A',
-      'Service Level B',
-      'Service Level C',
-      'Service Level D',
-    ]);
+    expectSafeEqual(
+      seeded.map((l) => l.name),
+      ['Service Level A', 'Service Level B', 'Service Level C', 'Service Level D'],
+      'seeded.map l must match the expected value (value withheld)',
+    );
     for (const lvl of seeded) {
       expect(lvl.active).toBe(true);
-      expect(lvl.commitments).toEqual({ without_part: null, with_part: null });
+      expectSafeEqual(
+        lvl.commitments,
+        { without_part: null, with_part: null },
+        'lvl.commitments must match the expected value (value withheld)',
+      );
     }
 
     const levelA = seeded[0]!;
@@ -137,27 +143,44 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       });
     expect(v1Res.status).toBe(200);
     const v1Body = v1Res.body as SlaLevelResponse;
-    expect(v1Body.commitments.without_part).toMatchObject({
-      sla_level_id: levelA.id,
-      with_part: false,
-      response_hours: 4,
-      handling_hours: 4,
-      tat_hours: 8,
-      early_arrival_warn_minutes: null,
-      version: 1,
-    });
-    expect(typeof v1Body.commitments.without_part?.response_hours).toBe('number');
-    expect(typeof v1Body.commitments.without_part?.handling_hours).toBe('number');
-    expect(typeof v1Body.commitments.without_part?.tat_hours).toBe('number');
-    expect(v1Body.commitments.with_part).toMatchObject({
-      sla_level_id: levelA.id,
-      with_part: true,
-      response_hours: 4,
-      handling_hours: 14,
-      tat_hours: 18,
-      early_arrival_warn_minutes: 120,
-      version: 1,
-    });
+    expectSafeMatch(
+      v1Body.commitments.without_part,
+      {
+        sla_level_id: levelA.id,
+        with_part: false,
+        response_hours: 4,
+        handling_hours: 4,
+        tat_hours: 8,
+        early_arrival_warn_minutes: null,
+        version: 1,
+      },
+      'v1Body.commitments.without_part must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(typeof v1Body.commitments.without_part?.response_hours, 'number'),
+      'typeof v1Body.commitments.without_part.response_hours must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(typeof v1Body.commitments.without_part?.handling_hours, 'number'),
+      'typeof v1Body.commitments.without_part.handling_hours must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is(typeof v1Body.commitments.without_part?.tat_hours, 'number'),
+      'typeof v1Body.commitments.without_part.tat_hours must match the expected value (value withheld)',
+    );
+    expectSafeMatch(
+      v1Body.commitments.with_part,
+      {
+        sla_level_id: levelA.id,
+        with_part: true,
+        response_hours: 4,
+        handling_hours: 14,
+        tat_hours: 18,
+        early_arrival_warn_minutes: 120,
+        version: 1,
+      },
+      'v1Body.commitments.with_part must match the expected value (value withheld)',
+    );
 
     // 3. Update response_hours to 8 with base_version: 1 -> version 2; version 1 remains immutable in DB
     const auditBeforeV2 = await maxAuditId();
@@ -197,32 +220,39 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     expect(dbV1?.response_hours).toBe(4);
     expect(dbV1?.handling_hours).toBe(4);
     expect(dbV1?.tat_hours).toBe(8);
-    expect(dbV1?.early_arrival_warn_minutes).toBeNull();
+    expectSafe(
+      Object.is(dbV1?.early_arrival_warn_minutes, null),
+      'dbV1.early_arrival_warn_minutes must match the expected value (value withheld)',
+    );
 
     // Verify exact audit_log row set for sla_commitment v2 (no duplicates)
     const v2CommitmentId = String(v2Body.commitments.without_part!.id);
     const v2AuditRows = await auditRowsAfter(auditBeforeV2);
-    expect(v2AuditRows).toHaveLength(2);
-    expect(v2AuditRows).toEqual([
-      {
-        entity: 'sla_commitment',
-        entity_id: v2CommitmentId,
-        field: 'response_hours',
-        old_value: '4',
-        new_value: '8',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_commitment',
-        entity_id: v2CommitmentId,
-        field: 'version',
-        old_value: '1',
-        new_value: '2',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expect(v2AuditRows.length).toBe(2);
+    expectSafeEqual(
+      v2AuditRows,
+      [
+        {
+          entity: 'sla_commitment',
+          entity_id: v2CommitmentId,
+          field: 'response_hours',
+          old_value: '4',
+          new_value: '8',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_commitment',
+          entity_id: v2CommitmentId,
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_commitment v2 must audit response_hours and version',
+    );
 
     // 4. Stale base_version: 1 -> 409 STALE_VERSION
     const staleRes = await request(server)
@@ -242,7 +272,10 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
         ],
       });
     expect(staleRes.status).toBe(409);
-    expect((staleRes.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((staleRes.body as { code: string }).code, 'STALE_VERSION'),
+      'staleRes.body.code must match the expected value (value withheld)',
+    );
 
     // 5. Same values with current base_version: 2 -> no new version, no new audit rows
     const auditBeforeNoop = await testApp.db
@@ -292,7 +325,10 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
         ],
       });
     expect(missingWarnRes.status).toBe(400);
-    expect((missingWarnRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((missingWarnRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'missingWarnRes.body.code must match the expected value (value withheld)',
+    );
 
     const [dbWithPartStill120] = await testApp.db
       .select()
@@ -325,26 +361,41 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       });
     expect(nullWarnRes.status).toBe(200);
     expect((nullWarnRes.body as SlaLevelResponse).commitments.with_part?.version).toBe(2);
-    expect(
-      (nullWarnRes.body as SlaLevelResponse).commitments.with_part?.early_arrival_warn_minutes,
-    ).toBeNull();
+    expectSafe(
+      Object.is(
+        (nullWarnRes.body as SlaLevelResponse).commitments.with_part?.early_arrival_warn_minutes,
+        null,
+      ),
+      'nullWarnRes.body.commitments.with_part.early_arrival_warn_mi must match the expected value (value withheld)',
+    );
 
     // 7. SlaLevelsService.currentCommitment & findById internal interfaces
     const slaLevelsService = testApp.app.get(SlaLevelsService);
     const currentWithout = await slaLevelsService.currentCommitment(levelA.id, false);
-    expect(currentWithout).toMatchObject({
-      sla_level_id: levelA.id,
-      with_part: false,
-      response_hours: 8,
-      version: 2,
-    });
+    expectSafeMatch(
+      currentWithout,
+      {
+        sla_level_id: levelA.id,
+        with_part: false,
+        response_hours: 8,
+        version: 2,
+      },
+      'currentWithout must match the expected value (value withheld)',
+    );
     const levelB = seeded[1]!;
-    expect(await slaLevelsService.currentCommitment(levelB.id, false)).toBeNull();
-    expect(await slaLevelsService.findById(levelA.id)).toEqual({
-      id: levelA.id,
-      name: 'Service Level A',
-      active: true,
-    });
+    expectSafe(
+      Object.is(await slaLevelsService.currentCommitment(levelB.id, false), null),
+      'await slaLevelsService.currentCommitment levelB.id false must match the expected value (value withheld)',
+    );
+    expectSafeEqual(
+      await slaLevelsService.findById(levelA.id),
+      {
+        id: levelA.id,
+        name: 'Service Level A',
+        active: true,
+      },
+      'await slaLevelsService.findById levelA.id must match the expected value (value withheld)',
+    );
   });
 
   it('validates input constraints, normalizes names, rejects duplicate names with 409 CONFLICT, and blocks COORD with 403', async () => {
@@ -379,30 +430,37 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       .send({ name: "  ''Service Level E  " });
     expect(createRes.status).toBe(201);
     const levelE = createRes.body as SlaLevelResponse;
-    expect(levelE.name).toBe('Service Level E');
+    expectSafe(
+      Object.is(levelE.name, 'Service Level E'),
+      'levelE.name must match the expected value (value withheld)',
+    );
 
     const createEAudit = await auditRowsAfter(auditBeforeCreateE);
-    expect(createEAudit).toHaveLength(2);
-    expect(createEAudit).toEqual([
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'active',
-        old_value: null,
-        new_value: 'true',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'name',
-        old_value: null,
-        new_value: 'Service Level E',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expect(createEAudit.length).toBe(2);
+    expectSafeEqual(
+      createEAudit,
+      [
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'active',
+          old_value: null,
+          new_value: 'true',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'Service Level E',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_level create must audit active and name',
+    );
 
     // Duplicate name (different case / leading quote) -> 409 CONFLICT { field: 'name' }
     const dupRes = await request(server)
@@ -411,8 +469,14 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ name: "'service level e" });
     expect(dupRes.status).toBe(409);
-    expect((dupRes.body as { code: string; details?: { field?: string } }).code).toBe('CONFLICT');
-    expect((dupRes.body as { details?: { field?: string } }).details?.field).toBe('name');
+    expectSafe(
+      Object.is((dupRes.body as { code: string; details?: { field?: string } }).code, 'CONFLICT'),
+      'dupRes.body.code must match the expected value (value withheld)',
+    );
+    expectSafe(
+      Object.is((dupRes.body as { details?: { field?: string } }).details?.field, 'name'),
+      'dupRes.body.details.field must match the expected value (value withheld)',
+    );
 
     // Blank after normalizeText -> 400
     const blankRes = await request(server)
@@ -475,35 +539,45 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ name: " 'Service Level E2 ", active: false });
     expect(updateERes.status).toBe(200);
-    expect((updateERes.body as SlaLevelResponse).name).toBe('Service Level E2');
+    expectSafe(
+      Object.is((updateERes.body as SlaLevelResponse).name, 'Service Level E2'),
+      'updateERes.body.name must match the expected value (value withheld)',
+    );
     expect((updateERes.body as SlaLevelResponse).active).toBe(false);
 
     const [dbLevelE] = await testApp.db.select().from(slaLevels).where(eq(slaLevels.id, levelE.id));
-    expect(dbLevelE?.name).toBe('Service Level E2');
+    expectSafe(
+      Object.is(dbLevelE?.name, 'Service Level E2'),
+      'dbLevelE.name must match the expected value (value withheld)',
+    );
     expect(dbLevelE?.active).toBe(false);
 
     const updateEAudit = await auditRowsAfter(auditBeforeUpdateE);
-    expect(updateEAudit).toHaveLength(2);
-    expect(updateEAudit).toEqual([
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'active',
-        old_value: 'true',
-        new_value: 'false',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-      {
-        entity: 'sla_level',
-        entity_id: String(levelE.id),
-        field: 'name',
-        old_value: 'Service Level E',
-        new_value: 'Service Level E2',
-        user_id: adminUser.id,
-        source: 'WEB',
-      },
-    ]);
+    expect(updateEAudit.length).toBe(2);
+    expectSafeEqual(
+      updateEAudit,
+      [
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'active',
+          old_value: 'true',
+          new_value: 'false',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+        {
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'name',
+          old_value: 'Service Level E',
+          new_value: 'Service Level E2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        },
+      ],
+      'sla_level update must audit active and name',
+    );
 
     // Precision validation: 1e-12 -> 400, 4.000000000001 -> 400, 4.25 -> 200 (Item 3)
     const tinyTatRes = await request(server)
@@ -523,7 +597,10 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
         ],
       });
     expect(tinyTatRes.status).toBe(400);
-    expect((tinyTatRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((tinyTatRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'tinyTatRes.body.code must match the expected value (value withheld)',
+    );
 
     const extraPrecisionRes = await request(server)
       .put(`/api/v1/sla/levels/${levelE.id}`)
@@ -542,7 +619,10 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
         ],
       });
     expect(extraPrecisionRes.status).toBe(400);
-    expect((extraPrecisionRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+    expectSafe(
+      Object.is((extraPrecisionRes.body as { code: string }).code, 'VALIDATION_FAILED'),
+      'extraPrecisionRes.body.code must match the expected value (value withheld)',
+    );
 
     const validDecimalRes = await request(server)
       .put(`/api/v1/sla/levels/${levelE.id}`)
@@ -614,16 +694,23 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     ]);
 
     const statuses1 = [firstA.status, firstB.status].sort((a, b) => a - b);
-    expect(statuses1).toEqual([200, 409]);
+    expectSafeEqual(
+      statuses1,
+      [200, 409],
+      'statuses1 must match the expected value (value withheld)',
+    );
     const loser1 = firstA.status === 409 ? firstA : firstB;
-    expect((loser1.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((loser1.body as { code: string }).code, 'STALE_VERSION'),
+      'loser1.body.code must match the expected value (value withheld)',
+    );
 
     // Verify DB has exactly one version row after concurrent initial PUT (Item 10)
     const rowsAfterFirst = await testApp.db
       .select()
       .from(slaCommitments)
       .where(and(eq(slaCommitments.sla_level_id, levelId), eq(slaCommitments.with_part, false)));
-    expect(rowsAfterFirst).toHaveLength(1);
+    expect(rowsAfterFirst.length).toBe(1);
     expect(rowsAfterFirst[0]?.version).toBe(1);
 
     // Concurrent update PUT with base_version: 1
@@ -663,15 +750,26 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     ]);
 
     const statuses2 = [updA.status, updB.status].sort((a, b) => a - b);
-    expect(statuses2).toEqual([200, 409]);
+    expectSafeEqual(
+      statuses2,
+      [200, 409],
+      'statuses2 must match the expected value (value withheld)',
+    );
     const loser2 = updA.status === 409 ? updA : updB;
-    expect((loser2.body as { code: string }).code).toBe('STALE_VERSION');
+    expectSafe(
+      Object.is((loser2.body as { code: string }).code, 'STALE_VERSION'),
+      'loser2.body.code must match the expected value (value withheld)',
+    );
 
     // Verify DB has exactly two versions total (only one new version created) (Item 10)
     const rowsAfterSecond = await testApp.db
       .select()
       .from(slaCommitments)
       .where(and(eq(slaCommitments.sla_level_id, levelId), eq(slaCommitments.with_part, false)));
-    expect(rowsAfterSecond.map((r) => r.version).sort((a, b) => a - b)).toEqual([1, 2]);
+    expectSafeEqual(
+      rowsAfterSecond.map((r) => r.version).sort((a, b) => a - b),
+      [1, 2],
+      'rowsAfterSecond.map r must match the expected value (value withheld)',
+    );
   });
 });

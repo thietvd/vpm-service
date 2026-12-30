@@ -4,6 +4,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeRejects, expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { AuditController } from '../../src/modules/m1-platform/audit.controller.js';
 import type { AuthenticatedRequest } from '../../src/modules/m1-platform/core/auth.guard.js';
@@ -20,6 +21,7 @@ import { versionOf } from '../helpers/record-version.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verification.js';
+import { expectSafeMatch } from '../helpers/auth-assertions.js';
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -104,20 +106,32 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     for (const denied of [engUser, teamLeadUser]) {
       const res = await request(server).get('/api/v1/audit').set('Cookie', denied.cookie);
       expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
+      expectSafeMatch(
+        res.body,
+        { code: 'FORBIDDEN' },
+        'res body must match the expected value (body withheld)',
+      );
     }
 
     const tooBig = await request(server)
       .get('/api/v1/audit?page_size=201')
       .set('Cookie', adminUser.cookie);
     expect(tooBig.status).toBe(400);
-    expect(tooBig.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      tooBig.body,
+      { code: 'VALIDATION_FAILED' },
+      'tooBig body must match the expected value (body withheld)',
+    );
 
     const badDate = await request(server)
       .get('/api/v1/audit?from=not-a-date')
       .set('Cookie', adminUser.cookie);
     expect(badDate.status).toBe(400);
-    expect(badDate.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expectSafeMatch(
+      badDate.body,
+      { code: 'VALIDATION_FAILED' },
+      'badDate body must match the expected value (body withheld)',
+    );
   });
 
   it('returns station audit diffs filtered by entity/entity_id/user_id/from/to sorted by at DESC, id DESC', async () => {
@@ -194,7 +208,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
 
     const page = res.body as Page<AuditLogDto>;
     expect(page.total).toBe(expectedAdminRows.length);
-    expect(page.items.map((r) => r.id)).toEqual(expectedAdminRows.map((r) => Number(r.id)));
+    expectSafeEqual(
+      page.items.map((r) => r.id),
+      expectedAdminRows.map((r) => Number(r.id)),
+      'page.items.map r must match the expected value (value withheld)',
+    );
     expect(page.items.every((r) => r.user_id === adminUser.id)).toBe(true);
 
     const nameRow = page.items.find((r) => r.field === 'name');
@@ -206,7 +224,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         nameRow.new_value === 'HN Audit Renamed' &&
         nameRow.user_id === adminUser.id,
     ).toBe(true);
-    expect(nameRow?.at).toMatch(/\+07:00$/);
+    expectSafe(
+      typeof nameRow?.at === 'string' && /\+07:00$/.test(nameRow?.at),
+      'nameRow.at must match the expected value (value withheld)',
+    );
 
     // Filter for otherAdmin returns ONLY otherAdmin's exact rows
     const otherRes = await request(server)
@@ -215,7 +236,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(otherRes.status).toBe(200);
     const otherPage = otherRes.body as Page<AuditLogDto>;
     expect(otherPage.total).toBe(expectedOtherRows.length);
-    expect(otherPage.items.map((r) => r.id)).toEqual(expectedOtherRows.map((r) => Number(r.id)));
+    expectSafeEqual(
+      otherPage.items.map((r) => r.id),
+      expectedOtherRows.map((r) => Number(r.id)),
+      'otherPage.items.map r must match the expected value (value withheld)',
+    );
     expect(otherPage.items.every((r) => r.user_id === otherAdmin.id)).toBe(true);
 
     // Ordering check: at DESC, then id DESC
@@ -483,7 +508,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(rangeRes.status).toBe(200);
     const rangeBody = rangeRes.body as Page<AuditLogDto>;
     expect(rangeBody.total).toBe(2);
-    expect(rangeBody.items.map((r) => r.field)).toEqual(['model', 'cost_price']);
+    expectSafeEqual(
+      rangeBody.items.map((r) => r.field),
+      ['model', 'cost_price'],
+      'rangeBody.items.map r must match the expected value (value withheld)',
+    );
   });
 
   it('T01-12: masks email_template values for callers without email_template.manage, keeping null', async () => {
@@ -650,7 +679,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       expect(defaultRes.status).toBe(200);
       const defaultBody = defaultRes.body as Page<AuditLogDto>;
       expect(defaultBody.total).toBe(2);
-      expect(defaultBody.items.map((r) => r.field)).toEqual(['today_end_micro', 'at_start']);
+      expectSafeEqual(
+        defaultBody.items.map((r) => r.field),
+        ['today_end_micro', 'at_start'],
+        'defaultBody.items.map r must match the expected value (value withheld)',
+      );
 
       // Crossing +07:00 midnight (+100ms -> 2026-08-16 00:00:00.000+07:00) shifts the 30-day window by 1 day
       vi.setSystemTime(new Date('2026-08-16T00:00:00.000+07:00'));
@@ -660,10 +693,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       expect(afterMidnightRes.status).toBe(200);
       const afterMidnightBody = afterMidnightRes.body as Page<AuditLogDto>;
       expect(afterMidnightBody.total).toBe(2);
-      expect(afterMidnightBody.items.map((r) => r.field)).toEqual([
-        'after_window',
-        'today_end_micro',
-      ]);
+      expectSafeEqual(
+        afterMidnightBody.items.map((r) => r.field),
+        ['after_window', 'today_end_micro'],
+        'afterMidnightBody.items.map r must match the expected value (value withheld)',
+      );
 
       // Restore fixedNow for remaining assertions in this test
       vi.setSystemTime(fixedNow);
@@ -684,20 +718,22 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         .get(`/api/v1/audit?entity=${boundaryEntity}&from=2026-03-02`)
         .set('Cookie', clockAdmin.cookie);
       expect(fromOnlyRes.status).toBe(200);
-      expect((fromOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
-        'day30_end_micro',
-        'day1_start',
-      ]);
+      expectSafeEqual(
+        (fromOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field),
+        ['day30_end_micro', 'day1_start'],
+        'fromOnlyRes.body.items.map r must match the expected value (value withheld)',
+      );
 
       // Only `to=2026-03-31` -> from is 2026-03-02 00:00+07:00 (excludes 2026-03-01 23:59:59.999500, includes 2026-03-31 23:59:59.999500)
       const toOnlyRes = await request(server)
         .get(`/api/v1/audit?entity=${boundaryEntity}&to=2026-03-31`)
         .set('Cookie', clockAdmin.cookie);
       expect(toOnlyRes.status).toBe(200);
-      expect((toOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
-        'day30_end_micro',
-        'day1_start',
-      ]);
+      expectSafeEqual(
+        (toOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field),
+        ['day30_end_micro', 'day1_start'],
+        'toOnlyRes.body.items.map r must match the expected value (value withheld)',
+      );
 
       // 3. Exactly 366 calendar days -> 200; 367 calendar days -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
       const ok366 = await awaitSensitiveRequest(
@@ -712,20 +748,28 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         .get('/api/v1/audit?from=2026-01-01&to=2027-01-02')
         .set('Cookie', clockAdmin.cookie);
       expect(err367.status).toBe(422);
-      expect(err367.body).toMatchObject({
-        code: 'AUDIT_RANGE_INVALID',
-        details: { field: 'to' },
-      });
+      expectSafeMatch(
+        err367.body,
+        {
+          code: 'AUDIT_RANGE_INVALID',
+          details: { field: 'to' },
+        },
+        'err367 body must match the expected value (body withheld)',
+      );
 
       // +07:00 midnight crossover: 366 UTC days but 367 VN calendar days -> 422
       const errVn367 = await request(server)
         .get('/api/v1/audit?from=2026-01-01T16:59:59Z&to=2027-01-01T17:00:00Z')
         .set('Cookie', clockAdmin.cookie);
       expect(errVn367.status).toBe(422);
-      expect(errVn367.body).toMatchObject({
-        code: 'AUDIT_RANGE_INVALID',
-        details: { field: 'to' },
-      });
+      expectSafeMatch(
+        errVn367.body,
+        {
+          code: 'AUDIT_RANGE_INVALID',
+          details: { field: 'to' },
+        },
+        'errVn367 body must match the expected value (body withheld)',
+      );
 
       // 4. Inverted bounds -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
       for (const qs of [
@@ -737,10 +781,14 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           .get(`/api/v1/audit?${qs}`)
           .set('Cookie', clockAdmin.cookie);
         expect(res.status, `expected 422 for ${qs}`).toBe(422);
-        expect(res.body).toMatchObject({
-          code: 'AUDIT_RANGE_INVALID',
-          details: { field: 'to' },
-        });
+        expectSafeMatch(
+          res.body,
+          {
+            code: 'AUDIT_RANGE_INVALID',
+            details: { field: 'to' },
+          },
+          'res body must match the expected value (body withheld)',
+        );
       }
 
       // 5. Invalid syntax / calendar date / pagination remain 400 VALIDATION_FAILED
@@ -749,7 +797,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           .get(`/api/v1/audit?${qs}`)
           .set('Cookie', clockAdmin.cookie);
         expect(res.status, `expected 400 for ${qs}`).toBe(400);
-        expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+        expectSafeMatch(
+          res.body,
+          { code: 'VALIDATION_FAILED' },
+          'res body must match the expected value (body withheld)',
+        );
       }
 
       // 6. GET /equipment/:id/log is NOT restricted by the 30-day default window
@@ -983,10 +1035,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const hnPage1Body = hnPage1.body as Page<AuditLogDto>;
     expect(hnPage1Body.total).toBe(4);
     expect(hnPage1Body.items.length).toBe(2);
-    expect(hnPage1Body.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
-      `station:${hcmEqId}`,
-      `equipment_contact:${hnChildEqId}`,
-    ]);
+    expectSafeEqual(
+      hnPage1Body.items.map((r) => `${r.entity}:${r.entity_id}`),
+      [`station:${hcmEqId}`, `equipment_contact:${hnChildEqId}`],
+      'hnPage1Body.items.map r must match the expected value (value withheld)',
+    );
 
     const hnPage2 = await request(server)
       .get(`/api/v1/audit?${scopeRange}&page=2&page_size=2`)
@@ -995,10 +1048,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const hnPage2Body = hnPage2.body as Page<AuditLogDto>;
     expect(hnPage2Body.total).toBe(4);
     expect(hnPage2Body.items.length).toBe(2);
-    expect(hnPage2Body.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
-      `equipment_module:${hnChildEqId}`,
-      `equipment:${hnChildEqId}`,
-    ]);
+    expectSafeEqual(
+      hnPage2Body.items.map((r) => `${r.entity}:${r.entity_id}`),
+      [`equipment_module:${hnChildEqId}`, `equipment:${hnChildEqId}`],
+      'hnPage2Body.items.map r must match the expected value (value withheld)',
+    );
     // Price masking still enforced on page 2 with null preserved
     const hnPage2Sales = hnPage2Body.items[1];
     expect(
@@ -1062,9 +1116,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(noStationRes.status).toBe(200);
     const noStationBody = noStationRes.body as Page<AuditLogDto>;
     expect(noStationBody.total).toBe(1);
-    expect(noStationBody.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
-      `station:${hcmEqId}`,
-    ]);
+    expectSafeEqual(
+      noStationBody.items.map((r) => `${r.entity}:${r.entity_id}`),
+      [`station:${hcmEqId}`],
+      'noStationBody.items.map r must match the expected value (value withheld)',
+    );
 
     // 6. all_stations=true (non-ADMIN COORD) and ADMIN see all 9 rows including HCM, missing, and non-numeric
     for (const fullViewer of [allStationsCoord, adminUser]) {
@@ -1177,14 +1233,16 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const controller = testApp.app.get(AuditController);
     const validQuery = { page: 1, page_size: 50 };
 
-    await expect(
+    await expectSafeRejects(
       controller.list(validQuery, {
         headers: {},
         user: { id: adminUser.id, sessionId: 'sess-missing-ctx' },
       } as AuthenticatedRequest),
-    ).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+      { status: 401, code: 'UNAUTHENTICATED' },
+      'AuditController.list must reject missing req.authSession with 401 UNAUTHENTICATED',
+    );
 
-    await expect(
+    await expectSafeRejects(
       controller.list(validQuery, {
         headers: {},
         authSession: {
@@ -1195,7 +1253,9 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
           clientType: 'WEB',
         },
       } as AuthenticatedRequest),
-    ).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+      { status: 401, code: 'UNAUTHENTICATED' },
+      'AuditController.list must reject missing req.user with 401 UNAUTHENTICATED',
+    );
   });
 
   it('masks email-shaped username per side when lacking user.manage (#53 item 6) across pages and filters without altering DTO or raw DB', async () => {
