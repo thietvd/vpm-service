@@ -5189,7 +5189,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         const qc = createTestQueryClient();
         renderTeamsPage(session, qc);
 
-        const createBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' });
+        const createBtn = await screen.findByRole<HTMLButtonElement>('button', {
+          name: 'Tạo nhóm',
+        });
         await waitForSafe(() => !createBtn.disabled, 'B3 POST corrupt create enabled');
         fireEvent.click(createBtn);
         const dialog = await screen.findByRole('dialog');
@@ -5212,7 +5214,10 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           name: 'Tải bản mới',
         });
         const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
-        expectSafe(loadLatestBtn.disabled, 'B3 POST corrupt Load latest disabled while GET pending');
+        expectSafe(
+          loadLatestBtn.disabled,
+          'B3 POST corrupt Load latest disabled while GET pending',
+        );
         expectSafe(saveBtn.disabled, 'B3 POST corrupt Save must stay disabled while GET pending');
         expectSafe(
           requests.filter((r) => r.method === 'POST').length === 1 &&
