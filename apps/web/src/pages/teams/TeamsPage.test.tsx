@@ -4468,6 +4468,149 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       }
     });
 
+    it('M2 (unsettled list during partial create): GET pending, GET 500, and GET recovered each render exactly 1 alert with expected text, Reload button, and Save lock', async () => {
+      const createdV1 = makeTeam({
+        id: 721,
+        station_id: STATION_A.id,
+        name: 'Nhóm M2 Danh Sách',
+        lead_user_id: 101,
+        lead_full_name: CANDIDATES_A[0]!.full_name,
+        members: [],
+        version: 1,
+      });
+      const reloadPendingDeferred = createDeferred<TeamDto[]>();
+      const requests: Array<{ method: string; path: string }> = [];
+      let teamsGetCalls = 0;
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+        requests.push({ method, path: reqPath });
+        if (method === 'GET' && reqPath === '/me/preferences') return Promise.resolve(DEFAULT_PREF);
+        if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+        if (method === 'GET' && reqPath === '/teams') {
+          teamsGetCalls += 1;
+          if (teamsGetCalls === 1) return Promise.resolve([]);
+          if (teamsGetCalls === 2) return reloadPendingDeferred.promise;
+          return Promise.resolve([createdV1]);
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates') {
+          return Promise.resolve(CANDIDATES_A);
+        }
+        if (method === 'POST' && reqPath === '/teams') {
+          return Promise.resolve(createdV1);
+        }
+        if (method === 'PUT' && reqPath === '/teams/721') {
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc = createTestQueryClient();
+      renderTeamsPage(session, qc);
+
+      const createBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' });
+      await waitForSafe(() => !createBtn.disabled, 'M2-C create button enabled');
+      fireEvent.click(createBtn);
+      const dialog = await screen.findByRole('dialog');
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+        'Trạm Con A',
+      );
+      await within(dialog).findByLabelText('KTV A1');
+      fireEvent.change(within(dialog).getByLabelText(/Tên nhóm/), {
+        target: { value: 'Nhóm M2 Danh Sách' },
+      });
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
+        CANDIDATES_A[0]!.full_name,
+      );
+      fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      // Milestone 1: GET /teams (#2) is PENDING -> exact 1 alert, no Reload button, Save disabled.
+      await waitForSafe(
+        () =>
+          teamsGetCalls === 2 &&
+          modalSpyState.latestProps?.isSubmitting === false &&
+          (dialog.textContent ?? '').includes('nhưng chưa thêm được thành viên'),
+        'M2-C M1 partial notice rendered while GET pending',
+      );
+      const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+      const alertsPending = dialogAlerts(dialog);
+      expectSafe(
+        alertsPending.length === 1,
+        'M2-C M1 GET pending during partial create must render exactly 1 alert',
+      );
+      expectSafe(
+        (alertsPending[0]?.textContent ?? '').includes('nhưng chưa thêm được thành viên') &&
+          (alertsPending[0]?.textContent ?? '').includes(
+            'Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+          ) &&
+          (alertsPending[0]?.textContent ?? '').includes(
+            'Đang đồng bộ danh sách thành viên hiện tại',
+          ),
+        'M2-C M1 single alert must include partial notice, network error, and unsettled text',
+      );
+      expectSafe(
+        within(dialog).queryByRole('button', { name: 'Tải lại' }) === null,
+        'M2-C M1 GET pending must not show Reload button while fetching',
+      );
+      expectSafe(saveBtn.disabled, 'M2-C M1 Save must stay disabled while GET pending');
+
+      // Milestone 2: GET /teams (#2) returns 500 -> STILL exact 1 alert, Reload button INSIDE that alert, Save disabled.
+      act(() => {
+        reloadPendingDeferred.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'list failed'));
+      });
+      const reloadBtn = await within(dialog).findByRole<HTMLButtonElement>('button', {
+        name: 'Tải lại',
+      });
+      const alerts500 = dialogAlerts(dialog);
+      expectSafe(
+        alerts500.length === 1,
+        'M2-C M2 GET 500 during partial create must render exactly 1 alert',
+      );
+      expectSafe(
+        within(alerts500[0]!).queryByRole('button', { name: 'Tải lại' }) !== null,
+        'M2-C M2 Reload button must be inside the single partial-create alert',
+      );
+      expectSafe(
+        (alerts500[0]?.textContent ?? '').includes('nhưng chưa thêm được thành viên') &&
+          (alerts500[0]?.textContent ?? '').includes(
+            'Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+          ) &&
+          (alerts500[0]?.textContent ?? '').includes('Đang đồng bộ danh sách thành viên hiện tại'),
+        'M2-C M2 single alert must keep partial notice, network error, and unsettled text',
+      );
+      expectSafe(saveBtn.disabled, 'M2-C M2 Save must stay disabled when GET 500');
+
+      // Milestone 3: Click Reload -> exact 1 GET /teams (#3) succeeds -> 1 alert without Reload/unsettled text, Save unlocked.
+      const reqsBeforeReload = requests.length;
+      fireEvent.click(reloadBtn);
+      await waitForSafe(() => !saveBtn.disabled, 'M2-C M3 Save unlocks after Reload succeeds');
+      expect(requests.slice(reqsBeforeReload)).toStrictEqual([{ method: 'GET', path: '/teams' }]);
+      const alertsRecovered = dialogAlerts(dialog);
+      expectSafe(
+        alertsRecovered.length === 1,
+        'M2-C M3 recovered list must still render exactly 1 alert',
+      );
+      expectSafe(
+        within(dialog).queryByRole('button', { name: 'Tải lại' }) === null,
+        'M2-C M3 recovered list must remove Reload button',
+      );
+      expectSafe(
+        (alertsRecovered[0]?.textContent ?? '').includes('nhưng chưa thêm được thành viên') &&
+          (alertsRecovered[0]?.textContent ?? '').includes(
+            'Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+          ) &&
+          !(alertsRecovered[0]?.textContent ?? '').includes(
+            'Đang đồng bộ danh sách thành viên hiện tại',
+          ),
+        'M2-C M3 recovered alert must keep partial+network text and clear unsettled text',
+      );
+    });
+
     it.each([
       {
         label: 'missing members',
@@ -4484,6 +4627,20 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       {
         label: 'member non-integer id',
         corrupt: (t: TeamDto) => ({ ...t, members: [{ id: 1.5, full_name: 'KTV Lỗi' }] }),
+      },
+      {
+        label: 'member id 0',
+        corrupt: (t: TeamDto) => ({ ...t, members: [{ id: 0, full_name: 'KTV ID 0' }] }),
+      },
+      {
+        label: 'second member id 0',
+        corrupt: (t: TeamDto) => ({
+          ...t,
+          members: [
+            { id: 1, full_name: 'KTV ID 1' },
+            { id: 0, full_name: 'KTV ID 0' },
+          ],
+        }),
       },
       {
         label: 'missing version',

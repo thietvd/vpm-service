@@ -534,8 +534,10 @@ function TeamFormBody({
     needsMembers &&
     submitError !== null &&
     (!isSessionRecovery || isLegacyConflictError);
+  const showReloadInCreatedWithoutMembers =
+    showCreatedWithoutMembers && isBlockedByUnsettled && !isSessionRecovery;
   const showInDialogUnsettledAlert =
-    conflict === null && isBlockedByUnsettled && !isSessionRecovery;
+    conflict === null && !showCreatedWithoutMembers && isBlockedByUnsettled && !isSessionRecovery;
   const effectiveGeneralError =
     conflict !== null || showCreatedWithoutMembers || (isSessionRecovery && !isLegacyConflictError)
       ? null
@@ -563,7 +565,23 @@ function TeamFormBody({
             {conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
 
             {showCreatedWithoutMembers && partialCreatedTeam !== null ? (
-              <AdminAlert variant="warning">
+              <AdminAlert
+                variant="warning"
+                action={
+                  showReloadInCreatedWithoutMembers &&
+                  onRetryTeamsList &&
+                  !isTeamsListFetching ? (
+                    <Button
+                      type="button"
+                      variant="default"
+                      className="vpm-touch-control"
+                      onClick={onRetryTeamsList}
+                    >
+                      {t('teams:teams.actions.retryReload')}
+                    </Button>
+                  ) : undefined
+                }
+              >
                 <span style={WRAPPABLE_NOTICE_STYLE}>
                   {t('teams:teams.notices.createdWithoutMembers', {
                     name: partialCreatedTeam.name,
@@ -573,6 +591,14 @@ function TeamFormBody({
                   <>
                     <br />
                     <span style={WRAPPABLE_NOTICE_STYLE}>{mappedErrors.general}</span>
+                  </>
+                ) : null}
+                {showReloadInCreatedWithoutMembers ? (
+                  <>
+                    <br />
+                    <span style={WRAPPABLE_NOTICE_STYLE}>
+                      {t('teams:teams.form.membersNotReady')}
+                    </span>
                   </>
                 ) : null}
               </AdminAlert>
