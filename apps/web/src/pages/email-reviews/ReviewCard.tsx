@@ -22,6 +22,7 @@ import { translateApiError } from '../../i18n/api-error';
 import {
   isReviewViewCurrent,
   useEmailReviewWrite,
+  useReviewForbidden,
   type EmailReviewHandle,
 } from '../../queries/email-reviews';
 import { currentMarkSeq, isMailHiddenSince } from '../../queries/mail-marks';
@@ -128,6 +129,7 @@ export function ReviewCard({
     isWithheldRef.current = isReadingWithheld;
   }, [isReadingWithheld]);
   const write = useEmailReviewWrite(item.email.id, view, openSeq);
+  const onForbidden = useReviewForbidden(userId);
   const radioRefs = useRef<
     Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>
   >({});
@@ -244,6 +246,7 @@ export function ReviewCard({
             }}
           >
             <EmailSourcePanel
+              onForbidden={onForbidden}
               emailId={item.email.id}
               isAllowedNow={() =>
                 !isWithheldRef.current &&

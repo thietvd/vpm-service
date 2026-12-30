@@ -1,4 +1,4 @@
-import type { Query, QueryClient, UseQueryResult } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 import {
   ApiRequestError,
   getEmailReviewSummary,
@@ -10,22 +10,24 @@ import type {
   EmailReviewSummaryDto,
   EmailReviewSummaryQuery,
   ListEmailReviewsQuery,
-  Page,
   SaveEmailReviewInput,
 } from '@vpm/shared';
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { http } from '../api/http';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
 import {
   currentMarkSeq,
+  getRevocations,
   isMailHiddenSince,
   markMailHidden,
   markMailsReloaded,
   markMailsRevoked,
 } from './mail-marks';
 import { dropEquipmentSearches, purgeMails, refreshMails } from './mailbox';
-import { useScopedQuery } from './scoped-query';
+import { evictQuery } from './evict-query';
+import { forgetReviewedMail, type ReviewListPage } from './review-cache';
+import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import {
   acknowledgeScopedReload,
   runScopedWrite,
@@ -33,8 +35,6 @@ import {
   useScopedWriteState,
   type ScopedWriteResult,
 } from './scoped-write';
-
-export type ReviewListPage = Page<EmailReviewItemDto> & { startedSeq: number };
 
 export type ReviewAccessEvent = { type: 'denied'; userId: number | null; error: ApiRequestError };
 
@@ -71,30 +71,6 @@ const userReviewFilter = (
   queryKey,
   predicate: (query: { queryKey: readonly unknown[] }) => query.queryKey[2] === userId,
 });
-
-/**
- * Replaces an observed query so a fetch that already settled can only write to the orphan.
- * When `seed` is provided, builds the replacement with the original options (preserving `gcTime: 0`),
- * writes the filtered seed (`manual: true`), and invalidates it before re-attaching observers so
- * they render the filtered snapshot and issue exact 1 fresh GET.
- */
-function replaceObservedQuery<TData = unknown>(
-  queryClient: QueryClient,
-  query: Query,
-  seed?: TData,
-): void {
-  const observers = query.observers.slice();
-  const cache = queryClient.getQueryCache();
-  cache.remove(query);
-  if (seed !== undefined) {
-    const fresh = cache.build(queryClient, { ...query.options, queryKey: query.queryKey });
-    fresh.setData(seed, { updatedAt: query.state.dataUpdatedAt, manual: true });
-    fresh.invalidate();
-  }
-  for (const observer of observers) {
-    observer.setOptions(observer.options);
-  }
-}
 
 export function subscribeReviewAccess(listener: (event: ReviewAccessEvent) => void): () => void {
   reviewAccessListeners.add(listener);
@@ -145,50 +121,6 @@ export function denyReviews(
 }
 
 /**
- * Isolates every cached review list and summary of `userId` after a mail leaves scope:
- * inactive queries are removed; observed lists are replaced with a filtered seed (removing `emailId`
- * and decrementing `total`, or without seed on initial load) so a resolved-before-setData GET can
- * only write to the orphan, and observed summaries are replaced without seed. Each replacement
- * automatically triggers exact 1 fresh GET via its attached observer.
- */
-function scrubReviewCacheForMail(
-  queryClient: QueryClient,
-  userId: number | null,
-  emailId: number,
-): void {
-  const cache = queryClient.getQueryCache();
-  for (const query of cache.findAll({
-    queryKey: ['emailReviews', 'list'],
-    predicate: (q) => q.queryKey[2] === userId,
-  })) {
-    if (query.getObserversCount() === 0) {
-      cache.remove(query);
-      continue;
-    }
-    const data = query.state.data as ReviewListPage | undefined;
-    if (data === undefined) {
-      replaceObservedQuery(queryClient, query);
-      continue;
-    }
-    const nextItems = data.items.filter((item) => item.email.id !== emailId);
-    const removed = data.items.length - nextItems.length;
-    const seed: ReviewListPage =
-      removed > 0 ? { ...data, total: Math.max(0, data.total - removed), items: nextItems } : data;
-    replaceObservedQuery(queryClient, query, seed);
-  }
-  for (const query of cache.findAll({
-    queryKey: ['emailReviews', 'summary'],
-    predicate: (q) => q.queryKey[2] === userId,
-  })) {
-    if (query.getObserversCount() === 0) {
-      cache.remove(query);
-    } else {
-      replaceObservedQuery(queryClient, query);
-    }
-  }
-}
-
-/**
  * Drops mailbox cache entries for `emailId` and replaces active mailbox queries of `userId`.
  * Other emails' detail and list queries without observers are removed; active ones are replaced
  * with a fresh Query object so a fetch that already settled cannot write stale data to the new
@@ -211,11 +143,7 @@ function dropMailFromMailboxCache(
       if (target === emailId) {
         cache.remove(query);
       } else if (kind === 'detail') {
-        if (query.getObserversCount() === 0) {
-          cache.remove(query);
-        } else {
-          replaceObservedQuery(queryClient, query);
-        }
+        evictQuery(queryClient, query);
       }
     }
   }
@@ -226,26 +154,9 @@ function dropMailFromMailboxCache(
       if (owner !== userId) {
         continue;
       }
-      if (query.getObserversCount() === 0) {
-        cache.remove(query);
-      } else {
-        replaceObservedQuery(queryClient, query);
-      }
+      evictQuery(queryClient, query);
     }
   }
-}
-
-/**
- * Removes inactive review caches and replaces every observed review list and summary query of
- * `userId` (triggering exact 1 fresh list GET and 1 fresh summary GET with no duplicate refresh).
- * Called by the mounted EM-03 screen when `subscribeMailHidden` fires.
- */
-export function forgetReviewedMail(
-  queryClient: QueryClient,
-  userId: number | null,
-  emailId: number,
-): void {
-  scrubReviewCacheForMail(queryClient, userId, emailId);
 }
 
 /**
@@ -262,9 +173,27 @@ export function dropReviewedMail(
   error: ApiRequestError | null,
 ): void {
   markMailHidden(userId, scope, emailId, error);
+  forgetReviewedMail(queryClient, userId, emailId);
   markMailsReloaded(userId);
   dropMailFromMailboxCache(queryClient, userId, emailId);
   dropEquipmentSearches(queryClient, userId);
+}
+
+/** For every GET that feeds EM-03, so a 403 revokes even when nothing listens to the query any more. */
+export function useReviewForbidden(userId: number | null): ForbiddenHandler {
+  const queryClient = useQueryClient();
+  return useMemo(
+    () => ({
+      mark: () => getRevocations(userId).denied,
+      handle: (error, startedDenied) => {
+        // Đã thu hồi sau khi GET này bắt đầu: kết quả của lượt cũ, không được khóa lượt vừa thử lại.
+        if (getRevocations(userId).denied === startedDenied) {
+          denyReviews(queryClient, userId, error);
+        }
+      },
+    }),
+    [queryClient, userId],
+  );
 }
 
 /** Monotonic view token so stale responses from a denied view never resurface on retry. */
@@ -300,6 +229,7 @@ export function useListEmailReviews(
       const page = await listEmailReviews(http, q, signal);
       return { ...page, startedSeq };
     },
+    onForbidden: useReviewForbidden(userId),
     enabled,
     gcTime: 0,
   });
@@ -316,6 +246,7 @@ export function useEmailReviewSummary(
     ready,
     isReadyNow: () => isReadyNow() && isReviewViewCurrent(userId, view),
     queryFn: (signal) => getEmailReviewSummary(http, q, signal),
+    onForbidden: useReviewForbidden(userId),
     enabled,
     gcTime: 0,
   });

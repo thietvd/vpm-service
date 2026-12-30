@@ -6,6 +6,7 @@ import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import { mailboxKeys, useEmailSource } from '../../queries/mailbox';
+import type { ForbiddenHandler } from '../../queries/scoped-query';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
@@ -19,14 +20,16 @@ const TEXT_STYLE = { overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } as const
 export function EmailSourcePanel({
   emailId,
   isAllowedNow,
+  onForbidden,
 }: {
   emailId: number;
   isAllowedNow?: () => boolean;
+  onForbidden?: ForbiddenHandler;
 }) {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const { me } = useSession();
   const denied = useDeniedQuery(mailboxKeys.source(me?.id ?? null, emailId));
-  const sourceQuery = useEmailSource(emailId, denied.deniedError === null, isAllowedNow);
+  const sourceQuery = useEmailSource(emailId, denied.deniedError === null, isAllowedNow, onForbidden);
   const source = toSourceState(sourceQuery, denied);
 
   if (source.data === undefined) {

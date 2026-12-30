@@ -30,7 +30,9 @@ import { isStaleVersionError } from '../api/stale-version';
 import { useSessionReady } from '../session/useSessionReady';
 import { equipmentKeys } from './equipment';
 import { markMailHidden, markMailOutdated } from './mail-marks';
-import { useScopedQuery } from './scoped-query';
+import { evictQuery, replaceObservedQuery } from './evict-query';
+import { forgetReviewedMail } from './review-cache';
+import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import {
   acknowledgeScopedReload,
   runScopedWrite,
@@ -113,6 +115,7 @@ export function useEmailSource(
   id: number | null,
   enabled = true,
   isAllowedNow: () => boolean = () => true,
+  onForbidden?: ForbiddenHandler,
 ): UseQueryResult<EmailSourceDto, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailSourceDto>({
@@ -125,6 +128,7 @@ export function useEmailSource(
       }
       return getEmailSource(http, id, signal);
     },
+    onForbidden,
     enabled: enabled && id !== null,
     gcTime: 0,
   });
@@ -232,7 +236,7 @@ export function purgeMails(queryClient: QueryClient, userId: number | null, keep
     if (kind === 'source' || query.getObserversCount() === 0) {
       cache.remove(query);
     } else {
-      query.reset();
+      replaceObservedQuery(queryClient, query);
     }
   }
 }
@@ -248,9 +252,9 @@ export function refreshMails(queryClient: QueryClient): void {
 export function dropEquipmentSearches(queryClient: QueryClient, userId: number | null): void {
   // Bỏ phần tham số tìm thì khóa còn lại là tiền tố chung.
   const queryKey = equipmentKeys.listEquipment(userId).slice(0, 3);
-  queryClient.removeQueries({ queryKey, type: 'inactive' });
-  // Hộp còn mở thì phải tìm lại, vì xóa khóa đang dùng sẽ để nguyên kết quả cũ trên màn.
-  void queryClient.resetQueries({ queryKey, type: 'active' });
+  for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+    evictQuery(queryClient, query);
+  }
 }
 
 /**
@@ -339,9 +343,10 @@ export function useEmailActions(id: number): EmailActionsHandle {
       };
       const hide = (error: ApiRequestError | null) => {
         markMailHidden(userId, expectedScope, id, error);
-        dropCopies();
-        // Màn đang mở thư này chỉ tắt truy vấn ở lần dựng sau. Còn khóa thì lần làm mới sẽ GET lại thư vừa mất.
+        forgetReviewedMail(queryClient, userId, id);
+        // Màn đang mở thư này chỉ tắt truy vấn ở lần dựng sau. Còn khóa thì `dropCopies` sẽ GET lại thư vừa mất.
         queryClient.removeQueries(detail);
+        dropCopies();
       };
       const handleError = async (error: unknown) => {
         if (isDeniedError(error)) {

@@ -51,7 +51,6 @@ import {
   denyReviews,
   dropReviewedMail,
   emailReviewKeys,
-  forgetReviewedMail,
   nextReviewView,
   reviewLockId,
   subscribeReviewAccess,
@@ -59,8 +58,8 @@ import {
   useEmailReviewWrite,
   useListEmailReviews,
   type ReviewAccessEvent,
-  type ReviewListPage,
 } from './email-reviews';
+import { forgetReviewedMail, type ReviewListPage } from './review-cache';
 
 const INPUT: SaveEmailReviewInput = {
   base_version: 0,

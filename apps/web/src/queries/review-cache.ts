@@ -1,0 +1,45 @@
+import type { QueryClient } from '@tanstack/react-query';
+import type { EmailReviewItemDto, Page } from '@vpm/shared';
+import { evictQuery, replaceObservedQuery } from './evict-query';
+
+export type ReviewListPage = Page<EmailReviewItemDto> & { startedSeq: number };
+
+/**
+ * Isolates every cached review list and summary of `userId` after a mail leaves scope:
+ * inactive queries are removed; observed lists are replaced with a filtered seed (removing `emailId`
+ * and decrementing `total`, or without seed on initial load) so a resolved-before-setData GET can
+ * only write to the orphan, and observed summaries are replaced without seed. Each replacement
+ * automatically triggers exact 1 fresh GET via its attached observer.
+ */
+export function forgetReviewedMail(
+  queryClient: QueryClient,
+  userId: number | null,
+  emailId: number,
+): void {
+  const cache = queryClient.getQueryCache();
+  for (const query of cache.findAll({
+    queryKey: ['emailReviews', 'list'],
+    predicate: (q) => q.queryKey[2] === userId,
+  })) {
+    if (query.getObserversCount() === 0) {
+      cache.remove(query);
+      continue;
+    }
+    const data = query.state.data as ReviewListPage | undefined;
+    if (data === undefined) {
+      replaceObservedQuery(queryClient, query);
+      continue;
+    }
+    const nextItems = data.items.filter((item) => item.email.id !== emailId);
+    const removed = data.items.length - nextItems.length;
+    const seed: ReviewListPage =
+      removed > 0 ? { ...data, total: Math.max(0, data.total - removed), items: nextItems } : data;
+    replaceObservedQuery(queryClient, query, seed);
+  }
+  for (const query of cache.findAll({
+    queryKey: ['emailReviews', 'summary'],
+    predicate: (q) => q.queryKey[2] === userId,
+  })) {
+    evictQuery(queryClient, query);
+  }
+}

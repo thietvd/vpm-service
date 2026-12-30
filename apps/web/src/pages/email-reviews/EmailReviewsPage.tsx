@@ -49,9 +49,7 @@ import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import {
-  denyReviews,
   emailReviewKeys,
-  forgetReviewedMail,
   nextReviewView,
   refreshReviewsAfterCancel,
   subscribeReviewAccess,
@@ -87,20 +85,6 @@ import { ReviewSummary } from './ReviewSummary';
 
 const PAGE_SIZE = 10;
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
-
-const is403 = (error: unknown): error is ApiRequestError =>
-  error instanceof ApiRequestError && error.status === 403;
-
-function isSourceQueryOf(queryKey: unknown, userId: number | null): boolean {
-  return (
-    Array.isArray(queryKey) &&
-    queryKey.length === 4 &&
-    queryKey[0] === 'mailbox' &&
-    queryKey[1] === 'source' &&
-    queryKey[2] === userId &&
-    typeof queryKey[3] === 'number'
-  );
-}
 
 const isLine = (value: unknown): value is ReviewLine => REVIEW_LINES.some((code) => code === value);
 
@@ -192,7 +176,6 @@ export function EmailReviewsPage() {
         return;
       }
       dispatch({ type: 'mailGone', id: event.emailId, seq: event.seq });
-      forgetReviewedMail(queryClient, userId, event.emailId);
     });
   }, [queryClient, userId, dispatch]);
 
@@ -350,7 +333,6 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
 
   // Listen to QueryCache directly:
   // - `success` for current list key (non-orphan) -> `listLoaded` (fires even when data reference is shared).
-  // - `error` 403 for current list, summary, or any source query of `userId` -> `denyReviews`.
   useLayoutEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated') {
@@ -373,18 +355,8 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
         }
         return;
       }
-      if (event.action.type !== 'error' || !is403(event.action.error)) {
-        return;
-      }
-      if (
-        queryHash === listKeyHash ||
-        queryHash === summaryKeyHash ||
-        isSourceQueryOf(event.query.queryKey, userId)
-      ) {
-        denyReviews(queryClient, userId, event.action.error);
-      }
     });
-  }, [queryClient, listKeyHash, summaryKeyHash, userId, ownerKey, view, dispatch]);
+  }, [queryClient, listKeyHash, ownerKey, view, dispatch]);
 
   const listData = listQuery.data;
   const summaryData: EmailReviewSummaryDto | undefined = summaryQuery.data;
