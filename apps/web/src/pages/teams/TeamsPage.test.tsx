@@ -6131,5 +6131,122 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         }
       },
     );
+
+    it('M1 (unmount): creating team with members, holding POST, unmounting only TeamsPage (keeping session & QueryClient), then releasing POST sends 1 POST, 0 PUT, and invalidates teams list key', async () => {
+      const createdTeam = makeTeam({
+        id: 798,
+        station_id: STATION_A.id,
+        name: 'Nhóm M1 Unmount',
+        lead_user_id: 101,
+        lead_full_name: CANDIDATES_A[0]!.full_name,
+        members: [],
+        version: 1,
+      });
+      const postDeferred = createDeferred<TeamDto>();
+      const writes: Array<{ method: string; path: string }> = [];
+
+      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+        if (method === 'POST' || method === 'PUT') {
+          writes.push({ method, path: reqPath });
+        }
+        if (method === 'GET' && reqPath === '/me/preferences') {
+          return Promise.resolve(DEFAULT_PREF);
+        }
+        if (method === 'GET' && reqPath === '/stations') {
+          return Promise.resolve([STATION_A]);
+        }
+        if (method === 'GET' && reqPath === '/teams') {
+          return Promise.resolve([]);
+        }
+        if (method === 'GET' && reqPath === '/teams/candidates') {
+          return Promise.resolve(CANDIDATES_A);
+        }
+        if (method === 'POST' && reqPath === '/teams') {
+          return postDeferred.promise;
+        }
+        if (method === 'PUT' && reqPath === '/teams/798') {
+          return Promise.resolve({
+            ...createdTeam,
+            members: [{ id: 103, full_name: 'KTV A1' }],
+            version: 2,
+          });
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      });
+      const qc = createTestQueryClient();
+      const Wrapper = session.createWrapper(qc);
+      const listKey = teamsKeys.listTeams(3);
+
+      const renderHarness = (showPage: boolean) => (
+        <I18nextProvider i18n={i18n}>
+          <MantineProvider env="test" theme={vpmTheme}>
+            <Wrapper>{showPage ? <TeamsPage /> : <div data-testid="other-screen" />}</Wrapper>
+          </MantineProvider>
+        </I18nextProvider>
+      );
+
+      const view = render(renderHarness(true));
+
+      const createBtn = await screen.findByRole<HTMLButtonElement>('button', {
+        name: 'Tạo nhóm',
+      });
+      await waitForSafe(() => !createBtn.disabled, 'M1 unmount create enabled');
+      fireEvent.click(createBtn);
+      const dialog = await screen.findByRole('dialog');
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+        'Trạm Con A',
+      );
+      await within(dialog).findByLabelText('KTV A1');
+      fireEvent.change(within(dialog).getByLabelText(/Tên nhóm/), {
+        target: { value: 'Nhóm M1 Unmount' },
+      });
+      selectMantineOption(
+        within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
+        CANDIDATES_A[0]!.full_name,
+      );
+      fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      await waitForSafe(
+        () => writes.length === 1 && writes[0]?.method === 'POST',
+        'M1 unmount POST started and held before PUT',
+      );
+      expectSafe(
+        qc.getQueryState(listKey)?.isInvalidated === false,
+        'M1 unmount teams list key must be fresh before POST settles',
+      );
+
+      const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+
+      // Unmount ONLY TeamsPage while keeping session provider & QueryClient mounted.
+      view.rerender(renderHarness(false));
+      await screen.findByTestId('other-screen');
+      expectSafe(screen.queryByRole('dialog') === null, 'M1 unmount dialog must be unmounted');
+
+      // Release POST -> mountedRef.current is false -> MUST send 0 PUT and still invalidate teams list key!
+      await act(async () => {
+        postDeferred.resolve(createdTeam);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await waitForSafe(
+        () => qc.getQueryState(listKey)?.isInvalidated === true,
+        'M1 unmount teams list key must be marked invalidated after POST resolves',
+      );
+      expect(writes).toStrictEqual([{ method: 'POST', path: '/teams' }]);
+      expectSafe(
+        invalidateSpy.mock.calls.some((call) => {
+          const arg = call[0] as { queryKey?: readonly unknown[] } | undefined;
+          return Array.isArray(arg?.queryKey) && arg.queryKey[0] === 'teams';
+        }),
+        'M1 unmount must invoke invalidateQueries on teams key',
+      );
+    });
   });
 });

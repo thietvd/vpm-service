@@ -65,6 +65,28 @@ export interface TeamMutationsHandle {
   acknowledgeReload: (expectedScope: number) => void;
 }
 
+function isUsableTeamMember(member: unknown): member is { id: number } {
+  if (typeof member !== 'object' || member === null) {
+    return false;
+  }
+  const id = (member as { id?: unknown }).id;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1;
+}
+
+export function isUsableTeam(record: unknown): record is TeamDto {
+  if (typeof record !== 'object' || record === null) {
+    return false;
+  }
+  const candidate = record as Partial<TeamDto>;
+  return (
+    Array.isArray(candidate.members) &&
+    candidate.members.every(isUsableTeamMember) &&
+    typeof candidate.version === 'number' &&
+    Number.isSafeInteger(candidate.version) &&
+    candidate.version >= 1
+  );
+}
+
 export function hasOwnTeamRelationChanged(
   meId: number | null,
   beforeTeam: TeamDto | null,
@@ -75,8 +97,13 @@ export function hasOwnTeamRelationChanged(
   }
   const wasLead = beforeTeam !== null && beforeTeam.lead_user_id === meId;
   const isLead = afterTeam.lead_user_id === meId;
-  const wasMember = beforeTeam !== null && beforeTeam.members.some((m) => m.id === meId);
-  const isMember = afterTeam.members.some((m) => m.id === meId);
+  const wasMember =
+    beforeTeam !== null &&
+    Array.isArray(beforeTeam.members) &&
+    beforeTeam.members.some((m) => isUsableTeamMember(m) && m.id === meId);
+  const isMember =
+    Array.isArray(afterTeam.members) &&
+    afterTeam.members.some((m) => isUsableTeamMember(m) && m.id === meId);
   return wasLead !== isLead || wasMember !== isMember;
 }
 
@@ -124,7 +151,7 @@ export function useTeamMutations(): TeamMutationsHandle {
             return { kind: 'created', team: created };
           }
           ctx.assertScope();
-          if (!shouldContinue()) {
+          if (!shouldContinue() || !isUsableTeam(created)) {
             return { kind: 'created_without_members', team: created, error: null };
           }
           try {

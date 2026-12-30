@@ -1370,4 +1370,86 @@ describe('queries/teams (AD-06)', () => {
     );
     hook.unmount();
   });
+
+  it.each([
+    {
+      label: 'members: [null]',
+      corrupt: (t: TeamDto) => ({ ...t, members: [null] }) as unknown as TeamDto,
+    },
+    {
+      label: 'version: 1.5',
+      corrupt: (t: TeamDto) => ({ ...t, version: 1.5 }),
+    },
+  ])(
+    'B3 (hook): unusable POST response ($label) does not call PUT members, returns created_without_members with error=null, and invalidates K7',
+    async ({ corrupt }) => {
+      const queryClient = createTestQueryClient();
+      const userId = 5;
+      seedK7Cache(queryClient, userId);
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const unusableCreated = corrupt(
+        makeTeam({
+          id: 776,
+          station_id: 2,
+          name: 'Nhóm B3 Hook',
+          lead_user_id: 50,
+          active: true,
+          members: [],
+          version: 1,
+        }),
+      );
+
+      const calls: Array<{ method: string; path: string }> = [];
+      vi.spyOn(http, 'request').mockImplementation((method, path) => {
+        calls.push({ method, path });
+        if (method === 'POST' && path === '/teams') {
+          return Promise.resolve(unusableCreated);
+        }
+        if (method === 'PUT' && path === '/teams/776') {
+          return Promise.resolve(
+            makeTeam({
+              id: 776,
+              station_id: 2,
+              name: 'Nhóm B3 Hook',
+              lead_user_id: 50,
+              active: true,
+              members: [{ id: 60, full_name: 'KTV 60' }],
+              version: 2,
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected request: ${method} ${path}`));
+      });
+
+      const session = createFakeSession({
+        me: makeMe({ id: userId, permissions: ['team.manage'] }),
+        scopeGeneration: 2,
+      });
+      const hook = renderHook(() => useTeamMutations(), {
+        wrapper: session.createWrapper(queryClient),
+      });
+
+      const res = await hook.result.current.create({
+        input: { station_id: 2, name: 'Nhóm B3 Hook', lead_user_id: 50, active: true },
+        memberIds: [60],
+        expectedScope: 2,
+        shouldContinue: () => true,
+      });
+
+      expectSafe(
+        res.status === 'succeeded' &&
+          res.data.kind === 'created_without_members' &&
+          res.data.team.id === unusableCreated.id &&
+          res.data.error === null,
+        'B3 hook: unusable POST response must return created_without_members with error=null',
+      );
+      expect(calls).toStrictEqual([{ method: 'POST', path: '/teams' }]);
+      expectExactInvalidationCounts(
+        invalidateSpy,
+        EXPECTED_INVALIDATION_PREFIXES,
+        'B3 hook: K7 must still be invalidated after unusable POST response',
+      );
+      hook.unmount();
+    },
+  );
 });

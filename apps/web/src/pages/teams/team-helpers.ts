@@ -1,6 +1,9 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ROLE_CODES, type TeamCandidateDto, type TeamDto } from '@vpm/shared';
 import { readSettledQuery } from '../../queries/settled-query';
+import { isUsableTeam } from '../../queries/teams';
+
+export { isUsableTeam };
 
 export const TEAM_COLUMNS = ['station', 'lead', 'members', 'active', 'updated_at'] as const;
 
@@ -41,28 +44,6 @@ export function formatTeamDateTime(iso: string | null | undefined, fallback: str
 
 export function filterEligibleLeads(candidates: readonly TeamCandidateDto[]): TeamCandidateDto[] {
   return candidates.filter((candidate) => candidate.roles.includes(TEAM_LEAD_ROLE_CODE));
-}
-
-function isUsableTeamMember(member: unknown): boolean {
-  if (typeof member !== 'object' || member === null) {
-    return false;
-  }
-  const id = (member as { id?: unknown }).id;
-  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1;
-}
-
-export function isUsableTeam(record: unknown): record is TeamDto {
-  if (typeof record !== 'object' || record === null) {
-    return false;
-  }
-  const candidate = record as Partial<TeamDto>;
-  return (
-    Array.isArray(candidate.members) &&
-    candidate.members.every(isUsableTeamMember) &&
-    typeof candidate.version === 'number' &&
-    Number.isSafeInteger(candidate.version) &&
-    candidate.version >= 1
-  );
 }
 
 export function readSettledTeamForEdit(
