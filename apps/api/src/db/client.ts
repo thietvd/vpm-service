@@ -204,8 +204,9 @@ export async function countPendingMigrations(
 
 /**
  * PostgreSQL refuses every statement that starts or ends a transaction inside `EXECUTE`. So wrapped
- * like this, no migration can end the transaction around it, however its text is written. The hash
- * stays the one of the file: the history must read the same as after a plain run.
+ * like this, no migration can end the transaction around it, however its text is written.
+ * `SELECT … INTO` is refused there too, so a migration has to use `CREATE TABLE … AS` instead. The
+ * hash stays the one of the file: the history must read the same as after a plain run.
  */
 function withoutTransactionControl(migrations: MigrationMeta[]): MigrationMeta[] {
   const wrap = (text: string) =>

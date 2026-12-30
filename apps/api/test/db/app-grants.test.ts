@@ -328,7 +328,8 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
     const role = sql.identifier(testDb.role);
     const [name] = await linesOf(db, sql`SELECT quote_ident(current_database())`);
     const database = sql.raw(name!);
-    const schemas = ['public', 'pgboss', 'drizzle'].map((schema) => sql.identifier(schema));
+    const SCHEMAS = ['public', 'pgboss', 'drizzle'];
+    const schemas = SCHEMAS.map((schema) => sql.identifier(schema));
     // Not every schema has an object of every kind.
     for (const schema of schemas) {
       await db.execute(sql`CREATE TABLE ${schema}.t12_extra (id integer)`);
@@ -337,26 +338,44 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
         sql`CREATE FUNCTION ${schema}.t12_extra_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
       );
     }
-    // One extra right for each kind of object, in each schema, that `applyAppGrants` must clean up.
-    const extras = [
-      sql`GRANT CONNECT ON DATABASE ${database} TO ${role}`,
-      sql`GRANT TEMPORARY ON DATABASE ${database} TO ${role}`,
-      sql`GRANT CREATE ON DATABASE ${database} TO ${role}`,
-      sql`GRANT UPDATE (new_value) ON audit_log TO ${role}`,
-      ...schemas.flatMap((schema) => [
-        sql`GRANT CREATE ON SCHEMA ${schema} TO ${role}`,
-        sql`GRANT ALL ON ALL TABLES IN SCHEMA ${schema} TO ${role}`,
-        sql`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`,
-        sql`GRANT EXECUTE ON ALL ROUTINES IN SCHEMA ${schema} TO ${role}`,
-      ]),
+    // One extra right for each kind of object, in each schema, that `applyAppGrants` must clean up,
+    // and a line that it adds.
+    const extras: [SQL, string][] = [
+      [sql`GRANT CONNECT ON DATABASE ${database} TO ${role}`, 'database current CONNECT'],
+      [sql`GRANT TEMPORARY ON DATABASE ${database} TO ${role}`, 'database current TEMPORARY'],
+      [sql`GRANT CREATE ON DATABASE ${database} TO ${role}`, 'database current CREATE'],
+      [
+        sql`GRANT UPDATE (new_value) ON audit_log TO ${role}`,
+        'column public.audit_log.new_value UPDATE',
+      ],
+      ...SCHEMAS.flatMap((name): [SQL, string][] => {
+        const schema = sql.identifier(name);
+        // PostgreSQL leaves out the schema that is on the search path.
+        const routine = name === 'public' ? 't12_extra_fn()' : `${name}.t12_extra_fn()`;
+        return [
+          [sql`GRANT CREATE ON SCHEMA ${schema} TO ${role}`, `schema ${name} CREATE`],
+          [
+            sql`GRANT ALL ON ALL TABLES IN SCHEMA ${schema} TO ${role}`,
+            `table ${name}.t12_extra TRUNCATE`,
+          ],
+          [
+            sql`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${schema} TO ${role}`,
+            `sequence ${name}.t12_extra_seq UPDATE`,
+          ],
+          [
+            sql`GRANT EXECUTE ON ALL ROUTINES IN SCHEMA ${schema} TO ${role}`,
+            `routine ${routine} EXECUTE`,
+          ],
+        ];
+      }),
     ];
     try {
       const everybody = await publicGrants(db);
       expect(everybody).toContain('database current CONNECT');
-      for (const extra of extras) {
-        const before = await directGrants(db, testDb.role);
+      for (const [extra, line] of extras) {
+        expect(await directGrants(db, testDb.role)).not.toContain(line);
         await db.execute(extra);
-        expect((await directGrants(db, testDb.role)).length).toBeGreaterThan(before.length);
+        expect(await directGrants(db, testDb.role)).toContain(line);
       }
 
       for (let run = 1; run <= 2; run += 1) {
@@ -472,7 +491,7 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       run: string;
       /**
        * For a right that `PUBLIC` has by default, so that it is there before the last statement too:
-       * what takes it away. The statement must be refused after that.
+       * what takes it away. The statement must be refused after that, and allowed before.
        */
       closedBy?: string;
     }
@@ -1211,10 +1230,16 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
           await tx.execute(statementOf(right));
           expect(await changesByApp(tx, tried)).toEqual(['true']);
         } else if (tried.closedBy !== undefined) {
+          const { prepare = [], run, closedBy } = tried;
           await tx.execute(statementOf(right));
-          const prepare = [...(tried.prepare ?? []), tried.closedBy];
-          expect(await codeAsApp(tx, { ...tried, prepare })).toBe('42501');
-          expect(await codeAsApp(tx, tried)).toBe(null);
+          await takenBack(tx, async (prepared) => {
+            for (const text of prepare) {
+              await prepared.execute(statementOf(text));
+            }
+            // Only `closedBy` stands between the two.
+            expect(await codeAsApp(prepared, { run })).toBe(null);
+            expect(await codeAsApp(prepared, { prepare: [closedBy], run })).toBe('42501');
+          });
         } else {
           expect(await codeAsApp(tx, tried)).toBe('42501');
           await tx.execute(statementOf(right));

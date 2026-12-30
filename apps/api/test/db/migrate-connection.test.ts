@@ -11,6 +11,7 @@ import { openMigrateConnection, type MigrateConnection } from '../../src/db/migr
 import { sqlCodeOf } from '../helpers/app-role.js';
 
 const BREAKPOINT = '\n--> statement-breakpoint\n';
+const HISTORY = 'SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id';
 
 /**
  * The connection of the command `migrate`, with a PGlite behind the client of `pg`. So these cases run
@@ -67,8 +68,8 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
     (await rowsOf(`SELECT to_regclass('${table}') IS NOT NULL AS present`))[0];
 
   /** Nothing of the migrations is stored, and the command still holds its lock. */
-  async function expectNothingStored(): Promise<void> {
-    expect(await isPresent('t12_one')).toEqual({ present: false });
+  async function expectNothingStored(table = 't12_one'): Promise<void> {
+    expect(await isPresent(table)).toEqual({ present: false });
     expect(await isPresent('drizzle.__drizzle_migrations')).toEqual({ present: false });
     expect([await connection.holdsLock(), await connection.isLost()]).toEqual([true, false]);
   }
@@ -207,6 +208,31 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
     await expectNothingStored();
   });
 
+  it('I1: SELECT … INTO không được hỗ trợ: 0A000, không lưu gì, còn khóa', async () => {
+    await open('SELECT 1 AS id INTO t12_copy');
+    expect(await sqlCodeOf(() => connection.migrate())).toBe('0A000');
+    await expectNothingStored('t12_copy');
+  });
+
+  it('I1: CREATE TABLE … AS thì đạt, cùng kết quả với createDb().migrate', async () => {
+    const migrationsDir = await open('CREATE TABLE t12_copy AS SELECT 1 AS id');
+    await connection.migrate();
+    const other = await createDb({ kind: 'pglite' }, { migrationsDir });
+    try {
+      await other.migrate();
+      for (const [text, expected] of [
+        ['SELECT id, pg_typeof(id)::text AS type FROM t12_copy', [{ id: 1, type: 'integer' }]],
+        [HISTORY, [{ hash: expect.any(String) as string, created_at: 1 }]],
+      ] as const) {
+        const rows = extractRows(await other.db.execute(sql.raw(text)));
+        expect(rows).toEqual(expected);
+        expect(await rowsOf(text)).toEqual(rows);
+      }
+    } finally {
+      await other.close();
+    }
+  });
+
   it('H1-c: nháy, gạch chéo ngược, $$, tiếng Việt, nhiều câu trong một mục: lưu đúng từng ký tự', async () => {
     await open(
       String.raw`
@@ -225,7 +251,6 @@ describe('G1: migrate() của kết nối giữ khóa', () => {
   });
 
   it('H1-d: mọi migration thật: lịch sử bằng đúng lịch sử của createDb().migrate', async () => {
-    const HISTORY = 'SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id';
     await connect();
     await connection.migrate();
     const other = await createDb({ kind: 'pglite' });

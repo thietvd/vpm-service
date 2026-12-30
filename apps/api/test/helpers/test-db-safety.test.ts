@@ -4,6 +4,7 @@ import { inspect } from 'node:util';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { migrateDatabase, runMigrateCli } from '../../src/cli/migrate.js';
 import { HelperError, runEveryStep } from './helper-error.js';
 import { assertConnectedAs, createAppRoleDb } from './app-role.js';
@@ -159,6 +160,30 @@ async function startServer(
   return state;
 }
 
+/** What the helpers create and must drop again. The name stands in the first group. */
+const CREATES = {
+  database: /^CREATE DATABASE "([^"]+)"/,
+  appRole: /^CREATE ROLE "(vpm_app_test_[^"]+)"/,
+  ownerRole: /^CREATE ROLE "(vpm_owner_test_[^"]+)"/,
+};
+
+const isDrop = (statement: string) => statement.startsWith('DROP');
+
+/** Every `DROP` that the server got: of what it was told to create, in this order, each once. */
+function expectDrops(server: FakeServer, ...targets: (keyof typeof CREATES)[]): void {
+  const expected = targets.map((target) => {
+    const names = server.statements.flatMap((text) => CREATES[target].exec(text)?.[1] ?? []);
+    expectSafe(names.length === 1, `phải có đúng một câu tạo ${target}`);
+    return target === 'database'
+      ? `DROP DATABASE IF EXISTS "${names[0]}" WITH (FORCE)`
+      : `DROP ROLE IF EXISTS "${names[0]}"`;
+  });
+  expectSafe(
+    JSON.stringify(server.statements.filter(isDrop)) === JSON.stringify(expected),
+    `phải xóa đúng thứ đã tạo, đúng thứ tự, mỗi thứ một lần: ${targets.join(', ')}`,
+  );
+}
+
 function setEnv(values: {
   database?: string;
   appRole?: string;
@@ -182,16 +207,20 @@ type PoolName = 'owner' | 'app';
 
 /**
  * From here every pool still closes, and those with a function here then fail with it. Returns the
- * pools in the order in which they were closed, one line for each call. `vi.restoreAllMocks()` ends it.
+ * pools in the order in which they were closed, one line for each call, which also tells when a
+ * `DROP` came before it. `vi.restoreAllMocks()` ends it.
  */
-function watchPoolEnd(failures: Partial<Record<PoolName, () => Promise<never>>>): PoolName[] {
-  const closed: PoolName[] = [];
+function watchPoolEnd(
+  server: FakeServer,
+  failures: Partial<Record<PoolName, () => Promise<never>>>,
+): string[] {
+  const closed: string[] = [];
   const prototype: { end: (this: pg.Pool) => Promise<void> } = pg.Pool.prototype;
   const { end } = prototype;
   vi.spyOn(prototype, 'end').mockImplementation(function (this: pg.Pool) {
     const account = new URL(this.options.connectionString!).username;
     const name = account.startsWith('vpm_app') ? 'app' : 'owner';
-    closed.push(name);
+    closed.push(server.statements.some(isDrop) ? `${name} sau DROP` : name);
     const ended = end.call(this);
     return failures[name]?.() ?? ended;
   });
@@ -206,7 +235,7 @@ const throwWith = (code: string) => (): Promise<never> => {
 /** Which pool fails to close and how, whether the server refuses to drop, and the code that is left. */
 const BROKEN_CLOSES: [
   string,
-  { pools: Parameters<typeof watchPoolEnd>[0]; isDropBroken?: true; code: string },
+  { pools: Parameters<typeof watchPoolEnd>[1]; isDropBroken?: true; code: string },
 ][] = [
   ['chỉ pool chủ', { pools: { owner: rejectWith('08006') }, code: '08006' }],
   ['chỉ pool ứng dụng', { pools: { app: rejectWith('08003') }, code: '08003' }],
@@ -337,6 +366,7 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     setEnv({ database: server.url, appRole: server.url, template: newTemplateName() });
     const testDb = await createTestDb();
     expectOnlyCode(await errorOf(() => testDb.close()), '55006');
+    expectDrops(server, 'database');
   });
 
   it('createTestDb: lỗi dọn dẹp không che lỗi đầu', async () => {
@@ -350,7 +380,7 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     setEnv({ database: server.url });
     // The step that fails is the migration.
     expectOnlyCode(await errorOf(createTestDb), 'P0001');
-    expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
+    expectDrops(server, 'database');
   });
 
   it('H3: runEveryStep: bước đầu ném đồng bộ, bước hai bị từ chối: chạy đủ ba bước, chỉ giữ lỗi đầu', async () => {
@@ -378,10 +408,10 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
       const appRole = server.url.replace('//admin:', '//vpm_app:');
       setEnv({ database: server.url, appRole, template: newTemplateName() });
       const testDb = await createTestDb();
-      const closed = watchPoolEnd(pools);
+      const closed = watchPoolEnd(server, pools);
       expectOnlyCode(await errorOf(() => testDb.close()), code);
       expect(closed).toEqual(['owner', 'app']);
-      expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(1);
+      expectDrops(server, 'database');
     },
   );
 
@@ -394,14 +424,15 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
       setEnv({ database: server.url });
       const testDb = await createAppRoleDb();
       await testDb.openApp();
-      const closed = watchPoolEnd(pools);
+      const closed = watchPoolEnd(server, pools);
       expectOnlyCode(await errorOf(() => testDb.cleanup()), code);
       expect(closed).toEqual(['owner', 'app']);
-      const drops = server.statements.filter((text) => text.startsWith('DROP'));
       // The roles go after the database, on the same connection.
-      expect(drops.map((text) => text.split(' ')[1])).toEqual(
-        isDropBroken ? ['DATABASE'] : ['DATABASE', 'ROLE', 'ROLE'],
-      );
+      if (isDropBroken) {
+        expectDrops(server, 'database');
+      } else {
+        expectDrops(server, 'database', 'appRole', 'ownerRole');
+      }
     },
   );
 
@@ -427,6 +458,33 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     }
   });
 
+  it.each([
+    ['migrate hỏng', () => rejectWith('XX000')(), createTestDb],
+    ['gọi close', () => Promise.resolve(), async () => (await createTestDb()).close()],
+  ])(
+    'I2: createTestDb trên PGlite, %s: chưa đóng xong thì chưa trả về',
+    async (_name, migrate, run) => {
+      setEnv({});
+      const closing = createDeferred<void>();
+      let closes = 0;
+      const close = () => {
+        closes += 1;
+        return closing.promise;
+      };
+      fakeDb.create = () => Promise.resolve({ db: {}, migrate, close });
+      let isDone = false;
+      const running = run()
+        .catch(() => undefined)
+        .finally(() => (isDone = true));
+      // All that is ready to run has run after this.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect([closes, isDone]).toEqual([1, false]);
+      closing.resolve();
+      await running;
+      expect([closes, isDone]).toEqual([1, true]);
+    },
+  );
+
   it('H3: createTestDb trên PGlite: migrate hỏng rồi đóng ném đồng bộ thì vẫn là lỗi đầu', async () => {
     setEnv({});
     let closes = 0;
@@ -447,7 +505,7 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     const err = await errorOf(createAppRoleDb);
     expectNothingHidden(err);
     expect(err.message).toBe('Cannot create the roles and the database of the test');
-    expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(1);
+    expectDrops(server, 'database');
   });
 
   it('nối nhầm tài khoản thì dừng: assertConnectedAs, và từng kết nối của createAppRoleDb', async () => {
@@ -466,7 +524,7 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
       expect((await errorOf(createAppRoleDb)).message).toBe(
         'Cannot create the roles and the database of the test',
       );
-      expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(3);
+      expectDrops(server, 'database', 'appRole', 'ownerRole');
     }
   });
 });
@@ -519,7 +577,9 @@ describe('K2: mật khẩu của vai trò thử', () => {
       expectSafe(salt.length === 16, 'phải có muối 16 byte');
       expectSafe(scramVerifier(password, salt) === verifier, 'chuỗi đã gửi phải khớp mật khẩu');
     }
-    expect(server.passwords.size).toBe(3);
+    expect([...server.passwords.keys()].sort()).toEqual(
+      ['admin', testDb.role, testDb.ownerRole].sort(),
+    );
   });
 });
 

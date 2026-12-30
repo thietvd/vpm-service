@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
@@ -78,6 +79,18 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
     ...(migrationsDir !== undefined ? { migrationsDir } : {}),
   });
   const migrate = (migrationsDir?: string) => migrateDatabase(command(migrationsDir));
+  /** The history after the last real migration, in order. */
+  const extraHistory = () =>
+    linesOf(
+      testDb.owner.db,
+      sql`
+        SELECT row_number() OVER (ORDER BY id), hash FROM drizzle.__drizzle_migrations
+        WHERE id > ${Number(lastMigration)}
+      `,
+    );
+  /** What it must be after these migrations: one line for each, with the hash of its text. */
+  const historyOf = (...texts: string[]) =>
+    texts.map((text, index) => `${index + 1} ${createHash('sha256').update(text).digest('hex')}`);
   /** `null` when the application may start. */
   const appStart = () => sqlCodeOf(() => prepareDb(app, false));
 
@@ -211,7 +224,7 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         expectSafe(result.output === 'MIGRATE LOCK_LOST\n', 'chỉ được in MIGRATE LOCK_LOST');
         expect(result.appStart).toBe('42501');
         expect(await linesOf(db, sql`SELECT note FROM t12_once`)).toEqual(['x']);
-        expect(await linesOf(db, LAST_MIGRATION)).not.toEqual([lastMigration]);
+        expect(await extraHistory()).toEqual(historyOf(insert));
         expect(await appStart()).toBe(null);
       } finally {
         await db.execute(sql`DROP TABLE t12_once`);
@@ -241,24 +254,19 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         // The process is gone. A server that has noticed it has ended the session. One that has not
         // still has it, waiting for the same lock, and would run the upgrade once it gets that.
         const stillWaits = [`${children[0]} active advisory ExclusiveLock false 1 true`];
-        const session = await vi.waitFor(
-          async () => {
-            // A session without such a lock is a line too, with `null` in it.
-            const lines = await linesOf(
-              db,
-              sql`
-                SELECT a.pid, a.state, l.locktype, l.mode, l.granted, l.objsubid,
-                       (l.classid::bigint << 32) | l.objid::bigint = ${BOSS_LOCK_KEY} AS is_boss
-                FROM pg_stat_activity a LEFT JOIN pg_locks l
-                  ON l.pid = a.pid AND (l.locktype = 'advisory' OR NOT l.granted)
-                WHERE a.pid = ${Number(children[0])}
-              `,
-            );
-            expect([[], stillWaits]).toContainEqual(lines);
-            return lines;
-          },
-          { timeout: 5_000, interval: 50 },
+        // Read once: any other state is wrong, also one that would soon be gone. A session without
+        // such a lock is a line too, with `null` in it.
+        const session = await linesOf(
+          db,
+          sql`
+            SELECT a.pid, a.state, l.locktype, l.mode, l.granted, l.objsubid,
+                   (l.classid::bigint << 32) | l.objid::bigint = ${BOSS_LOCK_KEY} AS is_boss
+            FROM pg_stat_activity a LEFT JOIN pg_locks l
+              ON l.pid = a.pid AND (l.locktype = 'advisory' OR NOT l.granted)
+            WHERE a.pid = ${Number(children[0])}
+          `,
         );
+        expect([[], stillWaits]).toContainEqual(session);
         if (session.length > 0) {
           await db.execute(sql`SELECT pg_terminate_backend(${Number(children[0])}::integer)`);
           await vi.waitFor(async () => expect(await linesOf(db, BOSS_WAITERS)).toEqual([]));
@@ -322,15 +330,11 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
       const INSERT = `INSERT INTO t12_once VALUES ('x');`;
 
       /** What has been stored: rows that the migration adds, and its lines in the history. */
-      async function stored() {
-        const { db } = testDb.owner;
-        const [rows] = await linesOf(db, sql`SELECT count(*)::int FROM t12_once`);
-        const [history] = await linesOf(
-          db,
-          sql`SELECT count(*)::int FROM drizzle.__drizzle_migrations WHERE id > ${Number(lastMigration)}`,
-        );
-        return { rows, history, appStart: await appStart() };
-      }
+      const stored = async () => ({
+        rows: await linesOf(testDb.owner.db, sql`SELECT note FROM t12_once`),
+        history: await extraHistory(),
+        appStart: await appStart(),
+      });
 
       beforeEach(async () => {
         // No unique key: a migration that ran twice would show.
@@ -342,9 +346,10 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
       });
 
       it('G1-a: migration trả hết khóa rồi chờ: lệnh thứ hai ROLE BUSY, thay đổi lưu đúng một lần', async () => {
-        const dir = await migrationsWith(
-          ['SELECT pg_advisory_unlock_all();', `SELECT ${COME_TO_GATE};`, INSERT].join(BREAKPOINT),
+        const text = ['SELECT pg_advisory_unlock_all();', `SELECT ${COME_TO_GATE};`, INSERT].join(
+          BREAKPOINT,
         );
+        const dir = await migrationsWith(text);
         let first: Promise<string | null> | undefined;
         let second: Promise<string | null> | undefined;
         await whileGateIsShut(async () => {
@@ -364,12 +369,12 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         expect({ first: await first, second: await second, ...(await stored()) }).toEqual({
           first: 'MIGRATE LOCK_LOST',
           second: 'ROLE BUSY',
-          rows: '1',
-          history: '1',
+          rows: ['x'],
+          history: historyOf(text),
           appStart: '42501',
         });
         expect(await failureOf(() => migrate(dir))).toBe(null);
-        expect(await stored()).toEqual({ rows: '1', history: '1', appStart: null });
+        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(text), appStart: null });
       });
 
       it('G1-b: khóa mất ở markNotReady: không chạy migration nào, chạy lại thì xong', async () => {
@@ -377,9 +382,9 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         await withTriggerOn('REVOKE', 'PERFORM pg_advisory_unlock_all();', async () => {
           expect(await failureOf(() => migrate(dir))).toBe('MIGRATE LOCK_LOST');
         });
-        expect(await stored()).toEqual({ rows: '0', history: '0', appStart: '42501' });
+        expect(await stored()).toEqual({ rows: [], history: [], appStart: '42501' });
         expect(await failureOf(() => migrate(dir))).toBe(null);
-        expect(await stored()).toEqual({ rows: '1', history: '1', appStart: null });
+        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(INSERT), appStart: null });
       });
 
       it('G1-c: khóa mất và phiên khác đang giữ: không chạy migration nào, chạy lại thì xong', async () => {
@@ -397,21 +402,25 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
             expect(await running).toBe('MIGRATE LOCK_LOST');
           });
           expectSafe((await other!.holdsLock()) === true, 'phiên khác phải còn giữ khóa');
-          expect(await stored()).toEqual({ rows: '0', history: '0', appStart: '42501' });
+          expect(await stored()).toEqual({ rows: [], history: [], appStart: '42501' });
         } finally {
           await other?.close();
         }
         expect(await failureOf(() => migrate(dir))).toBe(null);
-        expect(await stored()).toEqual({ rows: '1', history: '1', appStart: null });
+        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(INSERT), appStart: null });
       });
 
       it('G1-d: migration thứ hai hỏng: cả hai và lịch sử đều không lưu, sửa rồi chạy lại thì xong', async () => {
         const broken = await migrationsWith(INSERT, 'SELECT 1 / 0;');
         expect(await failureOf(() => migrate(broken))).toBe('MIGRATE 22012');
-        expect(await stored()).toEqual({ rows: '0', history: '0', appStart: '42501' });
+        expect(await stored()).toEqual({ rows: [], history: [], appStart: '42501' });
         const repaired = await migrationsWith(INSERT, 'SELECT 1;');
         expect(await failureOf(() => migrate(repaired))).toBe(null);
-        expect(await stored()).toEqual({ rows: '1', history: '2', appStart: null });
+        expect(await stored()).toEqual({
+          rows: ['x'],
+          history: historyOf(INSERT, 'SELECT 1;'),
+          appStart: null,
+        });
       });
 
       it('H1-e: migration có COMMIT rồi trả hết khóa: dừng ở COMMIT, không lưu dở, sửa rồi chạy lại thì xong', async () => {
@@ -419,10 +428,10 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
           [INSERT, 'COMMIT;', 'SELECT pg_advisory_unlock_all();'].join(BREAKPOINT),
         );
         expect(await failureOf(() => migrate(broken))).toBe('MIGRATE 0A000');
-        expect(await stored()).toEqual({ rows: '0', history: '0', appStart: '42501' });
+        expect(await stored()).toEqual({ rows: [], history: [], appStart: '42501' });
         const repaired = await migrationsWith(INSERT);
         expect(await failureOf(() => migrate(repaired))).toBe(null);
-        expect(await stored()).toEqual({ rows: '1', history: '1', appStart: null });
+        expect(await stored()).toEqual({ rows: ['x'], history: historyOf(INSERT), appStart: null });
       });
     });
 
