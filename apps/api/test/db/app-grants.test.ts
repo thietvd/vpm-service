@@ -381,9 +381,10 @@ describe.skipIf(!HAS_POSTGRES)('Quyền của vai trò ứng dụng', { timeout:
       const privileges = new Map<string, string[]>();
       for (const line of await directGrants(db, testDb.role)) {
         if (!before.includes(line) && /t12_extra|^(column|database|schema) /.test(line)) {
-          const [kind, object, privilege] = line.split(' ') as [string, string, string];
+          // The rest of the line also says whether the role may pass the privilege on.
+          const [kind, object, ...privilege] = line.split(' ');
           const key = `${kind} ${object}`;
-          privileges.set(key, [...(privileges.get(key) ?? []), privilege]);
+          privileges.set(key, [...(privileges.get(key) ?? []), privilege.join(' ')]);
         }
       }
       const lines = [...privileges].map(([key, list]) => `${key}: ${list.sort().join(' ')}`);

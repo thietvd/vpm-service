@@ -448,45 +448,51 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     },
   );
 
-  it.each<[string, () => Promise<() => Promise<void>>, Target[]]>([
-    [
-      'createTestDb',
-      async () => {
-        const testDb = await createTestDb();
-        return () => testDb.close();
-      },
-      ['database'],
-    ],
-    [
-      'cleanup của createAppRoleDb',
-      async () => {
-        const testDb = await createAppRoleDb();
-        await testDb.openApp();
-        return () => testDb.cleanup();
-      },
-      ['database', 'appRole', 'ownerRole'],
-    ],
-  ])('J2: %s: còn pool chưa đóng xong thì chưa xóa gì', async (_name, open, targets) => {
-    const server = await startServer();
-    const appRole = server.url.replace('//admin:', '//vpm_app:');
-    setEnv({ database: server.url, appRole, template: newTemplateName() });
-    const close = await open();
-    const [owner, app] = [createDeferred<void>(), createDeferred<void>()];
-    const closed = watchPoolEnd(server, { owner: () => owner.promise, app: () => app.promise });
-    /** By then the server also has what was sent before this. */
-    const roundTrip = () => withAdminClient(server.url, (client) => client.query('SELECT 1'));
+  describe.each(['app', 'owner'] as const)(
+    'J2: chỉ còn pool %s chưa đóng xong thì chưa xóa gì',
+    (last) => {
+      it.each<[string, () => Promise<() => Promise<void>>, Target[]]>([
+        [
+          'createTestDb',
+          async () => {
+            const testDb = await createTestDb();
+            return () => testDb.close();
+          },
+          ['database'],
+        ],
+        [
+          'cleanup của createAppRoleDb',
+          async () => {
+            const testDb = await createAppRoleDb();
+            await testDb.openApp();
+            return () => testDb.cleanup();
+          },
+          ['database', 'appRole', 'ownerRole'],
+        ],
+      ])('%s', async (_name, open, targets) => {
+        const server = await startServer();
+        const appRole = server.url.replace('//admin:', '//vpm_app:');
+        setEnv({ database: server.url, appRole, template: newTemplateName() });
+        const close = await open();
+        const [owner, app] = [createDeferred<void>(), createDeferred<void>()];
+        const closed = watchPoolEnd(server, { owner: () => owner.promise, app: () => app.promise });
+        /** By then the server also has what was sent before this. */
+        const roundTrip = () => withAdminClient(server.url, (client) => client.query('SELECT 1'));
 
-    const running = close();
-    await roundTrip();
-    expectDrops(server);
-    owner.resolve();
-    await roundTrip();
-    expectDrops(server);
-    app.resolve();
-    await running;
-    expect(closed).toEqual(['owner', 'app']);
-    expectDrops(server, ...targets);
-  });
+        const running = close();
+        await roundTrip();
+        expectDrops(server);
+        const pools = { owner, app };
+        pools[last === 'app' ? 'owner' : 'app'].resolve();
+        await roundTrip();
+        expectDrops(server);
+        pools[last].resolve();
+        await running;
+        expect(closed).toEqual(['owner', 'app']);
+        expectDrops(server, ...targets);
+      });
+    },
+  );
 
   it.each<[string, RegExp, string, Target[]]>([
     ['tạo vai trò chủ', /^CREATE ROLE "vpm_owner_test_/, '42710', []],
