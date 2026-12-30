@@ -5,7 +5,7 @@ import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { migrateDatabase, runMigrateCli } from '../../src/cli/migrate.js';
-import { HelperError } from './helper-error.js';
+import { HelperError, runEveryStep } from './helper-error.js';
 import { assertConnectedAs, createAppRoleDb } from './app-role.js';
 import setup from './app-template.js';
 import { scramVerifier } from './scram.js';
@@ -177,11 +177,54 @@ function serverError(code: string): Error {
   return Object.assign(new Error(HIDDEN, { cause }), { query: HIDDEN, params: [HIDDEN] });
 }
 
-/** From here a pool does not close, and says why. `vi.restoreAllMocks()` ends that. */
-function breakPoolEnd(): void {
-  const fail = (() => Promise.reject(serverError('08006'))) as never;
-  vi.spyOn(pg.Pool.prototype, 'end').mockImplementation(fail);
+/** Whose connections a pool holds, by the account in its address. */
+type PoolName = 'owner' | 'app';
+
+/**
+ * From here every pool still closes, and those with a function here then fail with it. Returns the
+ * pools in the order in which they were closed, one line for each call. `vi.restoreAllMocks()` ends it.
+ */
+function watchPoolEnd(failures: Partial<Record<PoolName, () => Promise<never>>>): PoolName[] {
+  const closed: PoolName[] = [];
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const end = pg.Pool.prototype.end as (this: pg.Pool) => Promise<void>;
+  vi.spyOn(pg.Pool.prototype, 'end').mockImplementation(function (this: pg.Pool) {
+    const account = new URL(this.options.connectionString!).username;
+    const name = account.startsWith('vpm_app') ? 'app' : 'owner';
+    closed.push(name);
+    const ended = end.call(this);
+    return failures[name]?.() ?? ended;
+  } as never);
+  return closed;
 }
+
+const rejectWith = (code: string) => () => Promise.reject(serverError(code));
+const throwWith = (code: string) => (): Promise<never> => {
+  throw serverError(code);
+};
+
+/** Which pool fails to close and how, whether the server refuses to drop, and the code that is left. */
+const BROKEN_CLOSES: [
+  string,
+  { pools: Parameters<typeof watchPoolEnd>[0]; isDropBroken?: true; code: string },
+][] = [
+  ['chỉ pool chủ', { pools: { owner: rejectWith('08006') }, code: '08006' }],
+  ['chỉ pool ứng dụng', { pools: { app: rejectWith('08003') }, code: '08003' }],
+  [
+    'cả hai pool',
+    { pools: { owner: rejectWith('08006'), app: rejectWith('08003') }, code: '08006' },
+  ],
+  ['pool chủ ném đồng bộ', { pools: { owner: throwWith('08006') }, code: '08006' }],
+  ['pool ứng dụng ném đồng bộ', { pools: { app: throwWith('08003') }, code: '08003' }],
+  [
+    'cả hai pool và câu DROP',
+    {
+      pools: { owner: rejectWith('08006'), app: rejectWith('08003') },
+      isDropBroken: true,
+      code: '08006',
+    },
+  ],
+];
 
 /** In place of `createDb`, for the cases that set it. */
 const fakeDb = vi.hoisted((): { create: (() => Promise<unknown>) | null } => ({ create: null }));
@@ -310,31 +353,57 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
     expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
   });
 
-  it('G6: createTestDb trên PostgreSQL: đóng kết nối hỏng thì vẫn xóa CSDL, chỉ giữ lỗi đầu', async () => {
-    for (const isDropBroken of [false, true]) {
+  it('H3: runEveryStep: bước đầu ném đồng bộ, bước hai bị từ chối: chạy đủ ba bước, chỉ giữ lỗi đầu', async () => {
+    const called: number[] = [];
+    const step = (number: number, run: () => Promise<unknown>) => () => {
+      called.push(number);
+      return run();
+    };
+    const run = () =>
+      runEveryStep(
+        step(1, throwWith('08006')),
+        step(2, rejectWith('55006')),
+        step(3, () => Promise.resolve()),
+      );
+    expectOnlyCode(await errorOf(run), '08006');
+    expect(called).toEqual([1, 2, 3]);
+  });
+
+  it.each(BROKEN_CLOSES)(
+    'G6: createTestDb trên PostgreSQL, %s đóng hỏng: đóng đủ hai pool, vẫn xóa CSDL, chỉ giữ lỗi đầu',
+    async (_name, { pools, isDropBroken, code }) => {
       const server = await startServer((statement) =>
         isDropBroken && statement.startsWith('DROP') ? '55006' : null,
       );
-      setEnv({ database: server.url, appRole: server.url, template: newTemplateName() });
+      const appRole = server.url.replace('//admin:', '//vpm_app:');
+      setEnv({ database: server.url, appRole, template: newTemplateName() });
       const testDb = await createTestDb();
-      breakPoolEnd();
-      expectOnlyCode(await errorOf(() => testDb.close()), '08006');
-      expect(server.statements.filter((text) => text.startsWith('DROP DATABASE')).length).toBe(1);
-      vi.restoreAllMocks();
-      await Promise.all([testDb.handle!.close(), testDb.owner!.close()]);
-    }
-  });
+      const closed = watchPoolEnd(pools);
+      expectOnlyCode(await errorOf(() => testDb.close()), code);
+      expect(closed).toEqual(['owner', 'app']);
+      expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(1);
+    },
+  );
 
-  it('G6: cleanup của createAppRoleDb: đóng kết nối hỏng thì vẫn xóa CSDL và vai trò, chỉ giữ lỗi đầu', async () => {
-    const server = await startServer();
-    setEnv({ database: server.url });
-    const testDb = await createAppRoleDb();
-    breakPoolEnd();
-    expectOnlyCode(await errorOf(() => testDb.cleanup()), '08006');
-    expect(server.statements.filter((text) => text.startsWith('DROP')).length).toBe(3);
-    vi.restoreAllMocks();
-    await testDb.owner.close();
-  });
+  it.each(BROKEN_CLOSES)(
+    'G6: cleanup của createAppRoleDb, %s đóng hỏng: đóng đủ hai pool, vẫn xóa CSDL và vai trò, chỉ giữ lỗi đầu',
+    async (_name, { pools, isDropBroken, code }) => {
+      const server = await startServer((statement) =>
+        isDropBroken && statement.startsWith('DROP') ? '55006' : null,
+      );
+      setEnv({ database: server.url });
+      const testDb = await createAppRoleDb();
+      await testDb.openApp();
+      const closed = watchPoolEnd(pools);
+      expectOnlyCode(await errorOf(() => testDb.cleanup()), code);
+      expect(closed).toEqual(['owner', 'app']);
+      const drops = server.statements.filter((text) => text.startsWith('DROP'));
+      // The roles go after the database, on the same connection.
+      expect(drops.map((text) => text.split(' ')[1])).toEqual(
+        isDropBroken ? ['DATABASE'] : ['DATABASE', 'ROLE', 'ROLE'],
+      );
+    },
+  );
 
   it('G6: createTestDb trên PGlite: hỏng lúc tạo, lúc migrate, lúc đóng thì chỉ giữ SQLSTATE', async () => {
     setEnv({});
@@ -356,6 +425,18 @@ describe('K1: lỗi của helper không lộ địa chỉ hay mật khẩu', () 
         }[step],
       );
     }
+  });
+
+  it('H3: createTestDb trên PGlite: migrate hỏng rồi đóng ném đồng bộ thì vẫn là lỗi đầu', async () => {
+    setEnv({});
+    let closes = 0;
+    const close = () => {
+      closes += 1;
+      return throwWith('08006')();
+    };
+    fakeDb.create = () => Promise.resolve({ db: {}, migrate: rejectWith('XX000'), close });
+    expectOnlyCode(await errorOf(createTestDb), 'XX000');
+    expect(closes).toBe(1);
   });
 
   it('createAppRoleDb: tạo hỏng và dọn cũng hỏng thì vẫn là câu cố định', async () => {

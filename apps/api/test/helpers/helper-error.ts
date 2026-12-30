@@ -16,7 +16,11 @@ export async function hidingErrors<T>(run: () => Promise<T>): Promise<T> {
 export async function runEveryStep(...steps: (() => Promise<unknown>)[]): Promise<void> {
   const errors: unknown[] = [];
   for (const step of steps) {
-    await step().catch((err: unknown) => errors.push(err));
+    try {
+      await step();
+    } catch (err) {
+      errors.push(err);
+    }
   }
   if (errors.length > 0) {
     throw safeErrorOf(errors[0]);

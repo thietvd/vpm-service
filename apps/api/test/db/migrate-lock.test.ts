@@ -238,21 +238,31 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
           result!.code === 1 && result!.output === 'BOSS_MIGRATE LOCK_LOST\n',
           'chỉ được in BOSS_MIGRATE LOCK_LOST',
         );
-        // The process is gone. The server does not notice while the session waits: it is still there,
-        // for the same lock, and would run the upgrade once it gets it.
-        expect(
-          await linesOf(
-            db,
-            sql`
-              SELECT a.pid, a.state, l.locktype, l.mode, l.granted, l.objsubid,
-                     (l.classid::bigint << 32) | l.objid::bigint = ${BOSS_LOCK_KEY} AS is_boss
-              FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-              WHERE a.pid = ${Number(children[0])} AND (l.locktype = 'advisory' OR NOT l.granted)
-            `,
-          ),
-        ).toEqual([`${children[0]} active advisory ExclusiveLock false 1 true`]);
-        await db.execute(sql`SELECT pg_terminate_backend(w.pid) FROM (${BOSS_WAITERS}) w`);
-        await vi.waitFor(async () => expect(await linesOf(db, BOSS_WAITERS)).toEqual([]));
+        // The process is gone. A server that has noticed it has ended the session. One that has not
+        // still has it, waiting for the same lock, and would run the upgrade once it gets that.
+        const stillWaits = [`${children[0]} active advisory ExclusiveLock false 1 true`];
+        const session = await vi.waitFor(
+          async () => {
+            // A session without such a lock is a line too, with `null` in it.
+            const lines = await linesOf(
+              db,
+              sql`
+                SELECT a.pid, a.state, l.locktype, l.mode, l.granted, l.objsubid,
+                       (l.classid::bigint << 32) | l.objid::bigint = ${BOSS_LOCK_KEY} AS is_boss
+                FROM pg_stat_activity a LEFT JOIN pg_locks l
+                  ON l.pid = a.pid AND (l.locktype = 'advisory' OR NOT l.granted)
+                WHERE a.pid = ${Number(children[0])}
+              `,
+            );
+            expect([[], stillWaits]).toContainEqual(lines);
+            return lines;
+          },
+          { timeout: 5_000, interval: 50 },
+        );
+        if (session.length > 0) {
+          await db.execute(sql`SELECT pg_terminate_backend(${Number(children[0])}::integer)`);
+          await vi.waitFor(async () => expect(await linesOf(db, BOSS_WAITERS)).toEqual([]));
+        }
       });
       await running;
       expect(await appStart()).toBe('42501');
@@ -402,6 +412,17 @@ describe.skipIf(!HAS_POSTGRES)('Lệnh migrate: khóa và hàng đợi', { timeo
         const repaired = await migrationsWith(INSERT, 'SELECT 1;');
         expect(await failureOf(() => migrate(repaired))).toBe(null);
         expect(await stored()).toEqual({ rows: '1', history: '2', appStart: null });
+      });
+
+      it('H1-e: migration có COMMIT rồi trả hết khóa: dừng ở COMMIT, không lưu dở, sửa rồi chạy lại thì xong', async () => {
+        const broken = await migrationsWith(
+          [INSERT, 'COMMIT;', 'SELECT pg_advisory_unlock_all();'].join(BREAKPOINT),
+        );
+        expect(await failureOf(() => migrate(broken))).toBe('MIGRATE 0A000');
+        expect(await stored()).toEqual({ rows: '0', history: '0', appStart: '42501' });
+        const repaired = await migrationsWith(INSERT);
+        expect(await failureOf(() => migrate(repaired))).toBe(null);
+        expect(await stored()).toEqual({ rows: '1', history: '1', appStart: null });
       });
     });
 

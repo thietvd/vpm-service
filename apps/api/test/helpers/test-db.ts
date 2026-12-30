@@ -77,7 +77,7 @@ async function openTestDb(): Promise<TestDb> {
     try {
       await handle.migrate();
     } catch (err) {
-      await close().catch(() => undefined);
+      await runEveryStep(close).catch(() => undefined);
       throw err;
     }
     return { db: handle.db, handle, owner: handle, close };
