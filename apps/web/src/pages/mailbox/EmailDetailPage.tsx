@@ -85,6 +85,7 @@ interface EmailModal {
   /** Bản gốc của nháp, nơi lấy `base_version`. */
   base: EmailDetailDto;
   hasConflict: boolean;
+  isBaseEquipmentStale: boolean;
   error: unknown;
 }
 
@@ -161,6 +162,16 @@ function EmailDetail({ emailId }: { emailId: number }) {
   if (modal !== null && email !== undefined && hidesMore(modal.base, email)) {
     setModal(null);
     setNotice({ kind: 'dataHidden' });
+  } else if (
+    modal !== null &&
+    modal.kind === 'EDIT' &&
+    (!modal.hasConflict || !modal.isBaseEquipmentStale) &&
+    email !== undefined &&
+    modal.base.manual?.equipment !== null &&
+    modal.base.manual?.equipment !== undefined &&
+    (email.manual?.equipment?.id ?? null) !== modal.base.manual.equipment.id
+  ) {
+    setModal({ ...modal, hasConflict: true, isBaseEquipmentStale: true });
   }
   // Thư khác, danh sách và kết quả tìm máy có thể còn giữ phần vừa bị che, dù hộp có mở hay không.
   // Phải chừa chính thư này: bản đang hiện là bản mới nhất, bỏ nó thì trang trống.
@@ -213,7 +224,14 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const openModal = (kind: EmailModal['kind'], base: EmailDetailDto) => {
     openSeqRef.current += 1;
     setNotice(null);
-    setModal({ kind, openSeq: openSeqRef.current, base, hasConflict: false, error: null });
+    setModal({
+      kind,
+      openSeq: openSeqRef.current,
+      base,
+      hasConflict: false,
+      isBaseEquipmentStale: false,
+      error: null,
+    });
   };
   const closeModal = () => {
     if (!submittingRef.current) {
@@ -313,7 +331,9 @@ function EmailDetail({ emailId }: { emailId: number }) {
       return;
     }
     setModal((prev) =>
-      prev === null ? prev : { ...prev, base: record, hasConflict: false, error: null },
+      prev === null
+        ? prev
+        : { ...prev, base: record, hasConflict: false, isBaseEquipmentStale: false, error: null },
     );
   };
 
@@ -545,6 +565,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
           base={modal.base}
           error={modal.error}
           isMailAllowedNow={isMailAllowedNow}
+          isBaseEquipmentStale={modal.isBaseEquipmentStale}
           {...modalProps}
           onSubmit={saveManual}
         />

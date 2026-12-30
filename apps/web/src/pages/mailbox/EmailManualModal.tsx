@@ -47,6 +47,7 @@ const formOf = (base: EmailDetailDto): ModalForm => ({
 
 export interface EmailManualModalProps extends EmailModalProps<UpdateEmailManualInput> {
   isMailAllowedNow?: () => boolean;
+  isBaseEquipmentStale?: boolean;
 }
 
 export function EmailManualModal({
@@ -56,6 +57,7 @@ export function EmailManualModal({
   error,
   conflict,
   isMailAllowedNow,
+  isBaseEquipmentStale = false,
   onLoadLatest,
   onClose,
   onSubmit,
@@ -91,9 +93,16 @@ export function EmailManualModal({
       setForm(form);
     }
   }
-  const { draft, needsRepick } = form;
+  const { draft } = form;
+  const needsRepick = form.needsRepick && search.isAllowed;
+  const baseEquipmentId = base.manual?.equipment?.id ?? null;
+  const displayedFormPicked =
+    isBaseEquipmentStale && form.picked !== null && form.picked.id === baseEquipmentId
+      ? null
+      : form.picked;
+  const displayedBaseEquipment = isBaseEquipmentStale ? null : (base.manual?.equipment ?? null);
   // Không chọn được máy thì gửi lại máy đang có, nên cũng hiện đúng máy đó.
-  const picked = search.isAllowed ? form.picked : (base.manual?.equipment ?? null);
+  const picked = search.isAllowed ? displayedFormPicked : displayedBaseEquipment;
   const timeRef = useRef<HTMLInputElement>(null);
   const reads = base.parsed === null ? null : readValues(t, base.parsed);
   const readText = (field: ManualField): string | null =>
