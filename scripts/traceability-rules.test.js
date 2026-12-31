@@ -488,6 +488,13 @@ describe('T06-02 checkTraceability & summarize', () => {
         [{ rule: 'shape', id: 'FR-M1-01.ok' }],
       ],
       [
+        'mục tests có file không phải chuỗi (mảng)',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].file = ['a.test.ts'];
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
         'mục tests có file chứa dấu gạch ngược',
         (g) => {
           g.m1['FR-M1-01'].conditions[0].tests[0].file = 'apps\\a.test.ts';
@@ -1888,6 +1895,38 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       { rule: 'missing', id: 'FR-M1-01' },
     ]);
 
+    // Từng vế sai của checkExemptShape (gồm null ở gốc và file là mảng để không crash TypeError).
+    const badExempts = [
+      ['gốc null', null],
+      ['gốc mảng', []],
+      ['trường lạ ở gốc', { errorCodes: {}, queueCases: {}, extra: 1 }],
+      ['errorCodes là mảng', { errorCodes: [], queueCases: {} }],
+      ['queueCases là null', { errorCodes: {}, queueCases: null }],
+      ['lý do không phải chuỗi', { errorCodes: { CODE_UNCOVERED: 123 }, queueCases: {} }],
+      [
+        'queueCases có file là mảng',
+        { errorCodes: {}, queueCases: { 'email.process': { file: ['a.test.ts'], title: 'passes' } } },
+      ],
+      [
+        'queueCases thiếu title',
+        { errorCodes: {}, queueCases: { 'email.process': { file: 'a.test.ts' } } },
+      ],
+    ];
+    for (const [label, badExempt] of badExempts) {
+      const errs = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes,
+        queues,
+        exempt: badExempt,
+      });
+      assert.deepEqual(
+        ruleIds(errs),
+        [{ rule: 'shape', id: 'exempt' }],
+        `Phải báo đúng một lỗi shape cho exempt: ${label}`,
+      );
+    }
+
     // Thứ tự lỗi: truy vết -> error-code -> queue -> exempt-stale.
     const ordered = checkTraceability({
       requirements: ['FR-M1-01'],
@@ -2106,6 +2145,11 @@ describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc
       [
         'tệp miễn gốc là mảng',
         (dir) => writeFileSync(path.join(dir, 'scripts', 'traceability-exempt.json'), '[]'),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn gốc là null',
+        (dir) => writeFileSync(path.join(dir, 'scripts', 'traceability-exempt.json'), 'null'),
         'exempt shape',
       ],
       [
