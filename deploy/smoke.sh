@@ -764,26 +764,48 @@ check T12-14c 'đoạn so compose.yaml và chạy migrate ở ba khối giống 
 
 # T12-14d: không tạo được thư mục tạm thì `smoke.sh` thoát ngay. Chạy đoạn đầu của chính tệp này, tới hết dòng `trap`,
 # với `mktemp`, `docker`, `rm` giả. Đi tiếp với tên rỗng thì các lệnh ghi, xóa rơi vào thư mục gốc của máy.
-mkdir -p "$TMP/dau/deploy" "$TMP/dau/ghi"
-sed '/^trap cleanup EXIT$/q' deploy/smoke.sh >"$TMP/dau/deploy/smoke.sh"
-for name in docker rm; do cp "$TMP/ghi/docker" "$TMP/dau/ghi/$name"; done
-# shellcheck disable=SC2016 # để nguyên cho script giả
-printf '#!/bin/sh\nprintf "%%s" "$MKTEMP_SAYS"\nexit "$MKTEMP_CODE"\n' >"$TMP/dau/ghi/mktemp"
-chmod 700 "$TMP/dau/ghi/mktemp"
-script_head() { # <mktemp in ra> <mã thoát của mktemp>: mọi lời gọi, rồi mã thoát
+HEAD_DIR=$TMP/dau
+# Tên mà `mktemp` giả trả về cũng nằm trong $TMP: lỡ gọi phải `rm` thật thì không xóa gì ở ngoài.
+HEAD_TMP=$HEAD_DIR/tam
+HEAD_PATH=$HEAD_DIR/ghi:$PATH
+# make_head: trích đoạn đầu, dựng ba lệnh giả. Chỉ đạt khi trích dừng đúng ở dòng `trap` (không gặp dòng đó thì `sed` chép
+# cả tệp) và cả ba tên đều dẫn tới lệnh giả.
+make_head() {
+  local name
+  mkdir -p "$HEAD_DIR/deploy" "$HEAD_DIR/ghi" || return 1
+  sed '/^trap cleanup EXIT$/q' deploy/smoke.sh >"$HEAD_DIR/deploy/smoke.sh" || return 1
+  [ "$(tail -n 1 "$HEAD_DIR/deploy/smoke.sh")" = 'trap cleanup EXIT' ] || return 1
+  for name in docker rm; do
+    cp "$TMP/ghi/docker" "$HEAD_DIR/ghi/$name" || return 1
+  done
+  # shellcheck disable=SC2016 # để nguyên cho script giả
+  printf '#!/bin/sh\nprintf "%%s" "$MKTEMP_SAYS"\nexit "$MKTEMP_CODE"\n' >"$HEAD_DIR/ghi/mktemp" || return 1
+  chmod 700 "$HEAD_DIR/ghi/mktemp" || return 1
+  for name in mktemp docker rm; do
+    [ "$(PATH=$HEAD_PATH && command -v "$name")" = "$HEAD_DIR/ghi/$name" ] || return 1
+  done
+}
+HEAD_READY=false
+make_head && HEAD_READY=true
+check T12-14d 'trích được đoạn đầu, dựng được mktemp, docker, rm giả' "$HEAD_READY"
+script_head() { # <mktemp in ra> <mã thoát của mktemp>: mọi lời gọi, rồi mã thoát. Dựng chưa đủ thì không chạy.
+  "$HEAD_READY" || {
+    echo 'không chạy'
+    return
+  }
   : >"$TMP/calls"
-  PATH="$TMP/dau/ghi:$PATH" CALLS=$TMP/calls FAIL_AT='' MKTEMP_SAYS=$1 MKTEMP_CODE=$2 VPM_VERSION='' \
-    "$BASH" "$TMP/dau/deploy/smoke.sh" "$ENV_FILE" >/dev/null 2>&1 </dev/null
+  PATH=$HEAD_PATH CALLS=$TMP/calls FAIL_AT='' MKTEMP_SAYS=$1 MKTEMP_CODE=$2 VPM_VERSION='' \
+    "$BASH" "$HEAD_DIR/deploy/smoke.sh" "$ENV_FILE" >/dev/null 2>&1 </dev/null
   local code=$?
   cat "$TMP/calls"
   echo "thoát $code"
 }
-same T12-14d 'mktemp đạt thì đoạn đầu chạy hết rồi dọn' '0 - docker rm -f vpm-smoke-web vpm-smoke-sink
+same T12-14d 'mktemp đạt thì đoạn đầu chạy hết rồi dọn' "0 - docker rm -f vpm-smoke-web vpm-smoke-sink
 0 - docker network rm vpm-smoke-extra
-0 - rm -rf /khong-co
-thoát 0' "$(script_head /khong-co 0)"
+0 - rm -rf $(printf %q "$HEAD_TMP")
+thoát 0" "$(script_head "$HEAD_TMP" 0)"
 same T12-14d 'mktemp hỏng thì thoát 2, không gọi docker, rm' 'thoát 2' "$(script_head '' 1)"
-same T12-14d 'mktemp hỏng mà vẫn in tên thì cũng vậy' 'thoát 2' "$(script_head /khong-co 1)"
+same T12-14d 'mktemp hỏng mà vẫn in tên thì cũng vậy' 'thoát 2' "$(script_head "$HEAD_TMP" 1)"
 
 check T12-19b 'điền được khối dừng dịch vụ, sao lưu ở bước 3B' \
   fill_block 'Nâng cấp' 4 "$TMP/khoi-sao-luu.sh" BACKUP_DIR='/sao luu'
@@ -2462,13 +2484,13 @@ fi
 ALL_VARS=$(IFS='|' && echo "${COMPOSE_VARS[*]}")
 # Tệp chỉ nêu đúng một tên biến và không kèm giá trị bí mật.
 names_only() { [ "$(grep -owE "$ALL_VARS" "$1" | sort -u)" = "$2" ] && no_secret "$1"; }
-# compose_names <tệp> <TÊN>: tệp đúng một dòng, cả dòng đúng dạng lỗi của Compose và nêu đúng tên đó:
+# compose_names <tệp> <TÊN>: tệp đúng một dòng, không có bí mật, cả dòng đúng dạng lỗi của Compose và nêu đúng tên đó:
 #   error while interpolating <đường dẫn>: required variable <TÊN> is missing a value
 # Dạng này theo mã compose-go. `compose.yaml` viết `${TÊN:?}`, không kèm lý do, nên không có chữ nào ở sau. Đường dẫn là
 # chỗ dùng biến, nên tên ở đó có thể khác. Compose đọc cả khối chung `x-server`, gặp chỗ nào trước thì nêu chỗ đó.
 compose_names() {
   local where='(services\.(postgres|migrate|api|worker|web)|x-server)\.environment\.[A-Z0-9_]+'
-  [ "$(grep -c '' "$1")" = 1 ] &&
+  [ "$(grep -c '' "$1")" = 1 ] && no_secret "$1" &&
     [[ $(cat "$1") =~ ^"error while interpolating "$where": required variable $2 is missing a value"$ ]]
 }
 check T06-08 'compose.yaml không kèm lý do ở biến bắt buộc nào' lacks '\$\{[A-Za-z0-9_]+:?\?[^}]' deploy/compose.yaml
@@ -2508,7 +2530,13 @@ for wrong in '' 'xem README' 'điền APP_DATABASE_URL' 'điền MIGRATE_ON_STAR
 done
 printf '%s\n' "$AT x-server.environment.DATABASE_URL$MISSING" 'dòng khác' >"$TMP/says.log"
 check T06-08 'tự kiểm: thừa một dòng thì không đạt' not compose_names "$TMP/says.log" APP_DATABASE_URL
-echo "$AT services.api.environment.DATABASE_URL$MISSING: $(env_value DB_PASSWORD)" >"$TMP/says.log"
+# `$(cat …)` bỏ mọi ký tự xuống dòng ở cuối, nên chỉ phép đếm dòng thấy được dòng trắng này.
+printf '%s\n' "$AT x-server.environment.DATABASE_URL$MISSING" '' >"$TMP/says.log"
+check T06-08 'tự kiểm: thừa một dòng trắng ở cuối thì không đạt' not compose_names "$TMP/says.log" APP_DATABASE_URL
+# Giá trị giả viết đúng dạng một tên biến, nằm ở chỗ mẫu cho phép mọi tên, nên chỉ `no_secret` loại được dòng này.
+echo "$AT services.api.environment.BI_MAT_GIA_T0608$MISSING" >"$TMP/says.log"
+check T06-08 'tự kiểm: giá trị giả chưa là bí mật thì đạt' compose_names "$TMP/says.log" APP_DATABASE_URL
+keep_secret BI_MAT_GIA_T0608
 check T06-08 'tự kiểm: có giá trị bí mật thì không đạt' not compose_names "$TMP/says.log" APP_DATABASE_URL
 
 for name in "${COMPOSE_VARS[@]}"; do
@@ -2516,8 +2544,7 @@ for name in "${COMPOSE_VARS[@]}"; do
   docker compose -p vpm-smoke --env-file "$TMP/missing.env" -f deploy/compose.yaml config -q \
     >"$TMP/missing.log" 2>&1
   check T06-08 "compose dừng khi thiếu $name" test $? -ne 0
-  check T06-08 "compose nêu đúng tên $name" compose_names "$TMP/missing.log" "$name"
-  check T06-08 "compose không lộ giá trị khi thiếu $name" no_secret "$TMP/missing.log"
+  check T06-08 "compose nêu đúng tên $name, không lộ giá trị" compose_names "$TMP/missing.log" "$name"
 done
 run_without() { # <tệp chạy> <biến bỏ đi>
   local base=$TMP/$1.$2
