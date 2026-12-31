@@ -95,6 +95,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | [10](task-10-don-tep-khong-co-dong-thu.md) | Dọn tệp thư gốc không có dòng thư. Trước khi nối hộp thư thật | 01 | Khó (xóa dữ liệu, đồng thời) | #286 |
 | [11](task-11-dang-nhap-phien.md) | Đăng nhập và phiên: bốn lỗi, màn tự tải lại không giữ phiên. Đã duyệt 30/12/2026. Trước khi lên máy chủ thật | – | Khó (bảo mật, bất đồng bộ) | #112 |
 | [12](task-12-tach-tai-khoan-csdl.md) | Tách tài khoản CSDL. Trước khi cài máy chủ thật. Đã duyệt 30/12/2026 | 09a | Khó (quyền, triển khai) | #332 |
+| [13](task-13-canh-bao-ma-may.md) | Cảnh báo mã máy trống, trùng, sai định dạng. Trước khi chạy thử (2.4). **Chờ duyệt** | – | Vừa (cấu trúc CSDL, phạm vi) | #375 |
 
 **Chạy song song được:** 01 và 06; rồi 02 và 04; rồi 03 và 05. Task 09a và 10 không đụng tệp mã nào của 02–05, chạy lúc nào cũng được. Task 01, 02, 04 đều có migration nên gộp lần lượt; PR sau sinh lại migration trên `dev` mới.
 
