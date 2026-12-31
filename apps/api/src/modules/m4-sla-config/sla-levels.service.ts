@@ -299,7 +299,7 @@ export class SlaLevelsService {
           if (item.base_version !== latestVersion) {
             throw new ApiError(
               409,
-              'STALE_VERSION',
+              'CONFLICT',
               'SLA commitment version does not match latest version',
               { current_version: latestVersion },
             );
@@ -336,7 +336,7 @@ export class SlaLevelsService {
               .returning();
           } catch (err) {
             if (isUniqueViolation(err, 'sla_commitment_level_with_part_version_unique')) {
-              throw new ApiError(409, 'STALE_VERSION', 'SLA commitment was modified concurrently');
+              throw new ApiError(409, 'CONFLICT', 'SLA commitment was modified concurrently');
             }
             throw err;
           }

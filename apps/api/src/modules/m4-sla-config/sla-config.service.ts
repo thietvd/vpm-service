@@ -106,7 +106,7 @@ export class SlaConfigService {
       if (input.base_version !== latestVersion) {
         throw new ApiError(
           409,
-          'STALE_VERSION',
+          'CONFLICT',
           'SLA config version does not match latest version',
           { current_version: latestVersion },
         );
@@ -147,7 +147,7 @@ export class SlaConfigService {
           pgErr?.code === '23505' &&
           pgErr.constraint === 'sla_config_customer_id_rule_version_unique'
         ) {
-          throw new ApiError(409, 'STALE_VERSION', 'SLA config was modified concurrently');
+          throw new ApiError(409, 'CONFLICT', 'SLA config was modified concurrently');
         }
         throw err;
       }
