@@ -1,6 +1,6 @@
 import { asc, eq } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import * as excelExport from '../../src/common/excel/excel-export.js';
@@ -47,6 +47,10 @@ describe('M3 Export recheck before returning the file (#376, e2e)', { timeout: 2
     testApp = await createTestApp();
     customerId = (await insertTestCustomer(testApp.db, { name: 'Export Recheck Bank' })).id;
   }, 30_000);
+
+  afterEach(() => {
+    vi.mocked(excelExport.writeSheet).mockReset();
+  });
 
   afterAll(async () => {
     await testApp.close();

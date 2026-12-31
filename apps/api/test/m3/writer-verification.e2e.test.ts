@@ -1,4 +1,4 @@
-import { and, asc, eq, ne, sql } from 'drizzle-orm';
+import { TransactionRollbackError, and, asc, eq, ne, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
@@ -796,7 +796,12 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         })
         .catch((err: unknown) => {
           blockerPid.reject(err);
+          if (err instanceof TransactionRollbackError) {
+            return;
+          }
+          throw err;
         });
+      blocker.catch(() => undefined);
 
       let finishedPosts = 0;
       let posts: Array<Promise<ApiResult>> = [];
