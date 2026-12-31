@@ -285,11 +285,6 @@ export class CalendarsService {
     customerId: number | null,
     stationId: number | null,
   ): Promise<WorkCalendarRow | null> {
-    await acquireAdvisoryXactLock(tx, [
-      ADVISORY_LOCKS.M4_CALENDAR_SCOPE_NS,
-      scopeLockKey(customerId, stationId),
-    ]);
-
     // Lock the immutable version=1 anchor row when present.
     await tx
       .select({ id: workCalendars.id })
@@ -564,7 +559,12 @@ export class CalendarsService {
         );
       }
 
-      const latest = await this.lockScopeAndGetLatest(tx, baseRow.customer_id, baseRow.station_id);
+      const [latest] = await tx
+        .select()
+        .from(workCalendars)
+        .where(scopeWhere(baseRow.customer_id, baseRow.station_id))
+        .orderBy(desc(workCalendars.version))
+        .limit(1);
       if (!latest) {
         throw calendarNotFound();
       }
@@ -688,7 +688,12 @@ export class CalendarsService {
         throw calendarReadOnly();
       }
 
-      const latest = await this.lockScopeAndGetLatest(tx, baseRow.customer_id, baseRow.station_id);
+      const [latest] = await tx
+        .select()
+        .from(workCalendars)
+        .where(scopeWhere(baseRow.customer_id, baseRow.station_id))
+        .orderBy(desc(workCalendars.version))
+        .limit(1);
       if (!latest) {
         throw calendarNotFound();
       }

@@ -92,9 +92,6 @@ export class SlaConfigService {
         throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
       }
 
-      // Serialize concurrent versioned writes for the same customer.
-      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M4_SLA_CONFIG_NS, customerId]);
-
       const [latest] = await tx
         .select()
         .from(slaConfigs)
