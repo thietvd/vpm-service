@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +34,28 @@ function runCli(args, cwd = process.cwd()) {
     stdout: String(res.stdout ?? ''),
     stderr: String(res.stderr ?? ''),
   };
+}
+
+function runCliAsync(args, cwd = process.cwd()) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI_PATH, ...args], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('close', (code) => {
+      resolve({ status: code ?? 1, stdout, stderr });
+    });
+  });
 }
 
 describe('T06-01 readRequirements', () => {
@@ -1167,6 +1189,36 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
       writeFileSync(path.join(workDir, 'plain.ts'), "it('looks like test', () => {});\n");
       mkdirSync(path.join(workDir, 'dir.test.ts'));
       mkdirSync(path.join(workDir, 'some-dir'));
+      // Bốn nguồn tối thiểu hợp lệ cho hai luật error-code và queue.
+      mkdirSync(path.join(workDir, 'packages', 'shared', 'src'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'packages', 'shared', 'src', 'api.ts'),
+        "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR'] as const;\n",
+      );
+      mkdirSync(path.join(workDir, 'apps', 'api', 'test'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'apps', 'api', 'test', 'sample.test.ts'),
+        "it('covers sample err', () => { expect('SAMPLE_ERR').toBeTruthy(); });\n",
+      );
+      mkdirSync(path.join(workDir, 'apps', 'api', 'src', 'jobs'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+        "export const QUEUES = { SAMPLE: 'sample.queue' } as const;\n",
+      );
+      mkdirSync(path.join(workDir, 'scripts'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'scripts', 'traceability-exempt.json'),
+        JSON.stringify(
+          {
+            errorCodes: {},
+            queueCases: {
+              'sample.queue': { file: 'real.test.ts', title: 'real test' },
+            },
+          },
+          null,
+          2,
+        ),
+      );
       // Liên kết trong kho: ra ngoài kho, vào thư mục bị bỏ qua, và tới thư mục hợp lệ.
       mkdirSync(path.join(workDir, 'node_modules'));
       writeFileSync(path.join(workDir, 'node_modules', 'pkg.test.ts'), "it('in pkg', () => {});\n");
@@ -1883,5 +1935,455 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       { rule: 'queue', id: 'q.one' },
       { rule: 'exempt-stale', id: 'old.queue' },
     ]);
+  });
+});
+
+describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc lập', () => {
+  function createMinimalCliRepo(root) {
+    mkdirSync(path.join(root, 'traceability'), { recursive: true });
+    mkdirSync(path.join(root, 'packages', 'shared', 'src'), { recursive: true });
+    mkdirSync(path.join(root, 'apps', 'api', 'test', 'helpers'), { recursive: true });
+    mkdirSync(path.join(root, 'apps', 'api', 'src', 'jobs'), { recursive: true });
+    mkdirSync(path.join(root, 'scripts'), { recursive: true });
+
+    const specFile = path.join(root, 'spec.md');
+    const dataDir = path.join(root, 'traceability');
+    writeFileSync(specFile, '| FR-M1-01 | Kiểm CLI | P1 |\n');
+    writeFileSync(path.join(root, 'real.test.ts'), "it('real test', () => {});\n");
+    writeFileSync(
+      path.join(dataDir, 'm1.json'),
+      JSON.stringify(
+        {
+          'FR-M1-01': {
+            status: 'due',
+            conditions: [
+              {
+                id: 'FR-M1-01.ok',
+                text: 'Ca thật',
+                tests: [{ file: 'real.test.ts', title: 'real test' }],
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    writeFileSync(
+      path.join(root, 'packages', 'shared', 'src', 'api.ts'),
+      "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR'] as const;\n",
+    );
+    writeFileSync(
+      path.join(root, 'apps', 'api', 'test', 'sample.test.ts'),
+      "it('covers sample', () => { expect('SAMPLE_ERR').toBeTruthy(); });\n",
+    );
+    writeFileSync(
+      path.join(root, 'apps', 'api', 'test', 'helpers', 'err-helper.ts'),
+      "export function errCode() { return 'HELPER_ERR'; }\n",
+    );
+    writeFileSync(
+      path.join(root, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+      "export const QUEUES = { SAMPLE: 'sample.queue' } as const;\n",
+    );
+    writeFileSync(
+      path.join(root, 'scripts', 'traceability-exempt.json'),
+      JSON.stringify(
+        {
+          errorCodes: {},
+          queueCases: {
+            'sample.queue': { file: 'real.test.ts', title: 'real test' },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    return { specFile, dataDir };
+  }
+
+  function stderrRuleIds(stderr) {
+    return stderr
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => line.split(' ').slice(0, 2).join(' '));
+  }
+
+  it('T06c-15a: kho tạm hợp lệ thoát 0; từng lỗi nguồn đơn báo đúng một dòng (id rule), thoát 1 và --report in cùng lỗi thoát 0', async () => {
+    const baseDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-base-'));
+    try {
+      const { specFile, dataDir } = createMinimalCliRepo(baseDir);
+      const ok = await runCliAsync(['--spec', specFile, '--dir', dataDir], baseDir);
+      assert.equal(ok.status, 0, `Kho hợp lệ phải thoát 0, stderr: ${ok.stderr}`);
+      assert.equal(ok.stderr.trim(), '');
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+
+    const singleCases = [
+      [
+        'thiếu api.ts',
+        (dir) => rmSync(path.join(dir, 'packages', 'shared', 'src', 'api.ts')),
+        'error-codes input',
+      ],
+      [
+        'api.ts 0 mảng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'packages', 'shared', 'src', 'api.ts'),
+            'export const NOT_A_LIST = 1;\n',
+          ),
+        'error-codes input',
+      ],
+      [
+        'api.ts có mảng 0 mã',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'packages', 'shared', 'src', 'api.ts'),
+            "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR'] as const;\nexport const EMPTY_CODES = [] as const;\n",
+          ),
+        'error-codes input',
+      ],
+      [
+        'api.ts có ...KHAC_CODES',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'packages', 'shared', 'src', 'api.ts'),
+            "export const SAMPLE_ERROR_CODES = [...KHAC_CODES, 'SAMPLE_ERR'] as const;\n",
+          ),
+        'error-codes input',
+      ],
+      [
+        'thiếu thư mục apps/api/test',
+        (dir) => rmSync(path.join(dir, 'apps', 'api', 'test'), { recursive: true, force: true }),
+        'api-tests input',
+      ],
+      [
+        '0 tệp kiểm thử .ts trong apps/api/test',
+        (dir) => {
+          rmSync(path.join(dir, 'apps', 'api', 'test', 'sample.test.ts'));
+          rmSync(path.join(dir, 'apps', 'api', 'test', 'helpers', 'err-helper.ts'));
+          writeFileSync(path.join(dir, 'apps', 'api', 'test', 'readme.txt'), 'not ts\n');
+        },
+        'api-tests input',
+      ],
+      [
+        'thiếu job-queue.ts',
+        (dir) => rmSync(path.join(dir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts')),
+        'queues input',
+      ],
+      [
+        'job-queue.ts 0 hàng đợi',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+            'export const QUEUES = {} as const;\n',
+          ),
+        'queues input',
+      ],
+      [
+        'job-queue.ts giá trị là biến',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+            "const Q = 'sample.queue';\nexport const QUEUES = { SAMPLE: Q } as const;\n",
+          ),
+        'queues input',
+      ],
+      [
+        'thiếu traceability-exempt.json',
+        (dir) => rmSync(path.join(dir, 'scripts', 'traceability-exempt.json')),
+        'exempt input',
+      ],
+      [
+        'tệp miễn sai JSON',
+        (dir) =>
+          writeFileSync(path.join(dir, 'scripts', 'traceability-exempt.json'), '{bad json'),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn gốc là mảng',
+        (dir) => writeFileSync(path.join(dir, 'scripts', 'traceability-exempt.json'), '[]'),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn có trường lạ',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+              extra: true,
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn khóa lặp',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            '{"errorCodes":{},"errorCodes":{},"queueCases":{"sample.queue":{"file":"real.test.ts","title":"real test"}}}',
+          ),
+        'exempt duplicate',
+      ],
+      [
+        'tệp miễn thiếu errorCodes',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn thiếu queueCases',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({ errorCodes: {} }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn errorCodes là mảng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: [],
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn queueCases là mảng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({ errorCodes: {}, queueCases: [] }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn errorCodes là null',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: null,
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn lý do là số',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: { SAMPLE_ERR: 390 },
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases không phải đối tượng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': null },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases thiếu title',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có trường lạ',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test', line: 1 } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file rỗng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: '', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file chứa dấu gạch ngược',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'a\\real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file bắt đầu bằng /',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: '/real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file bắt đầu bằng ./',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: './real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có title rỗng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: '' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+    ];
+
+    let nextIndex = 0;
+    async function worker() {
+      while (nextIndex < singleCases.length) {
+        const current = nextIndex++;
+        const [label, mutate, expectedLine] = singleCases[current];
+        const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-'));
+        try {
+          const { specFile, dataDir } = createMinimalCliRepo(workDir);
+          mutate(workDir);
+
+          const [normal, report] = await Promise.all([
+            runCliAsync(['--spec', specFile, '--dir', dataDir], workDir),
+            runCliAsync(['--report', '--spec', specFile, '--dir', dataDir], workDir),
+          ]);
+          assert.equal(normal.status, 1, `Chế độ thường phải thoát 1 cho ca: ${label}`);
+          assert.deepEqual(
+            stderrRuleIds(normal.stderr),
+            [expectedLine],
+            `Chế độ thường sai lỗi cho ca: ${label}, stderr: ${normal.stderr}`,
+          );
+
+          assert.equal(report.status, 0, `--report phải thoát 0 cho ca: ${label}`);
+          assert.deepEqual(
+            stderrRuleIds(report.stderr),
+            [expectedLine],
+            `--report sai lỗi cho ca: ${label}, stderr: ${report.stderr}`,
+          );
+        } finally {
+          rmSync(workDir, { recursive: true, force: true });
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: 4 }, () => worker()));
+  });
+
+  it('T06c-15b: ba ca hai lỗi độc lập in đúng cả hai theo đúng thứ tự', () => {
+    // 1) Thiếu job-queue.ts + một mã lỗi không có ca.
+    {
+      const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-pair1-'));
+      try {
+        const { specFile, dataDir } = createMinimalCliRepo(workDir);
+        rmSync(path.join(workDir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'));
+        writeFileSync(
+          path.join(workDir, 'packages', 'shared', 'src', 'api.ts'),
+          "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR', 'UNCOVERED_ERR'] as const;\n",
+        );
+        const res = runCli(['--spec', specFile, '--dir', dataDir], workDir);
+        assert.equal(res.status, 1);
+        assert.deepEqual(stderrRuleIds(res.stderr), [
+          'queues input',
+          'UNCOVERED_ERR error-code',
+        ]);
+        assert.match(res.stderr, /UNCOVERED_ERR error-code .*SAMPLE_ERROR_CODES/);
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    // 2) 0 tệp kiểm thử + một hàng đợi không có dòng miễn.
+    {
+      const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-pair2-'));
+      try {
+        const { specFile, dataDir } = createMinimalCliRepo(workDir);
+        rmSync(path.join(workDir, 'apps', 'api', 'test', 'sample.test.ts'));
+        rmSync(path.join(workDir, 'apps', 'api', 'test', 'helpers', 'err-helper.ts'));
+        writeFileSync(
+          path.join(workDir, 'scripts', 'traceability-exempt.json'),
+          JSON.stringify({ errorCodes: {}, queueCases: {} }),
+        );
+        const res = runCli(['--spec', specFile, '--dir', dataDir], workDir);
+        assert.equal(res.status, 1);
+        assert.deepEqual(stderrRuleIds(res.stderr), ['api-tests input', 'sample.queue queue']);
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    // 3) --spec không có + một mã lỗi không có ca.
+    {
+      const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-pair3-'));
+      try {
+        const { dataDir } = createMinimalCliRepo(workDir);
+        writeFileSync(
+          path.join(workDir, 'packages', 'shared', 'src', 'api.ts'),
+          "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR', 'UNCOVERED_ERR'] as const;\n",
+        );
+        const res = runCli(['--spec', path.join(workDir, 'missing.md'), '--dir', dataDir], workDir);
+        assert.equal(res.status, 1);
+        assert.deepEqual(stderrRuleIds(res.stderr), ['spec input', 'UNCOVERED_ERR error-code']);
+        assert.match(res.stderr, /UNCOVERED_ERR error-code .*SAMPLE_ERROR_CODES/);
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
   });
 });
