@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,10 @@ import {
   checkTraceability,
   findDuplicateJsonKeys,
   readCases,
+  readErrorCodes,
+  readQueues,
   readRequirements,
+  readTestCodes,
   summarize,
 } from './traceability-rules.js';
 
@@ -31,6 +34,28 @@ function runCli(args, cwd = process.cwd()) {
     stdout: String(res.stdout ?? ''),
     stderr: String(res.stderr ?? ''),
   };
+}
+
+function runCliAsync(args, cwd = process.cwd()) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI_PATH, ...args], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('close', (code) => {
+      resolve({ status: code ?? 1, stdout, stderr });
+    });
+  });
 }
 
 describe('T06-01 readRequirements', () => {
@@ -144,7 +169,7 @@ describe('T06-02 checkTraceability & summarize', () => {
       groups: {
         m1: {
           'FR-M1-01': validDue('FR-M1-01', 'a.test.ts', 'passes'),
-          'FR-M2-01': { status: 'pending', pr: '06b' },
+          'FR-M2-01': { status: 'later', phase: 'GĐ3' },
         },
         m2: {},
       },
@@ -222,7 +247,7 @@ describe('T06-02 checkTraceability & summarize', () => {
       requirements: ['FR-M1-01', 'FR-M2-01'],
       groups: {
         m1: { 'FR-M1-01': validDue('FR-M1-01', 'a.test.ts', 'passes') },
-        m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
+        m2: { 'FR-M2-01': { status: 'later', phase: 'GĐ3' } },
       },
       casesOf,
     });
@@ -245,7 +270,7 @@ describe('T06-02 checkTraceability & summarize', () => {
           ],
         },
       },
-      m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
+      m2: { 'FR-M2-01': { status: 'later', phase: 'GĐ3' } },
       m6: { 'FR-M6-01': { status: 'later', phase: 'GĐ3' } },
     });
 
@@ -290,25 +315,27 @@ describe('T06-02 checkTraceability & summarize', () => {
         [{ rule: 'shape', id: 'FR-M1-01' }],
       ],
       [
-        'trường thừa ở yêu cầu pending',
+        'trường pr thừa ở yêu cầu later',
         (g) => {
-          g.m2['FR-M2-01'].phase = 'GĐ3';
+          g.m2['FR-M2-01'].pr = '06b';
         },
         [{ rule: 'shape', id: 'FR-M2-01' }],
       ],
       [
-        'pending sai pr',
+        'status pending kèm pr bị từ chối',
         (g) => {
-          g.m2['FR-M2-01'].pr = '06a';
+          g.m2['FR-M2-01'] = { status: 'pending', pr: '06b' };
         },
         [{ rule: 'shape', id: 'FR-M2-01' }],
+        /status của FR-M2-01 phải là "due" hoặc "later"/,
       ],
       [
-        'pending thiếu pr',
+        'status pending không pr bị từ chối',
         (g) => {
-          delete g.m2['FR-M2-01'].pr;
+          g.m2['FR-M2-01'] = { status: 'pending' };
         },
         [{ rule: 'shape', id: 'FR-M2-01' }],
+        /status của FR-M2-01 phải là "due" hoặc "later"/,
       ],
       [
         'later sai phase',
@@ -461,6 +488,13 @@ describe('T06-02 checkTraceability & summarize', () => {
         [{ rule: 'shape', id: 'FR-M1-01.ok' }],
       ],
       [
+        'mục tests có file không phải chuỗi (mảng)',
+        (g) => {
+          g.m1['FR-M1-01'].conditions[0].tests[0].file = ['a.test.ts'];
+        },
+        [{ rule: 'shape', id: 'FR-M1-01.ok' }],
+      ],
+      [
         'mục tests có file chứa dấu gạch ngược',
         (g) => {
           g.m1['FR-M1-01'].conditions[0].tests[0].file = 'apps\\a.test.ts';
@@ -510,7 +544,7 @@ describe('T06-02 checkTraceability & summarize', () => {
     const groupsForSummary = {
       app: { 'FR-APP-01': { status: 'later', phase: 'GĐ3' } },
       m10: { 'FR-M10-01': { status: 'later', phase: 'GĐ6' } },
-      m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
+      m2: { 'FR-M2-01': { status: 'later', phase: 'GĐ3' } },
       m1: {
         'FR-M1-01': {
           status: 'due',
@@ -531,10 +565,10 @@ describe('T06-02 checkTraceability & summarize', () => {
       [],
     );
     assert.deepEqual(summarize(groupsForSummary), [
-      { group: 'm1', met: 1, gap: 1, later: 1, pending: 0 },
-      { group: 'm2', met: 0, gap: 0, later: 0, pending: 1 },
-      { group: 'm10', met: 0, gap: 0, later: 1, pending: 0 },
-      { group: 'app', met: 0, gap: 0, later: 1, pending: 0 },
+      { group: 'm1', met: 1, gap: 1, later: 1 },
+      { group: 'm2', met: 0, gap: 0, later: 1 },
+      { group: 'm10', met: 0, gap: 0, later: 1 },
+      { group: 'app', met: 0, gap: 0, later: 1 },
     ]);
   });
 
@@ -1164,6 +1198,36 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
       writeFileSync(path.join(workDir, 'plain.ts'), "it('looks like test', () => {});\n");
       mkdirSync(path.join(workDir, 'dir.test.ts'));
       mkdirSync(path.join(workDir, 'some-dir'));
+      // Bốn nguồn tối thiểu hợp lệ cho hai luật error-code và queue.
+      mkdirSync(path.join(workDir, 'packages', 'shared', 'src'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'packages', 'shared', 'src', 'api.ts'),
+        "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR'] as const;\n",
+      );
+      mkdirSync(path.join(workDir, 'apps', 'api', 'test'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'apps', 'api', 'test', 'sample.test.ts'),
+        "it('covers sample err', () => { expect('SAMPLE_ERR').toBeTruthy(); });\n",
+      );
+      mkdirSync(path.join(workDir, 'apps', 'api', 'src', 'jobs'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+        "export const QUEUES = { SAMPLE: 'sample.queue' } as const;\n",
+      );
+      mkdirSync(path.join(workDir, 'scripts'), { recursive: true });
+      writeFileSync(
+        path.join(workDir, 'scripts', 'traceability-exempt.json'),
+        JSON.stringify(
+          {
+            errorCodes: {},
+            queueCases: {
+              'sample.queue': { file: 'real.test.ts', title: 'real test' },
+            },
+          },
+          null,
+          2,
+        ),
+      );
       // Liên kết trong kho: ra ngoài kho, vào thư mục bị bỏ qua, và tới thư mục hợp lệ.
       mkdirSync(path.join(workDir, 'node_modules'));
       writeFileSync(path.join(workDir, 'node_modules', 'pkg.test.ts'), "it('in pkg', () => {});\n");
@@ -1281,6 +1345,1468 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
       assert.match(reportBad.stdout, /Nhóm\s+\| Đạt/);
     } finally {
       rmSync(parentDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestCodes)', () => {
+  it('readErrorCodes: đọc mọi export const *_CODES, bóc as const/satisfies/ngoặc, nhận chuỗi tĩnh và bỏ phần không thuộc', () => {
+    const src = [
+      'export type Ignored = string;',
+      "const PRIVATE_CODES = ['NO_EXPORT'] as const;",
+      "export let MUTABLE_CODES = ['NOT_CONST'] as const;",
+      "export const EXCEL_IMPORT_MODES = ['VALID_ONLY'] as const;",
+      "export const FIRST_CODES = ['ERR_ONE', `ERR_TPL`] as const;",
+      "export const SECOND_CODES = (['ERR_PAREN', ('ERR_INNER' as const)]) satisfies readonly string[];",
+      "export const THIRD_WARNING_CODES = <const>['WARN_ONE'];",
+    ].join('\n');
+
+    assert.deepEqual(readErrorCodes(src), [
+      { name: 'FIRST_CODES', codes: ['ERR_ONE', 'ERR_TPL'] },
+      { name: 'SECOND_CODES', codes: ['ERR_PAREN', 'ERR_INNER'] },
+      { name: 'THIRD_WARNING_CODES', codes: ['WARN_ONE'] },
+    ]);
+  });
+
+  it('readErrorCodes: ném lỗi khi phần tử hoặc giá trị không phải mảng chuỗi tĩnh', () => {
+    const badInputs = [
+      ['spread', "export const A_CODES = [...OTHER_CODES, 'OK'] as const;"],
+      ['biến phần tử', "const X = 'A'; export const A_CODES = [X] as const;"],
+      ['biểu thức cộng', "export const A_CODES = ['A' + 'B'] as const;"],
+      ['chuỗi mẫu có biến', 'export const A_CODES = [`A_${x}`] as const;'],
+      ['phần tử trống', "export const A_CODES = ['A', , 'B'] as const;"],
+      ['không phải mảng', 'export const A_CODES = OTHER_CODES;'],
+      ['thiếu giá trị khởi tạo', 'export declare const A_CODES: readonly string[];'],
+    ];
+
+    for (const [label, src] of badInputs) {
+      assert.throws(() => readErrorCodes(src), /chuỗi tĩnh/, `Phải ném lỗi cho ca: ${label}`);
+    }
+  });
+
+  it('readQueues: đọc export const QUEUES, bóc as const/satisfies/ngoặc, nhận khóa và giá trị tĩnh', () => {
+    const srcAsConst = [
+      "const QUEUES = { IGNORED: 'ignored' } as const;",
+      "export let QUEUES = { IGNORED2: 'ignored2' };",
+      "export const OTHER = { X: 'other' } as const;",
+      "export const QUEUES = { EMAIL_PROCESS: 'email.process', 'EMAIL_TPL': `email.tpl` } as const;",
+    ].join('\n');
+    assert.deepEqual(readQueues(srcAsConst), [
+      { key: 'EMAIL_PROCESS', name: 'email.process' },
+      { key: 'EMAIL_TPL', name: 'email.tpl' },
+    ]);
+
+    const srcSatisfies =
+      "export const QUEUES = ({ A: ('q.a' as const) }) satisfies Record<string, string>;";
+    assert.deepEqual(readQueues(srcSatisfies), [{ key: 'A', name: 'q.a' }]);
+
+    const srcTypeAssert = "export const QUEUES = <const>{ B: 'q.b' };";
+    assert.deepEqual(readQueues(srcTypeAssert), [{ key: 'B', name: 'q.b' }]);
+
+    assert.deepEqual(readQueues("export const OTHER = { A: 'a' } as const;"), []);
+    assert.deepEqual(readQueues('export const QUEUES = {} as const;'), []);
+  });
+
+  it('readQueues: ném lỗi khi giá trị, khóa hoặc biểu thức không phải đối tượng chuỗi tĩnh', () => {
+    const badInputs = [
+      ['giá trị là biến', "const Q = 'a'; export const QUEUES = { A: Q } as const;"],
+      ['giá trị biểu thức', "export const QUEUES = { A: 'a' + '.b' } as const;"],
+      ['giá trị mẫu có biến', 'export const QUEUES = { A: `q.${x}` } as const;'],
+      ['spread', 'export const QUEUES = { ...OTHER } as const;'],
+      ['shorthand', 'export const QUEUES = { EMAIL_PROCESS } as const;'],
+      ['khóa động', "export const QUEUES = { [KEY]: 'a' } as const;"],
+      ['không phải đối tượng', 'export const QUEUES = OTHER;'],
+      ['thiếu giá trị khởi tạo', 'export declare const QUEUES: Record<string, string>;'],
+    ];
+
+    for (const [label, src] of badInputs) {
+      assert.throws(() => readQueues(src), /QUEUES|tĩnh/, `Phải ném lỗi cho ca: ${label}`);
+    }
+  });
+
+  it('readTestCodes: nhận đủ StringLiteral, NoSubstitutionTemplateLiteral, TemplateHead, bảng each và hàm trợ giúp', () => {
+    const src = [
+      "function helper() { return 'CODE_HELPER'; }",
+      "it('t1', () => {",
+      "  expect(a).toBe('CODE_PLAIN');",
+      '  expect(b).toBe(`CODE_NOSUB`);',
+      "  expect(c).toBe('422 CODE_HTTP');",
+      "  expect(d).toBe('422 CODE_HTTP_FIELD field=x');",
+      '  expect(e).toBe(`503 CODE_TPL_HEAD reason=${x}`);',
+      '});',
+      "it.each(['CODE_EACH_ARR'])('title %s', () => {});",
+      "it.for(['CODE_FOR_ARR'])('title %s', () => {});",
+      "it.each`\n  code\n  ${'CODE_EACH_TAG'}\n`('title $code', () => {});",
+    ].join('\n');
+
+    const got = readTestCodes(src, 'sample.test.ts');
+    for (const expected of [
+      'CODE_HELPER',
+      'CODE_PLAIN',
+      'CODE_NOSUB',
+      'CODE_HTTP',
+      'CODE_HTTP_FIELD',
+      'CODE_TPL_HEAD',
+      'CODE_EACH_ARR',
+      'CODE_FOR_ARR',
+      'CODE_EACH_TAG',
+    ]) {
+      assert.equal(got.has(expected), true, `Thiếu mã ${expected}`);
+    }
+  });
+
+  it('readTestCodes: bỏ qua chú thích, mọi dạng import, tiêu đề mọi hậu tố, ca/describe tắt và chuỗi không khớp', () => {
+    const src = [
+      "// expect(a).toBe('CODE_LINE_COMMENT_QUOTED'); CODE_LINE_COMMENT_PLAIN",
+      "/* expect(a).toBe('CODE_BLOCK_COMMENT_QUOTED'); CODE_BLOCK_COMMENT_PLAIN */",
+      "import x from 'CODE_IMPORT';",
+      "import 'CODE_SIDE_EFFECT_IMPORT';",
+      "export { y } from 'CODE_REEXPORT';",
+      "type T1 = typeof import('CODE_IMPORT_TYPE');",
+      "type T2 = import('CODE_IMPORT_TYPE_QUAL').Foo;",
+      "import reqMod = require('CODE_REQUIRE_IMPORT');",
+      "it('CODE_IT_TITLE', () => {});",
+      "test('CODE_TEST_TITLE', () => {});",
+      "describe('CODE_DESCRIBE_TITLE', () => { it('ok', () => {}); });",
+      "test.describe('CODE_TEST_DESCRIBE_TITLE', () => { test('ok', () => {}); });",
+      "it.each([1])('CODE_EACH_TITLE', () => {});",
+      'it.each`\n  n\n  ${1}\n`("CODE_EACH_TAG_TITLE", () => {});',
+      "it.for([1])('CODE_FOR_TITLE', () => {});",
+      "it.skipIf(!HAS_POSTGRES)('CODE_SKIPIF_TITLE', () => {});",
+      "it.runIf(HAS_POSTGRES)('CODE_RUNIF_TITLE', () => {});",
+      "it.concurrent('CODE_CONCURRENT_TITLE', () => {});",
+      "describe.skipIf(!HAS_POSTGRES)('CODE_DESC_SKIPIF_TITLE', () => { it('ok', () => {}); });",
+      "it.skip('s1', () => { expect(a).toBe('CODE_IT_SKIP'); });",
+      "it.todo('t', () => { expect(a).toBe('CODE_IT_TODO_BODY'); });",
+      "it.todo('CODE_IT_TODO_TITLE');",
+      "it.fails('s2', () => { expect(a).toBe('CODE_IT_FAILS'); });",
+      "test.fixme('s3', () => { expect(a).toBe('CODE_TEST_FIXME'); });",
+      "it.skip.each(['CODE_SKIP_EACH'])('s4', () => {});",
+      "it.each([])('s5', () => { expect(a).toBe('CODE_EMPTY_EACH'); });",
+      "function registerHelper() {",
+      "  it.skip('hs', () => { expect(a).toBe('CODE_HELPER_IT_SKIP'); });",
+      "  describe.skip('hds', () => { const c = 'CODE_HELPER_DESC_SKIP'; it('in', () => { expect(a).toBe(c); }); });",
+      "  it.todo('ht', () => { expect(a).toBe('CODE_HELPER_IT_TODO'); });",
+      "  it('CODE_HELPER_IT_TITLE', () => {});",
+      "}",
+      "registerHelper();",
+      "describe.skip('ds', () => { it('inner', () => { expect(a).toBe('CODE_DESC_SKIP'); }); });",
+      "describe.todo('dt', () => { it('inner', () => { expect(a).toBe('CODE_DESC_TODO'); }); });",
+      "describe.fails('df', () => { it('inner', () => { expect(a).toBe('CODE_DESC_FAILS'); }); });",
+      "test.describe.fixme('dx', () => { test('inner', () => { expect(a).toBe('CODE_DESC_FIXME'); }); });",
+      "it('dynamic import and nonmatch', async () => {",
+      "  await import('CODE_DYNAMIC_IMPORT');",
+      "  expect(a).toBe('giữa câu CODE_MID_SENTENCE đây');",
+      "  expect(b).toBe('4222 CODE_FOUR_DIGITS');",
+      "  expect(c).toBe('CODE_PREFIX_LONGER');",
+      "  expect(d).toBe('CODE_BOUNDARY=1');",
+      '  expect(e).toBe(`prefix ${x} CODE_TPL_TAIL`);',
+      '});',
+    ].join('\n');
+
+    const got = readTestCodes(src, 'ignored.test.ts');
+    for (const forbidden of [
+      'CODE_LINE_COMMENT_QUOTED',
+      'CODE_LINE_COMMENT_PLAIN',
+      'CODE_BLOCK_COMMENT_QUOTED',
+      'CODE_BLOCK_COMMENT_PLAIN',
+      'CODE_IMPORT',
+      'CODE_SIDE_EFFECT_IMPORT',
+      'CODE_REEXPORT',
+      'CODE_IMPORT_TYPE',
+      'CODE_IMPORT_TYPE_QUAL',
+      'CODE_REQUIRE_IMPORT',
+      'CODE_DYNAMIC_IMPORT',
+      'CODE_IT_TITLE',
+      'CODE_TEST_TITLE',
+      'CODE_DESCRIBE_TITLE',
+      'CODE_TEST_DESCRIBE_TITLE',
+      'CODE_EACH_TITLE',
+      'CODE_EACH_TAG_TITLE',
+      'CODE_FOR_TITLE',
+      'CODE_SKIPIF_TITLE',
+      'CODE_RUNIF_TITLE',
+      'CODE_CONCURRENT_TITLE',
+      'CODE_DESC_SKIPIF_TITLE',
+      'CODE_IT_SKIP',
+      'CODE_IT_TODO_BODY',
+      'CODE_IT_TODO_TITLE',
+      'CODE_IT_FAILS',
+      'CODE_TEST_FIXME',
+      'CODE_SKIP_EACH',
+      'CODE_EMPTY_EACH',
+      'CODE_HELPER_IT_SKIP',
+      'CODE_HELPER_DESC_SKIP',
+      'CODE_HELPER_IT_TODO',
+      'CODE_HELPER_IT_TITLE',
+      'CODE_DESC_SKIP',
+      'CODE_DESC_TODO',
+      'CODE_DESC_FAILS',
+      'CODE_DESC_FIXME',
+      'CODE_MID_SENTENCE',
+      'CODE_FOUR_DIGITS',
+      'CODE_PREFIX',
+      'CODE_BOUNDARY',
+      'CODE_TPL_TAIL',
+    ]) {
+      assert.equal(got.has(forbidden), false, `Không được nhận mã ${forbidden}`);
+    }
+  });
+});
+
+describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exempt', () => {
+  const baseReq = {
+    requirements: ['FR-M1-01'],
+    groups: {
+      m1: {
+        'FR-M1-01': {
+          status: 'due',
+          conditions: [
+            {
+              id: 'FR-M1-01.ok',
+              text: 'Hợp lệ',
+              tests: [{ file: 'a.test.ts', title: 'passes' }],
+            },
+          ],
+        },
+      },
+    },
+    casesOf: () => [{ title: 'passes', line: 1, state: 'run' }],
+  };
+
+  it('T06c-11: thêm mã giả vào lần lượt từng mảng *_CODES (gồm *_WARNING_CODES) -> đúng một lỗi error-code kèm tên mảng', () => {
+    const sampleGroups = [
+      ['API_ERROR_CODES', ['OK_A']],
+      ['M5_EMAIL_ERROR_CODES', ['OK_B']],
+      ['EXCEL_IMPORT_WARNING_CODES', ['OK_WARN']],
+    ];
+    const testCodes = new Set(['OK_A', 'OK_B', 'OK_WARN']);
+
+    for (let idx = 0; idx < sampleGroups.length; idx++) {
+      const targetName = sampleGroups[idx][0];
+      const src = sampleGroups
+        .map(([name, codes], i) => {
+          const list = i === idx ? [...codes, 'FAKE_MISSING_CODE'] : codes;
+          return `export const ${name} = [${list.map((c) => `'${c}'`).join(', ')}] as const;`;
+        })
+        .join('\n');
+
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes: readErrorCodes(src),
+        testCodes,
+        exempt: { errorCodes: {}, queueCases: {} },
+      });
+
+      assert.deepEqual(
+        ruleIds(errors),
+        [{ rule: 'error-code', id: 'FAKE_MISSING_CODE' }],
+        `Phải báo đúng một lỗi error-code khi chèn vào ${targetName}`,
+      );
+      assert.equal(
+        errors[0].message.includes(targetName),
+        true,
+        `Câu báo phải nêu tên mảng ${targetName}, nhận: ${errors[0].message}`,
+      );
+    }
+
+    // Thứ tự lỗi theo thứ tự khai trong api.ts (đi qua readErrorCodes, ngược bảng chữ cái, hai mã thiếu trong cùng mảng); mã đã miễn hợp lệ (#1) thì xanh.
+    const orderedApiSrc = [
+      "export const ZETA_WARNING_CODES = ['Z_MISS_B', 'EXEMPT_OK', 'A_MISS_A'] as const;",
+      "export const ALPHA_CODES = ['B_MISS_C'] as const;",
+    ].join('\n');
+    const declarationOrderErrors = checkTraceability({
+      ...baseReq,
+      errorCodes: readErrorCodes(orderedApiSrc),
+      testCodes: new Set(),
+      exempt: { errorCodes: { EXEMPT_OK: 'chờ bổ sung ca (#1)' }, queueCases: {} },
+    });
+    assert.deepEqual(ruleIds(declarationOrderErrors), [
+      { rule: 'error-code', id: 'Z_MISS_B' },
+      { rule: 'error-code', id: 'A_MISS_A' },
+      { rule: 'error-code', id: 'B_MISS_C' },
+    ]);
+    assert.equal(declarationOrderErrors[0].message.includes('ZETA_WARNING_CODES'), true);
+    assert.equal(declarationOrderErrors[1].message.includes('ZETA_WARNING_CODES'), true);
+    assert.equal(declarationOrderErrors[2].message.includes('ALPHA_CODES'), true);
+  });
+
+  it('T06c-12a: mã chỉ xuất hiện ở các vị trí bị bỏ qua -> mỗi vị trí đều còn đúng một lỗi error-code', () => {
+    const errorCodes = [{ name: 'SAMPLE_ERROR_CODES', codes: ['FAKE_ERR'] }];
+    const cases = [
+      ['chú thích dòng (chữ trần)', '// ghi chú: FAKE_ERR'],
+      ['chú thích dòng (chuỗi nháy)', "// expect(x).toBe('FAKE_ERR');"],
+      ['chú thích khối (chữ trần)', '/* ghi chú: FAKE_ERR */'],
+      ['chú thích khối (chuỗi nháy)', "/* expect(x).toBe('FAKE_ERR'); */"],
+      ['đường dẫn import tĩnh', "import x from 'FAKE_ERR';"],
+      ['đường dẫn import hiệu ứng phụ', "import 'FAKE_ERR';"],
+      ['đường dẫn re-export', "export { x } from 'FAKE_ERR';"],
+      ['đường dẫn import động', "it('t', async () => { await import('FAKE_ERR'); });"],
+      ['đường dẫn typeof import(...)', "type X = typeof import('FAKE_ERR');"],
+      ['đường dẫn import(...).Foo', "type X = import('FAKE_ERR').Foo;"],
+      ['đường dẫn import = require(...)', "import x = require('FAKE_ERR');"],
+      ['tiêu đề it', "it('FAKE_ERR', () => {});"],
+      ['tiêu đề test', "test('FAKE_ERR', () => {});"],
+      ['tiêu đề describe', "describe('FAKE_ERR', () => { it('ok', () => {}); });"],
+      ['tiêu đề test.describe', "test.describe('FAKE_ERR', () => { test('ok', () => {}); });"],
+      ['tiêu đề it.each(...)', "it.each([1])('FAKE_ERR', () => {});"],
+      ['tiêu đề it.each`...`', 'it.each`\n  n\n  ${1}\n`("FAKE_ERR", () => {});'],
+      ['tiêu đề it.for(...)', "it.for([1])('FAKE_ERR', () => {});"],
+      ['tiêu đề it.skipIf(!HAS_POSTGRES)', "it.skipIf(!HAS_POSTGRES)('FAKE_ERR', () => {});"],
+      ['tiêu đề it.runIf(HAS_POSTGRES)', "it.runIf(HAS_POSTGRES)('FAKE_ERR', () => {});"],
+      ['tiêu đề it.concurrent', "it.concurrent('FAKE_ERR', () => {});"],
+      [
+        'tiêu đề describe.skipIf(!HAS_POSTGRES)',
+        "describe.skipIf(!HAS_POSTGRES)('FAKE_ERR', () => { it('ok', () => {}); });",
+      ],
+      ['thân it.skip', "it.skip('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['thân it.todo', "it.todo('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['thân it.fails', "it.fails('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['thân test.fixme', "test.fixme('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['bảng it.skip.each', "it.skip.each(['FAKE_ERR'])('t', () => {});"],
+      ['thân it.each([])', "it.each([])('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      [
+        'it.skip trong hàm phụ',
+        "function reg() { it.skip('t', () => { expect(x).toBe('FAKE_ERR'); }); }\nreg();",
+      ],
+      [
+        'describe.skip trong hàm phụ',
+        "function reg() { describe.skip('s', () => { const c = 'FAKE_ERR'; it('t', () => { expect(x).toBe(c); }); }); }\nreg();",
+      ],
+      [
+        'it.todo trong hàm phụ',
+        "function reg() { it.todo('t', () => { expect(x).toBe('FAKE_ERR'); }); }\nreg();",
+      ],
+      [
+        'tiêu đề ca trong hàm phụ',
+        "function reg() { it('FAKE_ERR', () => {}); }\nreg();",
+      ],
+      [
+        'ca thường trong describe.skip',
+        "describe.skip('S', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'ca thường trong describe.todo',
+        "describe.todo('S', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'ca thường trong describe.fails',
+        "describe.fails('S', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'ca thường trong test.describe.fixme',
+        "test.describe.fixme('S', () => { test('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      ['giữa câu văn', "it('t', () => { expect(x).toBe('gặp lỗi FAKE_ERR ở đây'); });"],
+      ['4 chữ số HTTP (4222 MÃ)', "it('t', () => { expect(x).toBe('4222 FAKE_ERR'); });"],
+      ['mã dài hơn chứa mã đó', "it('t', () => { expect(x).toBe('FAKE_ERR_LONGER'); });"],
+      ['sau mã không phải dấu cách', "it('t', () => { expect(x).toBe('FAKE_ERR=1'); });"],
+      ['phần đuôi chuỗi mẫu', 'it("t", () => { expect(x).toBe(`prefix ${y} FAKE_ERR`); });'],
+    ];
+
+    for (const [label, testSrc] of cases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes: readTestCodes(testSrc, 'sample.test.ts'),
+        exempt: { errorCodes: {}, queueCases: {} },
+      });
+      assert.deepEqual(
+        ruleIds(errors),
+        [{ rule: 'error-code', id: 'FAKE_ERR' }],
+        `Phải còn lỗi cho vị trí: ${label}`,
+      );
+      assert.equal(
+        errors[0].message.includes('SAMPLE_ERROR_CODES'),
+        true,
+        `Câu báo phải nêu SAMPLE_ERROR_CODES cho vị trí: ${label}`,
+      );
+    }
+  });
+
+  it('T06c-12b: mã xuất hiện ở các vị trí hợp lệ và ca xanh sát cạnh khi bật lại -> mỗi dạng đều hết lỗi', () => {
+    const errorCodes = [{ name: 'SAMPLE_ERROR_CODES', codes: ['FAKE_ERR'] }];
+    const cases = [
+      ['thân ca dạng MÃ', "it('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['thân ca chuỗi mẫu không biến', 'it("t", () => { expect(x).toBe(`FAKE_ERR`); });'],
+      ['thân ca dạng 422 MÃ', "it('t', () => { expect(x).toBe('422 FAKE_ERR'); });"],
+      [
+        'thân ca dạng 422 MÃ field=x',
+        "it('t', () => { expect(x).toBe('422 FAKE_ERR field=x'); });",
+      ],
+      [
+        'phần đầu chuỗi mẫu 503 MÃ reason=${x}',
+        'it("t", () => { expect(x).toBe(`503 FAKE_ERR reason=${y}`); });',
+      ],
+      ['bảng each mảng', "it.each(['FAKE_ERR'])('case %s', () => {});"],
+      ['bảng each template', "it.each`\n  code\n  ${'FAKE_ERR'}\n`('case $code', () => {});"],
+      ['bảng for', "it.for(['FAKE_ERR'])('case %s', () => {});"],
+      ['hàm trợ giúp', "function helper() { return 'FAKE_ERR'; }"],
+      [
+        'ca it.runIf(HAS_POSTGRES) được phép',
+        "it.runIf(HAS_POSTGRES)('pg', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'ca trong describe.skipIf(!HAS_POSTGRES) được phép',
+        "describe.skipIf(!HAS_POSTGRES)('pg', () => { it('inner', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'nhánh đăng ký if (HAS_POSTGRES)',
+        "if (HAS_POSTGRES) { it('pg', () => { expect(x).toBe('FAKE_ERR'); }); }",
+      ],
+      [
+        'ca có test.skip theo điều kiện win32 được phép',
+        "test('t', () => { test.skip(process.platform === 'win32'); expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'it đang bật trong hàm phụ',
+        "function reg() { it('t', () => { expect(x).toBe('FAKE_ERR'); }); }\nreg();",
+      ],
+      [
+        'describe đang bật trong hàm phụ',
+        "function reg() { describe('s', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); }); }\nreg();",
+      ],
+      [
+        'bảng each đang bật trong hàm phụ',
+        "function reg() { it.each(['FAKE_ERR'])('t %s', () => {}); }\nreg();",
+      ],
+      [
+        'đường dẫn import tĩnh và thân ca cùng giá trị FAKE_ERR',
+        "import x from 'FAKE_ERR';\nit('t', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'đường dẫn import động và thân ca cùng giá trị FAKE_ERR',
+        "it('t', async () => { await import('FAKE_ERR'); expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'đường dẫn typeof import(...) và thân ca cùng giá trị FAKE_ERR',
+        "type X = typeof import('FAKE_ERR');\nit('t', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+    ];
+
+    for (const [label, testSrc] of cases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes: readTestCodes(testSrc, 'sample.test.ts'),
+        exempt: { errorCodes: {}, queueCases: {} },
+      });
+      assert.deepEqual(errors, [], `Phải hết lỗi cho dạng: ${label}`);
+    }
+  });
+
+  it('T06c-12c: giới hạn chấp nhận — không đoán ca có chạy hay không, mã trong các dạng này vẫn được tính', () => {
+    const cases = [
+      [
+        'ca cạnh it.only',
+        "it.only('focused', () => {});\nit('other', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      ['it.runIf(false)', "it.runIf(false)('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['if (false)', "if (false) { it('t', () => { expect(x).toBe('FAKE_ERR'); }); }"],
+      [
+        'test.skip() trong thân',
+        "test('t', () => { test.skip(); expect(x).toBe('FAKE_ERR'); });",
+      ],
+    ];
+    for (const [label, testSrc] of cases) {
+      assert.deepEqual([...readTestCodes(testSrc, 'sample.test.ts')], ['FAKE_ERR'], label);
+    }
+
+    // `.only` không đổi cách đọc: bỏ tiêu đề, nhận thân của ca được chọn lẫn ca cạnh nó.
+    const onlySrc = [
+      "it.only('CODE_ONLY_TITLE', () => { expect(a).toBe('CODE_ONLY_ACTIVE'); });",
+      "it('other', () => { expect(a).toBe('CODE_ONLY_SIBLING'); });",
+      "describe.only('CODE_DESC_ONLY_TITLE', () => { const c = 'CODE_DESC_ONLY_BODY'; it('in', () => { expect(a).toBe(c); }); });",
+    ].join('\n');
+    assert.deepEqual(
+      [...readTestCodes(onlySrc, 'only.test.ts')],
+      ['CODE_ONLY_ACTIVE', 'CODE_ONLY_SIBLING', 'CODE_DESC_ONLY_BODY'],
+    );
+  });
+
+  it('T06c-13: luật queue — đỏ khi không khai/thiếu tệp/thiếu tiêu đề/trùng tiêu đề/tắt/runIf(false), xanh với ca thường và describe.skipIf(!HAS_POSTGRES)', () => {
+    const queues = [{ key: 'EMAIL_PROCESS', name: 'email.process' }];
+
+    const redCases = [
+      [
+        'không khai trong queueCases',
+        {},
+        () => [{ title: 'passes', line: 1, state: 'run' }],
+      ],
+      [
+        'tệp không tồn tại',
+        { 'email.process': { file: 'missing.test.ts', title: 'q case' } },
+        (file) => (file === 'a.test.ts' ? [{ title: 'passes', line: 1, state: 'run' }] : null),
+      ],
+      [
+        'tiêu đề không tồn tại',
+        { 'email.process': { file: 'q.test.ts', title: 'missing title' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it('other title', () => {});"),
+      ],
+      [
+        'hai ca trùng tiêu đề',
+        { 'email.process': { file: 'q.test.ts', title: 'dup title' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it('dup title', () => {});\nit('dup title', () => {});"),
+      ],
+      [
+        'ca bị tắt',
+        { 'email.process': { file: 'q.test.ts', title: 'off title' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it.skip('off title', () => {});"),
+      ],
+      [
+        'ca it.runIf(false)',
+        { 'email.process': { file: 'q.test.ts', title: 'false cond' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it.runIf(false)('false cond', () => {});"),
+      ],
+    ];
+
+    for (const [label, queueCases, casesOf] of redCases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        casesOf,
+        queues,
+        exempt: { errorCodes: {}, queueCases },
+      });
+      assert.deepEqual(
+        ruleIds(errors),
+        [{ rule: 'queue', id: 'email.process' }],
+        `Phải báo lỗi queue cho ca: ${label}`,
+      );
+    }
+
+    // Xanh với ca thường và ca trong describe.skipIf(!HAS_POSTGRES).
+    const greenSources = [
+      ['ca thường', "it('pg-boss real', () => {});"],
+      [
+        'ca trong describe.skipIf(!HAS_POSTGRES)',
+        "describe.skipIf(!HAS_POSTGRES)('pg', () => { it('pg-boss real', () => {}); });",
+      ],
+    ];
+    for (const [label, src] of greenSources) {
+      const errors = checkTraceability({
+        ...baseReq,
+        casesOf: (file) =>
+          file === 'a.test.ts' ? [{ title: 'passes', line: 1, state: 'run' }] : readCases(src),
+        queues,
+        exempt: {
+          errorCodes: {},
+          queueCases: { 'email.process': { file: 'q.test.ts', title: 'pg-boss real' } },
+        },
+      });
+      assert.deepEqual(errors, [], `Phải xanh cho ca: ${label}`);
+    }
+
+    // Hợp đồng readCases giữ nguyên như 767d824 cho runIf(true), skipIf(false), test.skip(false):
+    // trả đủ 4 trường {title, line, state: 'conditional', condition} và bị cả luật tests lẫn queue từ chối.
+    const constCondSrc = [
+      "it.runIf(true)('const runIf true', () => {});",
+      "describe.skipIf(false)('suite', () => { it('const skipIf false', () => {}); });",
+      "test('const body skip false', () => { test.skip(false); });",
+      "it.runIf(HAS_POSTGRES && true)('const and atom', () => {});",
+    ].join('\n');
+    const constCondCases = readCases(constCondSrc);
+    assert.deepEqual(constCondCases, [
+      { title: 'const runIf true', line: 1, state: 'conditional', condition: 'true' },
+      { title: 'const skipIf false', line: 2, state: 'conditional', condition: '!(false)' },
+      { title: 'const body skip false', line: 3, state: 'conditional', condition: '!(false)' },
+      { title: 'const and atom', line: 4, state: 'conditional', condition: 'HAS_POSTGRES&&true' },
+    ]);
+
+    // `.only` trong nhánh chết hay describe đang tắt vẫn tắt ca thường cạnh nó, đúng như 767d824.
+    for (const src of [
+      "if (false) { it.only('dead', () => {}); }\nit('live', () => {});",
+      "describe.skip('S', () => { it.only('dead', () => {}); });\nit('live', () => {});",
+      "it.only.each([])('dead', () => {});\nit('live', () => {});",
+    ]) {
+      assert.deepEqual(readCases(src), [
+        { title: 'dead', line: 1, state: 'off' },
+        { title: 'live', line: 2, state: 'off' },
+      ]);
+    }
+
+    for (const c of constCondCases) {
+      const testsErr = checkTraceability({
+        requirements: ['FR-M1-01'],
+        groups: {
+          m1: {
+            'FR-M1-01': {
+              status: 'due',
+              conditions: [
+                {
+                  id: 'FR-M1-01.c',
+                  text: 'Hằng điều kiện bị từ chối ở tests',
+                  tests: [{ file: 'q.test.ts', title: c.title }],
+                },
+              ],
+            },
+          },
+        },
+        casesOf: () => constCondCases,
+      });
+      assert.deepEqual(
+        ruleIds(testsErr),
+        [{ rule: 'test-condition', id: 'FR-M1-01.c' }],
+        `Luật tests phải báo test-condition cho: ${c.title}`,
+      );
+
+      const queueErr = checkTraceability({
+        ...baseReq,
+        casesOf: (file) =>
+          file === 'a.test.ts' ? [{ title: 'passes', line: 1, state: 'run' }] : constCondCases,
+        queues,
+        exempt: {
+          errorCodes: {},
+          queueCases: { 'email.process': { file: 'q.test.ts', title: c.title } },
+        },
+      });
+      assert.deepEqual(
+        ruleIds(queueErr),
+        [{ rule: 'queue', id: 'email.process' }],
+        `Luật queue phải báo lỗi cho: ${c.title}`,
+      );
+    }
+  });
+
+  it('T06c-14: exempt-stale, shape của exempt, độc lập từng nguồn và thứ tự lỗi', () => {
+    const errorCodes = [{ name: 'SAMPLE_CODES', codes: ['CODE_TESTED', 'CODE_UNCOVERED'] }];
+    const testCodes = new Set(['CODE_TESTED']);
+    const queues = [{ key: 'EMAIL_PROCESS', name: 'email.process' }];
+    const validQueueCases = { 'email.process': { file: 'a.test.ts', title: 'passes' } };
+
+    const staleCases = [
+      [
+        'miễn mã đã có ca',
+        {
+          errorCodes: { CODE_TESTED: 'chờ #390', CODE_UNCOVERED: 'chờ #390' },
+          queueCases: validQueueCases,
+        },
+        [{ rule: 'exempt-stale', id: 'CODE_TESTED' }],
+      ],
+      [
+        'miễn mã không tồn tại',
+        {
+          errorCodes: { CODE_GONE: 'chờ #390', CODE_UNCOVERED: 'chờ #390' },
+          queueCases: validQueueCases,
+        },
+        [{ rule: 'exempt-stale', id: 'CODE_GONE' }],
+      ],
+      [
+        'khai hàng đợi không còn trong nguồn',
+        {
+          errorCodes: { CODE_UNCOVERED: 'chờ #390' },
+          queueCases: {
+            ...validQueueCases,
+            'old.queue': { file: 'a.test.ts', title: 'passes' },
+          },
+        },
+        [{ rule: 'exempt-stale', id: 'old.queue' }],
+      ],
+      [
+        'lý do trống',
+        { errorCodes: { CODE_UNCOVERED: '' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do chỉ khoảng trắng',
+        { errorCodes: { CODE_UNCOVERED: '   ' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do không có #',
+        { errorCodes: { CODE_UNCOVERED: 'chờ issue 390' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do #0',
+        { errorCodes: { CODE_UNCOVERED: 'chờ #0' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do #01',
+        { errorCodes: { CODE_UNCOVERED: 'chờ #01' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do #12a dính chữ',
+        { errorCodes: { CODE_UNCOVERED: 'chờ #12a' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+    ];
+
+    for (const [label, exempt, expected] of staleCases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes,
+        queues,
+        exempt,
+      });
+      assert.deepEqual(ruleIds(errors), expected, `Sai lỗi exempt-stale cho ca: ${label}`);
+    }
+
+    // Bản miễn hợp lệ phải xanh (kiểm cả số issue nhiều chữ số #390 và 1 chữ số #1).
+    for (const validReason of ['chờ bổ sung ca (#390)', 'chờ #1']) {
+      assert.deepEqual(
+        checkTraceability({
+          ...baseReq,
+          errorCodes,
+          testCodes,
+          queues,
+          exempt: { errorCodes: { CODE_UNCOVERED: validReason }, queueCases: validQueueCases },
+        }),
+        [],
+        `Lý do hợp lệ "${validReason}" phải xanh`,
+      );
+    }
+
+    // Nhiều trường lạ ở gốc -> đúng một lỗi shape, chỉ nêu khóa lạ đầu tiên (extraA), không liệt kê extraB.
+    const multiExtra = checkTraceability({
+      ...baseReq,
+      errorCodes,
+      testCodes,
+      queues,
+      exempt: { errorCodes: {}, queueCases: validQueueCases, extraA: 1, extraB: 2 },
+    });
+    assert.deepEqual(ruleIds(multiExtra), [{ rule: 'shape', id: 'exempt' }]);
+    assert.equal(multiExtra[0].message.includes('extraA'), true);
+    assert.equal(multiExtra[0].message.includes('extraB'), false);
+
+    // Tệp miễn sai nhiều chỗ cấu trúc -> đúng một lỗi shape nêu chỗ đầu tiên, bỏ qua luật dùng exempt nhưng vẫn kiểm m1.
+    const multiShape = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: { m1: {} },
+      casesOf: () => [],
+      errorCodes,
+      testCodes: new Set(),
+      queues,
+      exempt: {
+        errorCodes: { CODE_UNCOVERED: 123 },
+        queueCases: { 'email.process': { file: '/bad', title: '' } },
+        extraA: true,
+        extraB: false,
+      },
+    });
+    assert.equal(multiShape.length, 2);
+    assert.deepEqual(
+      multiShape.map(({ rule, id }) => ({ rule, id })),
+      [
+        { rule: 'shape', id: 'exempt' },
+        { rule: 'missing', id: 'FR-M1-01' },
+      ],
+    );
+    assert.equal(multiShape[0].message.includes('extraA'), true);
+    assert.equal(multiShape[0].message.includes('extraB'), false);
+    assert.equal(multiShape[0].message.includes('CODE_UNCOVERED'), false);
+    assert.equal(multiShape[0].message.includes('email.process'), false);
+
+    // Nhiều lỗi cấu trúc độc lập không có khóa lạ -> chỉ nêu vị trí đầu tiên (errorCodes), không nêu queueCases.
+    const multiFieldShape = checkTraceability({
+      ...baseReq,
+      errorCodes,
+      testCodes,
+      queues,
+      exempt: { errorCodes: [], queueCases: null },
+    });
+    assert.deepEqual(ruleIds(multiFieldShape), [{ rule: 'shape', id: 'exempt' }]);
+    assert.equal(multiFieldShape[0].message.includes('errorCodes'), true);
+    assert.equal(multiFieldShape[0].message.includes('queueCases'), false);
+
+    // Nhiều lỗi trong errorCodes và queueCases -> chỉ nêu mã đầu tiên (CODE_A), không nêu CODE_B hay q.a.
+    const multiEntryShape = checkTraceability({
+      ...baseReq,
+      errorCodes,
+      testCodes,
+      queues,
+      exempt: {
+        errorCodes: { CODE_A: 123, CODE_B: 456 },
+        queueCases: { 'q.a': { file: '', title: '' } },
+      },
+    });
+    assert.deepEqual(ruleIds(multiEntryShape), [{ rule: 'shape', id: 'exempt' }]);
+    assert.equal(multiEntryShape[0].message.includes('CODE_A'), true);
+    assert.equal(multiEntryShape[0].message.includes('CODE_B'), false);
+    assert.equal(multiEntryShape[0].message.includes('q.a'), false);
+
+    // Từng vế sai của checkExemptShape (gồm null ở gốc và file là mảng để không crash TypeError).
+    const badExempts = [
+      ['gốc null', null],
+      ['gốc mảng', []],
+      ['trường lạ ở gốc', { errorCodes: {}, queueCases: {}, extra: 1 }],
+      ['errorCodes là mảng', { errorCodes: [], queueCases: {} }],
+      ['queueCases là null', { errorCodes: {}, queueCases: null }],
+      ['lý do không phải chuỗi', { errorCodes: { CODE_UNCOVERED: 123 }, queueCases: {} }],
+      [
+        'queueCases có file là mảng',
+        { errorCodes: {}, queueCases: { 'email.process': { file: ['a.test.ts'], title: 'passes' } } },
+      ],
+      [
+        'queueCases thiếu title',
+        { errorCodes: {}, queueCases: { 'email.process': { file: 'a.test.ts' } } },
+      ],
+    ];
+    for (const [label, badExempt] of badExempts) {
+      const errs = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes,
+        queues,
+        exempt: badExempt,
+      });
+      assert.deepEqual(
+        ruleIds(errs),
+        [{ rule: 'shape', id: 'exempt' }],
+        `Phải báo đúng một lỗi shape cho exempt: ${label}`,
+      );
+    }
+
+    // Thứ tự lỗi: truy vết -> error-code -> queue -> exempt-stale.
+    const ordered = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: { m1: {} },
+      casesOf: () => [],
+      errorCodes: [{ name: 'SAMPLE_CODES', codes: ['MISS_CODE'] }],
+      testCodes: new Set(),
+      queues: [{ key: 'Q1', name: 'q.one' }],
+      exempt: {
+        errorCodes: { STALE_CODE: 'chờ #390' },
+        queueCases: { 'stale.queue': { file: 'a.test.ts', title: 'passes' } },
+      },
+    });
+    assert.deepEqual(ruleIds(ordered), [
+      { rule: 'missing', id: 'FR-M1-01' },
+      { rule: 'error-code', id: 'MISS_CODE' },
+      { rule: 'queue', id: 'q.one' },
+      { rule: 'exempt-stale', id: 'STALE_CODE' },
+      { rule: 'exempt-stale', id: 'stale.queue' },
+    ]);
+
+    // Độc lập từng nguồn: thiếu queues vẫn kiểm error-code và exempt-stale phần mã lỗi; thiếu testCodes vẫn kiểm queue và exempt-stale phần hàng đợi.
+    const noQueues = checkTraceability({
+      ...baseReq,
+      errorCodes: [{ name: 'SAMPLE_CODES', codes: ['MISS_CODE'] }],
+      testCodes: new Set(),
+      exempt: {
+        errorCodes: { STALE_CODE: 'chờ #390' },
+        queueCases: { 'old.queue': { file: 'a.test.ts', title: 'passes' } },
+      },
+    });
+    assert.deepEqual(ruleIds(noQueues), [
+      { rule: 'error-code', id: 'MISS_CODE' },
+      { rule: 'exempt-stale', id: 'STALE_CODE' },
+    ]);
+
+    const noTestCodes = checkTraceability({
+      ...baseReq,
+      errorCodes: [{ name: 'SAMPLE_CODES', codes: ['MISS_CODE'] }],
+      queues: [{ key: 'Q1', name: 'q.one' }],
+      exempt: {
+        errorCodes: { STALE_CODE: 'chờ #390' },
+        queueCases: { 'old.queue': { file: 'a.test.ts', title: 'passes' } },
+      },
+    });
+    assert.deepEqual(ruleIds(noTestCodes), [
+      { rule: 'queue', id: 'q.one' },
+      { rule: 'exempt-stale', id: 'old.queue' },
+    ]);
+  });
+});
+
+describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc lập', () => {
+  function createMinimalCliRepo(root) {
+    mkdirSync(path.join(root, 'traceability'), { recursive: true });
+    mkdirSync(path.join(root, 'packages', 'shared', 'src'), { recursive: true });
+    mkdirSync(path.join(root, 'apps', 'api', 'test', 'helpers'), { recursive: true });
+    mkdirSync(path.join(root, 'apps', 'api', 'src', 'jobs'), { recursive: true });
+    mkdirSync(path.join(root, 'scripts'), { recursive: true });
+
+    const specFile = path.join(root, 'spec.md');
+    const dataDir = path.join(root, 'traceability');
+    writeFileSync(specFile, '| FR-M1-01 | Kiểm CLI | P1 |\n');
+    writeFileSync(path.join(root, 'real.test.ts'), "it('real test', () => {});\n");
+    writeFileSync(
+      path.join(dataDir, 'm1.json'),
+      JSON.stringify(
+        {
+          'FR-M1-01': {
+            status: 'due',
+            conditions: [
+              {
+                id: 'FR-M1-01.ok',
+                text: 'Ca thật',
+                tests: [{ file: 'real.test.ts', title: 'real test' }],
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    writeFileSync(
+      path.join(root, 'packages', 'shared', 'src', 'api.ts'),
+      "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR'] as const;\n",
+    );
+    writeFileSync(
+      path.join(root, 'apps', 'api', 'test', 'sample.test.ts'),
+      "it('covers sample', () => { expect('SAMPLE_ERR').toBeTruthy(); });\n",
+    );
+    writeFileSync(
+      path.join(root, 'apps', 'api', 'test', 'helpers', 'err-helper.ts'),
+      "export function errCode() { return 'HELPER_ERR'; }\n",
+    );
+    writeFileSync(
+      path.join(root, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+      "export const QUEUES = { SAMPLE: 'sample.queue' } as const;\n",
+    );
+    writeFileSync(
+      path.join(root, 'scripts', 'traceability-exempt.json'),
+      JSON.stringify(
+        {
+          errorCodes: {},
+          queueCases: {
+            'sample.queue': { file: 'real.test.ts', title: 'real test' },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    return { specFile, dataDir };
+  }
+
+  function stderrRuleIds(stderr) {
+    return stderr
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => line.split(' ').slice(0, 2).join(' '));
+  }
+
+  it('T06c-15a: kho tạm hợp lệ thoát 0; từng lỗi nguồn đơn báo đúng một dòng (id rule), thoát 1 và --report in cùng lỗi thoát 0', async () => {
+    const baseDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-base-'));
+    try {
+      const { specFile, dataDir } = createMinimalCliRepo(baseDir);
+      const ok = await runCliAsync(['--spec', specFile, '--dir', dataDir], baseDir);
+      assert.equal(ok.status, 0, `Kho hợp lệ phải thoát 0, stderr: ${ok.stderr}`);
+      assert.equal(ok.stderr.trim(), '');
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+
+    const singleCases = [
+      [
+        'thiếu api.ts',
+        (dir) => rmSync(path.join(dir, 'packages', 'shared', 'src', 'api.ts')),
+        'error-codes input',
+      ],
+      [
+        'api.ts 0 mảng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'packages', 'shared', 'src', 'api.ts'),
+            'export const NOT_A_LIST = 1;\n',
+          ),
+        'error-codes input',
+      ],
+      [
+        'api.ts có mảng 0 mã',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'packages', 'shared', 'src', 'api.ts'),
+            "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR'] as const;\nexport const EMPTY_CODES = [] as const;\n",
+          ),
+        'error-codes input',
+      ],
+      [
+        'api.ts có ...KHAC_CODES',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'packages', 'shared', 'src', 'api.ts'),
+            "export const SAMPLE_ERROR_CODES = [...KHAC_CODES, 'SAMPLE_ERR'] as const;\n",
+          ),
+        'error-codes input',
+      ],
+      [
+        'thiếu thư mục apps/api/test',
+        (dir) => rmSync(path.join(dir, 'apps', 'api', 'test'), { recursive: true, force: true }),
+        'api-tests input',
+      ],
+      [
+        '0 tệp kiểm thử .ts trong apps/api/test',
+        (dir) => {
+          rmSync(path.join(dir, 'apps', 'api', 'test', 'sample.test.ts'));
+          rmSync(path.join(dir, 'apps', 'api', 'test', 'helpers', 'err-helper.ts'));
+          writeFileSync(path.join(dir, 'apps', 'api', 'test', 'readme.txt'), 'not ts\n');
+        },
+        'api-tests input',
+      ],
+      [
+        'thiếu job-queue.ts',
+        (dir) => rmSync(path.join(dir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts')),
+        'queues input',
+      ],
+      [
+        'job-queue.ts 0 hàng đợi',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+            'export const QUEUES = {} as const;\n',
+          ),
+        'queues input',
+      ],
+      [
+        'job-queue.ts giá trị là biến',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'),
+            "const Q = 'sample.queue';\nexport const QUEUES = { SAMPLE: Q } as const;\n",
+          ),
+        'queues input',
+      ],
+      [
+        'thiếu traceability-exempt.json',
+        (dir) => rmSync(path.join(dir, 'scripts', 'traceability-exempt.json')),
+        'exempt input',
+      ],
+      [
+        'tệp miễn sai JSON',
+        (dir) =>
+          writeFileSync(path.join(dir, 'scripts', 'traceability-exempt.json'), '{bad json'),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn gốc là mảng',
+        (dir) => writeFileSync(path.join(dir, 'scripts', 'traceability-exempt.json'), '[]'),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn gốc là null',
+        (dir) => writeFileSync(path.join(dir, 'scripts', 'traceability-exempt.json'), 'null'),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn có trường lạ',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+              extra: true,
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn khóa lặp',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            '{"errorCodes":{},"errorCodes":{},"queueCases":{"sample.queue":{"file":"real.test.ts","title":"real test"}}}',
+          ),
+        'exempt duplicate',
+      ],
+      [
+        'tệp miễn thiếu errorCodes',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn thiếu queueCases',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({ errorCodes: {} }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn errorCodes là mảng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: [],
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn queueCases là mảng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({ errorCodes: {}, queueCases: [] }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn errorCodes là null',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: null,
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'tệp miễn lý do là số',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: { SAMPLE_ERR: 390 },
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases không phải đối tượng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': null },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases thiếu title',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có trường lạ',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: 'real test', line: 1 } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file rỗng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: '', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file chứa dấu gạch ngược',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'a\\real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file bắt đầu bằng /',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: '/real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có file bắt đầu bằng ./',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: './real.test.ts', title: 'real test' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+      [
+        'mục queueCases có title rỗng',
+        (dir) =>
+          writeFileSync(
+            path.join(dir, 'scripts', 'traceability-exempt.json'),
+            JSON.stringify({
+              errorCodes: {},
+              queueCases: { 'sample.queue': { file: 'real.test.ts', title: '' } },
+            }),
+          ),
+        'exempt shape',
+      ],
+    ];
+
+    let nextIndex = 0;
+    async function worker() {
+      while (nextIndex < singleCases.length) {
+        const current = nextIndex++;
+        const [label, mutate, expectedLine] = singleCases[current];
+        const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-'));
+        try {
+          const { specFile, dataDir } = createMinimalCliRepo(workDir);
+          mutate(workDir);
+
+          // Mỗi worker chạy tuần tự cặp thường/--report -> 4 worker, tối đa 4 tiến trình CLI cùng lúc.
+          const normal = await runCliAsync(['--spec', specFile, '--dir', dataDir], workDir);
+          const report = await runCliAsync(
+            ['--report', '--spec', specFile, '--dir', dataDir],
+            workDir,
+          );
+          const normalText = normal.stderr.replace(/\r\n/g, '\n').trim();
+          const reportText = report.stderr.replace(/\r\n/g, '\n').trim();
+          const normalLines = normalText ? normalText.split('\n') : [];
+
+          assert.equal(normal.status, 1, `Chế độ thường phải thoát 1 cho ca: ${label}`);
+          assert.equal(
+            normalLines.length,
+            1,
+            `Chế độ thường phải in đúng một dòng cho ca: ${label}, stderr: ${normal.stderr}`,
+          );
+          assert.equal(
+            normalLines[0].startsWith(`${expectedLine} `),
+            true,
+            `Chế độ thường sai id/rule cho ca: ${label}, stderr: ${normal.stderr}`,
+          );
+          assert.equal(
+            normalLines[0].slice(expectedLine.length + 1).trim().length > 0,
+            true,
+            `Chế độ thường thiếu câu báo cho ca: ${label}, stderr: ${normal.stderr}`,
+          );
+
+          assert.equal(report.status, 0, `--report phải thoát 0 cho ca: ${label}`);
+          assert.equal(
+            reportText,
+            normalText,
+            `--report phải in nguyên vẹn cùng stderr cho ca: ${label}`,
+          );
+        } finally {
+          rmSync(workDir, { recursive: true, force: true });
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: 4 }, () => worker()));
+  });
+
+  it('T06c-15b: ba ca hai lỗi độc lập in đúng cả hai theo đúng thứ tự', () => {
+    // 1) Thiếu job-queue.ts + một mã lỗi không có ca.
+    {
+      const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-pair1-'));
+      try {
+        const { specFile, dataDir } = createMinimalCliRepo(workDir);
+        rmSync(path.join(workDir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts'));
+        writeFileSync(
+          path.join(workDir, 'packages', 'shared', 'src', 'api.ts'),
+          "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR', 'UNCOVERED_ERR'] as const;\n",
+        );
+        const res = runCli(['--spec', specFile, '--dir', dataDir], workDir);
+        assert.equal(res.status, 1);
+        assert.deepEqual(stderrRuleIds(res.stderr), [
+          'queues input',
+          'UNCOVERED_ERR error-code',
+        ]);
+        assert.match(res.stderr, /UNCOVERED_ERR error-code .*SAMPLE_ERROR_CODES/);
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    // 2) 0 tệp kiểm thử + một hàng đợi không có dòng miễn.
+    {
+      const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-pair2-'));
+      try {
+        const { specFile, dataDir } = createMinimalCliRepo(workDir);
+        rmSync(path.join(workDir, 'apps', 'api', 'test', 'sample.test.ts'));
+        rmSync(path.join(workDir, 'apps', 'api', 'test', 'helpers', 'err-helper.ts'));
+        writeFileSync(
+          path.join(workDir, 'scripts', 'traceability-exempt.json'),
+          JSON.stringify({ errorCodes: {}, queueCases: {} }),
+        );
+        const res = runCli(['--spec', specFile, '--dir', dataDir], workDir);
+        assert.equal(res.status, 1);
+        assert.deepEqual(stderrRuleIds(res.stderr), ['api-tests input', 'sample.queue queue']);
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    // 3) --spec không có + một mã lỗi không có ca.
+    {
+      const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-pair3-'));
+      try {
+        const { dataDir } = createMinimalCliRepo(workDir);
+        writeFileSync(
+          path.join(workDir, 'packages', 'shared', 'src', 'api.ts'),
+          "export const SAMPLE_ERROR_CODES = ['SAMPLE_ERR', 'HELPER_ERR', 'UNCOVERED_ERR'] as const;\n",
+        );
+        const res = runCli(['--spec', path.join(workDir, 'missing.md'), '--dir', dataDir], workDir);
+        assert.equal(res.status, 1);
+        assert.deepEqual(stderrRuleIds(res.stderr), ['spec input', 'UNCOVERED_ERR error-code']);
+        assert.match(res.stderr, /UNCOVERED_ERR error-code .*SAMPLE_ERROR_CODES/);
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('T06c-16: bỏ pending, trường pr bị từ chối bằng shape, summarize và --report không còn cột Chờ', () => {
+    const casesOf = () => [{ title: 'passes', line: 1, state: 'run' }];
+
+    const pendingErr = checkTraceability({
+      requirements: ['FR-M2-01'],
+      groups: { m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } } },
+      casesOf,
+    });
+    assert.deepEqual(ruleIds(pendingErr), [{ rule: 'shape', id: 'FR-M2-01' }]);
+
+    const prOnDueErr = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: {
+        m1: {
+          'FR-M1-01': {
+            status: 'due',
+            pr: '06c',
+            conditions: [
+              { id: 'FR-M1-01.ok', text: 'Có ca', tests: [{ file: 'a.test.ts', title: 'passes' }] },
+            ],
+          },
+        },
+      },
+      casesOf,
+    });
+    assert.deepEqual(ruleIds(prOnDueErr), [{ rule: 'shape', id: 'FR-M1-01' }]);
+
+    const prOnLaterErr = checkTraceability({
+      requirements: ['FR-M6-01'],
+      groups: { m6: { 'FR-M6-01': { status: 'later', phase: 'GĐ3', pr: '06c' } } },
+      casesOf,
+    });
+    assert.deepEqual(ruleIds(prOnLaterErr), [{ rule: 'shape', id: 'FR-M6-01' }]);
+
+    const summary = summarize({
+      m1: { 'FR-M1-01': { status: 'later', phase: 'GĐ3' } },
+    });
+    assert.deepEqual(summary, [{ group: 'm1', met: 0, gap: 0, later: 1 }]);
+    assert.equal(Object.hasOwn(summary[0], 'pending'), false);
+
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-report-'));
+    try {
+      const { specFile, dataDir } = createMinimalCliRepo(workDir);
+      writeFileSync(
+        specFile,
+        ['| FR-M1-01 | Yêu cầu M1 | P1 |', '| FR-M2-01 | Yêu cầu M2 | P1 |'].join('\n') + '\n',
+      );
+      writeFileSync(
+        path.join(dataDir, 'm1.json'),
+        JSON.stringify(
+          {
+            'FR-M1-01': {
+              status: 'due',
+              conditions: [
+                {
+                  id: 'FR-M1-01.ok1',
+                  text: 'Ca thật 1',
+                  tests: [{ file: 'real.test.ts', title: 'real test' }],
+                },
+                {
+                  id: 'FR-M1-01.ok2',
+                  text: 'Ca thật 2',
+                  tests: [{ file: 'real.test.ts', title: 'real test' }],
+                },
+                { id: 'FR-M1-01.gap', text: 'Chưa có ca M1', gap: '#390' },
+                { id: 'FR-M1-01.later', text: 'Để sau M1', later: 'GĐ3' },
+              ],
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      writeFileSync(
+        path.join(dataDir, 'm2.json'),
+        JSON.stringify(
+          {
+            'FR-M2-01': {
+              status: 'due',
+              conditions: [
+                { id: 'FR-M2-01.gap1', text: 'Chưa có ca M2a', gap: '#390' },
+                { id: 'FR-M2-01.gap2', text: 'Chưa có ca M2b', gap: '#390' },
+                { id: 'FR-M2-01.later1', text: 'Để sau M2a', later: 'GĐ4' },
+                { id: 'FR-M2-01.later2', text: 'Để sau M2b', later: 'GĐ4' },
+                { id: 'FR-M2-01.later3', text: 'Để sau M2c', later: 'GĐ4' },
+              ],
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      const report = runCli(['--report', '--spec', specFile, '--dir', dataDir], workDir);
+      assert.equal(report.status, 0);
+      assert.equal(report.stderr.trim(), '');
+      assert.equal(
+        report.stdout.replace(/\r\n/g, '\n'),
+        [
+          'Nhóm   | Đạt | Thiếu | Sau',
+          '-------|-----|-------|----',
+          'm1     |   2 |     1 |   1',
+          'm2     |   0 |     2 |   3',
+          '-------|-----|-------|----',
+          'Tổng   |   2 |     3 |   4',
+          '',
+          'Danh sách gap (3):',
+          '- FR-M1-01.gap (#390): Chưa có ca M1',
+          '- FR-M2-01.gap1 (#390): Chưa có ca M2a',
+          '- FR-M2-01.gap2 (#390): Chưa có ca M2b',
+          '',
+        ].join('\n'),
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
     }
   });
 });

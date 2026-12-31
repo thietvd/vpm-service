@@ -45,15 +45,13 @@ Vì vậy khớp ca bằng **tệp + tiêu đề viết trong mã** là đủ, k
       { "id": "FR-M1-05.vi-du", "text": "…", "gap": "#300" }
     ]
   },
-  "FR-M2-01": { "status": "pending", "pr": "06b" },
   "FR-M6-01": { "status": "later", "phase": "GĐ3" }
 }
 ```
 
 | Trường | Quy tắc |
 |---|---|
-| `status` | `due` (phần đã làm), `pending` (đã làm nhưng chờ 06b, 06c điền), `later` (chưa đến giai đoạn) |
-| `pr` | `06b` hoặc `06c`, chỉ có và bắt buộc khi `pending` |
+| `status` | `due` (phần đã làm), `later` (chưa đến giai đoạn). Đã bỏ `pending` và trường `pr` từ 06c-2 |
 | `phase` | Chỉ có và bắt buộc khi `later`: `GĐ3` … `GĐ7`, theo Phụ lục B.2, cột "Giai đoạn" |
 | `conditions[]` | Có đúng **một** trong `tests` (không rỗng), `gap` (`#<số issue>`), `later` (giai đoạn, khi một phần của yêu cầu đã đến đợt chưa làm) |
 | `title` | Giá trị của chuỗi trong mã **sau khi giải thoát** (`\'` thành `'`), giữ nguyên chữ `$name`, `%s`, `${…}` |
@@ -69,14 +67,29 @@ export function readRequirements(specText)
  * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
  */
 export function readCases(sourceText)
+/** Mọi `export const *_CODES`. @returns {{ name: string, codes: string[] }[]} @throws khi có phần tử không phải chuỗi tĩnh */
+export function readErrorCodes(sourceText)
+/** Đối tượng `export const QUEUES`. @returns {{ key: string, name: string }[]} @throws khi có giá trị không phải chuỗi tĩnh */
+export function readQueues(sourceText)
+/** Mã lỗi mà tệp kiểm thử nhắc tới, chỉ xét cú pháp. @returns {Set<string>} */
+export function readTestCodes(sourceText, fileName)
 /**
- * @param {{ requirements: string[], groups: Record<string, object>, casesOf: (file: string) => ReturnType<typeof readCases> | null }} input
+ * @param {{
+ *   requirements?: string[] | null,
+ *   groups?: Record<string, object>,
+ *   casesOf: (file: string) => ReturnType<typeof readCases> | null,
+ *   duplicateKeys?: { group: string, id?: string, path?: string }[],
+ *   errorCodes?: { name: string, codes: string[] }[],
+ *   testCodes?: Set<string>,
+ *   queues?: { key: string, name: string }[],
+ *   exempt?: { errorCodes: Record<string, string>, queueCases: Record<string, { file: string, title: string }> },
+ * }} input
  * @returns {{ rule: string, id: string, message: string }[]} rỗng là đạt
  */
 export function checkTraceability(input)
 /**
- * met, gap: số điều kiện. later: số điều kiện và số yêu cầu `later`. pending: số yêu cầu.
- * @returns {{ group: string, met: number, gap: number, later: number, pending: number }[]}
+ * met, gap: số điều kiện. later: số điều kiện và số yêu cầu `later`.
+ * @returns {{ group: string, met: number, gap: number, later: number }[]}
  */
 export function summarize(groups)
 ```
@@ -91,12 +104,16 @@ export function summarize(groups)
 
 | `rule` | Đỏ khi |
 |---|---|
-| `missing`, `unknown`, `duplicate` | Mã ở đặc tả không có trong JSON; JSON có mã lạ; mã có ở hai tệp, lặp trong đặc tả, hoặc nằm sai nhóm |
-| `shape` | Trường lạ, thiếu, sai kiểu; `due` không có điều kiện; điều kiện không có đúng một trong ba trường; mã điều kiện không bắt đầu bằng mã yêu cầu, hoặc lặp |
+| `missing`, `unknown`, `duplicate` | Mã ở đặc tả không có trong JSON; JSON có mã lạ; mã có ở hai tệp, lặp trong đặc tả, nằm sai nhóm, hoặc khóa lặp trong JSON (`m*.json`, `scripts/traceability-exempt.json`) |
+| `shape` | Trường lạ (gồm `pr`), `status: "pending"`, thiếu hoặc sai kiểu; `due` không có điều kiện; điều kiện không có đúng một trong ba trường; mã điều kiện không bắt đầu bằng mã yêu cầu, hoặc lặp; tệp miễn `scripts/traceability-exempt.json` sai JSON hoặc sai cấu trúc |
 | `test-missing` | Không có tệp, hoặc không ca nào có tiêu đề đó |
 | `test-ambiguous` | Từ hai ca trở lên cùng tiêu đề trong tệp |
 | `test-off` | Ca ở trạng thái `off` |
 | `test-condition` | Ca `conditional` theo điều kiện ngoài `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform === 'win32'` (kể cả dạng phủ định) |
+| `error-code` | Mã trong `*_CODES` (`packages/shared/src/api.ts`) không có trong `testCodes` (`apps/api/test/**/*.ts`) và không có trong `exempt.errorCodes` |
+| `queue` | Hàng đợi trong `QUEUES` (`apps/api/src/jobs/job-queue.ts`) không có dòng trong `exempt.queueCases`, hoặc dòng đó trỏ tới tệp/ca không có, trùng tiêu đề, đang tắt, hay `conditional` ngoài danh sách cho phép |
+| `exempt-stale` | Mã miễn đã có trong `testCodes`, mã không còn trong `errorCodes`, hàng đợi không còn trong `queues`, hoặc lý do trống / thiếu `#<số issue dương>` |
+| `input` | Không đọc được nguồn (`spec`, `dir`, `error-codes`, `api-tests`, `queues`, `exempt`), hàm đọc ném lỗi, hoặc đọc ra 0 mảng, mảng 0 mã, 0 tệp kiểm thử, 0 hàng đợi |
 
 - `condition` là các token nối liền, không khoảng trắng. Luật cuối tách theo `&&`, `||`, ở từng vế bóc `!` đứng đầu và ngoặc bao ngoài cho tới khi hết; mỗi vế phải là một trong: `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform==='win32'`, `process.platform!=='win32'`.
 - Khóa của `groups` là tên tệp không đuôi. Thứ tự in và thứ tự `summarize`: `m1`, `m2` … `m11`, `app`.
@@ -202,20 +219,20 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.no-self` | Không tự cấp lại mật khẩu cho chính mình | `web-session-boundary` "blocks self reset-password…" |
 | `.hint` | Màn đăng nhập hướng dẫn liên hệ quản trị viên | tìm; dự kiến `gap` |
 
-**Trạng thái nhóm khác trong 06a**
-- `pending` cho 06b: `FR-M2-*`, `FR-M3-01`…`09`, `FR-M4-*`.
-- `pending` cho 06c: các yêu cầu của mục 5.5.2 (`FR-M5-01`…`12`).
-- `later`, tổng 108 yêu cầu, theo Phụ lục B.2 và mục 2.4:
+**Trạng thái nhóm khác (đã hoàn tất từ 06b, 06c; bỏ `pending` ở 06c-2)**
+- Đã chuyển sang `due` ở 06b: `FR-M2-01`…`05`, `07`…`08` (7; ngoại lệ `FR-M2-06` giữ `later` GĐ3), `FR-M3-01`…`08` (8; ngoại lệ `FR-M3-09` giữ `later` GĐ4), `FR-M4-*` (5).
+- Đã chuyển sang `due` ở 06c-1: các yêu cầu của mục 5.5.2 (`FR-M5-01`…`12`, 12).
+- `later`, tổng 110 yêu cầu, theo Phụ lục B.2, mục 2.4 và hai ngoại lệ đã chốt ở 06b:
 
 | Giai đoạn | Yêu cầu |
 |---|---|
-| GĐ3 | `FR-M5-20` trở đi trừ `43` (55), `FR-M6-01`…`04`, `FR-M7-02`…`06`, `FR-APP-*` (11) |
-| GĐ4 | `FR-M3-10`, `FR-M6-05`, `FR-M9-*` trừ `04` (7) |
+| GĐ3 | `FR-M2-06`, `FR-M5-20` trở đi trừ `43` (55), `FR-M6-01`…`04`, `FR-M7-02`…`06`, `FR-APP-*` (11) |
+| GĐ4 | `FR-M3-09`, `FR-M3-10`, `FR-M6-05`, `FR-M9-*` trừ `04` (7) |
 | GĐ5 | `FR-M5-43` (D21), `FR-M7-01`, `FR-M8-*` (3) |
 | GĐ6 | `FR-M10-*` (15) |
 | GĐ7 | `FR-M9-04`, `FR-M11-*` (3) |
 
-  `FR-M7-02` có hai phần: thông báo trong ứng dụng ở GĐ3, email nội bộ và chọn kênh ở GĐ5; tới GĐ3 thì tách thành hai điều kiện. `FR-M7-03` (không gửi lặp, ghi nhật ký gửi) không có giai đoạn riêng ở B.2; xếp GĐ3 vì thư báo ngân hàng ở GĐ3 đã cần. Còn lại: `due` 13 (M1), `pending` 8 + 9 + 5 + 12 = 34. Tổng: 13 + 34 + 108 `later` = 155.
+  `FR-M7-02` có hai phần: thông báo trong ứng dụng ở GĐ3, email nội bộ và chọn kênh ở GĐ5; tới GĐ3 thì tách thành hai điều kiện. `FR-M7-03` (không gửi lặp, ghi nhật ký gửi) không có giai đoạn riêng ở B.2; xếp GĐ3 vì thư báo ngân hàng ở GĐ3 đã cần. Tổng: `13 + 7 + 8 + 5 + 12 = 45` `due`, cộng `110` `later` = 155 (0 `pending`).
 
 ## Tiêu chí đạt 06a
 
@@ -249,7 +266,7 @@ Dòng `FAIL` thật của T06-01 đến T06-05; đầu ra lệnh của T06-06, T
 
 | Luật | Đỏ khi |
 |---|---|
-| `error-code` | Mã trong các mảng `*_CODES` ở `packages/shared/src/api.ts` không xuất hiện dạng chuỗi trong ca nào ở `apps/api/test/`, trừ danh sách miễn có lý do. Đo 28/12: cả 59 mã đang có |
+| `error-code` | Mã trong các mảng `*_CODES` ở `packages/shared/src/api.ts` không xuất hiện dạng chuỗi trong ca nào ở `apps/api/test/`, trừ danh sách miễn có lý do. Đo ở 06c: cả 61 mã đang có |
 | `queue` | Hàng đợi trong `QUEUES` (`apps/api/src/jobs/job-queue.ts`) không có ca chạy với pg-boss thật |
 
 - `gap` chỉ được phép tới trước GĐ3: PR cuối của đợt bật luật cấm `gap`.

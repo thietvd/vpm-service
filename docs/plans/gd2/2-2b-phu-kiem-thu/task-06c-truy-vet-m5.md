@@ -228,14 +228,15 @@ Ba hàm đọc thuần, thêm vào `scripts/traceability-rules.js`, chỉ dùng 
 export function readErrorCodes(sourceText)
 /** Đối tượng `export const QUEUES`. @returns {{ key: string, name: string }[]} @throws khi có giá trị không phải chuỗi tĩnh */
 export function readQueues(sourceText)
-/** Mã lỗi mà tệp kiểm thử nhắc tới trong phần có chạy. @returns {Set<string>} */
+/** Mã lỗi mà tệp kiểm thử nhắc tới, chỉ xét cú pháp. @returns {Set<string>} */
 export function readTestCodes(sourceText, fileName)
 ```
 
 - Bóc `as const`, `satisfies`, ngoặc bằng `unwrapExpr` đang có. Phần tử là `...KHAC_CODES`, biến hay biểu thức: ném lỗi, CLI đổi thành lỗi `input`. Cả 13 mảng đều tính, kể cả `EXCEL_IMPORT_WARNING_CODES`: 61 mã ở `07d19d0`.
 - `readTestCodes` xét `StringLiteral`, `NoSubstitutionTemplateLiteral`, `TemplateHead`. Chuỗi khớp `/^(?:\d{3} )?([A-Z][A-Z0-9_]*)(?= |$)/` thì lấy nhóm 1. Lý do nhận cả `'422 EMAIL_TEMPLATE_OFF'`: ca của M5 gộp mã HTTP với mã lỗi để không in dữ liệu thư khi đỏ; chỉ nhận chuỗi đơn thì 9 mã M5 đang có ca bị báo thiếu.
-- `readTestCodes` bỏ qua: chú thích; đường dẫn `import`; tham số tiêu đề của `it`, `test`, `describe` với mọi hậu tố (`.each(…)(…)`, `.skipIf(…)(…)`); toàn bộ lời gọi đang tắt (`skip`, `todo`, `fails`, `fixme`), kể cả ca nằm trong `describe` đang tắt. Dữ liệu trong `.each([...])` của ca đang bật thì tính.
+- `readTestCodes` bỏ qua: chú thích; đường dẫn `import`; tham số tiêu đề của `it`, `test`, `describe` với mọi hậu tố (`.each(…)(…)`, `.skipIf(…)(…)`); toàn bộ lời gọi đang tắt (`skip`, `todo`, `fails`, `fixme`, hoặc bảng rỗng `.each([])`), kể cả lời gọi trong hàm phụ và ca nằm trong `describe` đang tắt. Dữ liệu trong `.each([...])` của ca đang bật thì tính.
 - Giới hạn chấp nhận: mã được nhắc trong ca chưa chắc được khẳng định đúng. Luật chỉ bắt mã **không ca nào nhắc tới**; từng yêu cầu vẫn do `m*.json` chứng minh.
+- **Không đoán ca có chạy hay không** (chủ dự án chốt 31/12/2026): mã trong ca cạnh `.only`, trong `runIf(false)`, `skipIf(true)`, `if (false)`, hoặc sau `test.skip()` ở thân ca vẫn được tính. Lý do: Vitest trên CI từ chối `.only`; `apps/api/test` ở `767d824` không có dạng nào còn lại; bộ đọc cố đoán các dạng này đã qua ba lượt soát vẫn hở. `readCases` không đổi so với `767d824`.
 
 Đã chạy nháp cách đọc này trên kho ở `07d19d0`: 61 mã, 149 tệp, 1,8 giây, không thiếu mã nào.
 
@@ -280,6 +281,7 @@ export function readTestCodes(sourceText, fileName)
 | T06c-11 | Thêm một mã giả vào mảng `*_CODES` mẫu, lần lượt ở từng mảng, có mảng tên `*_WARNING_CODES` | Đúng một lỗi `error-code`, đúng mã và tên mảng |
 | T06c-12a | Mã chỉ có ở: chú thích; đường dẫn `import`; tiêu đề `it`, `describe`, `it.each(…)(…)`, `it.skipIf(…)(…)`; thân `it.skip`, `it.todo`, `it.fails`, `test.fixme`; ca thường trong `describe.skip`; giữa câu văn; `'4222 MÃ'`; mã dài hơn chứa mã đó | Mỗi vị trí một lần thử, lần nào cũng còn lỗi |
 | T06c-12b | Mã ở: thân ca dạng `'MÃ'`; `'422 MÃ'`; `'422 MÃ field=x'`; phần đầu của chuỗi mẫu `` `503 MÃ reason=${x}` ``; bảng `each`; hàm trợ giúp | Mỗi dạng một lần thử, lần nào cũng hết lỗi |
+| T06c-12c | Mã ở: ca cạnh `it.only`; `it.runIf(false)`; `if (false)`; sau `test.skip()` trong thân | Vẫn được tính, đúng giới hạn chấp nhận ở trên |
 | T06c-13 | Hàng đợi: không khai; tệp không có; tiêu đề không có; hai ca trùng tiêu đề; ca bị tắt; ca `it.runIf(false)` | Mỗi trường hợp đúng một lỗi `queue`, `id` là `name`. Ca `describe.skipIf(!HAS_POSTGRES)` thì không lỗi |
 | T06c-14 | Miễn mã đã có ca; miễn mã không tồn tại; khai hàng đợi không còn trong nguồn; lý do trống; lý do không có `#`; lý do `#0` | Mỗi trường hợp đúng một lỗi `exempt-stale` |
 | T06c-15 | Chạy CLI trong thư mục tạm, từng nguồn một: thiếu tệp; rỗng (0 mảng, mảng 0 mã, 0 tệp kiểm thử, 0 hàng đợi); phần tử `...KHAC_CODES`; giá trị hàng đợi là biến; tệp miễn sai JSON, trường lạ, khóa lặp, thiếu `errorCodes`, thiếu `queueCases`, một trong hai là mảng, lý do là số, mục `queueCases` thiếu `title`, có trường lạ, `file` rỗng, chứa `\`, bắt đầu bằng `/`, bắt đầu bằng `./`. Thêm ba ca hai lỗi độc lập: thiếu `job-queue.ts` + một mã lỗi không có ca; 0 tệp kiểm thử + một hàng đợi không có dòng miễn; `--spec` không có + một mã lỗi không có ca | Trường hợp một nguồn: đúng một lỗi, đúng `id` và luật ở bảng trên, thoát 1; `--report` in cùng lỗi, thoát 0. Ca hai lỗi: in đúng cả hai, đúng thứ tự in ở trên |

@@ -1,0 +1,17 @@
+{
+  "errorCodes": {},
+  "queueCases": {
+    "email.process": {
+      "file": "apps/api/test/jobs/boss.test.ts",
+      "title": "T02-01: pg-boss starts on migrated DB, enqueues 1 job and delivers exact { email_id } once"
+    },
+    "email.process.dead": {
+      "file": "apps/api/test/jobs/worker.test.ts",
+      "title": "T03-01: exhausted mail moves via dead-letter to HANG_DOI_TAY/LOI_HE_THONG while another mail still processes"
+    },
+    "email.retention": {
+      "file": "apps/api/test/jobs/boss.test.ts",
+      "title": "T01-09: a job without data runs the handler once and completes"
+    }
+  }
+}

@@ -6,7 +6,8 @@ const APPENDIX_B_HEADING_RE = /^##\s+Phụ lục B\b/;
 const REQUIREMENT_ID_RE = /^FR-([A-Z0-9]+)-\d+[a-z]?$/;
 const PHASE_RE = /^GĐ[3-7]$/;
 const ISSUE_REF_RE = /^#[1-9]\d*$/;
-const VALID_PENDING_PRS = new Set(['06b', '06c']);
+const EXEMPT_ISSUE_RE = /#[1-9]\d*\b/;
+const TEST_CODE_RE = /^(?:\d{3} )?([A-Z][A-Z0-9_]*)(?= |$)/;
 
 const GROUP_ORDER = [
   'm1',
@@ -204,6 +205,7 @@ function parseTestOrDescribeCall(callExpr, sf, sourceText) {
   let off = false;
   let only = false;
   const conditions = [];
+  const paramNodes = [];
 
   for (let i = startIndex; i < steps.length; i++) {
     const step = steps[i];
@@ -223,18 +225,20 @@ function parseTestOrDescribeCall(callExpr, sf, sourceText) {
       } else if (PARAM_MODIFIERS.has(step.name)) {
         if (step.args.length === 0) return null;
         if (isLiteralEmptyArray(step.args[0])) off = true;
+        for (const arg of step.args) paramNodes.push(arg);
       } else {
         return null;
       }
     } else if (step.type === 'tagMod') {
       if (!PARAM_MODIFIERS.has(step.name)) return null;
+      paramNodes.push(step.template);
     } else {
       return null;
     }
   }
 
   const line = sf.getLineAndCharacterOfPosition(root.node.getStart(sf)).line + 1;
-  return { kind, line, callArgs: callExpr.arguments, off, only, conditions };
+  return { kind, line, callArgs: callExpr.arguments, off, only, conditions, paramNodes };
 }
 
 function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
@@ -446,6 +450,151 @@ export function readCases(sourceText, fileName = 'test.ts') {
   });
 }
 
+function isExportedConst(stmt) {
+  return (
+    ts.isVariableStatement(stmt) &&
+    Boolean(stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) &&
+    (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0
+  );
+}
+
+/** Mọi `export const *_CODES`. @returns {{ name: string, codes: string[] }[]} @throws khi có phần tử không phải chuỗi tĩnh */
+export function readErrorCodes(sourceText) {
+  const sf = ts.createSourceFile(
+    'api.ts',
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TS,
+  );
+  const groups = [];
+  for (const stmt of sf.statements) {
+    if (!isExportedConst(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || !decl.name.text.endsWith('_CODES')) continue;
+      const init = unwrapExpr(decl.initializer);
+      if (!init || !ts.isArrayLiteralExpression(init)) {
+        throw new Error(`${decl.name.text} phải là mảng chuỗi tĩnh`);
+      }
+      const codes = [];
+      for (const el of init.elements) {
+        const item = unwrapExpr(el);
+        if (!ts.isStringLiteral(item) && !ts.isNoSubstitutionTemplateLiteral(item)) {
+          throw new Error(`${decl.name.text} chứa phần tử không phải chuỗi tĩnh`);
+        }
+        codes.push(item.text);
+      }
+      groups.push({ name: decl.name.text, codes });
+    }
+  }
+  return groups;
+}
+
+/** Đối tượng `export const QUEUES`. @returns {{ key: string, name: string }[]} @throws khi có giá trị không phải chuỗi tĩnh */
+export function readQueues(sourceText) {
+  const sf = ts.createSourceFile(
+    'job-queue.ts',
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TS,
+  );
+  const queues = [];
+  for (const stmt of sf.statements) {
+    if (!isExportedConst(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || decl.name.text !== 'QUEUES') continue;
+      const init = unwrapExpr(decl.initializer);
+      if (!init || !ts.isObjectLiteralExpression(init)) {
+        throw new Error('QUEUES phải là đối tượng có giá trị chuỗi tĩnh');
+      }
+      for (const prop of init.properties) {
+        if (!ts.isPropertyAssignment(prop)) {
+          throw new Error('QUEUES chỉ được chứa cặp khóa: giá trị chuỗi tĩnh');
+        }
+        if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) {
+          throw new Error('Khóa trong QUEUES phải là tên tĩnh');
+        }
+        const val = unwrapExpr(prop.initializer);
+        if (!ts.isStringLiteral(val) && !ts.isNoSubstitutionTemplateLiteral(val)) {
+          throw new Error(`Giá trị của QUEUES.${prop.name.text} phải là chuỗi tĩnh`);
+        }
+        queues.push({ key: prop.name.text, name: val.text });
+      }
+    }
+  }
+  return queues;
+}
+
+function visitWithoutChild(node, skippedChild, visit) {
+  ts.forEachChild(node, (child) => {
+    if (child !== skippedChild) visit(child);
+  });
+}
+
+/**
+ * Mã lỗi mà tệp kiểm thử nhắc tới. Chỉ xét cú pháp, ở mọi chỗ trong tệp: bỏ đường dẫn nhập, tiêu đề ca và cả lời gọi
+ * mang `skip`, `todo`, `fails`, `fixme` hoặc bảng rỗng. Không đoán ca có chạy hay không (`.only`, điều kiện, `if`).
+ * @returns {Set<string>}
+ */
+export function readTestCodes(sourceText, fileName = 'test.ts') {
+  const normalized = sourceText.replace(/\r\n/g, '\n');
+  const sf = ts.createSourceFile(
+    fileName,
+    normalized,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKindOf(fileName),
+  );
+  const codes = new Set();
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
+      visitWithoutChild(node, node.moduleSpecifier, visit);
+      return;
+    }
+    if (ts.isImportTypeNode(node)) {
+      visitWithoutChild(node, node.argument, visit);
+      return;
+    }
+    if (ts.isExternalModuleReference(node)) {
+      visitWithoutChild(node, node.expression, visit);
+      return;
+    }
+    if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        for (let i = 1; i < node.arguments.length; i++) {
+          visit(node.arguments[i]);
+        }
+        return;
+      }
+      const call = parseTestOrDescribeCall(node, sf, normalized);
+      if (call) {
+        if (call.off) return;
+        for (const paramNode of call.paramNodes) {
+          visit(paramNode);
+        }
+        for (let i = 1; i < node.arguments.length; i++) {
+          visit(node.arguments[i]);
+        }
+        return;
+      }
+    }
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node)
+    ) {
+      const match = TEST_CODE_RE.exec(node.text);
+      if (match) codes.add(match[1]);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return codes;
+}
+
 /** Tìm khóa lặp trong từng đối tượng JSON ở mọi cấp; trả đường dẫn đầy đủ (vd `FR-M1-05.conditions[2].tests`). */
 export function findDuplicateJsonKeys(jsonText) {
   const sf = ts.parseJsonText('traceability.json', jsonText);
@@ -580,335 +729,481 @@ function duplicateErrorIdOf(groups, group, dupPath, fallbackId) {
   return topKey || fallbackId || group;
 }
 
+function isValidTestRef(ref) {
+  return (
+    isPlainObject(ref) &&
+    Object.keys(ref).every((k) => k === 'file' || k === 'title') &&
+    typeof ref.file === 'string' &&
+    ref.file.length > 0 &&
+    !ref.file.includes('\\') &&
+    !ref.file.startsWith('/') &&
+    !ref.file.startsWith('./') &&
+    typeof ref.title === 'string' &&
+    ref.title.length > 0
+  );
+}
+
+/** @returns {{ rule: 'shape', id: 'exempt', message: string } | null} */
+export function checkExemptShape(exempt) {
+  if (!isPlainObject(exempt)) {
+    return {
+      rule: 'shape',
+      id: 'exempt',
+      message: 'Tệp miễn phải là đối tượng JSON gồm hai khóa errorCodes và queueCases.',
+    };
+  }
+  const extraKey = Object.keys(exempt).find((k) => k !== 'errorCodes' && k !== 'queueCases');
+  if (extraKey !== undefined) {
+    return {
+      rule: 'shape',
+      id: 'exempt',
+      message: `Tệp miễn có trường lạ "${extraKey}"; chỉ cho phép errorCodes và queueCases.`,
+    };
+  }
+  if (!isPlainObject(exempt.errorCodes)) {
+    return {
+      rule: 'shape',
+      id: 'exempt',
+      message: 'Trường errorCodes trong tệp miễn phải là đối tượng JSON.',
+    };
+  }
+  if (!isPlainObject(exempt.queueCases)) {
+    return {
+      rule: 'shape',
+      id: 'exempt',
+      message: 'Trường queueCases trong tệp miễn phải là đối tượng JSON.',
+    };
+  }
+  for (const [code, reason] of Object.entries(exempt.errorCodes)) {
+    if (typeof reason !== 'string') {
+      return {
+        rule: 'shape',
+        id: 'exempt',
+        message: `Lý do miễn của mã ${code} trong errorCodes phải là chuỗi.`,
+      };
+    }
+  }
+  for (const [queueName, ref] of Object.entries(exempt.queueCases)) {
+    if (!isValidTestRef(ref)) {
+      return {
+        rule: 'shape',
+        id: 'exempt',
+        message: `Mục queueCases["${queueName}"] phải gồm đúng { file (dùng "/"), title } không rỗng.`,
+      };
+    }
+  }
+  return null;
+}
+
+function caseProblem(ref, casesOf) {
+  const cases = casesOf(ref.file);
+  if (cases === null) {
+    return {
+      rule: 'test-missing',
+      message: `Không tìm thấy tệp kiểm thử "${ref.file}"; kiểm tra lại đường dẫn.`,
+    };
+  }
+
+  const matches = cases.filter((c) => c.title === ref.title);
+  if (matches.length === 0) {
+    const suggestion = closestTitle(ref.title, cases);
+    const hint = suggestion ? ` Gần nhất: "${suggestion}".` : '';
+    return {
+      rule: 'test-missing',
+      message: `Không tìm thấy ca "${ref.title}" trong ${ref.file}.${hint}`,
+    };
+  }
+  if (matches.length > 1) {
+    return {
+      rule: 'test-ambiguous',
+      message: `Có ${matches.length} ca cùng tiêu đề "${ref.title}" trong ${ref.file}; chọn ca khác hoặc đổi tiêu đề cho duy nhất.`,
+    };
+  }
+  const found = matches[0];
+  if (found.state === 'off') {
+    return {
+      rule: 'test-off',
+      message: `Ca "${ref.title}" (${ref.file}:${found.line}) đang bị tắt (skip/todo/fails/fixme/only/mảng rỗng); bật lại hoặc đổi ca.`,
+    };
+  }
+  if (found.state === 'conditional' && !isAllowedCondition(found.condition ?? '')) {
+    return {
+      rule: 'test-condition',
+      message: `Ca "${ref.title}" (${ref.file}:${found.line}) có điều kiện "${found.condition}" ngoài danh sách cho phép hoặc mâu thuẫn.`,
+    };
+  }
+  return null;
+}
+
 /**
- * @param {{ requirements: string[], groups: Record<string, object>, casesOf: (file: string) => ReturnType<typeof readCases> | null, duplicateKeys?: { group: string, id?: string, path?: string }[] }} input
+ * @param {{
+ *   requirements?: string[] | null,
+ *   groups?: Record<string, object>,
+ *   casesOf: (file: string) => ReturnType<typeof readCases> | null,
+ *   duplicateKeys?: { group: string, id?: string, path?: string }[],
+ *   errorCodes?: { name: string, codes: string[] }[],
+ *   testCodes?: Set<string>,
+ *   queues?: { key: string, name: string }[],
+ *   exempt?: { errorCodes: Record<string, string>, queueCases: Record<string, { file: string, title: string }> },
+ * }} input
  * @returns {{ rule: string, id: string, message: string }[]} rỗng là đạt
  */
-export function checkTraceability({ requirements, groups, casesOf, duplicateKeys = [] }) {
+export function checkTraceability({
+  requirements,
+  groups = {},
+  casesOf,
+  duplicateKeys = [],
+  errorCodes,
+  testCodes,
+  queues,
+  exempt,
+}) {
   const errors = [];
-  const reqSet = new Set();
-  const dupSpecReported = new Set();
-
-  for (const reqId of requirements) {
-    if (reqSet.has(reqId)) {
-      if (!dupSpecReported.has(reqId)) {
-        dupSpecReported.add(reqId);
-        errors.push({
-          rule: 'duplicate',
-          id: reqId,
-          message: `Mã yêu cầu ${reqId} bị lặp trong đặc tả; xóa hoặc đổi mã lặp.`,
-        });
-      }
+  let validExempt;
+  if (exempt !== undefined) {
+    const exemptErr = checkExemptShape(exempt);
+    if (exemptErr) {
+      errors.push(exemptErr);
     } else {
-      reqSet.add(reqId);
+      validExempt = exempt;
     }
   }
 
-  for (const item of duplicateKeys) {
-    const dupPath = item.path ?? item.id ?? '';
-    const errId = item.id ?? duplicateErrorIdOf(groups, item.group, dupPath, item.id);
-    errors.push({
-      rule: 'duplicate',
-      id: errId,
-      message: `Khóa lặp tại ${dupPath} trong tệp scripts/traceability/${item.group}.json; giữ một khai báo duy nhất.`,
-    });
-  }
-
-  const groupNames = orderedGroupNames(groups);
-  const locations = new Map();
-  for (const group of groupNames) {
-    const entries = groups[group];
-    if (!isPlainObject(entries)) continue;
-    for (const reqId of Object.keys(entries)) {
-      if (!locations.has(reqId)) locations.set(reqId, []);
-      locations.get(reqId).push(group);
-    }
-  }
-
-  for (const reqId of reqSet) {
-    if (!locations.has(reqId)) {
-      const expected = expectedGroupOf(reqId);
-      errors.push({
-        rule: 'missing',
-        id: reqId,
-        message: `Thiếu ${reqId} trong scripts/traceability/${expected ?? '<nhóm>'}.json; khai báo trạng thái cho mã này.`,
-      });
-    }
-  }
-
-  const dupCrossReported = new Set();
-  const seenConditionIds = new Set();
   const caseCache = new Map();
   const loadCases = (file) => {
     if (!caseCache.has(file)) caseCache.set(file, casesOf(file));
     return caseCache.get(file);
   };
 
-  for (const group of groupNames) {
-    const entries = groups[group];
-    if (!isPlainObject(entries)) {
-      errors.push({
-        rule: 'shape',
-        id: group,
-        message: `Tệp nhóm ${group} phải là đối tượng JSON.`,
-      });
-      continue;
-    }
+  if (Array.isArray(requirements)) {
+    const reqSet = new Set();
+    const dupSpecReported = new Set();
 
-    for (const [reqId, entry] of Object.entries(entries)) {
-      if (!reqSet.has(reqId)) {
-        errors.push({
-          rule: 'unknown',
-          id: reqId,
-          message: `Mã ${reqId} trong ${group}.json không có trong đặc tả; xóa hoặc sửa đúng mã.`,
-        });
-        continue;
-      }
-
-      const locs = locations.get(reqId);
-      if (locs.length > 1) {
-        if (dupCrossReported.has(reqId)) continue;
-        dupCrossReported.add(reqId);
-        errors.push({
-          rule: 'duplicate',
-          id: reqId,
-          message: `Mã ${reqId} xuất hiện ở nhiều tệp (${locs.join(', ')}); chỉ giữ ở ${expectedGroupOf(reqId)}.json.`,
-        });
-      } else {
-        const expected = expectedGroupOf(reqId);
-        if (expected && expected !== group) {
+    for (const reqId of requirements) {
+      if (reqSet.has(reqId)) {
+        if (!dupSpecReported.has(reqId)) {
+          dupSpecReported.add(reqId);
           errors.push({
             rule: 'duplicate',
             id: reqId,
-            message: `Mã ${reqId} đang nằm sai nhóm (${group}.json); chuyển sang ${expected}.json.`,
+            message: `Mã yêu cầu ${reqId} bị lặp trong đặc tả; xóa hoặc đổi mã lặp.`,
           });
         }
+      } else {
+        reqSet.add(reqId);
       }
+    }
 
-      if (!isPlainObject(entry)) {
+    for (const item of duplicateKeys) {
+      const dupPath = item.path ?? item.id ?? '';
+      const errId = item.id ?? duplicateErrorIdOf(groups, item.group, dupPath, item.id);
+      errors.push({
+        rule: 'duplicate',
+        id: errId,
+        message: `Khóa lặp tại ${dupPath} trong tệp scripts/traceability/${item.group}.json; giữ một khai báo duy nhất.`,
+      });
+    }
+
+    const groupNames = orderedGroupNames(groups);
+    const locations = new Map();
+    for (const group of groupNames) {
+      const entries = groups[group];
+      if (!isPlainObject(entries)) continue;
+      for (const reqId of Object.keys(entries)) {
+        if (!locations.has(reqId)) locations.set(reqId, []);
+        locations.get(reqId).push(group);
+      }
+    }
+
+    for (const reqId of reqSet) {
+      if (!locations.has(reqId)) {
+        const expected = expectedGroupOf(reqId);
+        errors.push({
+          rule: 'missing',
+          id: reqId,
+          message: `Thiếu ${reqId} trong scripts/traceability/${expected ?? '<nhóm>'}.json; khai báo trạng thái cho mã này.`,
+        });
+      }
+    }
+
+    const dupCrossReported = new Set();
+    const seenConditionIds = new Set();
+
+    for (const group of groupNames) {
+      const entries = groups[group];
+      if (!isPlainObject(entries)) {
         errors.push({
           rule: 'shape',
-          id: reqId,
-          message: `Giá trị của ${reqId} phải là đối tượng JSON.`,
+          id: group,
+          message: `Tệp nhóm ${group} phải là đối tượng JSON.`,
         });
         continue;
       }
 
-      const { status } = entry;
-      if (status !== 'due' && status !== 'pending' && status !== 'later') {
-        errors.push({
-          rule: 'shape',
-          id: reqId,
-          message: `status của ${reqId} phải là "due", "pending" hoặc "later".`,
-        });
-        continue;
-      }
-
-      const allowedKeys =
-        status === 'due'
-          ? new Set(['status', 'conditions'])
-          : status === 'pending'
-            ? new Set(['status', 'pr'])
-            : new Set(['status', 'phase']);
-
-      const extraKeys = Object.keys(entry).filter((k) => !allowedKeys.has(k));
-      if (extraKeys.length > 0) {
-        errors.push({
-          rule: 'shape',
-          id: reqId,
-          message: `Trường không hợp lệ ở ${reqId}: ${extraKeys.join(', ')}; xóa trường thừa.`,
-        });
-      }
-
-      if (status === 'pending') {
-        if (!VALID_PENDING_PRS.has(entry.pr)) {
+      for (const [reqId, entry] of Object.entries(entries)) {
+        if (!reqSet.has(reqId)) {
           errors.push({
-            rule: 'shape',
+            rule: 'unknown',
             id: reqId,
-            message: `${reqId} ở trạng thái pending cần pr là "06b" hoặc "06c".`,
-          });
-        }
-        continue;
-      }
-
-      if (status === 'later') {
-        if (typeof entry.phase !== 'string' || !PHASE_RE.test(entry.phase)) {
-          errors.push({
-            rule: 'shape',
-            id: reqId,
-            message: `${reqId} ở trạng thái later cần phase từ "GĐ3" đến "GĐ7".`,
-          });
-        }
-        continue;
-      }
-
-      // status === 'due'
-      if (!Array.isArray(entry.conditions) || entry.conditions.length === 0) {
-        errors.push({
-          rule: 'shape',
-          id: reqId,
-          message: `${reqId} ở trạng thái due phải có mảng conditions không rỗng.`,
-        });
-        continue;
-      }
-
-      for (const cond of entry.conditions) {
-        if (!isPlainObject(cond)) {
-          errors.push({
-            rule: 'shape',
-            id: reqId,
-            message: `Mỗi phần tử trong conditions của ${reqId} phải là đối tượng JSON.`,
+            message: `Mã ${reqId} trong ${group}.json không có trong đặc tả; xóa hoặc sửa đúng mã.`,
           });
           continue;
         }
 
-        const validId =
-          typeof cond.id === 'string' &&
-          cond.id.startsWith(`${reqId}.`) &&
-          cond.id.length > reqId.length + 1;
-        const condId = validId ? cond.id : reqId;
-
-        if (!validId) {
+        const locs = locations.get(reqId);
+        if (locs.length > 1) {
+          if (dupCrossReported.has(reqId)) continue;
+          dupCrossReported.add(reqId);
           errors.push({
-            rule: 'shape',
+            rule: 'duplicate',
             id: reqId,
-            message: `Mã điều kiện "${String(cond.id ?? '')}" phải bắt đầu bằng "${reqId}." và có phần đuôi.`,
-          });
-        } else if (seenConditionIds.has(cond.id)) {
-          errors.push({
-            rule: 'shape',
-            id: cond.id,
-            message: `Mã điều kiện ${cond.id} bị lặp; đặt mã duy nhất.`,
+            message: `Mã ${reqId} xuất hiện ở nhiều tệp (${locs.join(', ')}); chỉ giữ ở ${expectedGroupOf(reqId)}.json.`,
           });
         } else {
-          seenConditionIds.add(cond.id);
+          const expected = expectedGroupOf(reqId);
+          if (expected && expected !== group) {
+            errors.push({
+              rule: 'duplicate',
+              id: reqId,
+              message: `Mã ${reqId} đang nằm sai nhóm (${group}.json); chuyển sang ${expected}.json.`,
+            });
+          }
         }
 
-        const condAllowedKeys = new Set(['id', 'text', 'tests', 'gap', 'later']);
-        const condExtra = Object.keys(cond).filter((k) => !condAllowedKeys.has(k));
-        if (condExtra.length > 0) {
+        if (!isPlainObject(entry)) {
           errors.push({
             rule: 'shape',
-            id: condId,
-            message: `Trường lạ trong điều kiện ${condId}: ${condExtra.join(', ')}.`,
-          });
-        }
-
-        if (typeof cond.text !== 'string' || cond.text.trim().length === 0) {
-          errors.push({
-            rule: 'shape',
-            id: condId,
-            message: `Điều kiện ${condId} thiếu câu mô tả text không rỗng.`,
-          });
-        }
-
-        const modes = ['tests', 'gap', 'later'].filter((k) => Object.hasOwn(cond, k));
-        if (modes.length !== 1) {
-          errors.push({
-            rule: 'shape',
-            id: condId,
-            message: `Điều kiện ${condId} phải có đúng một trong ba trường: tests, gap hoặc later.`,
+            id: reqId,
+            message: `Giá trị của ${reqId} phải là đối tượng JSON.`,
           });
           continue;
         }
 
-        const mode = modes[0];
-        if (mode === 'gap') {
-          if (typeof cond.gap !== 'string' || !ISSUE_REF_RE.test(cond.gap)) {
+        const { status } = entry;
+        if (status !== 'due' && status !== 'later') {
+          errors.push({
+            rule: 'shape',
+            id: reqId,
+            message: `status của ${reqId} phải là "due" hoặc "later".`,
+          });
+          continue;
+        }
+
+        const allowedKeys =
+          status === 'due' ? new Set(['status', 'conditions']) : new Set(['status', 'phase']);
+
+        const extraKeys = Object.keys(entry).filter((k) => !allowedKeys.has(k));
+        if (extraKeys.length > 0) {
+          errors.push({
+            rule: 'shape',
+            id: reqId,
+            message: `Trường không hợp lệ ở ${reqId}: ${extraKeys.join(', ')}; xóa trường thừa.`,
+          });
+        }
+
+        if (status === 'later') {
+          if (typeof entry.phase !== 'string' || !PHASE_RE.test(entry.phase)) {
             errors.push({
               rule: 'shape',
-              id: condId,
-              message: `Trường gap của ${condId} phải có dạng #<số issue dương> (không dùng #0).`,
+              id: reqId,
+              message: `${reqId} ở trạng thái later cần phase từ "GĐ3" đến "GĐ7".`,
             });
           }
           continue;
         }
 
-        if (mode === 'later') {
-          if (typeof cond.later !== 'string' || !PHASE_RE.test(cond.later)) {
-            errors.push({
-              rule: 'shape',
-              id: condId,
-              message: `Trường later của ${condId} phải là giai đoạn từ "GĐ3" đến "GĐ7".`,
-            });
-          }
-          continue;
-        }
-
-        // mode === 'tests'
-        if (!Array.isArray(cond.tests) || cond.tests.length === 0) {
+        // status === 'due'
+        if (!Array.isArray(entry.conditions) || entry.conditions.length === 0) {
           errors.push({
             rule: 'shape',
-            id: condId,
-            message: `Trường tests của ${condId} phải là mảng không rỗng.`,
+            id: reqId,
+            message: `${reqId} ở trạng thái due phải có mảng conditions không rỗng.`,
           });
           continue;
         }
 
-        for (const ref of cond.tests) {
-          if (
-            !isPlainObject(ref) ||
-            Object.keys(ref).some((k) => k !== 'file' && k !== 'title') ||
-            typeof ref.file !== 'string' ||
-            ref.file.length === 0 ||
-            ref.file.includes('\\') ||
-            ref.file.startsWith('/') ||
-            ref.file.startsWith('./') ||
-            typeof ref.title !== 'string' ||
-            ref.title.length === 0
-          ) {
+        for (const cond of entry.conditions) {
+          if (!isPlainObject(cond)) {
             errors.push({
               rule: 'shape',
-              id: condId,
-              message: `Mục tests của ${condId} phải gồm đúng { file (dùng "/"), title } không rỗng.`,
+              id: reqId,
+              message: `Mỗi phần tử trong conditions của ${reqId} phải là đối tượng JSON.`,
             });
             continue;
           }
 
-          const cases = loadCases(ref.file);
-          if (cases === null) {
-            errors.push({
-              rule: 'test-missing',
-              id: condId,
-              message: `Không tìm thấy tệp kiểm thử "${ref.file}"; kiểm tra lại đường dẫn.`,
-            });
-            continue;
-          }
+          const validId =
+            typeof cond.id === 'string' &&
+            cond.id.startsWith(`${reqId}.`) &&
+            cond.id.length > reqId.length + 1;
+          const condId = validId ? cond.id : reqId;
 
-          const matches = cases.filter((c) => c.title === ref.title);
-          if (matches.length === 0) {
-            const suggestion = closestTitle(ref.title, cases);
-            const hint = suggestion ? ` Gần nhất: "${suggestion}".` : '';
+          if (!validId) {
             errors.push({
-              rule: 'test-missing',
-              id: condId,
-              message: `Không tìm thấy ca "${ref.title}" trong ${ref.file}.${hint}`,
+              rule: 'shape',
+              id: reqId,
+              message: `Mã điều kiện "${String(cond.id ?? '')}" phải bắt đầu bằng "${reqId}." và có phần đuôi.`,
             });
-          } else if (matches.length > 1) {
+          } else if (seenConditionIds.has(cond.id)) {
             errors.push({
-              rule: 'test-ambiguous',
-              id: condId,
-              message: `Có ${matches.length} ca cùng tiêu đề "${ref.title}" trong ${ref.file}; chọn ca khác hoặc đổi tiêu đề cho duy nhất.`,
+              rule: 'shape',
+              id: cond.id,
+              message: `Mã điều kiện ${cond.id} bị lặp; đặt mã duy nhất.`,
             });
           } else {
-            const found = matches[0];
-            if (found.state === 'off') {
+            seenConditionIds.add(cond.id);
+          }
+
+          const condAllowedKeys = new Set(['id', 'text', 'tests', 'gap', 'later']);
+          const condExtra = Object.keys(cond).filter((k) => !condAllowedKeys.has(k));
+          if (condExtra.length > 0) {
+            errors.push({
+              rule: 'shape',
+              id: condId,
+              message: `Trường lạ trong điều kiện ${condId}: ${condExtra.join(', ')}.`,
+            });
+          }
+
+          if (typeof cond.text !== 'string' || cond.text.trim().length === 0) {
+            errors.push({
+              rule: 'shape',
+              id: condId,
+              message: `Điều kiện ${condId} thiếu câu mô tả text không rỗng.`,
+            });
+          }
+
+          const modes = ['tests', 'gap', 'later'].filter((k) => Object.hasOwn(cond, k));
+          if (modes.length !== 1) {
+            errors.push({
+              rule: 'shape',
+              id: condId,
+              message: `Điều kiện ${condId} phải có đúng một trong ba trường: tests, gap hoặc later.`,
+            });
+            continue;
+          }
+
+          const mode = modes[0];
+          if (mode === 'gap') {
+            if (typeof cond.gap !== 'string' || !ISSUE_REF_RE.test(cond.gap)) {
               errors.push({
-                rule: 'test-off',
+                rule: 'shape',
                 id: condId,
-                message: `Ca "${ref.title}" (${ref.file}:${found.line}) đang bị tắt (skip/todo/fails/fixme/only/mảng rỗng); bật lại hoặc đổi ca.`,
+                message: `Trường gap của ${condId} phải có dạng #<số issue dương> (không dùng #0).`,
               });
-            } else if (found.state === 'conditional') {
-              if (!isAllowedCondition(found.condition ?? '')) {
-                errors.push({
-                  rule: 'test-condition',
-                  id: condId,
-                  message: `Ca "${ref.title}" (${ref.file}:${found.line}) có điều kiện "${found.condition}" ngoài danh sách cho phép hoặc mâu thuẫn.`,
-                });
-              }
+            }
+            continue;
+          }
+
+          if (mode === 'later') {
+            if (typeof cond.later !== 'string' || !PHASE_RE.test(cond.later)) {
+              errors.push({
+                rule: 'shape',
+                id: condId,
+                message: `Trường later của ${condId} phải là giai đoạn từ "GĐ3" đến "GĐ7".`,
+              });
+            }
+            continue;
+          }
+
+          // mode === 'tests'
+          if (!Array.isArray(cond.tests) || cond.tests.length === 0) {
+            errors.push({
+              rule: 'shape',
+              id: condId,
+              message: `Trường tests của ${condId} phải là mảng không rỗng.`,
+            });
+            continue;
+          }
+
+          for (const ref of cond.tests) {
+            if (!isValidTestRef(ref)) {
+              errors.push({
+                rule: 'shape',
+                id: condId,
+                message: `Mục tests của ${condId} phải gồm đúng { file (dùng "/"), title } không rỗng.`,
+              });
+              continue;
+            }
+
+            const problem = caseProblem(ref, loadCases);
+            if (problem) {
+              errors.push({ rule: problem.rule, id: condId, message: problem.message });
             }
           }
         }
+      }
+    }
+  }
+
+  if (errorCodes !== undefined && testCodes !== undefined && validExempt !== undefined) {
+    for (const group of errorCodes) {
+      for (const code of group.codes) {
+        if (!testCodes.has(code) && !Object.hasOwn(validExempt.errorCodes, code)) {
+          errors.push({
+            rule: 'error-code',
+            id: code,
+            message: `Mã lỗi ${code} (${group.name}) chưa xuất hiện trong ca kiểm thử ở apps/api/test/ và chưa có trong danh sách miễn.`,
+          });
+        }
+      }
+    }
+  }
+
+  if (queues !== undefined && validExempt !== undefined) {
+    for (const { name } of queues) {
+      if (!Object.hasOwn(validExempt.queueCases, name)) {
+        errors.push({
+          rule: 'queue',
+          id: name,
+          message: `Hàng đợi "${name}" chưa khai ca kiểm thử pg-boss trong scripts/traceability-exempt.json.`,
+        });
+        continue;
+      }
+      const problem = caseProblem(validExempt.queueCases[name], loadCases);
+      if (problem) {
+        errors.push({
+          rule: 'queue',
+          id: name,
+          message: `Hàng đợi "${name}": ${problem.message}`,
+        });
+      }
+    }
+  }
+
+  if (errorCodes !== undefined && testCodes !== undefined && validExempt !== undefined) {
+    const allCodes = new Set(errorCodes.flatMap((g) => g.codes));
+    for (const [code, reason] of Object.entries(validExempt.errorCodes)) {
+      if (!allCodes.has(code)) {
+        errors.push({
+          rule: 'exempt-stale',
+          id: code,
+          message: `Mã lỗi "${code}" trong danh sách miễn không còn tồn tại trong packages/shared/src/api.ts; xóa dòng miễn thừa.`,
+        });
+      } else if (testCodes.has(code)) {
+        errors.push({
+          rule: 'exempt-stale',
+          id: code,
+          message: `Mã lỗi "${code}" đã có ca kiểm thử ở apps/api/test/; xóa khỏi danh sách miễn.`,
+        });
+      } else if (!EXEMPT_ISSUE_RE.test(reason)) {
+        errors.push({
+          rule: 'exempt-stale',
+          id: code,
+          message: `Lý do miễn mã lỗi "${code}" không được trống và phải có #<số issue dương>.`,
+        });
+      }
+    }
+  }
+
+  if (queues !== undefined && validExempt !== undefined) {
+    const queueNames = new Set(queues.map((q) => q.name));
+    for (const queueName of Object.keys(validExempt.queueCases)) {
+      if (!queueNames.has(queueName)) {
+        errors.push({
+          rule: 'exempt-stale',
+          id: queueName,
+          message: `Hàng đợi "${queueName}" trong danh sách miễn không còn tồn tại trong QUEUES; xóa dòng miễn thừa.`,
+        });
       }
     }
   }
@@ -917,22 +1212,19 @@ export function checkTraceability({ requirements, groups, casesOf, duplicateKeys
 }
 
 /**
- * met, gap: số điều kiện. later: số điều kiện và số yêu cầu `later`. pending: số yêu cầu.
- * @returns {{ group: string, met: number, gap: number, later: number, pending: number }[]}
+ * met, gap: số điều kiện. later: số điều kiện và số yêu cầu `later`.
+ * @returns {{ group: string, met: number, gap: number, later: number }[]}
  */
 export function summarize(groups) {
   return orderedGroupNames(groups).map((group) => {
     let met = 0;
     let gap = 0;
     let later = 0;
-    let pending = 0;
     const entries = groups[group];
     if (isPlainObject(entries)) {
       for (const entry of Object.values(entries)) {
         if (!isPlainObject(entry)) continue;
-        if (entry.status === 'pending') {
-          pending++;
-        } else if (entry.status === 'later') {
+        if (entry.status === 'later') {
           later++;
         } else if (entry.status === 'due' && Array.isArray(entry.conditions)) {
           for (const cond of entry.conditions) {
@@ -944,6 +1236,6 @@ export function summarize(groups) {
         }
       }
     }
-    return { group, met, gap, later, pending };
+    return { group, met, gap, later };
   });
 }

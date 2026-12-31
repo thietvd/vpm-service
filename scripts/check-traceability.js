@@ -3,11 +3,14 @@ import console from 'node:console';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { readCasesOf } from './traceability-files.js';
+import { readApiTestCodes, readCasesOf } from './traceability-files.js';
 import {
+  checkExemptShape,
   checkTraceability,
   findDuplicateJsonKeys,
   orderedGroupNames,
+  readErrorCodes,
+  readQueues,
   readRequirements,
   summarize,
 } from './traceability-rules.js';
@@ -18,24 +21,28 @@ function readArgValue(argv, flag, fallback) {
   return argv[index + 1];
 }
 
+function readRegularFile(fullPath, label) {
+  const st = statSync(fullPath);
+  if (!st.isFile()) {
+    throw new Error(`đường dẫn ${label} không phải tệp thường`);
+  }
+  return readFileSync(fullPath, 'utf8');
+}
+
 const argv = process.argv.slice(2);
 const reportMode = argv.includes('--report');
 const specPath = readArgValue(argv, '--spec', 'docs/dac-ta-he-thong-vpm.md');
 const dataDir = readArgValue(argv, '--dir', 'scripts/traceability');
 
 const rootDir = path.resolve('.');
-const inputErrors = [];
+const sourceErrors = [];
 let requirements = null;
 
 try {
-  const st = statSync(specPath);
-  if (!st.isFile()) {
-    throw new Error('đường dẫn đặc tả không phải tệp thường');
-  }
-  requirements = readRequirements(readFileSync(specPath, 'utf8'));
+  requirements = readRequirements(readRegularFile(specPath, 'đặc tả'));
 } catch (error) {
   const detail = error instanceof Error ? error.message : String(error);
-  inputErrors.push({
+  sourceErrors.push({
     rule: 'input',
     id: 'spec',
     message: `Không đọc được tệp đặc tả "${specPath}": ${detail}`,
@@ -44,7 +51,6 @@ try {
 
 const groups = {};
 const duplicateKeys = [];
-const parseErrors = [];
 
 try {
   const dirStat = statSync(dataDir);
@@ -64,7 +70,7 @@ try {
       raw = readFileSync(fullPath, 'utf8');
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      inputErrors.push({
+      sourceErrors.push({
         rule: 'input',
         id: group,
         message: `Không đọc được tệp ${dataDir}/${name}: ${detail}`,
@@ -78,7 +84,7 @@ try {
       groups[group] = JSON.parse(raw);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      parseErrors.push({
+      sourceErrors.push({
         rule: 'shape',
         id: group,
         message: `Tệp ${dataDir}/${name} sai cú pháp JSON: ${detail}`,
@@ -87,35 +93,127 @@ try {
   }
 } catch (error) {
   const detail = error instanceof Error ? error.message : String(error);
-  inputErrors.push({
+  sourceErrors.push({
     rule: 'input',
     id: 'dir',
     message: `Không đọc được thư mục dữ liệu "${dataDir}": ${detail}`,
   });
 }
 
+let errorCodes;
+try {
+  const apiPath = path.join(rootDir, 'packages', 'shared', 'src', 'api.ts');
+  const parsed = readErrorCodes(readRegularFile(apiPath, 'packages/shared/src/api.ts'));
+  if (parsed.length === 0) {
+    throw new Error('không đọc được mảng *_CODES nào');
+  }
+  const emptyGroup = parsed.find((g) => g.codes.length === 0);
+  if (emptyGroup) {
+    throw new Error(`mảng ${emptyGroup.name} có 0 mã`);
+  }
+  errorCodes = parsed;
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  sourceErrors.push({
+    rule: 'input',
+    id: 'error-codes',
+    message: `Không đọc được danh sách mã lỗi ở packages/shared/src/api.ts: ${detail}`,
+  });
+}
+
+let testCodes;
+try {
+  testCodes = readApiTestCodes(rootDir);
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  sourceErrors.push({
+    rule: 'input',
+    id: 'api-tests',
+    message: `Không đọc được mã lỗi trong apps/api/test: ${detail}`,
+  });
+}
+
+let queues;
+try {
+  const queuePath = path.join(rootDir, 'apps', 'api', 'src', 'jobs', 'job-queue.ts');
+  const parsed = readQueues(readRegularFile(queuePath, 'apps/api/src/jobs/job-queue.ts'));
+  if (parsed.length === 0) {
+    throw new Error('không đọc được hàng đợi nào trong QUEUES');
+  }
+  queues = parsed;
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  sourceErrors.push({
+    rule: 'input',
+    id: 'queues',
+    message: `Không đọc được danh sách hàng đợi ở apps/api/src/jobs/job-queue.ts: ${detail}`,
+  });
+}
+
+let exempt;
+let exemptRaw = null;
+try {
+  const exemptPath = path.join(rootDir, 'scripts', 'traceability-exempt.json');
+  exemptRaw = readRegularFile(exemptPath, 'scripts/traceability-exempt.json');
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  sourceErrors.push({
+    rule: 'input',
+    id: 'exempt',
+    message: `Không đọc được tệp scripts/traceability-exempt.json: ${detail}`,
+  });
+}
+
+if (exemptRaw !== null) {
+  let parsedExempt;
+  try {
+    parsedExempt = JSON.parse(exemptRaw);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    sourceErrors.push({
+      rule: 'shape',
+      id: 'exempt',
+      message: `Tệp scripts/traceability-exempt.json sai cú pháp JSON: ${detail}`,
+    });
+  }
+  if (parsedExempt !== undefined) {
+    for (const dupPath of findDuplicateJsonKeys(exemptRaw)) {
+      sourceErrors.push({
+        rule: 'duplicate',
+        id: 'exempt',
+        message: `Khóa lặp tại ${dupPath} trong tệp scripts/traceability-exempt.json; giữ một khai báo duy nhất.`,
+      });
+    }
+    const shapeErr = checkExemptShape(parsedExempt);
+    if (shapeErr) {
+      sourceErrors.push(shapeErr);
+    } else {
+      exempt = parsedExempt;
+    }
+  }
+}
+
 const casesOf = (file) => readCasesOf(rootDir, file);
 
 if (reportMode) {
-  for (const { id, rule, message } of [...inputErrors, ...parseErrors]) {
+  for (const { id, rule, message } of sourceErrors) {
     console.error(`${id} ${rule} ${message}`);
   }
   const rows = summarize(groups);
-  const totals = { met: 0, gap: 0, later: 0, pending: 0 };
-  console.log('Nhóm   | Đạt | Thiếu | Sau | Chờ');
-  console.log('-------|-----|-------|-----|----');
+  const totals = { met: 0, gap: 0, later: 0 };
+  console.log('Nhóm   | Đạt | Thiếu | Sau');
+  console.log('-------|-----|-------|----');
   for (const row of rows) {
     totals.met += row.met;
     totals.gap += row.gap;
     totals.later += row.later;
-    totals.pending += row.pending;
     console.log(
-      `${row.group.padEnd(6)} | ${String(row.met).padStart(3)} | ${String(row.gap).padStart(5)} | ${String(row.later).padStart(3)} | ${String(row.pending).padStart(3)}`,
+      `${row.group.padEnd(6)} | ${String(row.met).padStart(3)} | ${String(row.gap).padStart(5)} | ${String(row.later).padStart(3)}`,
     );
   }
-  console.log('-------|-----|-------|-----|----');
+  console.log('-------|-----|-------|----');
   console.log(
-    `${'Tổng'.padEnd(6)} | ${String(totals.met).padStart(3)} | ${String(totals.gap).padStart(5)} | ${String(totals.later).padStart(3)} | ${String(totals.pending).padStart(3)}`,
+    `${'Tổng'.padEnd(6)} | ${String(totals.met).padStart(3)} | ${String(totals.gap).padStart(5)} | ${String(totals.later).padStart(3)}`,
   );
 
   const gaps = [];
@@ -137,14 +235,19 @@ if (reportMode) {
     console.log(`- ${item.id} (${item.gap}): ${item.text}`);
   }
 } else {
-  const errors =
-    requirements === null
-      ? [...inputErrors, ...parseErrors]
-      : [
-          ...inputErrors,
-          ...parseErrors,
-          ...checkTraceability({ requirements, groups, casesOf, duplicateKeys }),
-        ];
+  const errors = [
+    ...sourceErrors,
+    ...checkTraceability({
+      requirements,
+      groups,
+      casesOf,
+      duplicateKeys,
+      errorCodes,
+      testCodes,
+      queues,
+      exempt,
+    }),
+  ];
   for (const { id, rule, message } of errors) {
     console.error(`${id} ${rule} ${message}`);
   }
