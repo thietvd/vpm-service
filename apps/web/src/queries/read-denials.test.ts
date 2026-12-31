@@ -350,6 +350,27 @@ describe('read-denials', () => {
       stop();
     });
 
+    it('lần đọc lại sau thử lại bị lỗi 500, màn dựng thêm lần nữa: không tự đọc tiếp', async () => {
+      const { client, place, observer, options, stop } = await openIdle();
+      let failed = 0;
+      observer.setOptions({
+        ...options,
+        retry: false,
+        queryFn: () => {
+          failed += 1;
+          return Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'x'));
+        },
+      });
+      allowReads(client, HASH);
+      resumeReads(client, HASH, place.seen);
+      await settle();
+      expect([failed, client.getQueryState(KEY)?.fetchStatus]).toEqual([1, 'idle']);
+      resumeReads(client, HASH, place.seen);
+      await settle();
+      expect(failed).toBe(1);
+      stop();
+    });
+
     it.each(endings)('$label, nơi đang bật đã tự đọc rồi: không gọi đọc thêm', async ({ end }) => {
       const { client, place, observer, sent, refetch, stop } = await openIdle();
       if (end === 'leave') place.leave();
