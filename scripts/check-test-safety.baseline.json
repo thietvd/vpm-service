@@ -56,27 +56,6 @@
     "count": 1
   },
   {
-    "file": "apps/web/e2e/ktv.spec.ts",
-    "rule": "fixed-wait",
-    "hash": "be8bea71a4b050e29e2655000b1aeacde3712221c646c51ec5ee58281f867cd0",
-    "snippet": "setTimeout ( r , 250 )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/e2e/login.spec.ts",
-    "rule": "password-fill",
-    "hash": "ace470eb3b8b15423d07804e6186c155a02fcbedf28660e5a45f9db2c27da833",
-    "snippet": "getByLabel ( … , { exact : true } ) . fill ( … )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/e2e/ngon-ngu-mau.spec.ts",
-    "rule": "password-fill",
-    "hash": "a7540874b152f66d7b51071f981c452d2304c54774723fa6eba7185a10f9e2d5",
-    "snippet": "getByLabel ( … , { exact : true } ) . fill ( … )",
-    "count": 1
-  },
-  {
     "file": "apps/web/e2e/real/fixture.ts",
     "rule": "fixed-wait",
     "hash": "c2c24c9db855b8e7c64497c192b7ccfd94a419029b31b473d6113b713df9660c",
@@ -88,27 +67,6 @@
     "rule": "fixed-wait",
     "hash": "f229ce33b9ed31de1506d79d6af0db882777cc1640a7e267cb11629a1a2d847f",
     "snippet": "setTimeout ( resolve , 100 )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/e2e/real/teams.spec.ts",
-    "rule": "unsafe-safe-message",
-    "hash": "b1b1c84b07a5157ece6689a24aaea6343b1dfc65878ceab671fe9d70471f12dd",
-    "snippet": "expectSafe ( allMatch , … )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/e2e/real/teams.spec.ts",
-    "rule": "unsafe-safe-message",
-    "hash": "c441f0e4f2bc5be8952695b5d6099b434d8eef9c825be3c1e3e733f998821363",
-    "snippet": "expectSafe ( searchFontPx > = 16 , … , )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/e2e/real/teams.spec.ts",
-    "rule": "unsafe-safe-message",
-    "hash": "148e683b957b01d78f3c8a16bed8f20c2782284d382b47207e88fa05273778ac",
-    "snippet": "expectSafe ( minInputFontPx > = 16 , … , )",
     "count": 1
   },
   {
@@ -147,122 +105,10 @@
     "count": 1
   },
   {
-    "file": "apps/web/src/pages/AccountPage.test.tsx",
-    "rule": "fixed-wait",
-    "hash": "4eeb611f3480d39d094dff1d550e0459009043b8c14d6784f5b347237cc447c8",
-    "snippet": "setTimeout ( r , 30 )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/session/SessionProvider.test.tsx",
-    "rule": "fixed-wait",
-    "hash": "4eeb611f3480d39d094dff1d550e0459009043b8c14d6784f5b347237cc447c8",
-    "snippet": "setTimeout ( r , 30 )",
-    "count": 4
-  },
-  {
-    "file": "apps/web/src/session/SessionProvider.test.tsx",
-    "rule": "fixed-wait",
-    "hash": "2dba69674e8de6de79e7316ff4d76fca3557b49abb3450ccfa7d80b1df6ed3c3",
-    "snippet": "setTimeout ( r , 20 )",
-    "count": 4
-  },
-  {
     "file": "apps/web/test/build-no-mock.test.ts",
     "rule": "sensitive-expect",
     "hash": "56e75c81d9992dc69f55253415a3da85afbbca7b02a17b4d5c23cd36c83fb1cf",
     "snippet": "expect ( hits ) . toEqual ( expect . arrayContaining ( [ { file : … , token : … } , { file : … , token : … } , { file : … , token : … } , ] ) , )",
     "count": 1
-  },
-  {
-    "file": "packages/api-client/test/audit.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "808ccbce291ed8bacf9dee5f947996659dedf40e7bc303b52d3c86440e2989e5",
-    "snippet": "expect ( res . items [ 0 ] ?. old_value ) . toBe ( … )",
-    "count": 1
-  },
-  {
-    "file": "packages/api-client/test/auth.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "f2a2a9bd8c128d52d7caf45a93353695b3b9a79275916550edb1463bd38575d7",
-    "snippet": "expect ( login ( http , { username : … , password : … } ) , ) . rejects . toMatchObject ( { status : 401 , code : … , } )",
-    "count": 1
-  },
-  {
-    "file": "packages/api-client/test/auth.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "e9694ceaaf56c3105be3ea8f1c41eb96449661e9796d86fbec4d88260eb220c8",
-    "snippet": "expect ( changePassword ( http , { current_password : … , new_password : … } ) , ) . rejects . toMatchObject ( { status : 422 , code : … } )",
-    "count": 1
-  },
-  {
-    "file": "packages/api-client/test/auth.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "5404df5670a6f6369a80745dd4afa80ed28b6faec770644e69d67b1b7e11792e",
-    "snippet": "expect ( changePassword ( http , { current_password : … , new_password : … } ) , ) . rejects . toMatchObject ( { status : 422 , code : … , details : { reason : ",
-    "count": 1
-  },
-  {
-    "file": "packages/api-client/test/auth.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "0b441815faf6ca893a9b051445c672ced3ad48196a09b0c8543830cc5074e24e",
-    "snippet": "expect ( changePassword ( http , { current_password : … , new_password : … } ) , ) . rejects . toMatchObject ( { status : 422 , code : … } )",
-    "count": 1
-  },
-  {
-    "file": "packages/api-client/test/http.test.ts",
-    "rule": "request-header-expect",
-    "hash": "4569ab7c832425454cc50cc3fb21e92fcfcdb4d7cbb461c378f798ce5cb69000",
-    "snippet": "expect ( postHeaders . get ( … ) ) . toBe ( … )",
-    "count": 1
-  },
-  {
-    "file": "packages/api-client/test/http.test.ts",
-    "rule": "request-header-expect",
-    "hash": "f74e8a389a8b8f135648327e3de3a6c42236f6aec685aca082d07dc7d5e0892b",
-    "snippet": "expect ( getHeaders . get ( … ) ) . toBeNull ( )",
-    "count": 1
-  },
-  {
-    "file": "packages/api-client/test/http.test.ts",
-    "rule": "request-header-expect",
-    "hash": "9f428e0a65c85761e3471ece7e5e0830ff4e973da79b7b30c62494601de05137",
-    "snippet": "expect ( loginHeaders . get ( … ) ) . toBeNull ( )",
-    "count": 2
-  },
-  {
-    "file": "packages/api-client/test/http.test.ts",
-    "rule": "request-header-expect",
-    "hash": "57a0d78e2d31c0ac1910a7bdf0b46f045abaf5471535684b2f41e297a9f50d68",
-    "snippet": "expect ( otherHeaders . get ( … ) ) . toBe ( … )",
-    "count": 1
-  },
-  {
-    "file": "packages/shared/test/auth-settings.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "ab36f09d17c067f738935fe6d384381264db890ba7502a520baa391f448e1587",
-    "snippet": "expect ( loginSchema . parse ( { username : … , password : … } ) ) . toEqual ( { username : … , password : … , } )",
-    "count": 1
-  },
-  {
-    "file": "packages/shared/test/auth-settings.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "8b5e4985dc9eefb000733865c051ec28404595edb87890eb0e400b792900e0f4",
-    "snippet": "expect ( changePasswordSchema . parse ( { current_password : … , new_password : … } ) ) . toEqual ( { current_password : … , new_password : … , } )",
-    "count": 1
-  },
-  {
-    "file": "packages/shared/test/auth-settings.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "0d4d3630abc8e66c3ea76fc00ed6d11aadf865002f4f2ddfcb872ea144f7acf7",
-    "snippet": "expect ( changePasswordSchema . parse ( { current_password : … , new_password : … . repeat ( 129 ) } ) , ) . toEqual ( { current_password : … , new_password : …",
-    "count": 1
-  },
-  {
-    "file": "packages/ticket-rules/test/signatures.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "210395eb6d154c1e33a667223777fe3f80ef873490193338a0bc3892faf03c77",
-    "snippet": "expect ( input ) . toEqual ( snapshot )",
-    "count": 3
   }
 ]
