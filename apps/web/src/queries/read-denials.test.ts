@@ -287,6 +287,35 @@ describe('subscribeRefusals', () => {
         true,
       ]);
     });
+
+    it.each([403, 404])(
+      'không nơi nào khai `watchDenial` và không observer nào (%s): xử lý rồi phát lại đúng cặp truy vấn và lỗi thì dọn kèm và nơi nghe mỗi thứ đúng một lần',
+      (status) => {
+        const client = createTestQueryClient();
+        const { heard } = listen(client);
+        const cleaned: number[] = [];
+        const onRefused = ({ status: code }: ApiRequestError) => cleaned.push(code);
+        const query = build(client);
+        expect(query.getObserversCount()).toBe(0);
+        const error = denied(status);
+        settleRefusal(client, query, error, onRefused);
+        expect([
+          cleaned,
+          heard,
+          readDenial(client, HASH),
+          client.getQueryCache().find({ queryKey: KEY }),
+        ]).toEqual([[status], [['a', status]], null, undefined]);
+        emit(client, query, error);
+        emit(client, query, error);
+        settleRefusal(client, query, error, onRefused);
+        expect([
+          cleaned,
+          heard,
+          readDenial(client, HASH),
+          client.getQueryCache().find({ queryKey: KEY }),
+        ]).toEqual([[status], [['a', status]], null, undefined]);
+      },
+    );
   });
 });
 
