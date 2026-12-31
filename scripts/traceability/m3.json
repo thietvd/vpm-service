@@ -1,12 +1,1489 @@
 {
-  "FR-M3-01": { "status": "pending", "pr": "06b" },
-  "FR-M3-02": { "status": "pending", "pr": "06b" },
-  "FR-M3-03": { "status": "pending", "pr": "06b" },
-  "FR-M3-04": { "status": "pending", "pr": "06b" },
-  "FR-M3-05": { "status": "pending", "pr": "06b" },
-  "FR-M3-06": { "status": "pending", "pr": "06b" },
-  "FR-M3-07": { "status": "pending", "pr": "06b" },
-  "FR-M3-08": { "status": "pending", "pr": "06b" },
-  "FR-M3-09": { "status": "pending", "pr": "06b" },
-  "FR-M3-10": { "status": "later", "phase": "GĐ4" }
+  "FR-M3-01": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-01.create",
+        "text": "Tạo máy, đọc lại đúng các trường mục 6.3, có nhật ký; terminal_no giữ số 0 đầu, rỗng thành trống",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "validates required fields, strict schema, references, catalog codes, and text normalization on POST"
+          },
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-06: a deactivated $group code is refused for a new record but kept by an old $record"
+          },
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "matches exact string (preserving leading zeros), trims whitespace, rejects invalid no_type, and returns strict 5.3.1 fields"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "exposes price fields only to equipment.view_sensitive on WEB and never exposes bios_password_enc"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E3: tạo máy trên màn có mức SLA, sửa về chưa có mức SLA; trùng S/N báo tại ô"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.required",
+        "text": "Thiếu S/N hoặc thiếu trạm khi tạo máy (POST /equipment) thì từ chối với 400 VALIDATION_FAILED",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "validates required fields, strict schema, references, catalog codes, and text normalization on POST"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.required-type-customer",
+        "text": "Thiếu loại máy (equipment_type) hoặc thiếu khách hàng (customer_id) khi tạo máy (POST /equipment) thì từ chối với 400 VALIDATION_FAILED, không ghi",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-01.nullable",
+        "text": "Trống trạng thái, chi nhánh, mức SLA vẫn lưu được (D47, D48)",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "validates required fields, strict schema, references, catalog codes, and text normalization on POST"
+          },
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "classifies IN_USE vs SUSPENDED_SERVICE vs NULL status, nullable branch/sla, and NHIEU_KET_QUA"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "handles nullable fields, blank branch_name on create/update, update preservation, single-pass normalize, and bios/price limits"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.unique-serial",
+        "text": "S/N trùng bị từ chối khi tạo với 409, khi sửa trên màn (báo tại ô Số S/N), và khi gửi hai yêu cầu tạo cùng lúc trên cùng phiên",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "validates required fields, strict schema, references, catalog codes, and text normalization on POST"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "handles concurrent duplicate POST /equipment with same serial_no: one 201 and one 409"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E3: tạo máy trên màn có mức SLA, sửa về chưa có mức SLA; trùng S/N báo tại ô"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.unique-serial-concurrent-sessions",
+        "text": "Hai phiên độc lập gửi POST /equipment trùng serial_no cùng lúc: một 201, một 409 CONFLICT, CSDL chỉ có một máy",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-01.edit",
+        "text": "Sửa ghi đúng dòng nhật ký theo trường; không đổi gì thì không có nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "PUT /equipment/{id} does full replacement, writes exact audit_log rows, and skips audit when unchanged"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.stale",
+        "text": "Lưu sau nhận 409 STALE_VERSION, bản trước còn nguyên",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/record-version.e2e.test.ts",
+            "title": "13V-1, 13V-2, 13V-9: starts at 1, bumps to 2, needs base_version, rejects a second edit from 1"
+          },
+          {
+            "file": "apps/api/test/m3/record-version.e2e.test.ts",
+            "title": "13V-3: two concurrent PUTs from one version give one 200 and one 409"
+          },
+          {
+            "file": "apps/api/test/m3/record-version.e2e.test.ts",
+            "title": "T03-05: PUT /equipment/:id1 waits while Excel import holds the row lock, then returns 409 STALE_VERSION"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.write-permission",
+        "text": "Không có equipment.manage thì POST /equipment và PUT /equipment/:id trả 403",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "COORD scoped to HN inherits HN-1, hides HCM across list/detail/sub-resources/lookup, and cannot POST equipment"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E5: COORD gắn hai liên hệ, gỡ một; không có nút sửa máy và PUT máy trả 403"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.write-permission-unchanged",
+        "text": "Gọi POST/PUT /equipment khi thiếu equipment.manage bị 403 và không tạo hay làm đổi bản ghi thiết bị",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-01.read-permission",
+        "text": "Không có equipment.view thì danh sách, chi tiết và bốn API đọc bảng con của máy (modules, contacts, log, tickets) trả 403",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "narrow-scope equipment.manage user cannot create in HCM, move HN-1 to HCM, or update HCM (all 404)"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-1: thiếu equipment.view thì vào thẳng địa chỉ cũng không gọi danh sách"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.scope",
+        "text": "Máy ngoài phạm vi trạm: đọc, sửa trả 404 như máy không có, phiên bản máy không đổi; tạo máy ở trạm ngoài phạm vi trả 404; chuyển máy sang trạm ngoài phạm vi trả 404, phiên bản máy không đổi; mất trạm giữa lúc sửa cũng trả 404, không ghi nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "COORD scoped to HN inherits HN-1, hides HCM across list/detail/sub-resources/lookup, and cannot POST equipment"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "narrow-scope equipment.manage user cannot create in HCM, move HN-1 to HCM, or update HCM (all 404)"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "Fix 7: applies station scope inside SELECT ... FOR UPDATE on PUT /equipment/{id} and PUT /equipment/{id}/contacts"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E2 [Hồi quy]: người của trạm A có đủ quyền thì máy của trạm B trả 404 ở màn và mọi API"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E4 [Hồi quy]: máy chủ từ chối trạm ngoài phạm vi, chi nhánh khác khách, mức ngừng dùng, đổi khách khi còn liên hệ"
+          },
+          {
+            "file": "apps/api/test/m3/writer-verification.e2e.test.ts",
+            "title": "revoke-first (station scope removed): PUT /equipment/:id blocks on user lock, then rejects 404 with zero mutation/audit"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.scope-create-unchanged",
+        "text": "Tạo máy ở trạm ngoài phạm vi trạm bị 404 thì không thêm máy và không ghi nhật ký",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-01.sensitive-read",
+        "text": "Bốn giá và BIOS chỉ trả cho người có quyền ở phiên WEB; xem BIOS có nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "exposes price fields only to equipment.view_sensitive on WEB and never exposes bios_password_enc"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "GET /equipment/{id}/bios-password enforces view_sensitive & scope, returns verbatim password, and writes exact BIOS_PASSWORD_VIEWED audit row"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "việc 35 (APP -> opposite web header): APP session blocks prices, BIOS, and sensitive writes while masking /log & /audit and logging source=APP"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E9 [Hồi quy]: COORD, WEB thiếu quyền nhạy cảm và APP không nhận giá, không đọc hay ghi được trường nhạy cảm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.sensitive-write-deny",
+        "text": "Thiếu equipment.view_sensitive, hoặc ở phiên APP dù có quyền, mà gửi giá hay BIOS (kể cả null) thì 403 và 0 dòng nhật ký; ở phiên APP: POST không tạo máy, PUT không đổi bản ghi CSDL; ở phiên WEB: PUT bị từ chối thì bốn giá và BIOS gốc còn nguyên",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "việc 35 (APP -> opposite web header): APP session blocks prices, BIOS, and sensitive writes while masking /log & /audit and logging source=APP"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "Điểm 2 & Fix 9: equipment.manage without view_sensitive preserves prices/BIOS when omitted and gets 403 even when sending null"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E9 [Hồi quy]: COORD, WEB thiếu quyền nhạy cảm và APP không nhận giá, không đọc hay ghi được trường nhạy cảm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.sensitive-write-deny-web-unchanged",
+        "text": "Phiên WEB thiếu equipment.view_sensitive gửi giá hoặc BIOS (kể cả null): POST /equipment không tạo máy; PUT không đổi trường nào khác và không tăng phiên bản của bản ghi trong CSDL",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-01.sensitive-write-allow",
+        "text": "Người có quyền ở phiên WEB ghi được, gửi null thì xóa; không gửi thì giữ nguyên",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "việc 35 (WEB -> opposite app header & omitted): WEB sessions keep all 4 prices, BIOS, unmasked /log & /audit, and source=WEB"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "13V-10: ADMIN omitting prices keeps them, null clears only the price that was sent"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "handles bios_password omit, change, clear by null and empty string with exact audit_log and zero plaintext/ciphertext leakage (Fix 5 & Fix 9)"
+          },
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-06: a deactivated $group code is refused for a new record but kept by an old $record"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E6: sửa máy trên màn giữ nguyên giá và BIOS, màn không hiện giá, chỉ nhật ký có giá theo quyền"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.bios-encrypted",
+        "text": "Hàm mã hóa bí mật cho bản mã giải lại đúng, mỗi lần một bản mã khác; cột bios_password_enc có giá trị khi đặt BIOS và người có quyền đọc lại đúng nguyên văn; nhật ký không chứa bản rõ hay bản mã, chi tiết máy không trả khóa BIOS",
+        "tests": [
+          {
+            "file": "apps/api/test/crypto.test.ts",
+            "title": "encrypts and decrypts verbatim UTF-8 strings including leading quotes and spaces"
+          },
+          {
+            "file": "apps/api/test/crypto.test.ts",
+            "title": "produces different ciphertexts for the same plaintext (random IV)"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "exposes price fields only to equipment.view_sensitive on WEB and never exposes bios_password_enc"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "GET /equipment/{id}/bios-password enforces view_sensitive & scope, returns verbatim password, and writes exact BIOS_PASSWORD_VIEWED audit row"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "handles bios_password omit, change, clear by null and empty string with exact audit_log and zero plaintext/ciphertext leakage (Fix 5 & Fix 9)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-01.bios-stored-ciphertext",
+        "text": "Sau khi đặt BIOS, cột bios_password_enc trong CSDL không chứa bản rõ của mật khẩu",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-01.excel-many",
+        "text": "Thêm hàng loạt qua Excel",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E3: S/N là ô số bị báo đúng dòng, chế độ dừng thì khóa, chế độ bỏ dòng lỗi tạo đúng hai máy"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M3-02": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-02.serial",
+        "text": "Lọc theo số S/N ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.terminal",
+        "text": "Lọc theo Terminal No. ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.type",
+        "text": "Lọc theo loại máy ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.line",
+        "text": "Lọc theo dòng máy ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.station",
+        "text": "Lọc theo trạm ra đúng tập máy khớp, không có máy không khớp; trạm cha gồm máy của trạm con, cháu trong phạm vi người gọi",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "list: parent station returns machines of parent, children and grandchildren with correct total and page 2"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "list: leaf station returns only its own machines, not siblings or ancestors"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "list: caller scoped to a child station filtering by the parent sees only machines in own scope"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "list: station outside caller scope returns 0 rows"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E10 [Hồi quy]: lọc một trạm gồm cả máy của trạm con, cháu"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.customer",
+        "text": "Lọc theo khách hàng ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.branch",
+        "text": "Lọc theo chi nhánh ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.status",
+        "text": "Lọc theo trạng thái thiết bị: IN_USE ra đúng tập máy khớp, không có máy không khớp; DEMO không có máy nào thì danh sách rỗng",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.status-all-eight",
+        "text": "Lọc theo từng trạng thái trong tám trạng thái thiết bị, mỗi trạng thái có máy, trả đúng tập máy",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-02.service-status",
+        "text": "Lọc theo trạng thái dịch vụ IN_SERVICE ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.service-status-others",
+        "text": "Lọc theo từng trạng thái dịch vụ còn lại trả đúng tập máy",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-02.has-modules",
+        "text": "Lọc theo có cấu hình module hay không (đủ cả có và không) ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.has-sla",
+        "text": "Lọc theo có mức SLA hay không (đủ cả có và không) ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.contract",
+        "text": "Lọc theo số hợp đồng ra đúng tập máy khớp, không có máy không khớp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.combine",
+        "text": "Nhiều bộ lọc cùng lúc lấy phần giao",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "list: parent station combines with another filter"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E2: từng lọc, tổ hợp VTM với chưa có SLA và ca rỗng ra đúng tập máy"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-02.scope-paging",
+        "text": "Tổng số và các trang chỉ tính máy trong phạm vi trạm",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "list: parent station returns machines of parent, children and grandchildren with correct total and page 2"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "list: caller scoped to a child station filtering by the parent sees only machines in own scope"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E1 [Hồi quy]: người của trạm cha thấy đủ máy của trạm con, cháu qua hai trang"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M3-03": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-03.overwrite",
+        "text": "Ô có giá trị ghi đè phần đang có, kể cả phần người khác vừa sửa; ô trống giữ nguyên",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "handles nullable fields, blank branch_name on create/update, update preservation, single-pass normalize, and bios/price limits"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E15 [Hồi quy]: người khác sửa máy sau khi chạy thử thì ô có giá trị ghi đè, ô trống giữ phần vừa sửa"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.version",
+        "text": "Nhập thiết bị có đổi dữ liệu thì tăng phiên bản máy; không đổi, hoặc nhập module, liên hệ thì không tăng",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/record-version.e2e.test.ts",
+            "title": "13V-6: importing equipment bumps the version only on a real change, other imports never do"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.permission",
+        "text": "Ba API nhập và ba tệp mẫu đòi đúng quyền equipment.manage; thiếu thì trả 403",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "enforces equipment.manage, customer.manage for create_missing_branches, and sensitive field permissions (incl. APP source)"
+          },
+          {
+            "file": "apps/web/e2e/real/excel-export.spec.ts",
+            "title": "14-E7 [Hồi quy]: COORD xuất đúng các máy đang lọc trong phạm vi, không có giá và BIOS"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.permission-unchanged",
+        "text": "Gọi cả ba API nhập với dry_run=false khi thiếu equipment.manage bị 403 và không ghi vào bảng nào",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-03.sensitive",
+        "text": "Cột giá, BIOS: thiếu quyền ở phiên WEB hoặc ở phiên APP thì 403, không tạo máy mới (và ở phiên APP không làm đổi máy đang có); người có quyền ở phiên WEB để ô giá trống thì giữ nguyên giá",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "enforces equipment.manage, customer.manage for create_missing_branches, and sensitive field permissions (incl. APP source)"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "việc 35 (APP -> opposite web header): APP ADMIN sending X-VPM-Client: web gets 403 on sensitive import columns (zero DB/audit writes) and preserves exact prices & BIOS when omitted (source=APP)"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E9: giá nhập bằng Excel còn nguyên sau khi sửa máy trên màn, xuất ra đúng, ô giá trống không xóa giá"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E11: thiếu quyền thì chạy thử và nhập thật đều 403, trên màn có câu riêng và giữ nguyên các ô"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.sensitive-web-existing-unchanged",
+        "text": "Phiên WEB thiếu equipment.view_sensitive nhập tệp có cột giá/BIOS cho máy đang tồn tại: 403 và giữ nguyên giá/BIOS hiện có cùng nhật ký",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-03.sensitive-bios-blank",
+        "text": "Người có quyền xem nhạy cảm ở phiên WEB nhập tệp có cột bios_password nhưng ô trống thì giữ nguyên mật khẩu BIOS đang có",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-03.audit",
+        "text": "Nhập thật ghi nhật ký từng máy, module, liên hệ đã đổi; chạy thử không ghi",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "handles nullable fields, blank branch_name on create/update, update preservation, single-pass normalize, and bios/price limits"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error"
+          },
+          {
+            "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+            "title": "replaces all modules per equipment, writes exact remove/add audit_log rows, supports >50 modules, and skips whole equipment on VALID_ONLY errors"
+          },
+          {
+            "file": "apps/api/test/m3/import-contacts.e2e.test.ts",
+            "title": "reuses matching contact by normalized name + digitsOnly phone, creates missing, preserves old links, rejects missing mobile_phone and REF_AMBIGUOUS"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.confirm-overwrite",
+        "text": "Hộp xác nhận nói rõ việc ghi đè, đủ hai ngôn ngữ",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/excel/ExcelImportPage.test.tsx",
+            "title": "14-N11: hộp xác nhận của loại %s đủ thông tin, câu riêng ở cả hai ngôn ngữ"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.branch-create",
+        "text": "Chỉ tạo chi nhánh thiếu khi bật tùy chọn và có customer.manage; tên trống thì không tạo; thiếu loại thì lưu trống",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "enforces equipment.manage, customer.manage for create_missing_branches, and sensitive field permissions (incl. APP source)"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "handles nullable fields, blank branch_name on create/update, update preservation, single-pass normalize, and bios/price limits"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "D52: matches existing customer-scoped branch without warning, detects REF_AMBIGUOUS, creates missing branches per (customer, name), and validates branch_type catalog codes"
+          },
+          {
+            "file": "apps/api/test/m3/import-writer-verification.e2e.test.ts",
+            "title": "revoke-first (revoking conditional customer.manage during POST /equipment/import with create_missing_branches=true): blocks on role lock, returns 403 (NOT 500) with zero writes/audit"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.branch-match",
+        "text": "Khớp theo khách hàng và tên đã chuẩn hóa, không phân biệt hoa thường; có rồi thì dùng lại; các dòng viết cùng một tên mới khác nhau ở hoa thường, dấu nháy đơn đầu chỉ tạo một chi nhánh",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "D52: matches existing customer-scoped branch without warning, detects REF_AMBIGUOUS, creates missing branches per (customer, name), and validates branch_type catalog codes"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E4: hai dòng cùng chi nhánh mới chỉ tạo một chi nhánh, lấy địa chỉ của dòng đầu"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca gộp D52: merges branch_address & branch_type independently by ascending Excel row order and emits BRANCH_VALUE_MISMATCH warnings"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.branch-merge",
+        "text": "Địa chỉ, loại lấy riêng từ dòng đầu có giá trị; giá trị khác chỉ cảnh báo",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca gộp D52: merges branch_address & branch_type independently by ascending Excel row order and emits BRANCH_VALUE_MISMATCH warnings"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca gộp D52 (swapped rows): chooses first non-empty values after swapping row 2 & row 5"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.branch-concurrent",
+        "text": "Hai lượt nhập cùng lúc chỉ tạo một chi nhánh",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-writer-verification.e2e.test.ts",
+            "title": "T04-02: two equipment imports with new machines of one customer create a missing branch once"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.dry-run",
+        "text": "Chạy thử không ghi gì; cả chạy thử và nhập thật đều trả danh sách chi nhánh sẽ tạo hoặc đã tạo và cảnh báo",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca gộp D52: merges branch_address & branch_type independently by ascending Excel row order and emits BRANCH_VALUE_MISMATCH warnings"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E4: hai dòng cùng chi nhánh mới chỉ tạo một chi nhánh, lấy địa chỉ của dòng đầu"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.modules-one-level",
+        "text": "Nhập module một cấp, nhận tệp xuất của iService, serial trống được (D53)",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+            "title": "imports iService Export Modules Inquiry format (row 1 Model, 10 headers, row 3 data, serial_no & parent_id NULL)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.modules-replace",
+        "text": "Nhập thay toàn bộ module cũ của máy có trong tệp bằng đúng các module trong tệp, nhật ký ghi đủ dòng gỡ và dòng thêm",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+            "title": "replaces all modules per equipment, writes exact remove/add audit_log rows, supports >50 modules, and skips whole equipment on VALID_ONLY errors"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E5 [Hồi quy]: máy có một dòng module lỗi thì giữ nguyên, máy kia thay toàn bộ module"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.modules-replace-blank-others",
+        "text": "Module cũ đang có mô tả, hãng, số S/N mà ô trong tệp trống thì sau khi nhập các trường đó trống; máy có module nhưng không có trong tệp giữ nguyên toàn bộ module",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-03.modules-confirm",
+        "text": "Hộp xác nhận nói rõ thay toàn bộ cấu hình, đủ hai ngôn ngữ",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/excel/ExcelImportPage.test.tsx",
+            "title": "14-N4: module: cảnh báo hiện trước khi chọn tệp, chưa xác nhận đủ thì không gửi được"
+          },
+          {
+            "file": "apps/web/src/pages/excel/ExcelImportPage.test.tsx",
+            "title": "14-N11: hộp xác nhận của loại %s đủ thông tin, câu riêng ở cả hai ngôn ngữ"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.modules-skip-machine",
+        "text": "Chỉ nhập dòng hợp lệ: máy có một dòng lỗi thì bỏ cả máy",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+            "title": "replaces all modules per equipment, writes exact remove/add audit_log rows, supports >50 modules, and skips whole equipment on VALID_ONLY errors"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E5 [Hồi quy]: máy có một dòng module lỗi thì giữ nguyên, máy kia thay toàn bộ module"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.contacts",
+        "text": "Nhập liên hệ: dùng lại liên hệ trùng, tạo mới liên hệ thiếu, giữ liên kết cũ",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-contacts.e2e.test.ts",
+            "title": "reuses matching contact by normalized name + digitsOnly phone, creates missing, preserves old links, rejects missing mobile_phone and REF_AMBIGUOUS"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E10 [Hồi quy]: nhập liên hệ giữ liên kết cũ, nhập lại không tạo thêm, máy ngoài phạm vi báo như máy không có"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.contacts-concurrent",
+        "text": "Hai lượt nhập cùng lúc không tạo trùng liên hệ",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-writer-verification.e2e.test.ts",
+            "title": "T04-01: two contact imports for two machines of one customer create a new contact once"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.scope-equipment",
+        "text": "Nhập thiết bị: máy đã có ở trạm ngoài phạm vi báo đúng một lỗi OUT_OF_SCOPE tại serial_no, không ghi",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "validates missing equipment_type on create, >200 char branch_name, duplicate S/N in file, missing customer, scope, SLA, and Task 7 cross-entity rules"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.scope-equipment-station",
+        "text": "Nhập thiết bị: cập nhật máy trong phạm vi sang trạm ngoài phạm vi báo OUT_OF_SCOPE tại station_name, không ghi; tạo máy mới ở trạm ngoài phạm vi báo OUT_OF_SCOPE, không ghi máy, không ghi nhật ký",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "validates missing equipment_type on create, >200 char branch_name, duplicate S/N in file, missing customer, scope, SLA, and Task 7 cross-entity rules"
+          },
+          {
+            "file": "apps/api/test/m3/import-writer-verification.e2e.test.ts",
+            "title": "revoke-first (user scope changed during POST /equipment/import): blocks on user lock, then returns 200 with OUT_OF_SCOPE and zero writes"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.scope-equipment-station-create",
+        "text": "Nhập thiết bị ở trạm ngoài phạm vi: dòng tạo máy mới báo lỗi đúng cột station_name; bật tạo chi nhánh thiếu thì không tạo chi nhánh, cả khi tạo mới lẫn cập nhật",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-03.scope-equipment-no-leak",
+        "text": "Lỗi OUT_OF_SCOPE của máy đã có ở trạm ngoài phạm vi chỉ gồm dòng, cột, mã và câu báo chung, không kèm trường nào khác của máy",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-03.scope-modules",
+        "text": "Nhập module: máy ngoài phạm vi trạm báo như không có, không ghi",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+            "title": "enforces station scope & exact case-sensitive S/N match (indistinguishable REF_NOT_FOUND)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.scope-contacts",
+        "text": "Nhập liên hệ: máy ngoài phạm vi trạm báo như không có, không ghi",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-contacts.e2e.test.ts",
+            "title": "enforces station scope & exact case-sensitive S/N match without leaking scope or creating contacts"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E10 [Hồi quy]: nhập liên hệ giữ liên kết cũ, nhập lại không tạo thêm, máy ngoài phạm vi báo như máy không có"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.rollback-equipment",
+        "text": "Nhập thiết bị: lỗi giữa lúc ghi thì mọi bảng như trước",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.rollback-modules",
+        "text": "Nhập module: lỗi giữa lúc ghi thì mọi bảng như trước",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+            "title": "rolls back entire transaction across all tables on 500 error or unexpected write-phase ApiError (Item 14)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-03.rollback-contacts",
+        "text": "Nhập liên hệ: lỗi giữa lúc ghi thì mọi bảng như trước",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-contacts.e2e.test.ts",
+            "title": "rolls back entire transaction across all tables AFTER contacts and equipment_contact links are written (Item 4)"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M3-04": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-04.basic",
+        "text": "Khối cơ bản ở kiểm thử thành phần hiện đủ mục và đổi mã danh mục ra nhãn; E2E với dữ liệu thật thấy đúng tiêu đề S/N, mức SLA trống, ghi chú vừa sửa và tên chi nhánh vừa nhập; sửa riêng ghi chú thì API trả mọi ô khác giữ nguyên",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-1: khối cơ bản hiện đủ mục, mã danh mục ra nhãn"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E1: từ trang 2 có lọc và từ tra nhanh mở đúng máy, đủ bảy khối, Back về đúng trang và lọc"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E3: tạo máy trên màn có mức SLA, sửa về chưa có mức SLA; trùng S/N báo tại ô"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E6: sửa máy trên màn giữ nguyên giá và BIOS, màn không hiện giá, chỉ nhật ký có giá theo quyền"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E10: thiếu customer.view hoặc sla.manage vẫn sửa được ghi chú, không đổi ô bị khóa, không gọi nguồn bị cấm"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E12: khách hàng và máy đã mở trước đó, nhập xong mở lại thấy ngay dữ liệu mới, không tải lại trang"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.basic-e2e-all-fields",
+        "text": "E2E màn chi tiết đối chiếu với bản ghi từ API các ô còn lại của khối cơ bản: Terminal No., loại máy, dòng máy, model, hãng, nhà phân phối, khách hàng, trạm, hai trạng thái, tên mức SLA, số hợp đồng, các phiên bản, hệ điều hành, số module",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-04.install",
+        "text": "Khối lắp đặt ở kiểm thử thành phần hiện đủ năm ngày và dòng bảo hành; API EV-06 chứng minh lưu và đọc lại đúng cả bảy ngày của máy",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-1: khối lắp đặt hiện năm ngày và một dòng bảo hành"
+          },
+          {
+            "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
+            "title": "EV-06: a deactivated $group code is refused for a new record but kept by an old $record"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.install-e2e-values",
+        "text": "E2E màn chi tiết đối chiếu giá trị thật của năm ngày lắp đặt và thời hạn bảo hành hiển thị trên khối lắp đặt",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-04.contacts",
+        "text": "Khối người liên hệ ở kiểm thử trang có đúng sáu cột, hiện đúng tên, chức danh, di động, email và dấu gạch ở ô trống; E2E thấy tên liên hệ thật vừa nhập và đúng tập liên hệ sau khi gắn, gỡ",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentDetailPage.test.tsx",
+            "title": "13-1: khối liên hệ hiện đủ cột, mục trống ra dấu gạch"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E12: khách hàng và máy đã mở trước đó, nhập xong mở lại thấy ngay dữ liệu mới, không tải lại trang"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E5: COORD gắn hai liên hệ, gỡ một; không có nút sửa máy và PUT máy trả 403"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.contacts-duty-office-phone",
+        "text": "Khối người liên hệ hiện đúng công việc phụ trách và điện thoại văn phòng khi hai trường này có giá trị",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-04.contacts-e2e-columns",
+        "text": "E2E màn chi tiết đối chiếu chức danh, công việc phụ trách, di động, điện thoại văn phòng, email của liên hệ thật trên khối người liên hệ",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-04.modules",
+        "text": "Khối cấu hình module ở kiểm thử thành phần dựng đúng cây ba tầng và hiện đủ trường; API trả đúng cha con hai tầng và mã linh kiện của đúng máy; E2E thấy mã linh kiện thật vừa nhập",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-5: cây module ba tầng đúng cha con"
+          },
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-5: module hiện đủ trường, trừ mã ticket"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          },
+          {
+            "file": "apps/web/e2e/real/excel.spec.ts",
+            "title": "14-E12: khách hàng và máy đã mở trước đó, nhập xong mở lại thấy ngay dữ liệu mới, không tải lại trang"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.modules-e2e-values",
+        "text": "E2E màn chi tiết đối chiếu quan hệ cha con của cây module thật và các trường ngoài mã linh kiện của từng nút với dữ liệu từ API",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-04.log",
+        "text": "Khối nhật ký ở kiểm thử thành phần có đúng bảy cột, không hiện mã đối tượng, hiện đúng giá trị cũ và mới; API trả đủ các dòng gắn, gỡ liên hệ của máy; E2E hiện đúng giá trị đổi theo quyền",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-6: không có cột mã đối tượng"
+          },
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-6b: [Hồi quy] dòng đổi giá hiện đúng dữ liệu máy chủ trả, không lọc dòng nào"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E6: sửa máy trên màn giữ nguyên giá và BIOS, màn không hiện giá, chỉ nhật ký có giá theo quyền"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.log-own-machine",
+        "text": "GET /equipment/{id}/log chỉ trả bản ghi của đúng máy đó (máy, module, liên kết liên hệ), không lẫn bản ghi của máy khác đã có nhật ký",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-04.seven-blocks",
+        "text": "Màn có đủ bảy khối; hai khối nhật ký thay linh kiện, lịch sử ticket hiện trạng thái chưa có dữ liệu",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E1: từ trang 2 có lọc và từ tra nhanh mở đúng máy, đủ bảy khối, Back về đúng trang và lọc"
+          },
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-1: khối trống có câu riêng, có bản tiếng Anh"
+          },
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-3: khối linh kiện có câu báo và không gọi API nào"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.tickets-api",
+        "text": "GET /equipment/{id}/tickets kiểm quyền, phạm vi trạm và trả trang rỗng",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "COORD scoped to HN inherits HN-1, hides HCM across list/detail/sub-resources/lookup, and cannot POST equipment"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.scope",
+        "text": "Máy ngoài phạm vi: màn báo không tìm thấy, mọi API con 404",
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E2 [Hồi quy]: người của trạm A có đủ quyền thì máy của trạm B trả 404 ở màn và mọi API"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.log-mask",
+        "text": "Khối nhật ký che giá với người thiếu quyền và ở phiên APP",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "masks all 4 price fields as *** for COORD in both GET /equipment/{id}/log and GET /audit, while ADMIN sees exact values (Fix 5)"
+          },
+          {
+            "file": "apps/api/test/m3/sensitive.e2e.test.ts",
+            "title": "việc 35 (APP -> opposite web header): APP session blocks prices, BIOS, and sensitive writes while masking /log & /audit and logging source=APP"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E6: sửa máy trên màn giữ nguyên giá và BIOS, màn không hiện giá, chỉ nhật ký có giá theo quyền"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E9 [Hồi quy]: COORD, WEB thiếu quyền nhạy cảm và APP không nhận giá, không đọc hay ghi được trường nhạy cảm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-04.parts-log",
+        "text": "Khối nhật ký thay linh kiện hiện dữ liệu thật của máy",
+        "later": "GĐ3"
+      },
+      {
+        "id": "FR-M3-04.ticket-history",
+        "text": "Khối lịch sử ticket hiện dữ liệu thật của máy",
+        "later": "GĐ3"
+      }
+    ]
+  },
+  "FR-M3-05": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-05.fields",
+        "text": "Màn hình cây module hiển thị đủ các trường của nút và nhập iService lưu đúng mã linh kiện, mô tả, hãng, loại, phiên bản phần cứng, phần mềm",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+            "title": "imports iService Export Modules Inquiry format (row 1 Model, 10 headers, row 3 data, serial_no & parent_id NULL)"
+          },
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-5: module hiện đủ trường, trừ mã ticket"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-05.fields-api-all",
+        "text": "API nhập và đọc GET /equipment/:id/modules lưu và trả đúng đủ các trường có giá trị (serial_no, factory_serial_no, made_date, warranty_start, warranty_end)",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-05.tree",
+        "text": "Cây nhiều cấp hiện đúng cha con: màn dựng đúng ba tầng, API trả đúng hai tầng",
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentPanels.test.tsx",
+            "title": "13-5: cây module ba tầng đúng cha con"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-05.tree-api-three-levels",
+        "text": "GET /equipment/:id/modules trả đúng cây từ ba tầng trở lên",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-05.same-machine",
+        "text": "Nút cha phải cùng máy",
+        "gap": "#376"
+      }
+    ]
+  },
+  "FR-M3-06": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-06.found",
+        "text": "Mã khớp đúng một máy IN_USE thì TIM_THAY kèm thông tin máy, cho cả S/N và Terminal No.",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "matches exact string (preserving leading zeros), trims whitespace, rejects invalid no_type, and returns strict 5.3.1 fields"
+          },
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "classifies IN_USE vs SUSPENDED_SERVICE vs NULL status, nullable branch/sla, and NHIEU_KET_QUA"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E7: tra đúng một mã, gửi bằng nút và phím Enter, đủ bốn kết quả, theo phạm vi trạm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.not-found",
+        "text": "Mã lạ, mã rỗng, thiếu số 0 đầu, sai loại mã đều KHONG_TIM_THAY",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "matches exact string (preserving leading zeros), trims whitespace, rejects invalid no_type, and returns strict 5.3.1 fields"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.not-in-use",
+        "text": "Khớp một máy có trạng thái SUSPENDED_SERVICE hoặc trống (null) thì trả KHONG_CON_SU_DUNG kèm trạng thái",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "classifies IN_USE vs SUSPENDED_SERVICE vs NULL status, nullable branch/sla, and NHIEU_KET_QUA"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E7: tra đúng một mã, gửi bằng nút và phím Enter, đủ bốn kết quả, theo phạm vi trạm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.not-in-use-other-statuses",
+        "text": "Các trạng thái thiết bị còn lại ngoài IN_USE (DEMO, PENDING_INSTALL, UNDER_REPAIR, DECOMMISSIONED, STOCK, LIQUIDATED) trả KHONG_CON_SU_DUNG kèm đúng mã trạng thái",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-06.multiple",
+        "text": "Khớp từ hai máy trở lên, cùng hay khác khách hàng, thì NHIEU_KET_QUA kèm danh sách",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "classifies IN_USE vs SUSPENDED_SERVICE vs NULL status, nullable branch/sla, and NHIEU_KET_QUA"
+          },
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "handles multiple machines in same customer and enforces SQL LIMIT (51 default, 3 when DI cap is 2, clamped <= 50) (Round-2 Fix 3)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.permission",
+        "text": "Thiếu equipment.view thì không tra được",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "narrow-scope equipment.manage user cannot create in HCM, move HN-1 to HCM, or update HCM (all 404)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.exact",
+        "text": "So chuỗi chính xác, giữ số 0 đầu; cắt khoảng trắng đầu cuối",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "matches exact string (preserving leading zeros), trims whitespace, rejects invalid no_type, and returns strict 5.3.1 fields"
+          },
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "normalizes lookup code via normalizeText (leading quote, NFD->NFC) while preserving case and leading zeros (Fix 3 & Fix 9)"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E7: tra đúng một mã, gửi bằng nút và phím Enter, đủ bốn kết quả, theo phạm vi trạm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.fields",
+        "text": "Kết quả chỉ gồm trường cho form, không có giá và BIOS",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "matches exact string (preserving leading zeros), trims whitespace, rejects invalid no_type, and returns strict 5.3.1 fields"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E6 [Hồi quy]: chỉ phiên WEB có quyền xem giá nhận khóa giá, tra mã thì không ai nhận"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.scope",
+        "text": "Người dùng chỉ tra được máy trong phạm vi trạm",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "COORD scoped to HN inherits HN-1, hides HCM across list/detail/sub-resources/lookup, and cannot POST equipment"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment.spec.ts",
+            "title": "12-E7: tra đúng một mã, gửi bằng nút và phím Enter, đủ bốn kết quả, theo phạm vi trạm"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.type-case",
+        "text": "Loại máy chuẩn hóa không phân biệt hoa thường khi tạo máy (POST chữ thường 'i60xl' → 'I60XL', đọc lại qua lookup ra 'I60XL') và so không phân biệt hoa thường ở PUT không đổi (0 dòng nhật ký)",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "validates required fields, strict schema, references, catalog codes, and text normalization on POST"
+          },
+          {
+            "file": "apps/api/test/m3/equipment.e2e.test.ts",
+            "title": "PUT /equipment/{id} does full replacement, writes exact audit_log rows, and skips audit when unchanged"
+          },
+          {
+            "file": "apps/api/test/m3/lookup.e2e.test.ts",
+            "title": "matches exact string (preserving leading zeros), trims whitespace, rejects invalid no_type, and returns strict 5.3.1 fields"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-06.type-case-filter",
+        "text": "Lọc danh sách GET /equipment?equipment_type=..., đổi loại máy bằng chữ khác hoa thường qua PUT, và nhập Excel với loại máy khác hoa thường (I60Xl) khớp đúng mã chuẩn",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-06.ticket-warning",
+        "text": "Máy không còn sử dụng vẫn tạo được ticket, kèm cờ cảnh báo",
+        "later": "GĐ3"
+      }
+    ]
+  },
+  "FR-M3-07": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-07.same-as-list",
+        "text": "Tệp xuất đúng các máy đang lọc, trong phạm vi trạm",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "export: parent station returns the same machines as the list"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "export: caller scoped to a child station filtering by the parent gets only machines in own scope"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+            "title": "[Hồi quy] export: parent station combines with equipment_type"
+          },
+          {
+            "file": "apps/web/e2e/real/excel-export.spec.ts",
+            "title": "14-E7 [Hồi quy]: COORD xuất đúng các máy đang lọc trong phạm vi, không có giá và BIOS"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.permission",
+        "text": "Thiếu equipment.view thì 403, không trả tệp",
+        "tests": [
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          },
+          {
+            "file": "apps/web/e2e/real/excel-export.spec.ts",
+            "title": "14-E7 [Hồi quy]: COORD xuất đúng các máy đang lọc trong phạm vi, không có giá và BIOS"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.price",
+        "text": "Chỉ người có quyền ở phiên WEB nhận cột giá; không bao giờ có BIOS",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export.e2e.test.ts",
+            "title": "downloads templates for equipment/modules/contacts, exports with prices (no bios) for ADMIN, round-trips dry_run=true, and masks scope/prices for COORD & APP"
+          },
+          {
+            "file": "apps/api/test/m3/export.e2e.test.ts",
+            "title": "việc 35 (WEB -> opposite app header): WEB ADMIN sending X-VPM-Client: app still gets sensitive template and price export columns without leaking BIOS in any cell"
+          },
+          {
+            "file": "apps/api/test/m3/export.e2e.test.ts",
+            "title": "việc 35 (APP -> opposite web header): APP ADMIN sending X-VPM-Client: web gets no price/BIOS columns or values in template or export"
+          },
+          {
+            "file": "apps/web/e2e/real/excel-export.spec.ts",
+            "title": "14-E7 [Hồi quy]: COORD xuất đúng các máy đang lọc trong phạm vi, không có giá và BIOS"
+          },
+          {
+            "file": "apps/web/e2e/real/excel-export.spec.ts",
+            "title": "14-E8 [Hồi quy]: ADMIN xuất có đủ bốn giá đã nhập, không có BIOS, S/N giữ số 0 ở đầu"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.price-log",
+        "text": "Tệp có cột giá, kể cả 0 dòng, ghi đúng một dòng nhật ký gồm số dòng, bộ lọc, không ghi giá; tệp không có cột giá thì không ghi",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-1: ghi đúng một dòng mỗi lần xuất, gồm người, nguồn, số dòng và bộ lọc, không có giá"
+          },
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-2: tệp có cột giá mà 0 dòng vẫn ghi, không lọc thì filters rỗng"
+          },
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-3: tệp không có cột giá thì không ghi (COORD, ADMIN phiên APP, tải mẫu)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.price-log-required",
+        "text": "Không ghi được nhật ký thì không trả tệp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-5: ghi nhật ký lỗi trước khi commit thì hoàn tác và không trả tệp, lần sau vẫn xuất được"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.price-log-mask",
+        "text": "Người thiếu quyền xem giá hoặc không có tất cả trạm vẫn thấy có lần xuất, new_value hiện ***",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-6: GET /audit che số dòng và bộ lọc với người không được xem giá hoặc chỉ phụ trách một trạm, vẫn thấy có lần xuất"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.recheck-session",
+        "text": "Tài khoản bị khóa trong lúc dựng tệp thì 401, không trả tệp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "183-5a: COORD bị khóa tài khoản trong lúc dựng tệp %s thì 401"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.recheck-session-revoked",
+        "text": "Phiên đăng nhập bị thu hồi trong lúc dựng tệp thì 401, không trả tệp",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M3-07.recheck-permission",
+        "text": "Mất quyền xem máy hoặc quyền xem giá trong lúc dựng tệp thì 403, không trả tệp",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "171-7: bị thu quyền xem giá trong lúc dựng tệp thì không trả tệp, không ghi"
+          },
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "183-5b: COORD mất quyền equipment.view trong lúc dựng tệp %s thì 403"
+          },
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "183-8: mất cả quyền xem giá lẫn trạm trong lúc dựng tệp thì 403, không ghi nhật ký"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.recheck-scope",
+        "text": "Có máy trong tệp ra khỏi phạm vi thì 409 EXPORT_SCOPE_CHANGED; phạm vi đổi mà mọi máy còn trong phạm vi thì vẫn trả 200",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "183-1: COORD bị gỡ một trong hai trạm trong lúc dựng tệp không giá thì 409, không trả tệp"
+          },
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "183-4a: được thêm trạm trong lúc dựng tệp thì vẫn trả tệp"
+          },
+          {
+            "file": "apps/api/test/m3/export-audit.e2e.test.ts",
+            "title": "183-4b: bị gỡ trạm mà tệp đã lọc không có máy nào của trạm đó thì vẫn trả tệp"
+          }
+        ]
+      },
+      {
+        "id": "FR-M3-07.recheck-scope-content",
+        "text": "Phạm vi đổi mà mọi máy còn trong phạm vi: tệp trả về có đúng các máy đã đọc lúc bắt đầu xuất",
+        "gap": "#376"
+      }
+    ]
+  },
+  "FR-M3-08": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M3-08.empty",
+        "text": "Cảnh báo chất lượng danh mục khi Terminal No. trống",
+        "gap": "#375"
+      },
+      {
+        "id": "FR-M3-08.duplicate",
+        "text": "Cảnh báo chất lượng danh mục khi Terminal No. bị trùng",
+        "gap": "#375"
+      },
+      {
+        "id": "FR-M3-08.format",
+        "text": "Cảnh báo chất lượng danh mục khi Terminal No. sai định dạng chuẩn",
+        "gap": "#375"
+      }
+    ]
+  },
+  "FR-M3-09": {
+    "status": "later",
+    "phase": "GĐ4"
+  },
+  "FR-M3-10": {
+    "status": "later",
+    "phase": "GĐ4"
+  }
 }
