@@ -36,6 +36,32 @@ describe('M2 Branches field coverage (#376, e2e)', { timeout: 20_000 }, () => {
     });
 
     customerId = (await insertTestCustomer(testApp.db, { name: 'Branch Fields Bank' })).id;
+
+    // Decoy branch & contact stored first so a missing id filter hits a different row.
+    const decoyBranchRes = await request(server)
+      .post(`/api/v1/customers/${customerId}/branches`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'CN Decoy Branch',
+        address: '999 Decoy Branch St',
+        type: 'TEST',
+        cit_company: 'Decoy CIT',
+        latitude: 1.5,
+        longitude: 2.5,
+      });
+    expect(decoyBranchRes.status).toBe(201);
+
+    const decoyContactRes = await request(server)
+      .post(`/api/v1/customers/${customerId}/contacts`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'Decoy Branch Contact',
+        gender: 'FEMALE',
+        mobile_phone: '0900000002',
+      });
+    expect(decoyContactRes.status).toBe(201);
   }, 30_000);
 
   afterAll(async () => {

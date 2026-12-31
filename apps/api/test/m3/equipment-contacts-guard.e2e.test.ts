@@ -102,15 +102,20 @@ describe('M3 Equipment contacts permission & scope guards (#376, e2e)', { timeou
     expect(createHcm.status).toBe(201);
     eqHcmId = (createHcm.body as EquipmentDetailDto).id;
 
-    // Seed both machines with [contact1Id]
-    for (const eqId of [eqHnId, eqHcmId]) {
-      const seedRes = await request(server)
-        .put(`/api/v1/equipment/${eqId}/contacts`)
-        .set('Cookie', adminUser.cookie)
-        .set('X-CSRF-Token', adminUser.csrfToken)
-        .send({ contact_ids: [contact1Id], base_contact_ids: [] });
-      expect(seedRes.status).toBe(200);
-    }
+    // Seed distinct initial contact sets on the two machines so a missing equipment_id filter is caught.
+    const seedHn = await request(server)
+      .put(`/api/v1/equipment/${eqHnId}/contacts`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ contact_ids: [contact1Id], base_contact_ids: [] });
+    expect(seedHn.status).toBe(200);
+
+    const seedHcm = await request(server)
+      .put(`/api/v1/equipment/${eqHcmId}/contacts`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ contact_ids: [contact2Id], base_contact_ids: [] });
+    expect(seedHcm.status).toBe(200);
   }, 30_000);
 
   afterAll(async () => {
@@ -181,7 +186,7 @@ describe('M3 Equipment contacts permission & scope guards (#376, e2e)', { timeou
       .put(`/api/v1/equipment/${eqHcmId}/contacts`)
       .set('Cookie', coordHn.cookie)
       .set('X-CSRF-Token', coordHn.csrfToken)
-      .send({ contact_ids: [contact2Id], base_contact_ids: [contact1Id] });
+      .send({ contact_ids: [contact1Id], base_contact_ids: [contact2Id] });
     expect(res.status).toBe(404);
     expectSafeEqual(
       errorOf({ status: res.status, body: res.body as unknown }),
@@ -191,12 +196,12 @@ describe('M3 Equipment contacts permission & scope guards (#376, e2e)', { timeou
 
     expectExactIdSet(
       await linkedContactIdsFromApi(eqHcmId),
-      [contact1Id],
+      [contact2Id],
       'GET /equipment/:id/contacts must keep original links after 404',
     );
     expectExactIdSet(
       await linkedContactIdsFromDb(eqHcmId),
-      [contact1Id],
+      [contact2Id],
       'DB equipment_contact must keep original links after 404',
     );
 

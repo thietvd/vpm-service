@@ -33,6 +33,20 @@ describe('M2 Customers field coverage (#376, e2e)', { timeout: 20_000 }, () => {
       all_stations: true,
       roleCodes: ['ADMIN'],
     });
+
+    // Decoy customer stored first so a missing id filter on GET/PUT hits a different record.
+    const decoyRes = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'Decoy Customer Bank',
+        alias: 'DECOY',
+        register_address: '999 Duong Decoy',
+        email: 'decoy.customer@example.com',
+        level: 'VIP',
+      });
+    expect(decoyRes.status).toBe(201);
   }, 30_000);
 
   afterAll(async () => {

@@ -44,6 +44,23 @@ describe('M2 Contacts field coverage (#376, e2e)', { timeout: 20_000 }, () => {
 
     customerAId = (await insertTestCustomer(testApp.db, { name: 'Contact Fields Bank A' })).id;
     customerBId = (await insertTestCustomer(testApp.db, { name: 'Contact Fields Bank B' })).id;
+
+    // Decoy contact stored first under customerAId so a missing contactId filter hits a different row.
+    const decoyRes = await request(server)
+      .post(`/api/v1/customers/${customerAId}/contacts`)
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send({
+        name: 'Decoy Contact',
+        gender: 'FEMALE',
+        title: 'Decoy Title',
+        duty: 'Decoy Duty',
+        office_phone: '024-0000-0001',
+        mobile_phone: '0900000001',
+        home_phone: '024-0000-0002',
+        email: 'decoy.contact@example.com',
+      });
+    expect(decoyRes.status).toBe(201);
   }, 30_000);
 
   afterAll(async () => {
