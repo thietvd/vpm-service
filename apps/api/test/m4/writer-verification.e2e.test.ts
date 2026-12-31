@@ -1,7 +1,14 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADVISORY_LOCKS, acquireAdvisoryXactLock } from '../../src/db/pg-utils.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
+import {
+  ADVISORY_LOCKS,
+  acquireAdvisoryXactLock,
+  extractRows,
+  setTransactionLockTimeout,
+} from '../../src/db/pg-utils.js';
 import {
   rolePermissions,
   roles,
@@ -11,6 +18,7 @@ import {
 } from '../../src/modules/m1-platform/schema.js';
 import {
   holidays,
+  slaCommitments,
   slaConfigs,
   slaLevels,
   workCalendars,
@@ -28,11 +36,13 @@ import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
   HAS_POSTGRES,
+  awaitWithTimeout,
   capturePerTxSql,
   captureTxSql,
   createCustomRole,
   expectWriterVerificationSql,
   getAuditRowsAfter,
+  getBackendPid,
   getMaxAuditId,
   loginFresh,
   runRevokeFirstRace,
@@ -682,6 +692,911 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
           base_version: 1,
         });
       expect(followUp.status).toBe(403);
+    });
+
+    function calendarScopeLockKey(custId: number | null, stId: number | null): number {
+      const c = custId ?? 0;
+      const s = stId ?? 0;
+      return (Math.imul(c, 2654435761) ^ Math.imul(s, 2246822519)) | 0;
+    }
+
+    async function waitForTwoWaiters(
+      blockerPid: number,
+      isEarlyDone: () => boolean,
+      timeoutMs: number,
+    ): Promise<number[]> {
+      const deadline = Date.now() + timeoutMs;
+      const pollIntervalMs = 15;
+      let observed: number[] = [];
+      while (!isEarlyDone() && Date.now() < deadline) {
+        const res = await testApp.db.execute<{ pid: number | string }>(sql`
+          SELECT DISTINCT pid
+          FROM pg_locks
+          WHERE NOT granted
+            AND ${blockerPid} = ANY(pg_blocking_pids(pid))
+          ORDER BY pid ASC
+        `);
+        observed = extractRows<{ pid: number | string }>(res).map((r) => Number(r.pid));
+        if (observed.length >= 2) {
+          return observed;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, pollIntervalMs));
+      }
+      return observed;
+    }
+
+    /**
+     * Holds the business lock in a dedicated transaction, fires two independent user sessions in
+     * parallel, waits until pg_locks confirms BOTH requests are blocked on the same lock, then
+     * releases the lock so the two transactions truly interleave.
+     */
+    async function runTwoSessionLockRace<TRes>(opts: {
+      holdLock: (tx: TestApp['db']) => Promise<void>;
+      sendFirst: () => PromiseLike<TRes>;
+      sendSecond: () => PromiseLike<TRes>;
+      timeoutMs?: number;
+    }): Promise<{ resA: TRes; resB: TRes }> {
+      const timeoutMs = opts.timeoutMs ?? 5000;
+      const fallbackHoldMs = timeoutMs + 3000;
+      const locked = Promise.withResolvers<number>();
+      const releaseBlocker = Promise.withResolvers<void>();
+
+      const blockerTx = testApp.db
+        .transaction(async (tx) => {
+          let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await setTransactionLockTimeout(tx, timeoutMs);
+            const pid = await getBackendPid(tx);
+            await opts.holdLock(tx);
+            locked.resolve(pid);
+            await Promise.race([
+              releaseBlocker.promise,
+              new Promise<void>((resolve) => {
+                fallbackTimer = setTimeout(resolve, fallbackHoldMs);
+              }),
+            ]);
+          } finally {
+            if (fallbackTimer !== undefined) {
+              clearTimeout(fallbackTimer);
+            }
+          }
+        })
+        .catch((err: unknown) => {
+          locked.reject(err);
+          throw err;
+        });
+      blockerTx.catch(() => undefined);
+
+      let completedCount = 0;
+      let reqAPromise: Promise<TRes> | null = null;
+      let reqBPromise: Promise<TRes> | null = null;
+
+      try {
+        const blockerPid = await awaitWithTimeout(
+          locked.promise,
+          timeoutMs,
+          'Two-session race blocker acquiring lock',
+        );
+
+        reqAPromise = Promise.resolve()
+          .then(() => opts.sendFirst())
+          .finally(() => {
+            completedCount += 1;
+          });
+        reqBPromise = Promise.resolve()
+          .then(() => opts.sendSecond())
+          .finally(() => {
+            completedCount += 1;
+          });
+        reqAPromise.catch(() => undefined);
+        reqBPromise.catch(() => undefined);
+
+        const waiters = await waitForTwoWaiters(blockerPid, () => completedCount > 0, timeoutMs);
+
+        releaseBlocker.resolve();
+        await blockerTx;
+        const [resA, resB] = await Promise.all([reqAPromise, reqBPromise]);
+
+        if (waiters.length < 2) {
+          throw new Error(
+            `Expected 2 concurrent sessions to block on business lock in pg_locks, observed ${waiters.length}`,
+          );
+        }
+
+        return { resA, resB };
+      } finally {
+        completedCount = 2;
+        releaseBlocker.resolve();
+        await Promise.allSettled([
+          blockerTx,
+          ...(reqAPromise ? [reqAPromise] : []),
+          ...(reqBPromise ? [reqBPromise] : []),
+        ]);
+      }
+    }
+
+    it.each(['customer_station', 'customer', 'station'] as const)(
+      'T376-34: two independent sessions concurrently creating a %s calendar produce 201 and 409 CONFLICT with one winning row and audit',
+      async (scopeKind) => {
+        const server = testApp.app.getHttpServer();
+        const sessionA = await loginFresh(testApp.db, server, m4Writer.username, m4Writer.password);
+        const sessionB = await loginFresh(
+          testApp.db,
+          server,
+          m4Writer2.username,
+          m4Writer2.password,
+        );
+
+        const scopeCust =
+          scopeKind === 'station'
+            ? null
+            : (await insertTestCustomer(testApp.db, { name: `T376-34 Bank ${scopeKind}` })).id;
+        const scopeStation =
+          scopeKind === 'customer'
+            ? null
+            : (await insertTestStation(testApp.db, { name: `T376-34 Station ${scopeKind}` })).id;
+
+        const payloadA = {
+          customer_id: scopeCust,
+          station_id: scopeStation,
+          weekday_start: '07:30',
+          weekday_end: '16:30',
+          saturday_start: '08:00',
+          saturday_end: '12:00',
+          sunday_start: null,
+          sunday_end: null,
+          holidays: [{ date: '2028-01-01', name: 'Session A Holiday' }],
+        };
+        const payloadB = {
+          customer_id: scopeCust,
+          station_id: scopeStation,
+          weekday_start: '09:00',
+          weekday_end: '18:00',
+          saturday_start: '09:30',
+          saturday_end: '13:30',
+          sunday_start: null,
+          sunday_end: null,
+          holidays: [{ date: '2028-05-01', name: 'Session B Holiday' }],
+        };
+
+        const auditBefore = await getMaxAuditId(testApp.db);
+
+        const { resA, resB } = await runTwoSessionLockRace({
+          holdLock: async (tx) => {
+            await acquireAdvisoryXactLock(tx, [
+              ADVISORY_LOCKS.M4_CALENDAR_SCOPE_NS,
+              calendarScopeLockKey(scopeCust, scopeStation),
+            ]);
+          },
+          sendFirst: () =>
+            request(server)
+              .post('/api/v1/sla/calendars')
+              .set('Cookie', sessionA.cookie)
+              .set('X-CSRF-Token', sessionA.csrfToken)
+              .send(payloadA),
+          sendSecond: () =>
+            request(server)
+              .post('/api/v1/sla/calendars')
+              .set('Cookie', sessionB.cookie)
+              .set('X-CSRF-Token', sessionB.csrfToken)
+              .send(payloadB),
+        });
+
+        expectSafeEqual(
+          [resA.status, resB.status].sort((a, b) => a - b),
+          [201, 409],
+          'concurrent calendar create must return one 201 and one 409',
+        );
+
+        const aWon = resA.status === 201;
+        const winnerRes = aWon ? resA : resB;
+        const loserRes = aWon ? resB : resA;
+        const winnerUser = aWon ? m4Writer : m4Writer2;
+        const winnerPayload = aWon ? payloadA : payloadB;
+
+        expectSafe(
+          (loserRes.body as { code: string }).code === 'CONFLICT',
+          'losing calendar create must return CONFLICT',
+        );
+        expectSafe(
+          (loserRes.body as { details?: { field?: string } }).details?.field === 'scope',
+          'losing calendar create must report conflict on scope',
+        );
+
+        const winnerCalId = (winnerRes.body as { id: number }).id;
+
+        const dbRows = await testApp.db
+          .select()
+          .from(workCalendars)
+          .where(
+            and(
+              scopeCust === null
+                ? isNull(workCalendars.customer_id)
+                : eq(workCalendars.customer_id, scopeCust),
+              scopeStation === null
+                ? isNull(workCalendars.station_id)
+                : eq(workCalendars.station_id, scopeStation),
+            ),
+          );
+        expect(dbRows).toHaveLength(1);
+        const saved = dbRows[0]!;
+        expectSafe(saved.id === winnerCalId, 'only winning calendar id must exist in DB');
+        expectSafe(saved.version === 1, 'winning calendar must be version 1');
+        expectSafe(
+          saved.weekday_start === winnerPayload.weekday_start &&
+            saved.weekday_end === winnerPayload.weekday_end &&
+            saved.saturday_start === winnerPayload.saturday_start &&
+            saved.saturday_end === winnerPayload.saturday_end &&
+            saved.created_by === winnerUser.id,
+          'saved calendar row must match winner payload and user',
+        );
+
+        const savedHolidays = await testApp.db
+          .select({ date: holidays.date, name: holidays.name })
+          .from(holidays)
+          .where(eq(holidays.calendar_id, saved.id))
+          .orderBy(asc(holidays.date));
+        expectSafeEqual(
+          savedHolidays,
+          winnerPayload.holidays,
+          'saved holidays must match winning session payload',
+        );
+
+        const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+          entity: 'work_calendar',
+        });
+        expect(audits.length).toBeGreaterThan(0);
+        expectSafe(
+          audits.every((a) => a.entity_id === String(winnerCalId) && a.user_id === winnerUser.id),
+          'audit_log must record only the winning session calendar create',
+        );
+        const weekdayAudit = audits.find((a) => a.field === 'weekday_start');
+        expectSafe(
+          weekdayAudit?.old_value === null &&
+            weekdayAudit?.new_value === winnerPayload.weekday_start,
+          'audit_log weekday_start must match winner payload',
+        );
+      },
+    );
+
+    it('T376-41: commitment initial save from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited', async () => {
+      const server = testApp.app.getHttpServer();
+      const sessionA = await loginFresh(testApp.db, server, m4Writer.username, m4Writer.password);
+      const sessionB = await loginFresh(testApp.db, server, m4Writer2.username, m4Writer2.password);
+
+      const lvlRes = await request(server)
+        .post('/api/v1/sla/levels')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({ name: 'T376-41 Commitment Init Level' });
+      expect(lvlRes.status).toBe(201);
+      const lvlId = (lvlRes.body as { id: number }).id;
+
+      const payloadA = {
+        with_part: false,
+        response_hours: 2,
+        handling_hours: 5,
+        tat_hours: 9,
+        early_arrival_warn_minutes: 45,
+        base_version: null,
+      };
+      const payloadB = {
+        with_part: false,
+        response_hours: 4,
+        handling_hours: 8,
+        tat_hours: 16,
+        early_arrival_warn_minutes: 90,
+        base_version: null,
+      };
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      const { resA, resB } = await runTwoSessionLockRace({
+        holdLock: async (tx) => {
+          await tx.select().from(slaLevels).where(eq(slaLevels.id, lvlId)).for('update');
+        },
+        sendFirst: () =>
+          request(server)
+            .put(`/api/v1/sla/levels/${lvlId}`)
+            .set('Cookie', sessionA.cookie)
+            .set('X-CSRF-Token', sessionA.csrfToken)
+            .send({ commitments: [payloadA] }),
+        sendSecond: () =>
+          request(server)
+            .put(`/api/v1/sla/levels/${lvlId}`)
+            .set('Cookie', sessionB.cookie)
+            .set('X-CSRF-Token', sessionB.csrfToken)
+            .send({ commitments: [payloadB] }),
+      });
+
+      expectSafeEqual(
+        [resA.status, resB.status].sort((a, b) => a - b),
+        [200, 409],
+        'concurrent commitment initial save must return 200 and 409',
+      );
+      const aWon = resA.status === 200;
+      const loserRes = aWon ? resB : resA;
+      const winnerUser = aWon ? m4Writer : m4Writer2;
+      const winnerPayload = aWon ? payloadA : payloadB;
+
+      expectSafe(
+        (loserRes.body as { code: string }).code === 'STALE_VERSION',
+        'losing commitment initial save must return STALE_VERSION',
+      );
+      expectSafe(
+        (loserRes.body as { details?: { current_version?: number } }).details?.current_version ===
+          1,
+        'losing commitment initial save must report current_version 1',
+      );
+
+      const rows = await testApp.db
+        .select()
+        .from(slaCommitments)
+        .where(and(eq(slaCommitments.sla_level_id, lvlId), eq(slaCommitments.with_part, false)))
+        .orderBy(asc(slaCommitments.version));
+      expect(rows).toHaveLength(1);
+      const saved = rows[0]!;
+      expectSafe(
+        saved.version === 1 &&
+          saved.response_hours === winnerPayload.response_hours &&
+          saved.handling_hours === winnerPayload.handling_hours &&
+          saved.tat_hours === winnerPayload.tat_hours &&
+          saved.early_arrival_warn_minutes === winnerPayload.early_arrival_warn_minutes &&
+          saved.created_by === winnerUser.id,
+        'only winning commitment v1 must be stored in DB',
+      );
+
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'sla_commitment',
+      });
+      expect(audits.length).toBeGreaterThan(0);
+      expectSafe(
+        audits.every((a) => a.entity_id === String(saved.id) && a.user_id === winnerUser.id),
+        'audit_log must record only winning commitment initial save',
+      );
+    });
+
+    it('T376-41: commitment update from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited', async () => {
+      const server = testApp.app.getHttpServer();
+      const sessionA = await loginFresh(testApp.db, server, m4Writer.username, m4Writer.password);
+      const sessionB = await loginFresh(testApp.db, server, m4Writer2.username, m4Writer2.password);
+
+      const lvlRes = await request(server)
+        .post('/api/v1/sla/levels')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({ name: 'T376-41 Commitment Update Level' });
+      expect(lvlRes.status).toBe(201);
+      const lvlId = (lvlRes.body as { id: number }).id;
+
+      const v1Res = await request(server)
+        .put(`/api/v1/sla/levels/${lvlId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          commitments: [
+            {
+              with_part: false,
+              response_hours: 1,
+              handling_hours: 2,
+              tat_hours: 4,
+              early_arrival_warn_minutes: 30,
+              base_version: null,
+            },
+          ],
+        });
+      expect(v1Res.status).toBe(200);
+
+      const payloadA = {
+        with_part: false,
+        response_hours: 3,
+        handling_hours: 6,
+        tat_hours: 12,
+        early_arrival_warn_minutes: 60,
+        base_version: 1,
+      };
+      const payloadB = {
+        with_part: false,
+        response_hours: 5,
+        handling_hours: 10,
+        tat_hours: 20,
+        early_arrival_warn_minutes: 120,
+        base_version: 1,
+      };
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      const { resA, resB } = await runTwoSessionLockRace({
+        holdLock: async (tx) => {
+          await tx.select().from(slaLevels).where(eq(slaLevels.id, lvlId)).for('update');
+        },
+        sendFirst: () =>
+          request(server)
+            .put(`/api/v1/sla/levels/${lvlId}`)
+            .set('Cookie', sessionA.cookie)
+            .set('X-CSRF-Token', sessionA.csrfToken)
+            .send({ commitments: [payloadA] }),
+        sendSecond: () =>
+          request(server)
+            .put(`/api/v1/sla/levels/${lvlId}`)
+            .set('Cookie', sessionB.cookie)
+            .set('X-CSRF-Token', sessionB.csrfToken)
+            .send({ commitments: [payloadB] }),
+      });
+
+      expectSafeEqual(
+        [resA.status, resB.status].sort((a, b) => a - b),
+        [200, 409],
+        'concurrent commitment update must return 200 and 409',
+      );
+      const aWon = resA.status === 200;
+      const loserRes = aWon ? resB : resA;
+      const winnerUser = aWon ? m4Writer : m4Writer2;
+      const winnerPayload = aWon ? payloadA : payloadB;
+
+      expectSafe(
+        (loserRes.body as { code: string }).code === 'STALE_VERSION',
+        'losing commitment update must return STALE_VERSION',
+      );
+      expectSafe(
+        (loserRes.body as { details?: { current_version?: number } }).details?.current_version ===
+          2,
+        'losing commitment update must report current_version 2',
+      );
+
+      const rows = await testApp.db
+        .select()
+        .from(slaCommitments)
+        .where(and(eq(slaCommitments.sla_level_id, lvlId), eq(slaCommitments.with_part, false)))
+        .orderBy(asc(slaCommitments.version));
+      expect(rows).toHaveLength(2);
+      const v2 = rows[1]!;
+      expectSafe(
+        v2.version === 2 &&
+          v2.response_hours === winnerPayload.response_hours &&
+          v2.handling_hours === winnerPayload.handling_hours &&
+          v2.tat_hours === winnerPayload.tat_hours &&
+          v2.early_arrival_warn_minutes === winnerPayload.early_arrival_warn_minutes &&
+          v2.created_by === winnerUser.id,
+        'only winning commitment v2 must be stored in DB',
+      );
+
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'sla_commitment',
+      });
+      expect(audits.length).toBeGreaterThan(0);
+      expectSafe(
+        audits.every((a) => a.entity_id === String(v2.id) && a.user_id === winnerUser.id),
+        'audit_log must record only winning commitment update',
+      );
+    });
+
+    it('T376-41: sla-config initial save from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited', async () => {
+      const server = testApp.app.getHttpServer();
+      const sessionA = await loginFresh(testApp.db, server, m4Writer.username, m4Writer.password);
+      const sessionB = await loginFresh(testApp.db, server, m4Writer2.username, m4Writer2.password);
+      const cust = await insertTestCustomer(testApp.db, { name: 'T376-41 Config Init Bank' });
+
+      const payloadA = {
+        feedback_threshold_minutes: 40,
+        early_arrival_warn_minutes: 140,
+        subtract_pause: true,
+        running_hours_per_day: 11,
+        base_version: null,
+      };
+      const payloadB = {
+        feedback_threshold_minutes: 55,
+        early_arrival_warn_minutes: 200,
+        subtract_pause: false,
+        running_hours_per_day: 15,
+        base_version: null,
+      };
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      const { resA, resB } = await runTwoSessionLockRace({
+        holdLock: async (tx) => {
+          await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M4_SLA_CONFIG_NS, cust.id]);
+        },
+        sendFirst: () =>
+          request(server)
+            .put(`/api/v1/customers/${cust.id}/sla-config`)
+            .set('Cookie', sessionA.cookie)
+            .set('X-CSRF-Token', sessionA.csrfToken)
+            .send(payloadA),
+        sendSecond: () =>
+          request(server)
+            .put(`/api/v1/customers/${cust.id}/sla-config`)
+            .set('Cookie', sessionB.cookie)
+            .set('X-CSRF-Token', sessionB.csrfToken)
+            .send(payloadB),
+      });
+
+      expectSafeEqual(
+        [resA.status, resB.status].sort((a, b) => a - b),
+        [200, 409],
+        'concurrent sla-config initial save must return 200 and 409',
+      );
+      const aWon = resA.status === 200;
+      const loserRes = aWon ? resB : resA;
+      const winnerUser = aWon ? m4Writer : m4Writer2;
+      const winnerPayload = aWon ? payloadA : payloadB;
+
+      expectSafe(
+        (loserRes.body as { code: string }).code === 'STALE_VERSION',
+        'losing sla-config initial save must return STALE_VERSION',
+      );
+      expectSafe(
+        (loserRes.body as { details?: { current_version?: number } }).details?.current_version ===
+          1,
+        'losing sla-config initial save must report current_version 1',
+      );
+
+      const rows = await testApp.db
+        .select()
+        .from(slaConfigs)
+        .where(eq(slaConfigs.customer_id, cust.id))
+        .orderBy(asc(slaConfigs.rule_version));
+      expect(rows).toHaveLength(1);
+      const saved = rows[0]!;
+      expectSafe(
+        saved.rule_version === 1 &&
+          saved.feedback_threshold_minutes === winnerPayload.feedback_threshold_minutes &&
+          saved.early_arrival_warn_minutes === winnerPayload.early_arrival_warn_minutes &&
+          saved.subtract_pause === winnerPayload.subtract_pause &&
+          saved.running_hours_per_day === winnerPayload.running_hours_per_day &&
+          saved.created_by === winnerUser.id,
+        'only winning sla-config v1 must be stored in DB',
+      );
+
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'sla_config',
+        entityId: String(cust.id),
+      });
+      expect(audits).toHaveLength(5);
+      expectSafe(
+        audits.every((a) => a.user_id === winnerUser.id),
+        'audit_log must record only winning sla-config initial save',
+      );
+    });
+
+    it('T376-41: sla-config update from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited', async () => {
+      const server = testApp.app.getHttpServer();
+      const sessionA = await loginFresh(testApp.db, server, m4Writer.username, m4Writer.password);
+      const sessionB = await loginFresh(testApp.db, server, m4Writer2.username, m4Writer2.password);
+      const cust = await insertTestCustomer(testApp.db, { name: 'T376-41 Config Update Bank' });
+
+      const v1Res = await request(server)
+        .put(`/api/v1/customers/${cust.id}/sla-config`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          feedback_threshold_minutes: 35,
+          early_arrival_warn_minutes: 130,
+          subtract_pause: false,
+          running_hours_per_day: 12,
+          base_version: null,
+        });
+      expect(v1Res.status).toBe(200);
+
+      const payloadA = {
+        feedback_threshold_minutes: 60,
+        early_arrival_warn_minutes: 160,
+        subtract_pause: true,
+        running_hours_per_day: 14,
+        base_version: 1,
+      };
+      const payloadB = {
+        feedback_threshold_minutes: 80,
+        early_arrival_warn_minutes: 220,
+        subtract_pause: true,
+        running_hours_per_day: 18,
+        base_version: 1,
+      };
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      const { resA, resB } = await runTwoSessionLockRace({
+        holdLock: async (tx) => {
+          await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M4_SLA_CONFIG_NS, cust.id]);
+        },
+        sendFirst: () =>
+          request(server)
+            .put(`/api/v1/customers/${cust.id}/sla-config`)
+            .set('Cookie', sessionA.cookie)
+            .set('X-CSRF-Token', sessionA.csrfToken)
+            .send(payloadA),
+        sendSecond: () =>
+          request(server)
+            .put(`/api/v1/customers/${cust.id}/sla-config`)
+            .set('Cookie', sessionB.cookie)
+            .set('X-CSRF-Token', sessionB.csrfToken)
+            .send(payloadB),
+      });
+
+      expectSafeEqual(
+        [resA.status, resB.status].sort((a, b) => a - b),
+        [200, 409],
+        'concurrent sla-config update must return 200 and 409',
+      );
+      const aWon = resA.status === 200;
+      const loserRes = aWon ? resB : resA;
+      const winnerUser = aWon ? m4Writer : m4Writer2;
+      const winnerPayload = aWon ? payloadA : payloadB;
+
+      expectSafe(
+        (loserRes.body as { code: string }).code === 'STALE_VERSION',
+        'losing sla-config update must return STALE_VERSION',
+      );
+      expectSafe(
+        (loserRes.body as { details?: { current_version?: number } }).details?.current_version ===
+          2,
+        'losing sla-config update must report current_version 2',
+      );
+
+      const rows = await testApp.db
+        .select()
+        .from(slaConfigs)
+        .where(eq(slaConfigs.customer_id, cust.id))
+        .orderBy(asc(slaConfigs.rule_version));
+      expect(rows).toHaveLength(2);
+      const v2 = rows[1]!;
+      expectSafe(
+        v2.rule_version === 2 &&
+          v2.feedback_threshold_minutes === winnerPayload.feedback_threshold_minutes &&
+          v2.early_arrival_warn_minutes === winnerPayload.early_arrival_warn_minutes &&
+          v2.subtract_pause === winnerPayload.subtract_pause &&
+          v2.running_hours_per_day === winnerPayload.running_hours_per_day &&
+          v2.created_by === winnerUser.id,
+        'only winning sla-config v2 must be stored in DB',
+      );
+
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'sla_config',
+        entityId: String(cust.id),
+      });
+      expect(audits).toHaveLength(5);
+      expectSafe(
+        audits.every((a) => a.user_id === winnerUser.id),
+        'audit_log must record only winning sla-config update',
+      );
+    });
+
+    it('T376-41: calendar PUT from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited', async () => {
+      const server = testApp.app.getHttpServer();
+      const sessionA = await loginFresh(testApp.db, server, m4Writer.username, m4Writer.password);
+      const sessionB = await loginFresh(testApp.db, server, m4Writer2.username, m4Writer2.password);
+      const cust = await insertTestCustomer(testApp.db, { name: 'T376-41 Calendar Put Bank' });
+
+      const v1Res = await request(server)
+        .post('/api/v1/sla/calendars')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          customer_id: cust.id,
+          station_id: null,
+          weekday_start: '08:00',
+          weekday_end: '17:00',
+          saturday_start: null,
+          saturday_end: null,
+          sunday_start: null,
+          sunday_end: null,
+          holidays: [],
+        });
+      expect(v1Res.status).toBe(201);
+      const v1Id = (v1Res.body as { id: number }).id;
+
+      const payloadA = {
+        weekday_start: '07:30',
+        weekday_end: '16:30',
+        saturday_start: '08:00',
+        saturday_end: '12:00',
+        sunday_start: null,
+        sunday_end: null,
+        base_version: 1,
+      };
+      const payloadB = {
+        weekday_start: '09:00',
+        weekday_end: '18:30',
+        saturday_start: '09:30',
+        saturday_end: '13:30',
+        sunday_start: null,
+        sunday_end: null,
+        base_version: 1,
+      };
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      const { resA, resB } = await runTwoSessionLockRace({
+        holdLock: async (tx) => {
+          await acquireAdvisoryXactLock(tx, [
+            ADVISORY_LOCKS.M4_CALENDAR_SCOPE_NS,
+            calendarScopeLockKey(cust.id, null),
+          ]);
+        },
+        sendFirst: () =>
+          request(server)
+            .put(`/api/v1/sla/calendars/${v1Id}`)
+            .set('Cookie', sessionA.cookie)
+            .set('X-CSRF-Token', sessionA.csrfToken)
+            .send(payloadA),
+        sendSecond: () =>
+          request(server)
+            .put(`/api/v1/sla/calendars/${v1Id}`)
+            .set('Cookie', sessionB.cookie)
+            .set('X-CSRF-Token', sessionB.csrfToken)
+            .send(payloadB),
+      });
+
+      expectSafeEqual(
+        [resA.status, resB.status].sort((a, b) => a - b),
+        [200, 409],
+        'concurrent calendar PUT must return 200 and 409',
+      );
+      const aWon = resA.status === 200;
+      const winnerRes = aWon ? resA : resB;
+      const loserRes = aWon ? resB : resA;
+      const winnerUser = aWon ? m4Writer : m4Writer2;
+      const winnerPayload = aWon ? payloadA : payloadB;
+
+      expectSafe(
+        (loserRes.body as { code: string }).code === 'STALE_VERSION',
+        'losing calendar PUT must return STALE_VERSION',
+      );
+      expectSafe(
+        (loserRes.body as { details?: { current_version?: number } }).details?.current_version ===
+          2,
+        'losing calendar PUT must report current_version 2',
+      );
+
+      const rows = await testApp.db
+        .select()
+        .from(workCalendars)
+        .where(and(eq(workCalendars.customer_id, cust.id), isNull(workCalendars.station_id)))
+        .orderBy(asc(workCalendars.version));
+      expect(rows).toHaveLength(2);
+      const v2 = rows[1]!;
+      expectSafe(
+        v2.id === (winnerRes.body as { id: number }).id &&
+          v2.version === 2 &&
+          v2.weekday_start === winnerPayload.weekday_start &&
+          v2.weekday_end === winnerPayload.weekday_end &&
+          v2.saturday_start === winnerPayload.saturday_start &&
+          v2.saturday_end === winnerPayload.saturday_end &&
+          v2.created_by === winnerUser.id,
+        'only winning calendar v2 must be stored in DB',
+      );
+
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'work_calendar',
+      });
+      expect(audits.length).toBeGreaterThan(0);
+      expectSafe(
+        audits.every((a) => a.entity_id === String(v2.id) && a.user_id === winnerUser.id),
+        'audit_log must record only winning calendar PUT',
+      );
+    });
+
+    it('T376-42: PUT /sla/holidays from two independent sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited', async () => {
+      const server = testApp.app.getHttpServer();
+      const sessionA = await loginFresh(testApp.db, server, m4Writer.username, m4Writer.password);
+      const sessionB = await loginFresh(testApp.db, server, m4Writer2.username, m4Writer2.password);
+      const cust = await insertTestCustomer(testApp.db, { name: 'T376-42 Holiday Race Bank' });
+
+      const v1Res = await request(server)
+        .post('/api/v1/sla/calendars')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          customer_id: cust.id,
+          station_id: null,
+          weekday_start: '08:00',
+          weekday_end: '17:00',
+          saturday_start: null,
+          saturday_end: null,
+          sunday_start: null,
+          sunday_end: null,
+          holidays: [{ date: '2028-01-01', name: 'Initial Holiday' }],
+        });
+      expect(v1Res.status).toBe(201);
+      const v1Id = (v1Res.body as { id: number }).id;
+
+      const holidaysA = [{ date: '2028-04-30', name: 'Winner A Holiday' }];
+      const holidaysB = [{ date: '2028-09-02', name: 'Winner B Holiday' }];
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      const { resA, resB } = await runTwoSessionLockRace({
+        holdLock: async (tx) => {
+          await acquireAdvisoryXactLock(tx, [
+            ADVISORY_LOCKS.M4_CALENDAR_SCOPE_NS,
+            calendarScopeLockKey(cust.id, null),
+          ]);
+        },
+        sendFirst: () =>
+          request(server)
+            .put('/api/v1/sla/holidays')
+            .set('Cookie', sessionA.cookie)
+            .set('X-CSRF-Token', sessionA.csrfToken)
+            .send({
+              calendar_id: v1Id,
+              base_version: 1,
+              holidays: holidaysA,
+            }),
+        sendSecond: () =>
+          request(server)
+            .put('/api/v1/sla/holidays')
+            .set('Cookie', sessionB.cookie)
+            .set('X-CSRF-Token', sessionB.csrfToken)
+            .send({
+              calendar_id: v1Id,
+              base_version: 1,
+              holidays: holidaysB,
+            }),
+      });
+
+      expectSafeEqual(
+        [resA.status, resB.status].sort((a, b) => a - b),
+        [200, 409],
+        'concurrent PUT /sla/holidays must return 200 and 409',
+      );
+      const aWon = resA.status === 200;
+      const winnerRes = aWon ? resA : resB;
+      const loserRes = aWon ? resB : resA;
+      const winnerUser = aWon ? m4Writer : m4Writer2;
+      const winnerHolidays = aWon ? holidaysA : holidaysB;
+
+      expectSafe(
+        (loserRes.body as { code: string }).code === 'STALE_VERSION',
+        'losing PUT /sla/holidays must return STALE_VERSION',
+      );
+      expectSafe(
+        (loserRes.body as { details?: { current_version?: number } }).details?.current_version ===
+          2,
+        'losing PUT /sla/holidays must report current_version 2',
+      );
+
+      const rows = await testApp.db
+        .select()
+        .from(workCalendars)
+        .where(and(eq(workCalendars.customer_id, cust.id), isNull(workCalendars.station_id)))
+        .orderBy(asc(workCalendars.version));
+      expect(rows).toHaveLength(2);
+      const v2 = rows[1]!;
+      expectSafe(
+        v2.id === (winnerRes.body as { id: number }).id &&
+          v2.version === 2 &&
+          v2.created_by === winnerUser.id,
+        'only winning holiday version v2 must be stored in DB',
+      );
+
+      const v2Holidays = await testApp.db
+        .select({ date: holidays.date, name: holidays.name })
+        .from(holidays)
+        .where(eq(holidays.calendar_id, v2.id))
+        .orderBy(asc(holidays.date));
+      expectSafeEqual(v2Holidays, winnerHolidays, 'v2 holidays must match winning session');
+
+      // v1 holidays remain untouched
+      const v1Holidays = await testApp.db
+        .select({ date: holidays.date, name: holidays.name })
+        .from(holidays)
+        .where(eq(holidays.calendar_id, v1Id))
+        .orderBy(asc(holidays.date));
+      expectSafeEqual(
+        v1Holidays,
+        [{ date: '2028-01-01', name: 'Initial Holiday' }],
+        'v1 holidays must stay immutable',
+      );
+
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'work_calendar',
+      });
+      expect(audits.length).toBeGreaterThan(0);
+      expectSafe(
+        audits.every((a) => a.entity_id === String(v2.id) && a.user_id === winnerUser.id),
+        'audit_log must record only winning holiday update',
+      );
     });
   });
 });
