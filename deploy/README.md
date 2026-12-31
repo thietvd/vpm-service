@@ -1,6 +1,8 @@
 # Cài VPM Service bằng Docker
 
-Bốn dịch vụ trong `compose.yaml`: `postgres`, `api`, `worker` (tiến trình nền), `web` (Caddy: HTTPS, trang web, chuyển `/api/v1` tới `api`). Chỉ `web` mở cổng ra ngoài (80, 443).
+Bốn dịch vụ trong `compose.yaml`: `postgres`, `api`, `worker` (tiến trình nền), `web` (Caddy: HTTPS, trang web, chuyển `/api/v1` tới `api`). Chỉ `web` mở cổng ra ngoài (80, 443). Dịch vụ thứ năm, `migrate`, là một lệnh chạy xong thì thoát: đổi cấu trúc CSDL và cấp quyền. `up` không chạy lệnh này, phải gọi rõ.
+
+`api` và `worker` nối CSDL bằng vai trò `vpm_app`: đọc, ghi dữ liệu, nhưng không đổi được cấu trúc và không sửa, xóa được nhật ký thao tác. Trong năm dịch vụ, chỉ `migrate` nhận mật khẩu của tài khoản chủ `vpm`; `postgres` nhận cả ba mật khẩu để tạo các tài khoản.
 
 Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu tự động và để bản sao lưu ở nơi khác, Uptime Kuma (GĐ2 đợt 2.3, Task 09).
 
@@ -25,8 +27,10 @@ Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu tự
 | `SITE_ADDRESS` | Có | Tên miền, ví dụ `vpm.example.com`: Caddy tự bật HTTPS. `:80` là chạy HTTP, chỉ để thử |
 | `APP_ORIGIN` | Có | Địa chỉ người dùng gõ trên trình duyệt, ví dụ `https://vpm.example.com`. Không có dấu `/` ở cuối. Sai thì không đăng nhập được |
 | `POSTGRES_PASSWORD` | Có | Mật khẩu tài khoản quản trị CSDL (`postgres`). API không dùng tới |
-| `DB_PASSWORD` | Có | Mật khẩu vai trò `vpm` mà API và tiến trình nền dùng. Khác `POSTGRES_PASSWORD`. Chỉ dùng chữ và số (`openssl rand -hex 24`) để ghép được vào `DATABASE_URL` |
-| `DATABASE_URL` | Có | `postgres://vpm:<DB_PASSWORD>@postgres:5432/vpm` |
+| `DB_PASSWORD` | Có | Mật khẩu vai trò `vpm`, chủ CSDL. Khác `POSTGRES_PASSWORD`. Chỉ dùng chữ và số (`openssl rand -hex 24`) để ghép được vào `DATABASE_URL` |
+| `DATABASE_URL` | Có | `postgres://vpm:<DB_PASSWORD>@postgres:5432/vpm`. Chỉ lệnh `migrate` nhận biến này |
+| `APP_DB_PASSWORD` | Có | Mật khẩu vai trò `vpm_app` mà API và tiến trình nền dùng. Khác hai mật khẩu trên, tạo cùng cách |
+| `APP_DATABASE_URL` | Có | `postgres://vpm_app:<APP_DB_PASSWORD>@postgres:5432/vpm` |
 | `DATA_KEYS` | Có | Khóa mã hóa dữ liệu: `1:<khóa>`, khóa tạo bằng `openssl rand -base64 32`. **Mất khóa là mất dữ liệu đã mã hóa**, nên cất một bản ở nơi khác. Nhiều khóa thì cách nhau bằng dấu phẩy |
 | `DATA_KEY_CURRENT` | Có | Số của khóa đang dùng để mã hóa, ví dụ `1` |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Có | Kho lưu thư gốc |
@@ -38,7 +42,7 @@ Chưa có ở đây: chọn máy chủ, tên miền, kho tệp S3, sao lưu tự
 
 **Chạy thật thì luôn dùng HTTPS:** `SITE_ADDRESS` là tên miền, không đặt `COOKIE_SECURE`, `HTTP_PORT`, `HTTPS_PORT`. Chạy HTTP thì mật khẩu đi trên mạng không được mã hóa.
 
-Hai mật khẩu CSDL chỉ có tác dụng ở lần tạo CSDL đầu tiên. Lần đó hỏng giữa chừng thì CSDL thiếu vai trò `vpm` và API không nối được: xem `docker compose logs postgres`, sửa lỗi, xóa volume rồi tạo lại. Chỉ xóa volume khi CSDL chưa có dữ liệu.
+Ba mật khẩu CSDL chỉ có tác dụng ở lần tạo CSDL đầu tiên. Lần đó hỏng giữa chừng thì CSDL thiếu vai trò `vpm` hoặc `vpm_app`, lệnh `migrate` báo lỗi: xem `docker compose logs postgres`, sửa lỗi, xóa volume rồi tạo lại. Chỉ xóa volume khi CSDL chưa có dữ liệu.
 
 Thiếu biến bắt buộc thì lệnh dừng và nêu tên biến. Đừng dán kết quả của `docker compose config` vào đâu: lệnh đó in cả giá trị bí mật.
 
@@ -59,10 +63,14 @@ export COMPOSE_FILE=deploy/compose.yaml COMPOSE_ENV_FILES=/etc/vpm/vpm.env &&
 
 ```bash
 docker compose build &&
+  docker compose run --rm migrate &&
   docker compose up -d --wait
 ```
 
-`api` tự chạy migration khi khởi động; `worker` và `web` chờ `api` khỏe rồi mới chạy. Phải `build` trước: `worker` dùng lại ảnh dựng cho `api` và không tìm ảnh trên mạng.
+- Phải `build` trước: `migrate` và `worker` dùng lại ảnh dựng cho `api`, không tìm ảnh trên mạng.
+- `migrate` xong thì in `Database ready`. Hỏng thì in một dòng `<BƯỚC> <MÃ>`, xem mục "Mã lỗi của lệnh `migrate`".
+- `compose.yaml` đặt sẵn `MIGRATE_ON_START=false` cho `api` và `worker`, kể cả lần cài đầu: hai dịch vụ này chỉ kiểm, không tự đổi cấu trúc CSDL. `up` báo `api` không khỏe mà `docker compose logs api` có `MIGRATIONS_PENDING` hoặc `42501` thì lệnh `migrate` chưa chạy, hoặc chưa chạy xong.
+- `worker` và `web` chờ `api` khỏe rồi mới chạy.
 
 Tạo tài khoản quản trị. Lệnh in mật khẩu tạm một lần, đăng nhập xong phải đổi:
 
@@ -119,7 +127,8 @@ DOMAIN=''
    ```bash
    NEW=''
    if [ -n "$OLD" ] && [ -n "$NEW" ] &&
-     MIGRATIONS=$(git diff --name-only "$OLD" "$NEW" -- ':(top)apps/api/src/migrations') &&
+     MIGRATIONS=$(git diff --name-only "$OLD" "$NEW" -- ':(top)apps/api/src/migrations' \
+       ':(top)apps/api/src/db/app-grants.ts' ':(top)apps/api/src/cli/migrate.ts') &&
      OLD_LOCK=$(git show "$OLD":pnpm-lock.yaml) &&
      NEW_LOCK=$(git show "$NEW":pnpm-lock.yaml) &&
      OLD_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$OLD_LOCK" | sort -u) &&
@@ -136,7 +145,7 @@ DOMAIN=''
    fi
    ```
 
-   Khối này so thư mục migration và phiên bản `pg-boss`, vì gói này tự đổi bảng hàng đợi. Có hơn một phiên bản `pg-boss` cũng coi là không kiểm được. Chỉ làm đúng bước mà khối này in ra.
+   Khối này so thư mục migration, danh sách quyền của `vpm_app`, lệnh `migrate`, và phiên bản `pg-boss`, vì gói này có bảng hàng đợi riêng. Chỉ đổi danh sách quyền cũng phải làm bước 3B, vì quyền chỉ được cấp khi chạy `migrate`. Có hơn một phiên bản `pg-boss` cũng coi là không kiểm được. Chỉ làm đúng bước mà khối này in ra.
 
 3. **Chạy bản mới**, với đúng `NEW` vừa kiểm.
 
@@ -165,13 +174,14 @@ DOMAIN=''
 
    Chép lại đường dẫn tệp ở dòng cuối: quay lại bản trước cần đúng tệp này. Tên tệp mang phiên bản cũ là đúng, vì lấy từ container đang có. **Không có đường dẫn đó thì không đi tiếp**: CSDL chưa đổi gì, chạy lại bản cũ theo mục "Cấu trúc CSDL không đổi" ở "Quay lại bản trước".
 
-   Có tệp rồi thì chạy riêng `api` để nó đổi cấu trúc CSDL:
+   Có tệp rồi thì đổi cấu trúc CSDL, xong mới chạy riêng `api`. Từ khối này trở đi, quay lại bản trước là phải phục hồi bản sao lưu:
 
    ```bash
-   docker compose up -d --no-build --wait api
+   docker compose run --rm migrate &&
+     docker compose up -d --no-build --wait api
    ```
 
-   Lệnh trên xong không lỗi thì chạy nốt `worker` và `web`. Từ lúc này quay lại bản trước sẽ mất dữ liệu ghi thêm:
+   `migrate` hỏng thì khối dừng, `api` chưa chạy: xem mục "Mã lỗi của lệnh `migrate`", không mở dịch vụ. Xong không lỗi thì chạy nốt `worker` và `web`. Từ lúc này quay lại bản trước sẽ mất dữ liệu ghi thêm:
 
    ```bash
    docker compose up -d --no-build --wait
@@ -219,7 +229,9 @@ Các khối phục hồi chạy `git fetch` rồi `git checkout origin/main` tr�
 
 ### Cấu trúc CSDL không đổi
 
-Dùng khi bước 2 lúc nâng cấp đã in "không đổi", hoặc bước 3B dừng trước khi chạy `api` bản mới. Không mất dữ liệu. Ảnh cũ vẫn còn trên máy nên không phải dựng lại:
+Dùng khi bước 2 lúc nâng cấp đã in "không đổi", hoặc bước 3B dừng **trước khi chạy `migrate`**. Đã chạy `migrate`, kể cả hỏng giữa chừng, thì làm mục "Cấu trúc CSDL đã đổi".
+
+Không mất dữ liệu. Ảnh cũ vẫn còn trên máy nên không phải dựng lại:
 
 ```bash
 OLD=''
@@ -259,8 +271,12 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
+     { SERVICES=$(docker compose --profile migrate config --services) &&
+       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
      docker compose up -d --no-build --wait api
    ```
+
+   Bản cũ có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Hai mục dưới dùng cùng cách.
 
 3. **Làm mục "Kiểm tài khoản trước khi mở `web`".** Đã mở `web` ở bản mới thì luôn phải làm, dù mã thoát là 0 hay 3. Chưa mở `web` ở bản mới cũng chỉ được bỏ qua khi đủ cả ba điều ở đầu mục "Kiểm tài khoản trước khi mở `web`"; bỏ qua được mà script báo không còn quản trị nào thì vẫn làm bước 1 của mục đó.
 
@@ -289,6 +305,8 @@ bash deploy/db-backup.sh "${BACKUP_DIR:?}"
 ## Phục hồi vì sự cố
 
 CSDL quay về đúng lúc sao lưu, **mọi dữ liệu ghi sau lúc đó sẽ mất**. Script nạp vào một CSDL tạm, xong trọn vẹn mới thay cho CSDL đang dùng, nên đĩa cần đủ chỗ cho cả hai. Mọi phiên đăng nhập bị thu hồi.
+
+Bản sao lưu có quyền của `vpm_app` nhưng không tạo được chính vai trò đó. `postgres` chưa có vai trò này thì script dừng, chưa làm gì: làm bước 1, 3, 4 của mục "Máy đã cài trước khi có `vpm_app`" rồi chạy lại.
 
 Người đã bị khóa hay bớt quyền sau lúc sao lưu sẽ có lại quyền theo bản cũ. Vì vậy script **khóa mọi tài khoản khác với CSDL cũ** và in `id` cùng phần bị khác: khóa, khóa tạm, mật khẩu, vai trò, phạm vi.
 
@@ -330,6 +348,8 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
+     { SERVICES=$(docker compose --profile migrate config --services) &&
+       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
      docker compose up -d --no-build --wait api
    ```
 
@@ -361,7 +381,7 @@ CSDL trước khi phục hồi được giữ với tên `vpm_truoc_<mã lần c
 
 Không có ngoại lệ nào khác.
 
-Lúc bắt đầu: `api` đã chạy xong bằng `up --wait`, nghĩa là đã chạy hết migration; `web` còn dừng.
+Lúc bắt đầu: `api` đã chạy xong bằng `up --wait`, nghĩa là CSDL đã đủ migration; `web` còn dừng.
 
 **Bước 1. Tạo quản trị phục hồi** với tên chưa ai dùng. Lệnh in tên, `id` và mật khẩu tạm một lần, chép lại cả ba:
 
@@ -449,7 +469,7 @@ Xem mã thoát bằng `echo $?` ngay sau khối lệnh.
 | `db-backup.sh` | 1 | Không có bản sao lưu mới dùng được, các bản cũ vẫn nguyên. Chỉ bỏ tệp đứng trong câu cảnh báo có chữ "đừng dùng"; tệp trong câu "không đặt được tên" là bản cũ còn tốt | Đọc câu lỗi, sửa rồi chạy lại |
 | `db-restore.sh` | 0 | Đã phục hồi. Có dòng `Đã so xong tài khoản với CSDL cũ.` thì đã khóa các tài khoản khác với CSDL cũ. CSDL cũ còn trống thì không so, không khóa ai, không có dòng đó | Làm bước kế tiếp của mục đang làm |
 | `db-restore.sh` | 1 | Chưa phục hồi, CSDL đang dùng vẫn nguyên và dùng được. Điều gì chưa xác nhận được (còn bị chặn kết nối, CSDL tạm còn sót) thì script nói ra kèm lệnh để chạy tay | Chạy các lệnh script in ra nếu có, đọc câu lỗi, sửa rồi chạy lại |
-| `db-restore.sh` | 3 | Đã phục hồi nhưng **chưa chắc về tài khoản**: không so được, hoặc API sẽ chạy thêm migration có thể cấp lại quyền đã thu | Chạy `api` theo bước của mục đang làm (quay lại bản trước / phục hồi vì sự cố / dựng lại trên máy mới) **rồi** mới làm mục "Kiểm tài khoản trước khi mở `web`" |
+| `db-restore.sh` | 3 | Đã phục hồi nhưng **chưa chắc về tài khoản**: không so được, hoặc còn migration sẽ chạy thêm, có thể cấp lại quyền đã thu | Chạy `api` theo bước của mục đang làm (quay lại bản trước / phục hồi vì sự cố / dựng lại trên máy mới) **rồi** mới làm mục "Kiểm tài khoản trước khi mở `web`" |
 | `db-restore.sh` | 4 | **Không rõ đã đổi CSDL hay chưa** | Không mở dịch vụ, không chạy lại. Làm như dưới đây |
 | Cả hai | Khác | Bị giết hoặc máy tắt giữa chừng | `db-restore.sh`: làm như mã 4 (nếu xác nhận đã phục hồi xong thì chạy `api` theo bước của mục đang làm rồi mới kiểm tài khoản). `db-backup.sh`: chạy lại, không dùng tệp của lần đó |
 
@@ -518,7 +538,7 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      done
    ```
 
-   Không in ra `RUN_COMMIT` thì dùng `origin/main`: bản mới nhất tự chạy các migration còn thiếu.
+   Không in ra `RUN_COMMIT` thì dùng `origin/main`: lệnh `migrate` của bản mới nhất chạy các migration còn thiếu.
 
 4. **Dựng và chạy `api` đúng bản đó**, chưa mở `web`:
 
@@ -529,6 +549,8 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      VPM_VERSION=$(git rev-parse --short HEAD) &&
      export VPM_VERSION &&
      docker compose build &&
+     { SERVICES=$(docker compose --profile migrate config --services) &&
+       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
      docker compose up -d --no-build --wait api
    ```
 
@@ -536,8 +558,70 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
 
 6. Mở `web` và chạy `worker` như bước 5, 6 của mục "Phục hồi vì sự cố".
 
+## Máy đã cài trước khi có `vpm_app`
+
+Chỉ dành cho máy có CSDL tạo từ trước khi `compose.yaml` có dịch vụ `migrate`. CSDL tạo sau đó đã có vai trò này. CSDL đang dùng phải đi đủ năm bước: lệnh `migrate` ở bước 5 là chỗ kiểm và cấp quyền trước khi `api`, `worker` chuyển sang `vpm_app`.
+
+**Bước 1.** Thêm `APP_DB_PASSWORD`, `APP_DATABASE_URL` vào tệp biến môi trường như bảng "Biến môi trường". Mật khẩu mới, khác hai mật khẩu cũ.
+
+**Bước 2.** Làm mục "Nâng cấp" từ bước 1 tới hết khối đầu của bước 3B: đã dừng dịch vụ và có đường dẫn bản sao lưu.
+
+**Bước 3.** Dựng lại container `postgres` để nó nhận biến mới. Dữ liệu nằm ở volume nên không mất:
+
+```bash
+docker compose up -d --no-build --wait postgres
+```
+
+**Bước 4.** Tạo vai trò. Thấy `CREATE ROLE` là xong. Thấy `role "vpm_app" already exists` là đã có từ trước, vai trò đó giữ nguyên, kể cả mật khẩu:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d postgres --no-psqlrc -v ON_ERROR_STOP=1 <<'SQL'
+\getenv app_db_password APP_DB_PASSWORD
+set log_min_error_statement = panic;
+create role vpm_app login nosuperuser nocreatedb nocreaterole noreplication password :'app_db_password';
+SQL
+```
+
+**Bước 5.** Làm nốt bước 3B của mục "Nâng cấp", từ khối có lệnh `migrate`.
+
+## Mã lỗi của lệnh `migrate`
+
+`docker compose run --rm migrate` chạy lần lượt `ROLE`, `MIGRATE`, `BOSS_MIGRATE`, `BOSS_DOCTOR`, `GRANTS`, `VERIFY`. Hỏng ở đâu thì dừng ở đó, thoát mã 1 và in một dòng `<BƯỚC> <MÃ>`. Từ sau bước `ROLE` tới khi in `Database ready`, `vpm_app` không đọc, ghi được gì nên `api`, `worker` không khởi động được. Sửa xong nguyên nhân thì chạy lại cả lệnh. Không sửa được, hoặc mã không có trong bảng, thì chưa mở dịch vụ, hỏi người phụ trách.
+
+| Dòng in ra | Nghĩa | Làm gì |
+|---|---|---|
+| `ROLE 28P01`, `ROLE UNKNOWN` | Sai mật khẩu ở `DATABASE_URL`, hoặc không nối được `postgres`. Chưa đổi gì | Sửa `DATABASE_URL`, xem `docker compose logs postgres`, rồi chạy lại |
+| `ROLE APP_ROLE_MISSING` | `postgres` chưa có vai trò `vpm_app`. Chưa đổi gì | Mục "Máy đã cài trước khi có `vpm_app`" |
+| `ROLE BUSY` | Một lệnh `migrate` khác đang chạy trên CSDL này. Chưa đổi gì | Chờ lệnh kia xong rồi chạy lại |
+| `ROLE APP_ROLE_UNSAFE`, `GRANTS APP_ROLE_UNSAFE` | `vpm_app` làm được nhiều hơn danh sách đã duyệt, kể cả qua view, rule, kế thừa, khóa ngoại kéo theo, trigger hay hàm `SECURITY DEFINER` của chủ. Ở `ROLE` thì chưa đổi gì | Dùng tài khoản `postgres` bỏ quyền dư (thường là của `PUBLIC`) hoặc đối tượng gây ra, rồi chạy lại |
+| `<BƯỚC> LOCK_LOST` | Lệnh không còn giữ khóa của nó: mất kết nối giữa chừng, hoặc một migration tự nhả khóa. Lệnh dừng hẳn, không nối lại | Kiểm `postgres`, chạy lại. Lặp lại ở `MIGRATE` dù kết nối ổn thì tìm `pg_advisory_unlock` trong migration mới |
+| `MIGRATE 0A000`, `MIGRATE 2D000` | Thường do một migration có lệnh mở hoặc kết thúc giao dịch, hoặc có `SELECT … INTO`. Chưa lưu migration nào | Người viết mã bỏ lệnh giao dịch, đổi `SELECT … INTO` thành `CREATE TABLE … AS`, rồi chạy lại |
+| `BOSS_MIGRATE QUEUE_UNSAFE` | Thiếu bảng `pgboss.queue`, hoặc bảng này không khớp phân vùng thật của `pgboss.job`, hoặc tên bảng không phải tên do `pg-boss` đặt. Chưa nâng `pg-boss` | Xem dòng sai bằng tài khoản `postgres`, tìm nguyên nhân (có thể bị ghi từ ngoài), sửa `partition`, `table_name` hoặc bỏ bảng lạ, rồi chạy lại |
+| `BOSS_DOCTOR BUILDING` | `pgboss.bam` còn việc dựng chỉ mục chưa xong | Xem dưới đây |
+| `BOSS_DOCTOR DRIFT` | Bảng của `pg-boss` thiếu hoặc lệch so với bản chuẩn | Đang nâng cấp thì phục hồi bản sao lưu ở bước 3B (mục "Cấu trúc CSDL đã đổi") rồi nâng cấp lại. CSDL mới cài, chưa có dữ liệu, thì báo người phụ trách |
+
+**Khi gặp `BUILDING`**, xem cột `status` của việc còn chờ:
+
+```bash
+docker compose exec postgres psql -U postgres -d vpm -x -c "select * from pgboss.bam where status <> 'completed'"
+```
+
+**Không chép câu lệnh trong bảng đó ra chạy tay**, vì `vpm_app` ghi được bảng này. Hai trường hợp dưới đây do người phụ trách làm:
+
+- **`pending`, `in_progress`, `failed`:** chạy một `worker` bằng tài khoản chủ `vpm` với `MIGRATE_ON_START=true` cho tới khi mọi dòng là `completed`, tắt đi, rồi chạy lại `migrate`.
+- **`rejected`:** câu lệnh không phải của `pg-boss`, `worker` đã từ chối và không bao giờ nhận lại, nên chạy `worker` không giúp được. Coi là dấu hiệu bảng bị ghi từ ngoài: giữ lại nội dung dòng, tìm nguyên nhân, rồi dùng tài khoản chủ xóa đúng dòng đó và chạy lại `migrate`. Lần này báo `BOSS_DOCTOR DRIFT` thì thiếu chỉ mục thật: dựng chỉ mục theo định nghĩa **do lệnh dưới đây in ra**, rồi chạy lại `migrate`.
+
+  ```bash
+  docker compose run --rm migrate \
+    sh -c 'PGBOSS_DATABASE_URL=$DATABASE_URL node apps/api/node_modules/pg-boss/dist/cli.js doctor'
+  ```
+
+CSDL từng chạy với `MIGRATE_ON_START=true` (mọi bản trước khi có dịch vụ `migrate`) thì phải chạy `migrate` trước khi chuyển sang `false`. Còn việc dựng chỉ mục đang chờ thì chính lệnh này báo `BUILDING`.
+
 ## Những điều không nên làm
 
+- Điền tài khoản `vpm` hay `postgres` vào `APP_DATABASE_URL`: ai chiếm được API là xóa được nhật ký thao tác và cả bảng.
+- Đổi `MIGRATE_ON_START` trong `compose.yaml` thành `true`: `vpm_app` không có quyền đổi cấu trúc nên `api` không khởi động được.
 - `docker compose down -v`: xóa luôn CSDL và chứng chỉ HTTPS. Dừng hệ thống thì dùng `docker compose down`.
 - Thêm `init: true` cho `worker`: tiến trình nền phải là tiến trình số 1 thì lúc dừng mới thoát mã 0.
 - Mở `script-src` trong `Caddyfile` để chữa lỗi CSP. Tìm nguồn cần thêm và ghi rõ nguồn đó.
