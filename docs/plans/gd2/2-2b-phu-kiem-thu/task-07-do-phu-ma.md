@@ -11,7 +11,7 @@
 | **07-1** Các gói thuần | `packages/*`, `package.json`, `pnpm-lock.yaml` | Vừa | Không |
 | **07-2** Máy chủ và giao diện | `apps/api`, `apps/web`, `.github/workflows/ci.yml` | Vừa | **Có**, vì sửa `ci.yml` |
 
-07-2 chỉ làm sau khi 07-1 gộp và chủ dự án đồng ý phần `ci.yml`.
+07-1 đã gộp (#400). Phần `ci.yml` của 07-2 chủ dự án đã đồng ý 31/12/2026.
 
 ## Thư viện
 
@@ -141,10 +141,47 @@ Mọi cặp trạng thái thì duyệt **đủ bằng vòng lặp**, không sinh
 
 PR ghi: bảng số đo từng gói, thời gian job `con-lai` trước và sau, danh sách nhánh chưa chạy qua ở `sla-engine`, `ticket-rules`, `email-parser`. Nhánh nào ứng với yêu cầu đặc tả thì trưởng nhóm mở issue bù ca.
 
-## 07-2: máy chủ và giao diện (viết chi tiết sau khi có số đo của 07-1)
-- Hai job chia phần (`api-1`, `api-2`; `web-1`…`web-3`) nên mỗi phần chỉ thấy một nửa: cần `--reporter=blob --coverage`, tải tệp giữa các job, một job gộp bằng `vitest --merge-reports --coverage`. Việc này sửa `ci.yml`.
-- Danh sách nhánh chưa ca nào chạy qua ở `apps/api/src/modules/**` chuyển thành `gap` của Task 06.
-- Sau hai tuần chỉ báo cáo, trưởng nhóm đề xuất ngưỡng nhánh cho `packages/*` và mã mới theo số đo.
+## 07-2: máy chủ và giao diện
+
+Issue #411. Chủ dự án đồng ý phần `ci.yml` ngày 31/12/2026. Đối chiếu mã ở `e3861d6`.
+
+### Cách làm
+Thêm **một job mới** `do-phu` vào cuối `.github/workflows/ci.yml`, chạy lại trọn bộ kiểm thử có bật đo. Không ghép số đo từ các phần `api-1`, `api-2`, `web-1`…`web-3`: ghép thì phải sửa các job bắt buộc, truyền tệp giữa các job và thêm một action mới. Chạy lại tốn thêm máy CI nhưng không làm chậm: ngày 31/12 hai phần `api` cộng lại 342 giây, ba phần `web` 392 giây, còn job `docker` chạy song song mất 903 giây.
+
+| Mục | Giá trị |
+|---|---|
+| Khi nào chạy | `if: github.event_name == 'push' && github.ref == 'refs/heads/dev'`. PR và `main` không chạy |
+| Phụ thuộc | Không có `needs`. Không job nào `needs` nó, nên `check`, `web` không đổi |
+| `matrix` | `area: [api, web]`, `fail-fast: false`, tên `do-phu (api)`, `do-phu (web)` |
+| Máy, giới hạn | `ubuntu-latest`, `timeout-minutes: 20` |
+| Dịch vụ | `postgres:17` như `api-postgres`, để tính cả ca chỉ chạy trên PostgreSQL. Phần `web` có dịch vụ này mà không dùng |
+| Bước | `checkout`, `./.github/actions/setup`, `pnpm build` như `check-test`, cùng mã băm action đang dùng; rồi bước đo |
+
+Bước đo, `continue-on-error: true` để ca hỏng hay công cụ đo hỏng không làm đỏ `dev` (ca hỏng đã có `check-test`, `api-postgres` báo):
+
+```
+pnpm --filter @vpm/<area> exec vitest run --coverage \
+  --coverage.include='src/**/*.{ts,tsx}' --coverage.exclude='**/*.test.{ts,tsx}' \
+  --coverage.reporter=text --coverage.reporter=text-summary
+```
+
+`TEST_DATABASE_URL` chỉ đặt cho phần `api`. Bước cuối, `if: always()`, ghi khối số tổng của `text-summary` vào `$GITHUB_STEP_SUMMARY`; không có số thì ghi "Không đo được, xem nhật ký" và job vẫn xanh. Cách cắt khối này do người làm chọn, chỉ dùng công cụ có sẵn trên máy CI, không thêm action, gói hay tệp lệnh mới. Bảng đủ từng tệp nằm trong nhật ký.
+
+Không sửa `package.json`, cấu hình Vitest, `.github/ci/rules.js`, job khác. Không đặt ngưỡng.
+
+### Tiêu chí đạt 07-2
+
+| ID | Kiểm | Khẳng định |
+|---|---|---|
+| T07-41 | Nhánh thử `…-doi-chung`, PR nháp "[Không gộp]", tạm đổi `if` thành luôn chạy | Hai job xanh; mỗi nhật ký có bảng đủ cột `% Branch`, có tệp ở `src/modules/` (api), `src/pages/` (web), kể cả tệp 0%; trang tóm tắt có bốn dòng số tổng |
+| T07-42 | Nhánh thử thêm một ca luôn đỏ ở `apps/web` | `do-phu (web)` vẫn xanh, tóm tắt ghi không đo được; `check-test` đỏ |
+| T07-43 | PR thật | Không có job `do-phu` nào chạy; `git diff` của `ci.yml` chỉ thêm dòng, không xóa hay đổi dòng nào |
+| T07-44 | `node --test .github/ci/rules.test.js` | Xanh, không sửa tệp |
+| T07-45 | Sau khi gộp vào `dev` | Hai job chạy, ghi thời gian vào issue. Quá 15 phút hoặc dài hơn job `docker` thì đề xuất chuyển sang chạy đêm (Task 08) |
+
+PR ghi: số tổng của hai phần, 20 tệp `apps/api/src/modules/**` có nhiều nhánh chưa chạy qua nhất, thời gian từng job. Nhánh ứng với yêu cầu đặc tả thì trưởng nhóm mở issue bù ca.
+
+Sau hai tuần chỉ báo cáo, trưởng nhóm đề xuất ngưỡng nhánh cho `packages/*` và mã mới theo số đo, chờ chủ dự án duyệt.
 
 ## Quyền và dữ liệu thay đổi
 Không có. Không đổi mã chạy thật.
