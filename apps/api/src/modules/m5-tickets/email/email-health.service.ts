@@ -8,6 +8,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lte,
   max,
   ne,
   notInArray,
@@ -181,7 +182,7 @@ export class EmailHealthService {
       .from(emailTemplates)
       .leftJoin(
         emailMessages,
-        and(eq(emailMessages.template_id, emailTemplates.id), receivedInLastDay(now)),
+        and(eq(emailMessages.template_id, emailTemplates.id), lte(received_at, now)),
       )
       .groupBy(emailTemplates.id)
       .orderBy(asc(emailTemplates.id));
