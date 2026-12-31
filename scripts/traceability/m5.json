@@ -1674,6 +1674,10 @@
           {
             "file": "packages/email-parser/test/tower-cdm.test.ts",
             "title": "T376-96 infers tower via tower_v1 for CDM mails when Tower cell is empty or mixed text"
+          },
+          {
+            "file": "apps/api/test/m5/email-enrich-fields.test.ts",
+            "title": "T376-96b EmailProcessService infers tower via tower_v1 for CDM devices when Tower is empty and keeps explicit Tower un-inferred"
           }
         ]
       },
@@ -1792,7 +1796,7 @@
       {
         "id": "FR-M5-07.tower-not-overwritten",
         "text": "Thư gửi lại có `Tower` suy luận không tính là đổi so với `Tower` đã rõ",
-        "gap": "#376"
+        "later": "GĐ3"
       },
       {
         "id": "FR-M5-07.steps-with-chain",
