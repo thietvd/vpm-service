@@ -280,7 +280,7 @@ describe('read-denials', () => {
       await client.cancelQueries({ queryKey: KEY, exact: true });
       expect(client.getQueryState(KEY)).toMatchObject({ data: undefined, fetchStatus: 'idle' });
       const start = context.gets();
-      const refetch = vi.spyOn(client, 'refetchQueries');
+      const refetch = vi.spyOn(observer, 'refetch');
       return { ...context, observer, stop, refetch, sent: () => context.gets() - start };
     }
 
@@ -329,6 +329,28 @@ describe('read-denials', () => {
       stop();
     });
 
+    it('dựng xong sau thử lại, chưa kịp đọc thì bị từ chối lại: không đọc lại', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      allowReads(client, HASH);
+      resumeReads(client, HASH, place.seen);
+      denyReads(client, KEY, denied(404));
+      await settle();
+      expect([readDenial(client, HASH)?.status, sent()]).toEqual([404, 0]);
+      stop();
+    });
+
+    it('dựng xong sau thử lại, chưa kịp đọc thì nơi xem đổi người và bị từ chối lại: không đọc lại', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      allowReads(client, HASH);
+      resumeReads(client, HASH, place.seen);
+      place.leave();
+      watch(client);
+      denyReads(client, KEY, denied(404));
+      await settle();
+      expect([readDenial(client, HASH)?.status, sent()]).toEqual([404, 0]);
+      stop();
+    });
+
     it('bấm thử lại rồi nơi xem rời đi trước khi dựng xong: nơi đang bật đọc lại đúng một lần', async () => {
       const { client, place, sent, stop } = await openIdle();
       allowReads(client, HASH);
@@ -344,9 +366,12 @@ describe('read-denials', () => {
       allowReads(client, HASH);
       resumeReads(client, HASH, place.seen);
       resumeReads(client, HASH, place.seen);
-      expect(refetch.mock.calls.length).toBe(1);
+      // Chờ hết loạt effect rồi mới đọc.
+      expect(refetch.mock.calls.length).toBe(0);
       await settle();
-      expect(sent()).toBe(1);
+      resumeReads(client, HASH, place.seen);
+      await settle();
+      expect([refetch.mock.calls.length, sent()]).toEqual([1, 1]);
       stop();
     });
 
@@ -379,7 +404,7 @@ describe('read-denials', () => {
       expect(client.getQueryState(KEY)?.fetchStatus).toBe('fetching');
       if (end === 'allow') resumeReads(client, HASH, place.seen);
       await settle();
-      expect([refetch.mock.calls.length, sent()]).toEqual([0, 1]);
+      expect([refetch.mock.calls.length, sent()]).toEqual([1, 1]);
       stop();
     });
 

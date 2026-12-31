@@ -358,6 +358,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
           : state.cut;
       return {
         ...state,
+        known: state.known && omitKey(state.known, id),
         hidden: { ...state.hidden, [id]: seq },
         goneGen: { ...state.goneGen, [id]: (state.goneGen[id] ?? 0) + 1 },
         cut: nextCut,

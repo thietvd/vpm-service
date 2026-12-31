@@ -20,11 +20,16 @@ interface WatchedKey {
  */
 const watchedKeys = new WeakMap<QueryClient, Map<string, WatchedKey>>();
 
-/** Cho nơi đang bật mà trống và không có lượt đọc nào đọc lại. */
-function readAgain(queryClient: QueryClient, query: Query): void {
-  if (query.isActive() && query.state.data === undefined && query.state.fetchStatus === 'idle') {
-    void queryClient.refetchQueries({ queryKey: query.queryKey, exact: true });
+/**
+ * Cho nơi đang bật mà trống và không có lượt đọc nào đọc lại. Đọc bằng tùy chọn của chính nơi đó: tùy chọn
+ * chung của truy vấn có thể là của một nơi khác, đang tắt hoặc chưa sẵn sàng.
+ */
+function readAgain(query: Query): void {
+  if (query.state.data !== undefined || query.state.fetchStatus !== 'idle') {
+    return;
   }
+  const active = query.observers.find(({ options: { enabled } }) => enabled !== false);
+  void active?.refetch();
 }
 
 /** Lượt đọc còn treo mà không nơi nào bật thì hủy, nếu không có mạng lại là nó tự chạy. */
@@ -44,7 +49,7 @@ function settleReads(queryClient: QueryClient, queryHash: string): void {
     return;
   }
   cancelUnwatched(queryClient, query);
-  readAgain(queryClient, query);
+  readAgain(query);
 }
 
 function forgetKey(queryClient: QueryClient, queryHash: string, watched: WatchedKey): void {
@@ -103,6 +108,9 @@ export function allowReads(queryClient: QueryClient, queryHash: string): void {
  * Gọi sau mỗi lần dựng, với khóa và lần báo mới nhất mà lần dựng đó đã nhận. Khóa vừa được mở mà nơi xem
  * vẫn đang bật thì không có thay đổi tùy chọn nào để nó tự đọc, nên phải cho đọc lại ở đây.
  *
+ * Chờ hết loạt effect đang chạy mới xét: lúc này observer của nơi gọi và của các nơi khác có thể còn giữ
+ * khóa hay tùy chọn của lần dựng trước.
+ *
  * Thử lại trong một transition thì React có thể dựng gấp một lần trước đó, chưa có cả việc thử lại lẫn
  * việc đổi khóa đi cùng: lần dựng đó chưa nhận `change` nên không đọc.
  */
@@ -115,11 +123,20 @@ export function resumeReads(
   if (watched === undefined || watched.resuming === null || watched.resuming !== seenChange) {
     return;
   }
-  watched.resuming = null;
-  const query = queryClient.getQueryCache().get(queryHash);
-  if (query !== undefined) {
-    readAgain(queryClient, query);
-  }
+  queueMicrotask(() => {
+    // Nơi khác đã xét xong, vừa bị từ chối lần nữa, hoặc không còn ai xem.
+    if (
+      watched.resuming !== seenChange ||
+      watchedKeys.get(queryClient)?.get(queryHash) !== watched
+    ) {
+      return;
+    }
+    watched.resuming = null;
+    const query = queryClient.getQueryCache().get(queryHash);
+    if (query !== undefined) {
+      readAgain(query);
+    }
+  });
 }
 
 /**

@@ -155,12 +155,12 @@ export function makeReviewItem(
   };
 }
 
-/** Máy, trạm, tiêu đề, giờ nhận mới của `moveReviewItem`: khác bản gốc ở mọi trường ngoài vân tay. */
+/** Máy mới của `moveReviewItem`: khác bản gốc ở mọi trường, trừ `id` vì `id` nằm trong vân tay. */
 export const MOVED_EQUIPMENT: NonNullable<EmailReviewItemDto['reading']['equipment']> = {
-  id: 202,
+  id: 101,
   serial_no: 'SN-0202',
   terminal_no: '00900002',
-  equipment_type: 'I60XL',
+  equipment_type: 'CM200',
   station: { id: 2, name: 'Trạm Mới' },
 };
 

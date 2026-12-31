@@ -5,6 +5,7 @@ import {
   apiError,
   makeReviewItem,
   moveReviewItem,
+  MOVED_EQUIPMENT,
   REVIEW_HASH_1,
   REVIEW_HASH_2,
   REVIEW_HASH_3,
@@ -2505,8 +2506,17 @@ describe('một nguồn nội dung duy nhất: bản máy chủ ở lần tải 
       REVOKED,
       { type: 'pageClamped', page: 3 },
     );
-    expect([after.known, isReadingWithheld(after, ID)]).toEqual([null, true]);
+    expect([after.known === null, isReadingWithheld(after, ID)]).toEqual([true, true]);
     expect(visibleReviewCards(after, []).length).toBe(1);
+  });
+
+  it('thư vừa mất: bộ nhớ không còn bản thư đó, thư khác giữ nguyên; chưa tải lần nào thì vẫn trống', () => {
+    const gone = { type: 'mailGone', id: ID, seq: 9 } as const;
+    const other = makeReviewItem({ id: 501 });
+    const after = send(load(initState(), [old, other]), gone);
+    expect(Object.keys(after.known ?? {})).toEqual(['501']);
+    expectSafeEqual(after.known?.[501], other, 'Bản của thư khác phải giữ nguyên');
+    expect(send(initState(), gone).known === null).toBe(true);
   });
 
   it('thẻ dựng trước đó của bản vừa lưu, nay khác vân tay với danh sách: không tạo được nháp', () => {
@@ -2539,10 +2549,15 @@ describe('một nguồn nội dung duy nhất: bản máy chủ ở lần tải 
     /** Bản máy chủ, mỗi lần tải một trạm riêng để nhận ra bản cũ. */
     const served = (version: 1 | 2, hash: string, load: number): EmailReviewItemDto => {
       const moved = moveReviewItem({ ...makeReviewedItem(old, version), reading_hash: hash });
-      const station = { id: 10 + load, name: `Trạm ${load}` };
+      const equipment = {
+        ...MOVED_EQUIPMENT,
+        equipment_type: `LOAI-${load}`,
+        station: { id: 10 + load, name: `Trạm ${load}` },
+      };
       return {
         ...moved,
-        reading: { ...moved.reading, equipment: { ...moved.reading.equipment!, station } },
+        email: { ...moved.email, equipment },
+        reading: { ...moved.reading, equipment },
       };
     };
     interface Run {
