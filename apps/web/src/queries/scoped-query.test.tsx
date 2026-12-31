@@ -975,11 +975,13 @@ describe('khóa đang có bản ghi từ chối', () => {
       denyReads(client, KEY, new ApiRequestError(403, 'FORBIDDEN', 'x'));
       return async () => {
         allowReads(client, JSON.stringify(KEY));
-        // Dựng xong khi còn tắt thì khóa mở, dựng xong lần nữa thì các nơi khác được xét đọc lại.
-        for (const _ of ['tắt', 'mở']) {
+        const commit = async () => {
           commitWatcher(client, JSON.stringify(KEY), listener, seen);
           await Promise.resolve();
-        }
+        };
+        // Dựng xong khi còn tắt thì khóa mở, dựng xong lần nữa thì các nơi khác được xét đọc lại.
+        await commit();
+        await commit();
       };
     };
     return { client, gets, handled, errors, start, flush, block };

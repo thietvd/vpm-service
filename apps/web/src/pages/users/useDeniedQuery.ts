@@ -57,8 +57,11 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
     return unwatch;
   }, [queryClient, keyHash]);
 
-  // Chạy sau mỗi lần dựng, không theo danh sách phụ thuộc.
-  useEffect(() => commitWatcher(queryClient, keyHash, setSeenChange, seenChange));
+  // Lần dựng đã nhận tin này vừa xong. Đứng sau effect đăng ký ở trên để báo lại mỗi khi đăng ký lại.
+  useEffect(
+    () => commitWatcher(queryClient, keyHash, setSeenChange, seenChange),
+    [queryClient, keyHash, seenChange],
+  );
 
   useEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
