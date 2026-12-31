@@ -37,6 +37,32 @@ describe('M2 Customer Config field coverage (#376, e2e)', { timeout: 20_000 }, (
       all_stations: true,
       roleCodes: ['ADMIN'],
     });
+
+    // Decoy customer config stored first so a missing customer_id filter reads the wrong row.
+    const decoyCustomerId = (await insertTestCustomer(testApp.db, { name: 'Decoy Config Bank' }))
+      .id;
+    const decoyRes = await request(server)
+      .put(`/api/v1/customers/${decoyCustomerId}/config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        bank_notify_config: {
+          to: ['decoy.to@example.com'],
+          cc: ['decoy.cc@example.com'],
+          events: {
+            NEW: true,
+            ASSIGN: true,
+            PAUSE: true,
+            ARRIVED: true,
+            SOLVING: true,
+            SOLVED: true,
+            APPROVAL: true,
+          },
+        },
+        d10_review_rules: [{ match: 'prefix', pattern: 'Decoy Rule' }],
+        base_version: null,
+      });
+    expect(decoyRes.status).toBe(200);
   }, 30_000);
 
   afterAll(async () => {
@@ -147,6 +173,56 @@ describe('M2 Customer Config field coverage (#376, e2e)', { timeout: 20_000 }, (
       stillDefault.version === null,
       'config version must remain null after rejected PUTs',
     );
+
+    // Also test invalid To / Cc on the update branch (existing saved config must stay intact)
+    const validSave = await request(server)
+      .put(`/api/v1/customers/${customerId}/config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        bank_notify_config: {
+          to: ['saved.to@example.com'],
+          cc: ['saved.cc@example.com'],
+          events: { ...ALL_FALSE_EVENTS, NEW: true },
+        },
+        d10_review_rules: [],
+        base_version: null,
+      });
+    expect(validSave.status).toBe(200);
+
+    for (const [to, cc] of [
+      [['bad-update-to'], ['saved.cc@example.com']],
+      [['saved.to@example.com'], ['bad-update-cc']],
+    ] as const) {
+      const auditBefore = await getMaxAuditId(testApp.db);
+      const res = await request(server)
+        .put(`/api/v1/customers/${customerId}/config`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          bank_notify_config: { to: [...to], cc: [...cc], events: { ...ALL_FALSE_EVENTS } },
+          d10_review_rules: [],
+          base_version: await configVersionOf(testApp.db, customerId),
+        });
+      expect(res.status).toBe(400);
+      expectSafeEqual(
+        errorOf({ status: res.status, body: res.body as unknown }),
+        { status: 400, code: 'VALIDATION_FAILED', details: 'other', currentVersion: undefined },
+        'invalid To/Cc on update must return 400 VALIDATION_FAILED',
+      );
+      const after = await getConfig(customerId);
+      expectSafeEqual(
+        after.bank_notify_config.to,
+        ['saved.to@example.com'],
+        'rejected update must preserve saved To list',
+      );
+      expectSafeEqual(
+        after.bank_notify_config.cc,
+        ['saved.cc@example.com'],
+        'rejected update must preserve saved Cc list',
+      );
+      expect(await getMaxAuditId(testApp.db)).toBe(auditBefore);
+    }
   });
 
   it('T376-23: toggles each of the seven notify events on then off individually and reads back every flag via GET', async () => {
@@ -257,6 +333,65 @@ describe('M2 Customer Config field coverage (#376, e2e)', { timeout: 20_000 }, (
     );
     expectSafe(got.is_default === false, 'GET response must keep is_default false');
     expect(got.version).toBe(1);
+
+    // 2. Update branch: save a non-empty list first, then clear to [], then read back via GET
+    const putNonEmpty = await request(server)
+      .put(`/api/v1/customers/${customerId}/config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        bank_notify_config: {
+          to: [],
+          cc: [],
+          events: { ...ALL_FALSE_EVENTS },
+        },
+        d10_review_rules: [{ match: 'prefix', pattern: 'Card Reader' }],
+        base_version: 1,
+      });
+    expect(putNonEmpty.status).toBe(200);
+    expectSafeEqual(
+      (await getConfig(customerId)).d10_review_rules,
+      [{ match: 'prefix', pattern: 'Card Reader' }],
+      'GET must return saved non-empty d10_review_rules before clearing',
+    );
+
+    const putCleared = await request(server)
+      .put(`/api/v1/customers/${customerId}/config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        bank_notify_config: {
+          to: [],
+          cc: [],
+          events: { ...ALL_FALSE_EVENTS },
+        },
+        d10_review_rules: [],
+        base_version: 2,
+      });
+    expect(putCleared.status).toBe(200);
+    expectSafeEqual(
+      (putCleared.body as CustomerConfigDto).d10_review_rules,
+      [],
+      'PUT update response must keep empty d10_review_rules',
+    );
+
+    const [dbRowAfterUpdate] = await testApp.db
+      .select({ d10_review_rules: customerConfigs.d10_review_rules })
+      .from(customerConfigs)
+      .where(eq(customerConfigs.customer_id, customerId));
+    expectSafeEqual(
+      dbRowAfterUpdate?.d10_review_rules,
+      [],
+      'stored DB row must persist empty d10_review_rules after update',
+    );
+
+    const gotAfterUpdate = await getConfig(customerId);
+    expectSafeEqual(
+      gotAfterUpdate.d10_review_rules,
+      [],
+      'GET /customers/:id/config must return [] after clearing on update',
+    );
+    expect(gotAfterUpdate.version).toBe(3);
   });
 
   it('T376-26: saving config writes exactly two audit rows (bank_notify_config and d10_review_rules) on create and on update', async () => {
