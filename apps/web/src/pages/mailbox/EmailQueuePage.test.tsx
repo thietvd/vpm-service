@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, renderHook, screen } from '@testing-library/react';
 import {
   MANUAL_QUEUE_REASONS,
@@ -43,7 +43,13 @@ import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { makeMe } from '../../../test/helpers/session';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { equipmentKeys } from '../../queries/equipment';
-import { currentQueueEpoch, mailboxKeys, useEmailActions } from '../../queries/mailbox';
+import {
+  currentQueueEpoch,
+  mailboxKeys,
+  startQueueEpoch,
+  useEmailActions,
+} from '../../queries/mailbox';
+import { settleRefusal, subscribeRefusals } from '../../queries/read-denials';
 import * as reviewCache from '../../queries/review-cache';
 import i18n from '../../i18n';
 import { managementRoutes } from '../../routes/management';
@@ -1792,6 +1798,148 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
       forbidSpy.mockRestore();
       unmount();
     }
+  });
+
+  describe('T03-21f: màn chỉ nhận tin của chính ba truy vấn hàng đợi', () => {
+    const NO_RIGHT = 'Bạn không có quyền thực hiện thao tác này.';
+    const OTHER_USER = ME_ID + 1;
+    const buildQuery = (client: QueryClient, queryKey: QueryKey) =>
+      client.getQueryCache().build<unknown, Error, unknown, QueryKey>(client, { queryKey });
+
+    async function openQueue() {
+      const denial = createDeferred<never>();
+      let isHeld = false;
+      const api = mockMailboxApi({
+        emails: [...queued(2), ...handledMails(1)],
+        handler: ({ path, query }) => {
+          if (path === '/emails/queue/alert') return makeAlert();
+          return isHeld && path === '/emails/queue' && query['page_size'] === 50
+            ? denial.promise
+            : NOT_HANDLED;
+        },
+      });
+      const { queryClient } = renderMailbox(QUEUE);
+      await advance();
+      expect(rowIds()).toEqual([301, 302]);
+      const listKey = userQueueKeysOf(queryClient).find(
+        (queryKey) => (queryKey[3] as { page_size?: number }).page_size === 50,
+      )!;
+      return {
+        api,
+        queryClient,
+        /** GET nền của danh sách nhận 403, dừng ngay khi tin đã phát, React chưa dựng lại. */
+        refuseList: async () => {
+          isHeld = true;
+          act(() => void queryClient.refetchQueries({ queryKey: listKey, exact: true }));
+          const epoch = currentQueueEpoch();
+          denial.reject(apiError(403, 'FORBIDDEN'));
+          for (let tick = 0; tick < 50 && currentQueueEpoch() === epoch; tick += 1) {
+            await Promise.resolve();
+          }
+          expect(currentQueueEpoch() === epoch).toBe(false);
+          // Đối chứng: màn còn nguyên lần dựng trước khi bị từ chối.
+          expect(rowIds()).toEqual([301, 302]);
+        },
+        allowList: () => {
+          isHeld = false;
+        },
+      };
+    }
+
+    it.each([
+      {
+        label: 'khóa khác nhận 404',
+        keyOf: () => ['khóa khác'],
+        error: () => apiError(404, 'NOT_FOUND'),
+      },
+      {
+        label: 'khóa khác nhận 403',
+        keyOf: () => ['khóa khác'],
+        error: () => apiError(403, 'CSRF_INVALID'),
+      },
+      {
+        label: 'khóa hàng đợi thứ hai nhận 403',
+        keyOf: () => mailboxKeys.queue(ME_ID, { page: 9 }, currentQueueEpoch()),
+        error: () => apiError(403, 'CSRF_INVALID'),
+      },
+    ])(
+      'hàng đợi nhận 403 rồi $label, trước khi React dựng lại: giữ thông báo của lỗi đầu, 0 GET thêm; thử lại được',
+      async ({ keyOf, error }) => {
+        const { api, queryClient, refuseList, allowList } = await openQueue();
+        await refuseList();
+        const sent = api.requests.length;
+        const heard = vi.fn();
+        const stop = subscribeRefusals(queryClient, heard);
+        settleRefusal(queryClient, buildQuery(queryClient, keyOf()), error());
+        stop();
+        expect(heard).toHaveBeenCalledTimes(1);
+        await advance();
+        expect(screen.queryAllByRole('alert').map(({ textContent }) => textContent)).toEqual([
+          `${NO_RIGHT}Thử lại`,
+        ]);
+        expect(rowIds()).toEqual([]);
+        await advance(2 * REFRESH_MS);
+        expect(api.requests.length).toBe(sent);
+
+        allowList();
+        fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        await advance();
+        expect([rowIds(), api.requests.length]).toEqual([[301, 302], sent + 3]);
+      },
+    );
+
+    // Mã lượt đổi trước khi phát tin, để chỉ còn đúng một điều kiện loại tin này.
+    it.each([
+      {
+        label: 'khóa khác, 403',
+        key: ['khóa khác'],
+        error: () => apiError(403, 'FORBIDDEN'),
+        isLocked: false,
+      },
+      {
+        label: 'hàng đợi của người khác, 403',
+        key: mailboxKeys.queue(OTHER_USER, { page: 1 }, 0),
+        error: () => apiError(403, 'FORBIDDEN'),
+        isLocked: false,
+      },
+      {
+        label: 'hàng đợi của mình, 404',
+        key: mailboxKeys.queue(ME_ID, { page: 9 }, 0),
+        error: () => apiError(404, 'NOT_FOUND'),
+        isLocked: false,
+      },
+      {
+        label: 'hàng đợi của mình, 403',
+        key: mailboxKeys.queue(ME_ID, { page: 9 }, 0),
+        error: () => apiError(403, 'FORBIDDEN'),
+        isLocked: true,
+      },
+      {
+        label: 'cảnh báo của mình, 403',
+        key: mailboxKeys.queueAlert(ME_ID, 0),
+        error: () => apiError(403, 'FORBIDDEN'),
+        isLocked: true,
+      },
+    ])('chỉ có tin của $label: màn bị khóa là $isLocked', async ({ key, error, isLocked }) => {
+      const { queryClient } = await openQueue();
+      startQueueEpoch();
+      settleRefusal(queryClient, buildQuery(queryClient, key), error());
+      await advance();
+      expect([rowIds().length, pageShows(NO_RIGHT)]).toEqual(isLocked ? [0, true] : [2, false]);
+    });
+
+    it('chỉ khóa khác nhận 404, mã lượt không đổi: màn không bị khóa', async () => {
+      const { api, queryClient } = await openQueue();
+      const sent = api.requests.length;
+      settleRefusal(
+        queryClient,
+        buildQuery(queryClient, ['khóa khác']),
+        apiError(404, 'NOT_FOUND'),
+      );
+      await advance();
+      expect([rowIds(), buttons('Thử lại').length]).toEqual([[301, 302], 0]);
+      expect(api.requests.length).toBe(sent);
+    });
   });
 
   it.each(['list', 'otherTab', 'alert'] as const)(

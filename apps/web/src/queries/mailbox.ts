@@ -1,4 +1,5 @@
 import {
+  matchQuery,
   useQueryClient,
   type Query,
   type QueryClient,
@@ -190,9 +191,15 @@ const QUEUE_SCOPE_KEYS = [
   ['mailbox', 'queueAlert'],
 ] as const;
 
+/** Truy vấn hàng đợi hoặc cảnh báo của đúng người dùng này, ở bất kỳ lượt nào. */
+export function isUserQueueQuery(query: Query, userId: number | null): boolean {
+  return QUEUE_SCOPE_KEYS.some((prefix) => matchQuery({ queryKey: [...prefix, userId] }, query));
+}
+
 function findUserQueueQueries(queryClient: QueryClient, userId: number | null): Query[] {
-  const cache = queryClient.getQueryCache();
-  return QUEUE_SCOPE_KEYS.flatMap((prefix) => cache.findAll({ queryKey: [...prefix, userId] }));
+  return queryClient
+    .getQueryCache()
+    .findAll({ predicate: (query) => isUserQueueQuery(query, userId) });
 }
 
 /**
