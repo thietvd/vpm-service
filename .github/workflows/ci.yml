@@ -367,7 +367,7 @@ jobs:
   do-phu:
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 1
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -377,7 +377,7 @@ jobs:
     services:
       # Để tính cả ca chỉ chạy trên PostgreSQL. Phần `web` không dùng.
       postgres:
-        image: postgres:khong-co-ban-nay
+        image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
         ports:
