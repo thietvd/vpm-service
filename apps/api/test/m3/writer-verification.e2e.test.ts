@@ -792,7 +792,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           });
           blockerPid.resolve(await getBackendPid(tx));
           await awaitWithTimeout(release.promise, 6000, 'Blocker release');
-          tx.rollback();
+          throw new Error('Simulated blocker error after pid');
         })
         .catch((err: unknown) => {
           blockerPid.reject(err);
