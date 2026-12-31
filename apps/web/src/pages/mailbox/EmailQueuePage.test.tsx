@@ -1941,6 +1941,8 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         screen.queryAllByRole('alert').map(({ textContent }) => textContent),
         api.requests.length,
       ]).toEqual(isLocked ? [[], [`${NO_RIGHT}Thử lại`], sent] : [[301, 302], [], sent]);
+      // Cả trang, không chỉ `role="alert"`.
+      expect(pageShows(NO_RIGHT)).toBe(isLocked);
     });
 
     it('chỉ khóa khác nhận 404, mã lượt không đổi: màn không bị khóa', async () => {

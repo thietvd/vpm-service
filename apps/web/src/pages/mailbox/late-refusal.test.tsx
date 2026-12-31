@@ -57,6 +57,15 @@ const BODIES: Record<string, (version: number) => unknown> = {
       unreviewed: version * 10 + 2,
       stale: version * 10 + 3,
       total: version * 30 + 6,
+      unmatched: version * 10 + 7,
+      unknown_line: version * 10 + 8,
+      fields: makeSummary([]).fields.map((field, index) => ({
+        ...field,
+        correct: version * 100 + index,
+        wrong: index + 1,
+        rate: (version * 100 + index) / (version * 100 + 2 * index + 1),
+      })),
+      meets_target: version === 3,
     }),
   '/equipment': (version) => ({
     items: [makeEquipment({ id: 302, serial_no: textOf(version) })],
@@ -163,6 +172,13 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
 
   const shown = () => [1, 2, 3, 4].filter((version) => pageShows(textOf(version)));
 
+  /** Chữ của cả thẻ, bỏ thẻ `<style>` Mantine chèn vào vì lớp trong đó đổi theo lần dựng. */
+  const cardText = (testId: string): string | null => {
+    const card = screen.queryByTestId(testId)?.cloneNode(true) as HTMLElement | undefined;
+    card?.querySelectorAll('style').forEach((style) => style.remove());
+    return card?.textContent ?? null;
+  };
+
   const screenState = (to: NextScreen) => {
     const main = shown();
     if (to === 'EM-03') {
@@ -170,6 +186,8 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
         main,
         summaryChecked: screen.queryByTestId('review-summary-checked')?.textContent ?? null,
         summaryCounts: screen.queryByTestId('review-summary-counts')?.textContent ?? null,
+        // Cả thẻ, để ô nào hiện nhầm trường của ô khác cũng lộ.
+        summaryCard: cardText('email-reviews-summary'),
         reviewTabs: [
           screen.getByTestId('review-tab-TODO').textContent,
           screen.getByTestId('review-tab-DONE').textContent,
@@ -197,18 +215,33 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
           summaryChecked: 'Đã kiểm 11/36 thư',
           summaryCounts:
             'Chưa kiểm: 12 · Cần kiểm lại: 13 · Mục tiêu: từng trường bắt buộc ≥ 97,0%',
+          summaryCard: [
+            'Tổng hợp độ chính xácĐã kiểm 11/36 thư',
+            'Chưa kiểm: 12 · Cần kiểm lại: 13 · Mục tiêu: từng trường bắt buộc ≥ 97,0%Chưa đạt',
+            'Mã sự cố *99,0%100/101 đúngBắt buộc',
+            'Máy *98,0%101/103 đúngBắt buộc',
+            'Giờ lỗi *97,1%102/105 đúngBắt buộc',
+            'Mô tả lỗi *96,2%103/107 đúngBắt buộc',
+            'Tháp *95,4%104/109 đúngBắt buộc',
+            'Liên hệ94,5%105/111 đúngTham khảo',
+            'Nhánh xử lý93,8%106/113 đúngTham khảo',
+            '17 thư giao chưa khớp được máy, không nằm trong tỷ lệ.Mở hàng đợi thư',
+            '18 thư của máy chưa gán dòng CRS, VTM, CDM, không nằm trong tỷ lệ.',
+          ].join(''),
           reviewTabs: ['Chưa kiểm (12)', 'Đã kiểm (11)', 'Cần kiểm lại (13)'],
         },
         beforeDenial: {
           main: [],
           summaryChecked: null,
           summaryCounts: null,
+          summaryCard: null,
           reviewTabs: ['Chưa kiểm', 'Đã kiểm', 'Cần kiểm lại'],
         },
         empty: {
           main: [],
           summaryChecked: null,
           summaryCounts: null,
+          summaryCard: null,
           reviewTabs: ['Chưa kiểm', 'Đã kiểm', 'Cần kiểm lại'],
         },
         v3: {
@@ -216,6 +249,19 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
           summaryChecked: 'Đã kiểm 31/96 thư',
           summaryCounts:
             'Chưa kiểm: 32 · Cần kiểm lại: 33 · Mục tiêu: từng trường bắt buộc ≥ 97,0%',
+          summaryCard: [
+            'Tổng hợp độ chính xácĐã kiểm 31/96 thư',
+            'Chưa kiểm: 32 · Cần kiểm lại: 33 · Mục tiêu: từng trường bắt buộc ≥ 97,0%Đạt',
+            'Mã sự cố *99,6%300/301 đúngBắt buộc',
+            'Máy *99,3%301/303 đúngBắt buộc',
+            'Giờ lỗi *99,0%302/305 đúngBắt buộc',
+            'Mô tả lỗi *98,6%303/307 đúngBắt buộc',
+            'Tháp *98,3%304/309 đúngBắt buộc',
+            'Liên hệ98,0%305/311 đúngTham khảo',
+            'Nhánh xử lý97,7%306/313 đúngTham khảo',
+            '37 thư giao chưa khớp được máy, không nằm trong tỷ lệ.Mở hàng đợi thư',
+            '38 thư của máy chưa gán dòng CRS, VTM, CDM, không nằm trong tỷ lệ.',
+          ].join(''),
           reviewTabs: ['Chưa kiểm (32)', 'Đã kiểm (31)', 'Cần kiểm lại (33)'],
         },
       };
