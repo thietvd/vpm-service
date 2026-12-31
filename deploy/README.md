@@ -607,7 +607,7 @@ Dù thấy câu nào trong hai câu đó cũng phải kiểm: `vpm_app` đăng n
 
 ```bash
 docker compose exec -T postgres sh -c \
-  'PGPASSWORD=$APP_DB_PASSWORD psql -h 127.0.0.1 -U vpm_app -d vpm -w --no-psqlrc -v ON_ERROR_STOP=1 -Atc "select current_user"'
+  'PGPASSWORD=$APP_DB_PASSWORD psql -h postgres -U vpm_app -d vpm -w --no-psqlrc -v ON_ERROR_STOP=1 -Atc "select current_user"'
 ```
 
 In ra đúng `vpm_app` là đạt. Báo lỗi hoặc in ra chữ khác thì **dừng, chưa làm bước 5**, hỏi người phụ trách: vai trò có sẵn đang dùng mật khẩu khác hoặc bị cấm đăng nhập. Không tự đổi mật khẩu của vai trò đó khi chưa biết ai tạo ra nó. Đừng thay `-h postgres` bằng `localhost`: ảnh `postgres` cho kết nối nội bộ vào mà không hỏi mật khẩu.
