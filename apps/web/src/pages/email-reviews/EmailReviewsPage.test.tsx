@@ -8864,19 +8864,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     const RELOADED = ['GET /emails/reviews', 'GET /emails/reviews/summary'];
 
     describe.each(B_STATES)('B %s', (bState) => {
-      it('GET danh sách mới còn chờ thì che, về có B thì hiện lại, nháp còn nguyên', async () => {
-        const page = await openWithB(bState);
-        const list = createDeferred<unknown>();
-        page.serveNextList(() => list.promise);
-        await page.rejectCommand();
-        expectWithheld(bState);
-        list.resolve({ total: 1, items: [page.itemB] });
-        await settle();
-        expectShown(bState);
-        expect(page.sent().toSorted()).toEqual(RELOADED);
-      });
-
-      it('danh sách mới có B cùng vân tay, khác trạm, giờ nhận, tiêu đề: hiện đủ bản mới, nháp và trạng thái còn nguyên', async () => {
+      it('GET danh sách mới còn chờ thì che, về có B cùng vân tay, khác trạm, giờ nhận, tiêu đề: hiện đủ bản mới, nháp còn nguyên, lưu tiếp được', async () => {
         const page = await openWithB(bState);
         const list = createDeferred<unknown>();
         page.serveNextList(() => list.promise);
@@ -8886,6 +8874,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         await settle();
         expectMovedShown();
         expectDraftKept(bState);
+        expect(page.sent().toSorted()).toEqual(RELOADED);
 
         page.serveNextPut(() => Promise.reject(apiError(500, 'INTERNAL_ERROR')));
         if (bState === 'đang lưu') {
