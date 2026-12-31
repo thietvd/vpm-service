@@ -22,7 +22,7 @@ import {
   emailTemplates,
   type EmailMessageRow,
 } from '../../src/modules/m5-tickets/email/schema.js';
-import { CONTACT_LINES, MAIL_CONTACT } from '../helpers/email-fixtures.js';
+import { CONTACT_LINES, MAIL_ADDRESS, MAIL_CONTACT } from '../helpers/email-fixtures.js';
 import { unexpectedLogLines } from '../helpers/email-log.js';
 import {
   createEmailModule,
@@ -38,6 +38,41 @@ import { createTestDb, type TestDb } from '../helpers/test-db.js';
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
 const VTM_MODEL = 'ENRICH_VTM_MODEL';
 const CRS_MODEL = 'ENRICH_CRS_MODEL';
+const CDM_MODEL = 'ENRICH_CDM_MODEL';
+
+function cdmMailBody(opts: {
+  terminal: string;
+  inc: string;
+  problem: string;
+  tower: string;
+}): string[] {
+  const cells: [string, string][] = [
+    ['ATM ID', opts.terminal],
+    ['ATM NAME', 'CDM HN CHI NHANH 01'],
+    ['Reference number', `INC${opts.inc}`],
+    ['Problem', opts.problem],
+    ['Tower', opts.tower],
+    ['Start Date', '09-Dec-2026 09:00:00'],
+    ['Address', MAIL_ADDRESS],
+    ['Contact', CONTACT_LINES.person.join('<br>')],
+    ['Step', 'Assigned'],
+  ];
+  const row = (tag: string, values: string[]) =>
+    `<tr>${values.map((value) => `<${tag}>${value}</${tag}>`).join('')}</tr>`;
+  const html = [
+    '<p>Dear all</p><table>',
+    row(
+      'th',
+      cells.map(([name]) => name),
+    ),
+    row(
+      'td',
+      cells.map(([, value]) => value),
+    ),
+    '</table>',
+  ].join('');
+  return ['Content-Type: text/html; charset=utf-8', '', html];
+}
 
 /** Made-up directory people; kept far from assertions so failures never print phone numbers. */
 const DIR_ALL_THREE = {
@@ -165,6 +200,14 @@ describe(
           label_vi: 'CRS Model',
           label_en: 'CRS Model',
           sort: 903,
+        },
+        {
+          group: 'EQUIPMENT_TYPE',
+          code: CDM_MODEL,
+          parent_code: 'CDM',
+          label_vi: 'CDM Model',
+          label_en: 'CDM Model',
+          sort: 904,
         },
       ]);
     }, 30_000);
@@ -395,6 +438,74 @@ describe(
         isDeepStrictEqual(rowMobileHome.parsed?.enrich?.contact, EXPECTED_MOBILE_HOME),
         'T376-95: mobile_phone must take priority over home_phone when office_phone is null',
       );
+    });
+
+    it('T376-96b EmailProcessService infers tower via tower_v1 for CDM devices when Tower is empty and keeps explicit Tower un-inferred', async () => {
+      const cdmDevice = await addDevice({
+        equipment_type: CDM_MODEL,
+        station_id: stationHnId,
+      });
+
+      const cases = [
+        {
+          name: 'cdm-infer-right',
+          inc: '000000000241',
+          problem: 'Dispenser - Hardware error',
+          tower: '',
+          expected: {
+            tower: 'RIGHT',
+            tower_inferred: true,
+            tower_note: null,
+            tower_key: '',
+          },
+        },
+        {
+          name: 'cdm-infer-left',
+          inc: '000000000242',
+          problem: 'Card Reader - Error',
+          tower: '',
+          expected: {
+            tower: 'LEFT',
+            tower_inferred: true,
+            tower_note: null,
+            tower_key: '',
+          },
+        },
+        {
+          name: 'cdm-explicit-right',
+          inc: '000000000243',
+          problem: 'Card Reader - Error',
+          tower: 'Right',
+          expected: {
+            tower: 'RIGHT',
+            tower_inferred: false,
+            tower_note: null,
+            tower_key: 'Right',
+          },
+        },
+      ] as const;
+
+      for (const item of cases) {
+        const mailId = await addAndProcess(item.name, {
+          subject: `TPBank KPSC CDM HN ${cdmDevice.terminal}`,
+          body: cdmMailBody({
+            terminal: cdmDevice.terminal,
+            inc: item.inc,
+            problem: item.problem,
+            tower: item.tower,
+          }),
+        });
+        const row = await rowOf(mailId);
+        expect([row.state, row.reason, row.lifecycle, row.equipment_id]).toEqual([
+          'DA_PHAN_TICH',
+          null,
+          'TAO_MOI',
+          cdmDevice.id,
+        ]);
+        expect(row.parsed?.atm_name.machine_type).toBe('CDM');
+        expect(row.parsed?.enrich?.equipment_line).toBe('CDM');
+        expect(row.parsed?.tower).toEqual(item.expected);
+      }
     });
 
     it('T376-97 MAY_KHONG_CON_SU_DUNG, THIEU_MUC_SLA and THIEU_CHI_NHANH each appear only when its own condition holds', async () => {
