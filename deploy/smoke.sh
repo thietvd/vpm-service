@@ -533,6 +533,12 @@ same T12-19 'vpm_app đăng nhập được bằng mật khẩu mới' vpm_app "
 check T12-19 'tìm được lệnh doctor trong README' \
   eval 'readme_section_block "Mã lỗi của lệnh \`migrate\`" 2 >"$TMP/doctor.sh"'
 check T12-19 'lệnh doctor trong README chạy được, không thấy lệch' logged run_block "$TMP/doctor.sh"
+# Ca trên hỏng thì vẫn trả lại vai trò và quyền, để các ca sau không phải chờ hết giờ vì lỗi này.
+if ! quiet app_login 'select from drizzle.__drizzle_migrations'; then
+  quiet "${COMPOSE[@]}" up -d --no-build --wait postgres
+  quiet run_block "$TMP/buoc-4.sh"
+  quiet "${COMPOSE[@]}" run --rm migrate </dev/null
+fi
 
 # --- T12-13: CSDL trống, chưa chạy `migrate` --------------------------------------------------------
 # Bốn dịch vụ của cùng bản cài, trỏ sang một CSDL trống riêng.
