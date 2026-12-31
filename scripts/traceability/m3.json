@@ -41,7 +41,12 @@
       {
         "id": "FR-M3-01.required-type-customer",
         "text": "Thiếu loại máy (equipment_type) hoặc thiếu khách hàng (customer_id) khi tạo máy (POST /equipment) thì từ chối với 400 VALIDATION_FAILED, không ghi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-48: POST /equipment without %s returns 400 VALIDATION_FAILED and stores no machine and no audit row"
+          }
+        ]
       },
       {
         "id": "FR-M3-01.nullable",
@@ -82,7 +87,12 @@
       {
         "id": "FR-M3-01.unique-serial-concurrent-sessions",
         "text": "Hai phiên độc lập gửi POST /equipment trùng serial_no cùng lúc: một 201, một 409 CONFLICT, CSDL chỉ có một máy",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/writer-verification.e2e.test.ts",
+            "title": "T376-69: two sessions sending POST /equipment with the same serial_no at once give one 201 and one 409 CONFLICT, and only the winner is stored"
+          }
+        ]
       },
       {
         "id": "FR-M3-01.edit",
@@ -133,7 +143,20 @@
       {
         "id": "FR-M3-01.write-permission-unchanged",
         "text": "Gọi POST/PUT /equipment khi thiếu equipment.manage bị 403 và không tạo hay làm đổi bản ghi thiết bị",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-49: POST /equipment without equipment.manage returns 403 and leaves machines and audit rows unchanged"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-49: PUT /equipment/:id without equipment.manage returns 403 and leaves machines and audit rows unchanged"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-49: equipment.manage revoked after the guard and before the write transaction makes %s return 403 with nothing stored"
+          }
+        ]
       },
       {
         "id": "FR-M3-01.read-permission",
@@ -186,7 +209,12 @@
       {
         "id": "FR-M3-01.scope-create-unchanged",
         "text": "Tạo máy ở trạm ngoài phạm vi trạm bị 404 thì không thêm máy và không ghi nhật ký",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-50: POST /equipment at a station outside the caller scope returns 404, adds no machine and writes no audit row"
+          }
+        ]
       },
       {
         "id": "FR-M3-01.sensitive-read",
@@ -231,7 +259,12 @@
       {
         "id": "FR-M3-01.sensitive-write-deny-web-unchanged",
         "text": "Phiên WEB thiếu equipment.view_sensitive gửi giá hoặc BIOS (kể cả null): POST /equipment không tạo máy; PUT không đổi trường nào khác và không tăng phiên bản của bản ghi trong CSDL",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-51: a WEB session without equipment.view_sensitive that sends %s creates nothing with POST and changes no field or version with PUT"
+          }
+        ]
       },
       {
         "id": "FR-M3-01.sensitive-write-allow",
@@ -288,7 +321,12 @@
       {
         "id": "FR-M3-01.bios-stored-ciphertext",
         "text": "Sau khi đặt BIOS, cột bios_password_enc trong CSDL không chứa bản rõ của mật khẩu",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-52: bios_password_enc never holds the plain password after POST or PUT, and GET bios-password still returns it"
+          }
+        ]
       },
       {
         "id": "FR-M3-01.excel-many",
@@ -412,7 +450,12 @@
       {
         "id": "FR-M3-02.status-all-eight",
         "text": "Lọc theo từng trạng thái trong tám trạng thái thiết bị, mỗi trạng thái có máy, trả đúng tập máy",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-filters.e2e.test.ts",
+            "title": "T376-54: GET /equipment?equipment_status=%s returns exactly the machines with that status"
+          }
+        ]
       },
       {
         "id": "FR-M3-02.service-status",
@@ -427,7 +470,12 @@
       {
         "id": "FR-M3-02.service-status-others",
         "text": "Lọc theo từng trạng thái dịch vụ còn lại trả đúng tập máy",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-filters.e2e.test.ts",
+            "title": "T376-55: GET /equipment?service_status=%s returns exactly the machines with that service status"
+          }
+        ]
       },
       {
         "id": "FR-M3-02.has-modules",
@@ -553,7 +601,16 @@
       {
         "id": "FR-M3-03.permission-unchanged",
         "text": "Gọi cả ba API nhập với dry_run=false khi thiếu equipment.manage bị 403 và không ghi vào bảng nào",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-guard.e2e.test.ts",
+            "title": "T376-58: POST /equipment/%s with dry_run=false and without equipment.manage returns 403 and writes to no table"
+          },
+          {
+            "file": "apps/api/test/m3/import-guard.e2e.test.ts",
+            "title": "T376-58: equipment.manage revoked while POST /equipment/%s reads the file returns 403 and writes to no table"
+          }
+        ]
       },
       {
         "id": "FR-M3-03.sensitive",
@@ -580,12 +637,26 @@
       {
         "id": "FR-M3-03.sensitive-web-existing-unchanged",
         "text": "Phiên WEB thiếu equipment.view_sensitive nhập tệp có cột giá/BIOS cho máy đang tồn tại: 403 và giữ nguyên giá/BIOS hiện có cùng nhật ký",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-guard.e2e.test.ts",
+            "title": "T376-59: a WEB session without equipment.view_sensitive importing column %s for an existing machine gets 403 and changes no table"
+          },
+          {
+            "file": "apps/api/test/m3/import-guard.e2e.test.ts",
+            "title": "T376-59: equipment.view_sensitive revoked while the file with column %s is read returns 403 and changes no table"
+          }
+        ]
       },
       {
         "id": "FR-M3-03.sensitive-bios-blank",
         "text": "Người có quyền xem nhạy cảm ở phiên WEB nhập tệp có cột bios_password nhưng ô trống thì giữ nguyên mật khẩu BIOS đang có",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-guard.e2e.test.ts",
+            "title": "T376-60: importing a blank bios_password cell keeps the stored BIOS password while the other columns change"
+          }
+        ]
       },
       {
         "id": "FR-M3-03.audit",
@@ -728,7 +799,12 @@
       {
         "id": "FR-M3-03.modules-replace-blank-others",
         "text": "Module cũ đang có mô tả, hãng, số S/N mà ô trong tệp trống thì sau khi nhập các trường đó trống; máy có module nhưng không có trong tệp giữ nguyên toàn bộ module",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/modules-fields.e2e.test.ts",
+            "title": "T376-61: blank description, brand and serial_no cells clear the old module values and machines outside the file keep all modules"
+          }
+        ]
       },
       {
         "id": "FR-M3-03.modules-confirm",
@@ -809,12 +885,22 @@
       {
         "id": "FR-M3-03.scope-equipment-station-create",
         "text": "Nhập thiết bị ở trạm ngoài phạm vi: dòng tạo máy mới báo lỗi đúng cột station_name; bật tạo chi nhánh thiếu thì không tạo chi nhánh, cả khi tạo mới lẫn cập nhật",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-guard.e2e.test.ts",
+            "title": "T376-62: out-of-scope rows report the right column and create no missing branch, for new and existing machines"
+          }
+        ]
       },
       {
         "id": "FR-M3-03.scope-equipment-no-leak",
         "text": "Lỗi OUT_OF_SCOPE của máy đã có ở trạm ngoài phạm vi chỉ gồm dòng, cột, mã và câu báo chung, không kèm trường nào khác của máy",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/import-guard.e2e.test.ts",
+            "title": "T376-63: with dry_run=%s the OUT_OF_SCOPE error of an existing machine holds only row, column, code and message"
+          }
+        ]
       },
       {
         "id": "FR-M3-03.scope-modules",
@@ -1013,7 +1099,12 @@
       {
         "id": "FR-M3-04.log-own-machine",
         "text": "GET /equipment/{id}/log chỉ trả bản ghi của đúng máy đó (máy, module, liên kết liên hệ), không lẫn bản ghi của máy khác đã có nhật ký",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-write-guard.e2e.test.ts",
+            "title": "T376-53: GET /equipment/:id/log returns exactly the machine, module and contact link rows of that machine"
+          }
+        ]
       },
       {
         "id": "FR-M3-04.seven-blocks",
@@ -1115,7 +1206,12 @@
       {
         "id": "FR-M3-05.fields-api-all",
         "text": "API nhập và đọc GET /equipment/:id/modules lưu và trả đúng đủ các trường có giá trị (serial_no, factory_serial_no, made_date, warranty_start, warranty_end)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/modules-fields.e2e.test.ts",
+            "title": "T376-64: import stores and GET /equipment/:id/modules returns both serial numbers and the three dates of every module"
+          }
+        ]
       },
       {
         "id": "FR-M3-05.tree",
@@ -1134,12 +1230,22 @@
       {
         "id": "FR-M3-05.tree-api-three-levels",
         "text": "GET /equipment/:id/modules trả đúng cây từ ba tầng trở lên",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/modules-fields.e2e.test.ts",
+            "title": "T376-65: GET /equipment/:id/modules returns the exact four-level tree with children ordered by id"
+          }
+        ]
       },
       {
         "id": "FR-M3-05.same-machine",
         "text": "Nút cha phải cùng máy",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/modules-fields.e2e.test.ts",
+            "title": "T376-66: a module whose parent belongs to another machine is refused on insert and on update, and nothing changes"
+          }
+        ]
       }
     ]
   },
@@ -1288,7 +1394,20 @@
       {
         "id": "FR-M3-06.type-case-filter",
         "text": "Lọc danh sách GET /equipment?equipment_type=..., đổi loại máy bằng chữ khác hoa thường qua PUT, và nhập Excel với loại máy khác hoa thường (I60Xl) khớp đúng mã chuẩn",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-filters.e2e.test.ts",
+            "title": "T376-57: GET /equipment?equipment_type=I60Xl returns exactly the machines stored as I60XL"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-filters.e2e.test.ts",
+            "title": "T376-57: PUT /equipment/:id with equipment_type I60Xl stores the catalog code I60XL"
+          },
+          {
+            "file": "apps/api/test/m3/equipment-filters.e2e.test.ts",
+            "title": "T376-57: importing equipment_type I60Xl stores the catalog code I60XL for a new and for an existing machine"
+          }
+        ]
       },
       {
         "id": "FR-M3-06.ticket-warning",
@@ -1413,7 +1532,12 @@
       {
         "id": "FR-M3-07.recheck-session-revoked",
         "text": "Phiên đăng nhập bị thu hồi trong lúc dựng tệp thì 401, không trả tệp",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-recheck.e2e.test.ts",
+            "title": "T376-67: a %s export %s whose session is revoked while the file is built returns 401 and no file"
+          }
+        ]
       },
       {
         "id": "FR-M3-07.recheck-permission",
@@ -1454,7 +1578,16 @@
       {
         "id": "FR-M3-07.recheck-scope-content",
         "text": "Phạm vi đổi mà mọi máy còn trong phạm vi: tệp trả về có đúng các máy đã đọc lúc bắt đầu xuất",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/export-recheck.e2e.test.ts",
+            "title": "T376-68: a station and a machine added while the file is built do not enter the file"
+          },
+          {
+            "file": "apps/api/test/m3/export-recheck.e2e.test.ts",
+            "title": "T376-68: a station removed while a filtered file is built keeps every machine read at the start"
+          }
+        ]
       }
     ]
   },
