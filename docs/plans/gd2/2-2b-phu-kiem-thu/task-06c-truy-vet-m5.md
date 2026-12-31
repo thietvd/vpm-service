@@ -1,6 +1,6 @@
 # Task 06c – Truy vết phần thư của M5, hai luật cuối, bỏ `pending`
 
-**Đọc trước:** [Task 06](task-06-truy-vet.md) (hợp đồng dữ liệu, luật, "Cách điền M1", bẫy); [Task 06b](task-06b-truy-vet-m2-m4.md) mục "Cách điền" (năm điểm); đặc tả mục 3.2, 3.3, 5.5.2, 6.6, 9.2, 11.2, 11.4; `docs/thiet-ke/bo-doc-email.md` mục 4–13. Đối chiếu mã ở `db85925`.
+**Đọc trước:** [Task 06](task-06-truy-vet.md) (hợp đồng dữ liệu, luật, "Cách điền M1", bẫy); [Task 06b](task-06b-truy-vet-m2-m4.md) mục "Cách điền" (năm điểm); đặc tả mục 3.2, 3.3, 5.5.2, 6.6, 9.2, 11.2, 11.4; `docs/thiet-ke/bo-doc-email.md` mục 4–13. Đối chiếu mã ở `07d19d0`. Issue #390.
 
 **Mục đích:** 12 yêu cầu `FR-M5-01`…`12` hết `pending`; thêm hai luật kiểm tự động; bỏ hẳn trạng thái `pending` khỏi công cụ.
 
@@ -14,6 +14,24 @@
 | **06c-2** Công cụ, sau khi 06c-1 gộp | `scripts/traceability-rules.js`, `traceability-rules.test.js`, `check-traceability.js`, `traceability-files.js`; tệp mới `scripts/traceability-exempt.json`; [Task 06](task-06-truy-vet.md) phần hợp đồng dữ liệu | Vừa |
 
 **Không làm:** sửa mã chạy thật, đặc tả, ca kiểm; đổi nhóm tệp khác; bật luật cấm `gap` (PR cuối của đợt). Ca thiếu ghi `gap`; PR bù ca làm riêng.
+
+## 06c-1: cách điền
+
+Lượt soát đầu của 06b có 7 lỗi, cùng một gốc: ghép ca theo **tên ca**, không theo từng vế của câu. Làm theo đúng thứ tự này cho mọi điều kiện, ghi kết quả vào bảng T06c-02 trước, rồi mới viết JSON từ bảng:
+
+1. Tách câu thành từng vế: mỗi trường, mỗi giá trị, mỗi thao tác, mỗi biên, "đọc lại", "nhật ký cũ và mới", "dữ liệu không đổi", "cùng lúc". "Mỗi dấu hiệu một lần thử" nghĩa là mỗi dấu hiệu một vế.
+2. Mở **thân ca**, ghi `tệp:dòng` của khẳng định chứng minh từng vế, và sửa mã sai kiểu nào thì dòng đó đỏ.
+3. Vế có khẳng định thì giữ ở `tests`, `text` viết đúng phạm vi đã khẳng định. Vế thiếu thì tách thành điều kiện `gap` riêng. Trước khi ghi `gap`, tìm bằng `rg` trong `apps/api/test`, `packages/email-parser/test`, `apps/web/src`, `apps/web/e2e/real`.
+
+Năm chỗ 06b đã sai, phải tự soát lại trước khi báo xong:
+
+| Vế trong câu | Chưa đủ khi ca chỉ |
+|---|---|
+| "Không đổi", "không ghi" | Kiểm mã trả về hay số dòng nhật ký, không đọc lại dữ liệu |
+| "Đọc lại đúng", "đủ trường" | Kiểm phản hồi của lệnh ghi, kiểm vài trường, hoặc dùng giá trị giống nhau cho hai trường |
+| "Có nhật ký" | Kiểm số dòng, không so giá trị cũ và mới |
+| "Hai người", "cùng lúc" | Gửi hai yêu cầu bằng **một phiên**. "Hai người" cần hai phiên độc lập; "cùng lúc" trên khóa cần PostgreSQL thật |
+| Danh sách giá trị, cờ, trạng thái | Kiểm một phần danh sách |
 
 ## 06c-1: bảng điều kiện
 
@@ -171,17 +189,18 @@ Mã quyền chính xác lấy từ `contracts/route-policy.test.ts`; câu `text`
 | Trường | Kiểu | Nguồn trong `check-traceability.js` |
 |---|---|---|
 | `errorCodes` | `{ name: string, codes: string[] }[]` | Mọi `export const *_CODES` trong `packages/shared/src/api.ts`, đọc bằng cây cú pháp TypeScript như `readCases` |
-| `testLiterals` | `Set<string>` | Mọi chuỗi (`StringLiteral`, `NoSubstitutionTemplateLiteral`) **trong thân ca hoặc trong hàm gọi `each`** của `apps/api/test/**/*.test.ts`; không tính chú thích, tên ca, câu `import` |
+| `testLiterals` | `Set<string>` | Mọi chuỗi (`StringLiteral`, `NoSubstitutionTemplateLiteral`) trong `apps/api/test/**/*.ts`, kể cả hàm trợ giúp; **không** tính chú thích, tham số tiêu đề của `it`, `test`, `describe`, đường dẫn `import` |
 | `queues` | `{ key: string, name: string }[]` | Đối tượng `QUEUES` trong `apps/api/src/jobs/job-queue.ts` |
-| `exempt` | `{ errorCodes: Record<string, string>, queues: Record<string, string \| { file: string, title: string }> }` | `scripts/traceability-exempt.json` |
+| `exempt` | `{ errorCodes: Record<string, string>, queueCases: Record<string, { file: string, title: string }> }` | `scripts/traceability-exempt.json` |
 
 | Luật | Đỏ khi | Thông điệp nêu |
 |---|---|---|
 | `error-code` | Mã không có trong `testLiterals` và không có trong `exempt.errorCodes` | Mã, tên mảng |
-| `queue` | `exempt.queues[name]` không trỏ tới một ca có thật, có điều kiện chạy với PostgreSQL thật | Tên hàng đợi |
-| `exempt-stale` | Mã miễn đã có ca, mã hoặc hàng đợi không còn trong nguồn, lý do trống | Mã hoặc hàng đợi |
+| `queue` | Hàng đợi không có dòng trong `exempt.queueCases`, hoặc dòng đó trỏ tới ca không có, trùng tiêu đề, bị tắt | Tên hàng đợi, lý do |
+| `exempt-stale` | Mã miễn đã có trong `testLiterals`; mã hoặc hàng đợi không còn trong nguồn; lý do trống | Mã hoặc hàng đợi |
 
-- **Hàng đợi khai bằng ca, không dò chữ:** một chuỗi tên hàng đợi trong tệp kiểm thử không chứng minh ca chạy pg-boss thật. Vì vậy mỗi hàng đợi phải khai `{ file, title }`; luật dùng lại phép kiểm ca đang có (tệp, tiêu đề, không bị tắt), cộng yêu cầu ca đó bị bỏ qua khi thiếu `TEST_DATABASE_URL`. Ứng viên: `apps/api/test/jobs/worker.test.ts`, `boss.test.ts`.
+- **Hàng đợi khai bằng ca, không dò chữ:** ca hiện có gọi qua hằng `QUEUES`, và một chuỗi tên hàng đợi không chứng minh ca chạy pg-boss thật. Luật dùng lại phép kiểm ca đang có (tệp, tiêu đề, không bị tắt). Việc ca có chạy pg-boss thật là do người làm đọc thân ca, ghi `tệp:dòng` vào PR, người soát kiểm lại. Không đòi riêng PostgreSQL: các ca này chạy trên PGlite ở máy và trên PostgreSQL ở job `api-postgres`.
+- Ứng viên: `email.process` là `jobs/boss.test.ts` "T02-01: pg-boss starts on migrated DB, enqueues 1 job and delivers exact { email_id } once"; `email.process.dead` là `jobs/worker.test.ts` "T03-01: exhausted mail moves via dead-letter to HANG_DOI_TAY/LOI_HE_THONG while another mail still processes"; `email.retention` là `jobs/boss.test.ts` "T01-09: a job without data runs the handler once and completes".
 - Không đọc được `api.ts`, `job-queue.ts` hoặc tệp miễn, hay đọc ra 0 mã, 0 hàng đợi: lỗi `input`, thoát 1. Không được im lặng bỏ qua.
 - Mã đang thiếu ca khi bật luật: ghi vào `exempt.errorCodes` kèm `#<issue>`, trưởng nhóm mở issue. Không viết ca trong PR này.
 
@@ -194,9 +213,9 @@ Mã quyền chính xác lấy từ `contracts/route-policy.test.ts`; câu `text`
 
 | ID | Kiểm | Khẳng định |
 |---|---|---|
-| T06c-11 | Thêm một mã giả vào mảng `*_CODES` mẫu | Đúng một lỗi `error-code`, nêu mã và tên mảng |
-| T06c-12 | Mã chỉ có trong chú thích, tên ca, hoặc `import` | Vẫn lỗi; chuyển vào thân ca, bảng `each` thì hết |
-| T06c-13 | Thêm hàng đợi giả; hàng đợi khai ca bị tắt; khai ca không cần PostgreSQL | Mỗi trường hợp đúng một lỗi `queue` |
+| T06c-11 | Thêm một mã giả vào mảng `*_CODES` mẫu, lần lượt ở từng mảng | Đúng một lỗi `error-code`, nêu mã và tên mảng |
+| T06c-12 | Mã chỉ có trong chú thích; chỉ trong tiêu đề ca; chỉ trong đường dẫn `import` | Ba lần thử, lần nào cũng vẫn lỗi. Chuyển vào thân ca, vào bảng `each`, vào hàm trợ giúp: lần nào cũng hết lỗi |
+| T06c-13 | Thêm hàng đợi giả không khai ca; khai tiêu đề không có; khai ca bị tắt | Mỗi trường hợp đúng một lỗi `queue` |
 | T06c-14 | Miễn một mã đã có ca; miễn mã không tồn tại; lý do trống | Mỗi trường hợp đúng một lỗi `exempt-stale` |
 | T06c-15 | Tệp nguồn thiếu, hoặc đọc ra 0 mã, 0 hàng đợi | Lỗi `input`, thoát 1 |
 | T06c-16 | `status: pending`, trường `pr` | Lỗi `shape` |
