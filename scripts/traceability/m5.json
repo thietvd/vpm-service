@@ -1013,7 +1013,7 @@
       {
         "id": "FR-M5-03.iservice-sender-always",
         "text": "Thư từ địa chỉ gửi của iService vẫn bị bỏ với lý do `NGUOI_GUI_LA` (không phân biệt hoa thường) kể cả khi mẫu có khai địa chỉ này trong danh sách người gửi",
-        "gap": "#376"
+        "gap": "#402"
       }
     ]
   },
