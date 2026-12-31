@@ -6,6 +6,7 @@ import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { lateCall, settleLate } from '../../test/helpers/late-response';
 import { http } from '../api/http';
 import i18n from '../i18n';
 import { server } from '../mock/node';
@@ -905,25 +906,41 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
         );
       }),
       mswHttp.post('*/api/v1/auth/logout', () => new HttpResponse(null, { status: 204 })),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     const { router } = renderApp('/tai-khoan');
     const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+    const requestSpy = vi.spyOn(http, 'request');
     fireEvent.change(fullNameInput, { target: { value: 'Late Stale Name' } });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
     await putStarted.promise;
+    const latePut = lateCall(requestSpy, 'PUT', '/me');
 
-    // Sign out while PUT /me is still in-flight (unmounts AccountPage and clears session)
-    fireEvent.click(screen.getAllByRole('button', { name: 'Đăng xuất' })[0]!);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe('/dang-nhap');
+    const navEntries: string[] = [];
+    const unsubscribe = router.subscribe((state) => {
+      navEntries.push(state.location.pathname + state.location.search + state.location.hash);
     });
+    try {
+      // Sign out while PUT /me is still in-flight (unmounts AccountPage and clears session)
+      fireEvent.click(screen.getAllByRole('button', { name: 'Đăng xuất' })[0]!);
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/dang-nhap');
+      });
 
-    // Release late PUT /me response -> MUST NOT restore authenticated session!
-    putGate.resolve();
-    await new Promise((r) => setTimeout(r, 30));
-    expect(router.state.location.pathname).toBe('/dang-nhap');
-    expect(screen.queryByTestId('header-user-name')).toBeNull();
+      // Release late PUT /me response -> MUST NOT restore authenticated session!
+      await settleLate(
+        () => putGate.resolve(),
+        latePut,
+        () => http.request('GET', '/__sentinel'),
+      );
+      expect(router.state.location.pathname).toBe('/dang-nhap');
+      expect(router.state.location.search).toBe('');
+      expect(navEntries).toEqual(['/dang-nhap']);
+      expect(screen.queryByTestId('header-user-name')).toBeNull();
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('invalidates org/audit caches after voluntary password change when scope stays unchanged (A-5)', async () => {

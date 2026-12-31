@@ -1,5 +1,7 @@
 import type { AuditLogDto, ListAuditQuery, Page } from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
+import { expectSafeEqual } from '../../../apps/web/test/helpers/safe-expect.js';
 import { ApiRequestError, createHttp, listAudit } from '../src/index.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -66,9 +68,9 @@ describe('audit endpoints (@vpm/api-client)', () => {
 
     const res = await listAudit(http, query, controller.signal);
 
-    expect(res).toEqual(payload);
-    expect(res.items[0]?.old_value).toBe('***');
-    expect(res.items[1]?.old_value).toBeNull();
+    expectSafeEqual(res, payload, 'Phản hồi GET /audit phải khớp dữ liệu kỳ vọng');
+    expectSafe(res.items[0]?.old_value === '***', 'Giá trị old_value phải giữ nguyên dấu che');
+    expectSafe(res.items[1]?.old_value === null, 'Giá trị old_value rỗng phải là null');
     expect(res.items[1]?.user_id).toBeNull();
     expect(calls).toHaveLength(1);
 

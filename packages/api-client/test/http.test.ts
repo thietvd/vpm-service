@@ -34,17 +34,23 @@ describe('createHttp and auth endpoints', () => {
     expect(calls).toHaveLength(3);
 
     const postHeaders = new Headers(calls[0]?.init?.headers);
-    expect(postHeaders.get('X-CSRF-Token')).toBe('csrf-secret-token');
+    expectSafe(
+      postHeaders.get('X-CSRF-Token') === 'csrf-secret-token',
+      'Yêu cầu ghi phải gửi đúng X-CSRF-Token',
+    );
     expect(postHeaders.get('Content-Type')).toBe('application/json');
     expect(calls[0]?.init?.body).toBe(JSON.stringify({ a: 1 }));
     expect(calls[0]?.init?.credentials).toBe('include');
 
     const getHeaders = new Headers(calls[1]?.init?.headers);
-    expect(getHeaders.get('X-CSRF-Token')).toBeNull();
+    expectSafe(getHeaders.get('X-CSRF-Token') === null, 'Yêu cầu GET không được gửi X-CSRF-Token');
     expect(calls[1]?.init?.credentials).toBe('include');
 
     const loginHeaders = new Headers(calls[2]?.init?.headers);
-    expect(loginHeaders.get('X-CSRF-Token')).toBeNull();
+    expectSafe(
+      loginHeaders.get('X-CSRF-Token') === null,
+      'Yêu cầu đăng nhập không được gửi X-CSRF-Token',
+    );
     expect(calls[2]?.url).toBe('http://localhost/api/v1/auth/login');
   });
 
@@ -62,10 +68,16 @@ describe('createHttp and auth endpoints', () => {
     await http.request('POST', '/auth/login', { body: { username: 'a', password: 'b' } });
 
     const otherHeaders = new Headers(calls[0]?.init?.headers);
-    expect(otherHeaders.get('X-CSRF-Token')).toBe('csrf-token-123');
+    expectSafe(
+      otherHeaders.get('X-CSRF-Token') === 'csrf-token-123',
+      'Yêu cầu POST khác ngoài đăng nhập phải gửi đúng X-CSRF-Token',
+    );
 
     const loginHeaders = new Headers(calls[1]?.init?.headers);
-    expect(loginHeaders.get('X-CSRF-Token')).toBeNull();
+    expectSafe(
+      loginHeaders.get('X-CSRF-Token') === null,
+      'POST /auth/login không được gửi X-CSRF-Token',
+    );
   });
 
   it('ignores stale 401 from an older session generation after setCsrfToken changes', async () => {

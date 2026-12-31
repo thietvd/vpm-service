@@ -7,6 +7,7 @@ import {
   expectNoHorizontalScroll,
   expectTouchTarget,
 } from './helpers';
+import { fillSecret } from './real/fixture';
 
 const PHOTO_SAMPLE_KEYS = ['anh-1', 'anh-2', 'anh-3', 'anh-4'] as const;
 
@@ -79,7 +80,7 @@ test.describe('Demo bilingual switching (vi <-> en)', () => {
 
     // Trigger invalid credentials error in Vietnamese
     await page.getByLabel('Tên đăng nhập', { exact: true }).fill('wrong.user');
-    await page.getByLabel('Mật khẩu', { exact: true }).fill('wrong-pass');
+    await fillSecret(page.getByLabel('Mật khẩu', { exact: true }), 'wrong-pass', 'password');
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
 
     const alert = page.getByRole('alert');
