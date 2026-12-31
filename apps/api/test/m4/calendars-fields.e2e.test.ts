@@ -272,6 +272,7 @@ describe('M4 Work Calendars & Holidays field coverage (e2e, #376)', { timeout: 3
 
     const got = await getCalendarById(created.id);
     expectSafe(got.weekday_start === '08:00', 'GET weekday_start must be 08:00');
+    expectSafe(got.weekday_end === '17:30', 'GET weekday_end must be 17:30');
     expectSafe(got.saturday_start === '09:15', 'GET saturday_start must be 09:15');
     expectSafe(got.saturday_end === '13:45', 'GET saturday_end must be 13:45');
 
@@ -362,10 +363,13 @@ describe('M4 Work Calendars & Holidays field coverage (e2e, #376)', { timeout: 3
     expect(putValid.status).toBe(200);
     const v2 = putValid.body as WorkCalendarResponse;
     expectSafe(v2.weekday_start === '07:30', 'PUT weekday_start must be 07:30');
+    expectSafe(v2.weekday_end === '16:30', 'PUT weekday_end must be 16:30');
     expectSafe(v2.saturday_start === '10:15', 'PUT saturday_start must be 10:15');
     expectSafe(v2.saturday_end === '14:30', 'PUT saturday_end must be 14:30');
 
     const gotV2 = await getCalendarById(v2.id);
+    expectSafe(gotV2.weekday_start === '07:30', 'GET v2 weekday_start must be 07:30');
+    expectSafe(gotV2.weekday_end === '16:30', 'GET v2 weekday_end must be 16:30');
     expectSafe(gotV2.saturday_start === '10:15', 'GET v2 saturday_start must be 10:15');
     expectSafe(gotV2.saturday_end === '14:30', 'GET v2 saturday_end must be 14:30');
 
