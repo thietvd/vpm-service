@@ -85,9 +85,9 @@ Tên ngắn: `m5/x` là `apps/api/test/m5/x`; `parser/x` là `packages/email-par
 | `.order` | Ghi lý do khớp đầu tiên theo thứ tự: `RE_FW`, địa chỉ gửi của VPM (`VONG_LAP`), ngoài danh sách (`NGUOI_GUI_LA`), dấu hiệu tự động và tiêu đề iService (`VONG_LAP`), DMARC (`XAC_THUC_THAT_BAI`); mỗi cặp kề nhau một thư dính cả hai | `parser/source-filter` |
 | `.sender` | Người gửi ngoài danh sách cho `NGUOI_GUI_LA`; so đúng địa chỉ, không nhận địa chỉ gần giống | `parser/source-filter` |
 | `.dmarc` | Không đạt DMARC cho `HANG_DOI_TAY`, `XAC_THUC_THAT_BAI`; tắt cấu hình thì đi tiếp | `parser/source-filter`, `parser/config`, `m5/email-ingest.service` |
-| `.dmarc-header` | Chỉ xét header `Authentication-Results` trên cùng; thiếu header, sai cú pháp, `dmarc=` nằm trong chú thích hay ngoặc kép, hoặc chữ `dmarc` xuất hiện từ hai lần đều không đạt | `parser/source-filter` |
+| `.dmarc-header` | Chỉ xét header `Authentication-Results` trên cùng; thiếu header, sai cú pháp, `dmarc=` nằm trong chú thích hay ngoặc kép, hoặc chữ `dmarc` xuất hiện từ hai lần (không tính tên máy chủ ở đầu header) đều không đạt | `parser/source-filter` |
 | `.dmarc-off` | Mẫu ở `OFF` thì thư không đạt DMARC giữ `MOI` (D62) | `m5/email-ingest.service` |
-| `.loop` | Địa chỉ gửi của VPM, `Auto-Submitted` khác `no`, `X-Autoreply`, tiêu đề `In Progress T` hoặc `Đang xử lý T` kèm đúng 12 chữ số cho `BO_QUA`, `VONG_LAP`; mỗi dấu hiệu một lần thử. `Auto-Submitted: no` không bị loại | `parser/source-filter` |
+| `.loop` | Địa chỉ gửi của VPM, `Auto-Submitted` khác `no`, `X-Autoreply`, tiêu đề chứa `In Progress T\d{12}` hoặc `Đang xử lý T\d{12}` (không chặn chữ số thứ 13) cho `BO_QUA`, `VONG_LAP`; mỗi dấu hiệu một lần thử. `Auto-Submitted: no` không bị loại | `parser/source-filter` |
 | `.iservice-sender` | Thư từ địa chỉ gửi của iService cho `BO_QUA`, `NGUOI_GUI_LA`, không phân biệt hoa thường | `parser/source-filter` |
 
 ### FR-M5-04, FR-M5-05, FR-M5-06
@@ -191,7 +191,8 @@ Tên ngắn: `m5/x` là `apps/api/test/m5/x`; `parser/x` là `packages/email-par
 | `.same-problem` | Thông tin phụ trùng dòng đầu `Problem` đúng | `parser/incident`, `parser/golden` |
 | `.no-merge` | Cờ không đổi trạng thái, không gộp thư | `parser/incident` |
 | `.open-ticket`, `.ticket-flag`, `.clear-flag` | Cờ máy đang có ticket mở; cờ trên ticket và bộ lọc; bỏ cờ có nhật ký (ba điều kiện) | `later: GĐ3` |
-| **FR-M5-12** `.latency` | Độ trễ p50, p99, lớn nhất và số thư quá 5 phút tính đúng; p99 trên 60 giây bị đánh dấu | `m5/email-health` |
+| **FR-M5-12** `.latency` | API trả đúng p50, p99, lớn nhất và số thư đã đo (`sample`) trong 24 giờ | `m5/email-health` |
+| `.latency-alert` | `EM-05` cảnh báo khi p99 trên 60 giây hoặc lớn nhất trên 5 phút; đúng bằng ngưỡng thì chưa cảnh báo | `apps/web/src/pages/mailbox/EmailHealthPage.test.tsx` `T08-13` |
 | `.silence` | Im lặng chỉ đếm 08:00–21:00 `+07:00`, cộng dồn qua đêm; đúng ở biên 2 giờ, 4 giờ (D67) | `m5/email-health`, `m5/email-alert` |
 | `.queue-count`, `.queue-wait` | Cảnh báo khi quá 10 thư chờ; khi có thư chờ quá 15 phút trong giờ làm việc (hai điều kiện, mặc định khi chưa cấu hình; đúng ở biên) | `m5/email-alert` |
 | `.queue-edited` | Thư đã sửa tay không tính vào số thư chờ và thời gian chờ | `m5/email-alert`, `m5/email-health` |
@@ -254,12 +255,12 @@ export function readTestCodes(sourceText, fileName)
 | `error-code` | Mã lỗi | Mã không có trong `testCodes` và không có trong `exempt.errorCodes`. Câu báo nêu tên mảng |
 | `queue` | `name` | Hàng đợi không có dòng trong `exempt.queueCases`; hoặc dòng đó trỏ tới tệp hay ca không có, trùng tiêu đề, đang tắt, hoặc `conditional` theo điều kiện không được phép |
 | `exempt-stale` | Mã lỗi hoặc `name` | Mã miễn đã có trong `testCodes`; mã không còn trong `errorCodes`; hàng đợi không còn trong `queues`; lý do trống hoặc không có `#<số issue dương>` |
-| `shape` | `exempt` | Tệp miễn sai cú pháp JSON, trường lạ, thiếu, sai kiểu |
+| `shape` | `exempt` | Tệp miễn sai cú pháp JSON hoặc sai cấu trúc. Đúng cấu trúc: đối tượng có đúng hai khóa `errorCodes`, `queueCases`, cả hai là đối tượng (không phải mảng, `null`); mọi giá trị của `errorCodes` là chuỗi (chuỗi trống là việc của `exempt-stale`); mọi giá trị của `queueCases` có đúng hai khóa `file`, `title`, đều là chuỗi không rỗng, `file` không chứa `\`, không bắt đầu bằng `/` hay `./` |
 | `duplicate` | `exempt` | Khóa lặp trong tệp miễn (`findDuplicateJsonKeys`) |
 | `input` | `error-codes`, `api-tests`, `queues`, `exempt` | Không đọc được nguồn, hàm đọc ném lỗi, hoặc đọc ra 0 mảng, một mảng có 0 mã, 0 tệp kiểm thử, 0 hàng đợi |
 
-- Phép kiểm ca của luật `queue` tách từ đoạn đang kiểm `tests` trong `checkTraceability` thành một hàm nội bộ dùng chung `caseProblem(ref, casesOf)`, trả `{ rule, message } | null`; câu báo và luật của `tests` giữ nguyên.
-- Nguồn nào lỗi `input` hoặc `shape` thì bỏ qua các luật cần nguồn đó, để không báo dây chuyền. Các luật khác vẫn chạy.
+- Phép kiểm ca của luật `queue` tách từ đoạn đang kiểm `tests` trong `checkTraceability` thành một hàm nội bộ dùng chung `caseProblem(ref, casesOf)`, trả `{ rule, message } | null`; câu báo và luật của `tests` giữ nguyên. Hàm chỉ xét `test-missing`, `test-ambiguous`, `test-off`, `test-condition` trên `ref` đã đúng kiểu; đoạn kiểm `shape` của `tests` ở lại chỗ cũ, còn `queueCases` sai kiểu đã bị `shape` của `exempt` chặn trước. Tệp miễn được kiểm `shape` xong mới chạy các luật; có nhiều chỗ sai cấu trúc thì chỉ báo một lỗi `shape`, nêu chỗ đầu tiên.
+- Nguồn nào lỗi `input` hoặc `shape` thì bỏ qua các luật cần nguồn đó, để không báo dây chuyền. Các luật khác vẫn chạy: `error-code` cần `errorCodes`, `testCodes`, `exempt`; `queue` cần `queues`, `exempt`; `exempt-stale` xét riêng phần mã lỗi (cần `errorCodes`, `testCodes`, `exempt`) và phần hàng đợi (cần `queues`, `exempt`); lỗi truy vết của `m*.json` không cần nguồn nào trong bốn nguồn này. Lỗi `--spec` chỉ bỏ phần truy vết, bốn nguồn kia vẫn kiểm.
 - Thứ tự in: lỗi `input`, `shape`, `duplicate` của nguồn; lỗi truy vết như hiện nay; rồi `error-code` theo thứ tự khai trong `api.ts`, `queue`, `exempt-stale`.
 - `--report`: in lỗi nguồn ra `stderr` như lỗi `--spec` hiện nay, vẫn thoát 0. Không thêm cờ dòng lệnh.
 - Ca `T06-06-cli` chạy trong thư mục tạm: thêm vào thư mục đó bốn nguồn tối thiểu hợp lệ (`api.ts` một mảng một mã, một tệp kiểm thử có mã đó, `job-queue.ts` một hàng đợi, tệp miễn trỏ tới `real.test.ts`). Danh sách lỗi mong đợi của ca giữ nguyên từng dòng.
@@ -281,7 +282,7 @@ export function readTestCodes(sourceText, fileName)
 | T06c-12b | Mã ở: thân ca dạng `'MÃ'`; `'422 MÃ'`; `'422 MÃ field=x'`; phần đầu của chuỗi mẫu `` `503 MÃ reason=${x}` ``; bảng `each`; hàm trợ giúp | Mỗi dạng một lần thử, lần nào cũng hết lỗi |
 | T06c-13 | Hàng đợi: không khai; tệp không có; tiêu đề không có; hai ca trùng tiêu đề; ca bị tắt; ca `it.runIf(false)` | Mỗi trường hợp đúng một lỗi `queue`, `id` là `name`. Ca `describe.skipIf(!HAS_POSTGRES)` thì không lỗi |
 | T06c-14 | Miễn mã đã có ca; miễn mã không tồn tại; khai hàng đợi không còn trong nguồn; lý do trống; lý do không có `#`; lý do `#0` | Mỗi trường hợp đúng một lỗi `exempt-stale` |
-| T06c-15 | Chạy CLI trong thư mục tạm, từng nguồn một: thiếu tệp; rỗng (0 mảng, mảng 0 mã, 0 tệp kiểm thử, 0 hàng đợi); phần tử `...KHAC_CODES`; giá trị hàng đợi là biến; tệp miễn sai JSON, trường lạ, khóa lặp | Mỗi trường hợp đúng một lỗi, đúng `id` và luật ở bảng trên, thoát 1; `--report` in cùng lỗi, thoát 0 |
+| T06c-15 | Chạy CLI trong thư mục tạm, từng nguồn một: thiếu tệp; rỗng (0 mảng, mảng 0 mã, 0 tệp kiểm thử, 0 hàng đợi); phần tử `...KHAC_CODES`; giá trị hàng đợi là biến; tệp miễn sai JSON, trường lạ, khóa lặp, thiếu `errorCodes`, thiếu `queueCases`, một trong hai là mảng, lý do là số, mục `queueCases` thiếu `title`, có trường lạ, `file` rỗng, chứa `\`, bắt đầu bằng `/`, bắt đầu bằng `./`. Thêm ba ca hai lỗi độc lập: thiếu `job-queue.ts` + một mã lỗi không có ca; 0 tệp kiểm thử + một hàng đợi không có dòng miễn; `--spec` không có + một mã lỗi không có ca | Trường hợp một nguồn: đúng một lỗi, đúng `id` và luật ở bảng trên, thoát 1; `--report` in cùng lỗi, thoát 0. Ca hai lỗi: in đúng cả hai, đúng thứ tự in ở trên |
 | T06c-16 | `status: pending`, trường `pr` | Lỗi `shape` |
 | T06c-17 | `node scripts/check-traceability.js` trên kho thật | Thoát 0, dưới 5 giây trên máy phát triển, ghi số đo vào PR |
 
