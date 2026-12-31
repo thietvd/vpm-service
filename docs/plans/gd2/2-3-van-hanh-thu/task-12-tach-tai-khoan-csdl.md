@@ -164,12 +164,17 @@ Thứ tự, hỏng ở đâu thì dừng và thoát 1 ở đó:
   - Bảng biến môi trường: hai biến mới. "Những điều không nên làm": không điền tài khoản `vpm` vào `APP_DATABASE_URL`.
   - "Cài lần đầu": `build` → `run --rm migrate` → `up -d --wait`.
   - "Nâng cấp" bước 2: lệnh `git diff` so thêm `:(top)apps/api/src/db/app-grants.ts` và `:(top)apps/api/src/cli/migrate.ts`. Bản mới chỉ đổi danh sách quyền cũng phải đi bước 3B.
+  - "Nâng cấp" bước 2: đọc `deploy/compose.yaml` của bản đang chạy và bản mới, không đọc được thì dừng. Bản mới có dịch vụ `migrate` mà bản đang chạy chưa có thì chỉ dẫn tới mục "Máy đã cài trước khi có `vpm_app`", không dẫn tới 3A hay 3B, dù cấu trúc CSDL không đổi.
   - "Nâng cấp" bước 3B: `run --rm migrate` trước khi chạy `api`.
-  - "Quay lại bản trước" (cấu trúc đã đổi), "Phục hồi vì sự cố" bước 3, "Dựng lại trên máy mới" bước 4: chèn khối dưới đây ngay trước `up … api`. Bản trước task này không có dịch vụ `migrate` thì khối tự bỏ qua, `api` bản đó tự migrate như cũ.
+  - "Quay lại bản trước" (cấu trúc đã đổi), "Phục hồi vì sự cố" bước 3, "Dựng lại trên máy mới" bước 4: chèn khối dưới đây ngay trước `up … api`. Bản trước task này không có dịch vụ `migrate` thì khối tự bỏ qua, `api` bản đó tự migrate như cũ. Chỉ bỏ qua khi danh sách dịch vụ có đủ `postgres`, `api`, `worker`, `web`; lệnh hỏng, danh sách rỗng hoặc bị cắt thì dừng.
 
     ```bash
-    { SERVICES=$(docker compose --profile migrate config --services) &&
-      { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
+    { SERVICES=$'\n'$(docker compose --profile migrate config --services)$'\n' &&
+      case $SERVICES in
+        *$'\nmigrate\n'*) docker compose run --rm migrate ;;
+        *$'\npostgres\n'*) [[ $SERVICES = *$'\napi\n'* && $SERVICES = *$'\nworker\n'* && $SERVICES = *$'\nweb\n'* ]] ;;
+        *) false ;;
+      esac; } &&
     ```
 
   - Mọi câu nói `api` tự chạy migration, ở `README.md` và ở `db-restore.sh`, sửa thành lệnh `migrate`. Tìm bằng `rg -n 'migration' deploy/`, cộng các câu không có chữ đó: README dòng 30, 45, 185, 239.

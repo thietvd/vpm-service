@@ -127,6 +127,8 @@ DOMAIN=''
    ```bash
    NEW=''
    if [ -n "$OLD" ] && [ -n "$NEW" ] &&
+     OLD_COMPOSE=$(git show "$OLD":deploy/compose.yaml) &&
+     NEW_COMPOSE=$(git show "$NEW":deploy/compose.yaml) &&
      MIGRATIONS=$(git diff --name-only "$OLD" "$NEW" -- ':(top)apps/api/src/migrations' \
        ':(top)apps/api/src/db/app-grants.ts' ':(top)apps/api/src/cli/migrate.ts') &&
      OLD_LOCK=$(git show "$OLD":pnpm-lock.yaml) &&
@@ -135,7 +137,9 @@ DOMAIN=''
      NEW_BOSS=$(grep '^  pg-boss@[^(]*:$' <<<"$NEW_LOCK" | sort -u) &&
      [ -n "$OLD_BOSS" ] && [ "$(wc -l <<<"$OLD_BOSS")" -eq 1 ] &&
      [ -n "$NEW_BOSS" ] && [ "$(wc -l <<<"$NEW_BOSS")" -eq 1 ]; then
-     if [ -z "$MIGRATIONS" ] && [ "$OLD_BOSS" = "$NEW_BOSS" ]; then
+     if [[ $NEW_COMPOSE = *$'\n  migrate:\n'* && $OLD_COMPOSE != *$'\n  migrate:\n'* ]]; then
+       echo 'Bản đang chạy chưa dùng `vpm_app`: làm mục "Máy đã cài trước khi có `vpm_app`".'
+     elif [ -z "$MIGRATIONS" ] && [ "$OLD_BOSS" = "$NEW_BOSS" ]; then
        echo 'Cấu trúc CSDL không đổi: làm bước 3A.'
      else
        echo 'Cấu trúc CSDL đã đổi: làm bước 3B.'
@@ -145,7 +149,9 @@ DOMAIN=''
    fi
    ```
 
-   Khối này so thư mục migration, danh sách quyền của `vpm_app`, lệnh `migrate`, và phiên bản `pg-boss`, vì gói này có bảng hàng đợi riêng. Chỉ đổi danh sách quyền cũng phải làm bước 3B, vì quyền chỉ được cấp khi chạy `migrate`. Có hơn một phiên bản `pg-boss` cũng coi là không kiểm được. Chỉ làm đúng bước mà khối này in ra.
+   Khối này xem trước hết `compose.yaml` của hai bản có dịch vụ `migrate` không. Bản mới có mà bản đang chạy chưa có thì phải đổi tài khoản CSDL: chuyển sang mục "Máy đã cài trước khi có `vpm_app`", **không tự chọn 3A hay 3B**, kể cả khi cấu trúc CSDL không đổi.
+
+   Cả hai bản đều có thì khối so thư mục migration, danh sách quyền của `vpm_app`, lệnh `migrate`, và phiên bản `pg-boss`, vì gói này có bảng hàng đợi riêng. Chỉ đổi danh sách quyền cũng phải làm bước 3B, vì quyền chỉ được cấp khi chạy `migrate`. Có hơn một phiên bản `pg-boss` cũng coi là không kiểm được. Chỉ làm đúng bước hoặc mục mà khối này in ra.
 
 3. **Chạy bản mới**, với đúng `NEW` vừa kiểm.
 
@@ -271,12 +277,16 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
-     { SERVICES=$(docker compose --profile migrate config --services) &&
-       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
+     { SERVICES=$'\n'$(docker compose --profile migrate config --services)$'\n' &&
+       case $SERVICES in
+         *$'\nmigrate\n'*) docker compose run --rm migrate ;;
+         *$'\npostgres\n'*) [[ $SERVICES = *$'\napi\n'* && $SERVICES = *$'\nworker\n'* && $SERVICES = *$'\nweb\n'* ]] ;;
+         *) false ;;
+       esac; } &&
      docker compose up -d --no-build --wait api
    ```
 
-   Bản cũ có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Hai mục dưới dùng cùng cách.
+   Bản cũ có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Khối dừng mà không có dòng lỗi nào là danh sách dịch vụ đọc được chưa đủ, nên chưa biết là trường hợp nào: chưa chạy `api`, chạy lại khối. Hai mục dưới dùng cùng cách.
 
 3. **Làm mục "Kiểm tài khoản trước khi mở `web`".** Đã mở `web` ở bản mới thì luôn phải làm, dù mã thoát là 0 hay 3. Chưa mở `web` ở bản mới cũng chỉ được bỏ qua khi đủ cả ba điều ở đầu mục "Kiểm tài khoản trước khi mở `web`"; bỏ qua được mà script báo không còn quản trị nào thì vẫn làm bước 1 của mục đó.
 
@@ -306,11 +316,11 @@ bash deploy/db-backup.sh "${BACKUP_DIR:?}"
 
 CSDL quay về đúng lúc sao lưu, **mọi dữ liệu ghi sau lúc đó sẽ mất**. Script nạp vào một CSDL tạm, xong trọn vẹn mới thay cho CSDL đang dùng, nên đĩa cần đủ chỗ cho cả hai. Mọi phiên đăng nhập bị thu hồi.
 
-Bản sao lưu có quyền của `vpm_app` nhưng không tạo được chính vai trò đó. `postgres` chưa có vai trò này thì script dừng, chưa làm gì: làm bước 1, 3, 4 của mục "Máy đã cài trước khi có `vpm_app`" rồi chạy lại.
+Bản sao lưu có quyền của `vpm_app` nhưng không tạo được chính vai trò đó. `postgres` chưa có vai trò này thì script dừng, chưa làm gì: làm bước 1, 3, 4 của mục "Máy đã cài trước khi có `vpm_app`", kể cả khối kiểm đăng nhập ở bước 4, rồi chạy lại.
 
 Người đã bị khóa hay bớt quyền sau lúc sao lưu sẽ có lại quyền theo bản cũ. Vì vậy script **khóa mọi tài khoản khác với CSDL cũ** và in `id` cùng phần bị khác: khóa, khóa tạm, mật khẩu, vai trò, phạm vi.
 
-Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi hỏng giữa chừng, để không còn lệnh cũ nào chạy muộn. Trong lúc script chạy, cả CSDL đang dùng lẫn CSDL tạm đều tạm chuyển chủ sang `postgres` và bị chặn kết nối. Đừng tự mở `psql` bằng tài khoản `postgres` lúc này: tài khoản đó không bị chặn, và thay đổi ghi vào sẽ mất.
+Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi hỏng giữa chừng, để không còn lệnh cũ nào chạy muộn. Trong lúc script chạy, cả CSDL đang dùng lẫn CSDL tạm đều tạm chuyển chủ sang `postgres` và bị chặn kết nối; riêng `vpm_app` không nối được vào CSDL tạm từ lúc tạo tới lúc thay xong. Đừng tự mở `psql` bằng tài khoản `postgres` lúc này: tài khoản đó không bị chặn, và thay đổi ghi vào sẽ mất.
 
 1. **Xác định bản cần chạy** bằng khối ở bước 1 của mục "Nâng cấp", chép lại dòng `OLD=… OLD_VERSION=…`. Bản này **không được cũ hơn phiên bản trong tên tệp sao lưu**, vì mã cũ không chạy được với cấu trúc CSDL mới hơn. Cũ hơn, hoặc khối báo không xác định được vì container `api` không còn, thì làm bước 2 dưới đây rồi chuyển sang bước 3 của mục "Dựng lại trên máy mới".
 
@@ -348,8 +358,12 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
-     { SERVICES=$(docker compose --profile migrate config --services) &&
-       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
+     { SERVICES=$'\n'$(docker compose --profile migrate config --services)$'\n' &&
+       case $SERVICES in
+         *$'\nmigrate\n'*) docker compose run --rm migrate ;;
+         *$'\npostgres\n'*) [[ $SERVICES = *$'\napi\n'* && $SERVICES = *$'\nworker\n'* && $SERVICES = *$'\nweb\n'* ]] ;;
+         *) false ;;
+       esac; } &&
      docker compose up -d --no-build --wait api
    ```
 
@@ -549,8 +563,12 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      VPM_VERSION=$(git rev-parse --short HEAD) &&
      export VPM_VERSION &&
      docker compose build &&
-     { SERVICES=$(docker compose --profile migrate config --services) &&
-       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
+     { SERVICES=$'\n'$(docker compose --profile migrate config --services)$'\n' &&
+       case $SERVICES in
+         *$'\nmigrate\n'*) docker compose run --rm migrate ;;
+         *$'\npostgres\n'*) [[ $SERVICES = *$'\napi\n'* && $SERVICES = *$'\nworker\n'* && $SERVICES = *$'\nweb\n'* ]] ;;
+         *) false ;;
+       esac; } &&
      docker compose up -d --no-build --wait api
    ```
 
@@ -564,7 +582,7 @@ Chỉ dành cho máy có CSDL tạo từ trước khi `compose.yaml` có dịch 
 
 **Bước 1.** Thêm `APP_DB_PASSWORD`, `APP_DATABASE_URL` vào tệp biến môi trường như bảng "Biến môi trường". Mật khẩu mới, khác hai mật khẩu cũ.
 
-**Bước 2.** Làm mục "Nâng cấp" từ bước 1 tới hết khối đầu của bước 3B: đã dừng dịch vụ và có đường dẫn bản sao lưu.
+**Bước 2.** Làm bước 1 và bước 2 của mục "Nâng cấp" nếu chưa làm: bước 2 ở đó in ra tên mục này là đúng. Rồi làm **khối đầu của bước 3B**: dựng ảnh, dừng dịch vụ, sao lưu. Phải có đường dẫn bản sao lưu mới đi tiếp.
 
 **Bước 3.** Dựng lại container `postgres` để nó nhận biến mới. Dữ liệu nằm ở volume nên không mất:
 
@@ -572,7 +590,7 @@ Chỉ dành cho máy có CSDL tạo từ trước khi `compose.yaml` có dịch 
 docker compose up -d --no-build --wait postgres
 ```
 
-**Bước 4.** Tạo vai trò. Thấy `CREATE ROLE` là xong. Thấy `role "vpm_app" already exists` là đã có từ trước, vai trò đó giữ nguyên, kể cả mật khẩu:
+**Bước 4.** Tạo vai trò. Thấy `CREATE ROLE` là vừa tạo xong. Thấy `role "vpm_app" already exists` là đã có từ trước, vai trò đó giữ nguyên, kể cả mật khẩu:
 
 ```bash
 docker compose exec -T postgres psql -U postgres -d postgres --no-psqlrc -v ON_ERROR_STOP=1 <<'SQL'
@@ -581,6 +599,15 @@ set log_min_error_statement = panic;
 create role vpm_app login nosuperuser nocreatedb nocreaterole noreplication password :'app_db_password';
 SQL
 ```
+
+Dù thấy câu nào trong hai câu đó cũng phải kiểm: `vpm_app` đăng nhập được bằng đúng `APP_DB_PASSWORD`.
+
+```bash
+docker compose exec -T postgres sh -c \
+  'PGPASSWORD=$APP_DB_PASSWORD psql -h postgres -U vpm_app -d vpm -w --no-psqlrc -v ON_ERROR_STOP=1 -Atc "select current_user"'
+```
+
+In ra đúng `vpm_app` là đạt. Báo lỗi hoặc in ra chữ khác thì **dừng, chưa làm bước 5**, hỏi người phụ trách: vai trò có sẵn đang dùng mật khẩu khác hoặc bị cấm đăng nhập. Không tự đổi mật khẩu của vai trò đó khi chưa biết ai tạo ra nó. Đừng thay `-h postgres` bằng `localhost`: ảnh `postgres` cho kết nối nội bộ vào mà không hỏi mật khẩu.
 
 **Bước 5.** Làm nốt bước 3B của mục "Nâng cấp", từ khối có lệnh `migrate`.
 
@@ -598,7 +625,7 @@ SQL
 | `MIGRATE 0A000`, `MIGRATE 2D000` | Thường do một migration có lệnh mở hoặc kết thúc giao dịch, hoặc có `SELECT … INTO`. Chưa lưu migration nào | Người viết mã bỏ lệnh giao dịch, đổi `SELECT … INTO` thành `CREATE TABLE … AS`, rồi chạy lại |
 | `BOSS_MIGRATE QUEUE_UNSAFE` | Thiếu bảng `pgboss.queue`, hoặc bảng này không khớp phân vùng thật của `pgboss.job`, hoặc tên bảng không phải tên do `pg-boss` đặt. Chưa nâng `pg-boss` | Xem dòng sai bằng tài khoản `postgres`, tìm nguyên nhân (có thể bị ghi từ ngoài), sửa `partition`, `table_name` hoặc bỏ bảng lạ, rồi chạy lại |
 | `BOSS_DOCTOR BUILDING` | `pgboss.bam` còn việc dựng chỉ mục chưa xong | Xem dưới đây |
-| `BOSS_DOCTOR DRIFT` | Bảng của `pg-boss` thiếu hoặc lệch so với bản chuẩn | Đang nâng cấp thì phục hồi bản sao lưu ở bước 3B (mục "Cấu trúc CSDL đã đổi") rồi nâng cấp lại. CSDL mới cài, chưa có dữ liệu, thì báo người phụ trách |
+| `BOSS_DOCTOR DRIFT` | Bảng của `pg-boss` thiếu hoặc lệch so với bản chuẩn | Xem chi tiết như dưới đây. Đang nâng cấp thì phục hồi bản sao lưu ở bước 3B (mục "Cấu trúc CSDL đã đổi") rồi nâng cấp lại. CSDL mới cài, chưa có dữ liệu, thì báo người phụ trách |
 
 **Khi gặp `BUILDING`**, xem cột `status` của việc còn chờ:
 
@@ -606,17 +633,26 @@ SQL
 docker compose exec postgres psql -U postgres -d vpm -x -c "select * from pgboss.bam where status <> 'completed'"
 ```
 
-**Không chép câu lệnh trong bảng đó ra chạy tay**, vì `vpm_app` ghi được bảng này. Hai trường hợp dưới đây do người phụ trách làm:
+Lệnh `migrate` dựng chỉ mục ngay tại chỗ, không để lại việc chờ trong bảng này. Dòng chờ là do **bản trước** để lại: các bản chưa có dịch vụ `migrate` tự đổi cấu trúc CSDL (`MIGRATE_ON_START=true`) rồi để `worker` của bản đó dựng chỉ mục dần. Vì vậy phải để chính bản trước làm nốt:
 
-- **`pending`, `in_progress`, `failed`:** chạy một `worker` bằng tài khoản chủ `vpm` với `MIGRATE_ON_START=true` cho tới khi mọi dòng là `completed`, tắt đi, rồi chạy lại `migrate`.
-- **`rejected`:** câu lệnh không phải của `pg-boss`, `worker` đã từ chối và không bao giờ nhận lại, nên chạy `worker` không giúp được. Coi là dấu hiệu bảng bị ghi từ ngoài: giữ lại nội dung dòng, tìm nguyên nhân, rồi dùng tài khoản chủ xóa đúng dòng đó và chạy lại `migrate`. Lần này báo `BOSS_DOCTOR DRIFT` thì thiếu chỉ mục thật: dựng chỉ mục theo định nghĩa **do lệnh dưới đây in ra**, rồi chạy lại `migrate`.
+1. Chưa mở dịch vụ nào của bản mới. Quay lại bản trước theo mục "Cấu trúc CSDL đã đổi", tới hết bước chạy `worker`.
+2. Bản trước chạy bình thường và tự làm nốt. Thỉnh thoảng chạy lại lệnh `select` ở trên.
+3. Không còn dòng nào thì nâng cấp lại từ đầu.
 
-  ```bash
-  docker compose run --rm migrate \
-    sh -c 'PGBOSS_DATABASE_URL=$DATABASE_URL node apps/api/node_modules/pg-boss/dist/cli.js doctor'
-  ```
+**Dừng, giữ lại nội dung các dòng và báo người phụ trách** khi gặp một trong các trường hợp:
 
-CSDL từng chạy với `MIGRATE_ON_START=true` (mọi bản trước khi có dịch vụ `migrate`) thì phải chạy `migrate` trước khi chuyển sang `false`. Còn việc dựng chỉ mục đang chờ thì chính lệnh này báo `BUILDING`.
+- Có dòng `failed` hoặc `rejected`. `rejected` là câu lệnh không phải của `pg-boss`, có thể bảng bị ghi từ ngoài.
+- Bản trước đã chạy 30 phút mà số dòng chờ không giảm.
+- Máy mới cài, không có bản trước; hoặc bản trước đã có dịch vụ `migrate`, vì bản đó không để lại dòng chờ và cũng không làm nốt được.
+
+Không chạy tay câu lệnh trong bảng, vì `vpm_app` ghi được bảng này. Không tự xóa dòng.
+
+**Khi gặp `DRIFT`**, lệnh `doctor` của `pg-boss` thấy lệch ở **bất kỳ** đâu: cột, ràng buộc, chỉ mục, hàm hay đối tượng khác. Xem chi tiết bằng lệnh dưới đây, gửi kết quả cho người phụ trách, không tự sửa theo:
+
+```bash
+docker compose run --rm migrate \
+  sh -c 'PGBOSS_DATABASE_URL=$DATABASE_URL node apps/api/node_modules/pg-boss/dist/cli.js doctor'
+```
 
 ## Những điều không nên làm
 
