@@ -19,7 +19,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
-import { versionOf } from '../helpers/record-version.js';
+import { errorOf, errorWithoutDetails, versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -37,7 +37,7 @@ import {
   runWriterFirstRace,
   waitForBlockedByPid,
 } from '../helpers/writer-verification.js';
-import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 
 const BIOS_VALUE_BASE = ['bios', 'test', '1'].join('-');
 const BIOS_VALUE_NEW = ['bios', 'test', '2'].join('-');
@@ -655,6 +655,74 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .set('X-CSRF-Token', actorFresh.csrfToken)
         .send({ contact_ids: [contactId], base_contact_ids: [] });
       expect(followUp.status).toBe(401);
+    });
+
+    it('T376-13: concurrent PUT /equipment/:id/contacts from two sessions returns 409 STALE_VERSION and keeps equipment.version unchanged', async () => {
+      const server = testApp.app.getHttpServer();
+
+      const ct2Res = await request(server)
+        .post(`/api/v1/customers/${customerId}/contacts`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({ name: 'M3 Concurrent Contact 2', gender: 'FEMALE', mobile_phone: '0902000099' });
+      expect(ct2Res.status).toBe(201);
+      const contactId2 = (ct2Res.body as { id: number }).id;
+
+      const eqRes = await request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: 'SN-M3-T376-13',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+          equipment_status: 'IN_USE',
+        });
+      expect(eqRes.status).toBe(201);
+      const eqId = (eqRes.body as { id: number }).id;
+      expect(await versionOf(testApp.db, 'equipment', eqId)).toBe(1);
+
+      const sessionA = await loginFresh(testApp.db, server, adminUser.username, adminUser.password);
+      const sessionB = await loginFresh(testApp.db, server, m3Writer.username, m3Writer.password);
+
+      const targets = [[contactId], [contactId2]] as const;
+      const results = await Promise.all(
+        [sessionA, sessionB].map((session, i) =>
+          request(server)
+            .put(`/api/v1/equipment/${eqId}/contacts`)
+            .set('Cookie', session.cookie)
+            .set('X-CSRF-Token', session.csrfToken)
+            .send({ contact_ids: [...targets[i]!], base_contact_ids: [] }),
+        ),
+      );
+
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+      const winnerIdx = results.findIndex((r) => r.status === 200);
+      const loserRes = results[1 - winnerIdx]!;
+
+      expectSafeEqual(
+        errorOf({ status: loserRes.status, body: loserRes.body as unknown }),
+        errorWithoutDetails(409, 'STALE_VERSION'),
+        'losing concurrent PUT /equipment/:id/contacts must return 409 STALE_VERSION without details',
+      );
+      expect(await versionOf(testApp.db, 'equipment', eqId)).toBe(1);
+
+      const detailRes = await request(server)
+        .get(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie);
+      expect(detailRes.status).toBe(200);
+      expect((detailRes.body as { version: number }).version).toBe(1);
+
+      const links = await testApp.db
+        .select({ contact_id: equipmentContacts.contact_id })
+        .from(equipmentContacts)
+        .where(eq(equipmentContacts.equipment_id, eqId));
+      expectExactIdSet(
+        links.map((r) => r.contact_id),
+        [...targets[winnerIdx]!],
+        'stored equipment_contact links must match the winning concurrent PUT',
+      );
     });
   });
 });

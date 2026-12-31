@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import type { TableFields } from '@vpm/email-parser';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   testSender,
@@ -15,7 +15,7 @@ import { loadEnv } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { catalogs } from '../../src/modules/m1-platform/schema.js';
-import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
+import { branches, contacts, customerConfigs } from '../../src/modules/m2-customers/schema.js';
 import { EquipmentService } from '../../src/modules/m3-equipment/equipment.service.js';
 import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
@@ -1544,6 +1544,95 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       expect(await resultOf(idA)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', idA]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('T376-25: EmailProcessService uses saved customer_config d10_review_rules including custom rules and empty list', async () => {
+    await addDevice();
+    const defaultNotify = {
+      to: [],
+      cc: [],
+      events: {
+        NEW: false,
+        ASSIGN: false,
+        PAUSE: false,
+        ARRIVED: false,
+        SOLVING: false,
+        SOLVED: false,
+        APPROVAL: false,
+      },
+    };
+
+    try {
+      // 1. Unconfigured customer falls back to default D10 rules
+      const defaultHit = await addAndProcess('d10-def-hit', {
+        inc: '000000000011',
+        problem: 'Laser Printer paper jam',
+      });
+      const defaultMiss = await addAndProcess('d10-def-miss', {
+        inc: '000000000012',
+        problem: 'Card Reader error',
+      });
+      expect((await rowOf(defaultHit)).parsed?.is_review_fault).toBe(true);
+      expect((await rowOf(defaultMiss)).parsed?.is_review_fault).toBe(false);
+
+      // 2. Insert another customer's config first with opposite rules (matches Laser Printer / Open slow transaction,
+      // does not match Card Reader / Cash Jam) so a missing customer_id filter reads the wrong row in both turns below.
+      await testDb.db.insert(customerConfigs).values({
+        customer_id: otherCustomerId,
+        bank_notify_config: defaultNotify,
+        d10_review_rules: [
+          { match: 'prefix', pattern: 'Laser Printer' },
+          { match: 'contains', pattern: 'Open slow transaction' },
+        ],
+      });
+
+      // Custom rules stored in customer_config override defaults (case-insensitive prefix & contains)
+      await testDb.db.insert(customerConfigs).values({
+        customer_id: customerId,
+        bank_notify_config: defaultNotify,
+        d10_review_rules: [
+          { match: 'prefix', pattern: 'Card Reader' },
+          { match: 'contains', pattern: 'Cash Jam' },
+        ],
+      });
+
+      const customPrefix = await addAndProcess('d10-custom-prefix', {
+        inc: '000000000021',
+        problem: 'card reader timeout',
+      });
+      const customContains = await addAndProcess('d10-custom-contains', {
+        inc: '000000000022',
+        problem: 'ATM cash jam detected',
+      });
+      const customDefaultIgnored = await addAndProcess('d10-custom-def-off', {
+        inc: '000000000023',
+        problem: 'Laser Printer paper jam',
+      });
+      expect((await rowOf(customPrefix)).parsed?.is_review_fault).toBe(true);
+      expect((await rowOf(customContains)).parsed?.is_review_fault).toBe(true);
+      expect((await rowOf(customDefaultIgnored)).parsed?.is_review_fault).toBe(false);
+
+      // 3. Explicit empty d10_review_rules [] disables default rules (otherCustomerId row still matches both)
+      await testDb.db
+        .update(customerConfigs)
+        .set({ d10_review_rules: [] })
+        .where(eq(customerConfigs.customer_id, customerId));
+
+      const emptyPrefix = await addAndProcess('d10-empty-prefix', {
+        inc: '000000000031',
+        problem: 'Laser Printer paper jam',
+      });
+      const emptyContains = await addAndProcess('d10-empty-contains', {
+        inc: '000000000032',
+        problem: 'Open slow transaction timeout',
+      });
+      expect((await rowOf(emptyPrefix)).parsed?.is_review_fault).toBe(false);
+      expect((await rowOf(emptyContains)).parsed?.is_review_fault).toBe(false);
+    } finally {
+      await testDb.db
+        .delete(customerConfigs)
+        .where(inArray(customerConfigs.customer_id, [customerId, otherCustomerId]));
     }
   });
 });
