@@ -1,7 +1,7 @@
 import type { EquipmentDetailDto, ImportErrorItem, ImportResult, Permission } from '@vpm/shared';
 import { and, asc, eq } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import * as excelImport from '../../src/common/excel/excel-import.js';
@@ -85,6 +85,10 @@ describe('M3 Import guards (#376, e2e)', { timeout: 20_000 }, () => {
       bios_password: OTHER_BIOS,
     });
   }, 30_000);
+
+  afterEach(() => {
+    vi.mocked(excelImport.parseSheetDetailed).mockReset();
+  });
 
   afterAll(async () => {
     await testApp.close();
