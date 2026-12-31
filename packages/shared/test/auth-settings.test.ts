@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { expectSafeEqual } from '../../../apps/web/test/helpers/safe-expect.js';
 import {
   SYSTEM_SETTINGS,
   changePasswordSchema,
@@ -100,26 +101,36 @@ describe('SYSTEM_SETTINGS and systemSettingsPatchSchema', () => {
 
 describe('auth and me schemas', () => {
   it('validates loginSchema strictly and normalizes username whitespace', () => {
-    expect(loginSchema.parse({ username: '  Admin.User  ', password: 'secret' })).toEqual({
-      username: 'Admin.User',
-      password: 'secret',
-    });
+    expectSafeEqual(
+      loginSchema.parse({ username: '  Admin.User  ', password: 'secret' }),
+      {
+        username: 'Admin.User',
+        password: 'secret',
+      },
+      'loginSchema phải chuẩn hóa khoảng trắng username và giữ đúng mật khẩu',
+    );
     expect(() => loginSchema.parse({ username: '   ', password: 'secret' })).toThrow();
     expect(() => loginSchema.parse({ username: 'admin', password: '' })).toThrow();
     expect(() => loginSchema.parse({ username: 'admin', password: 'secret', extra: 1 })).toThrow();
   });
 
   it('validates changePasswordSchema strictly while letting short/129-char new_password reach policy check', () => {
-    expect(changePasswordSchema.parse({ current_password: 'old', new_password: 'short' })).toEqual({
-      current_password: 'old',
-      new_password: 'short',
-    });
-    expect(
+    expectSafeEqual(
+      changePasswordSchema.parse({ current_password: 'old', new_password: 'short' }),
+      {
+        current_password: 'old',
+        new_password: 'short',
+      },
+      'changePasswordSchema phải giữ nguyên mật khẩu ngắn để chuyển sang bước kiểm tra chính sách',
+    );
+    expectSafeEqual(
       changePasswordSchema.parse({ current_password: 'old', new_password: 'x'.repeat(129) }),
-    ).toEqual({
-      current_password: 'old',
-      new_password: 'x'.repeat(129),
-    });
+      {
+        current_password: 'old',
+        new_password: 'x'.repeat(129),
+      },
+      'changePasswordSchema phải giữ nguyên mật khẩu 129 ký tự để chuyển sang bước kiểm tra chính sách',
+    );
     expect(() =>
       changePasswordSchema.parse({ current_password: '', new_password: 'valid-password-123' }),
     ).toThrow();
