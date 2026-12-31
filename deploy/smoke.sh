@@ -767,7 +767,8 @@ check T12-14c 'đoạn so compose.yaml và chạy migrate ở ba khối giống 
 # của máy. Chỉ đọc chữ, không chạy thử: đoạn đó có `rm -rf` và `docker rm` thật.
 # `readonly` chặn mọi cách gán lại lúc chạy. Ca đầu so nguyên văn mọi dòng lệnh từ đầu script tới dòng đặt `trap`, nên lệnh
 # thêm trước `mktemp` hay sửa bước dọn đều lộ. Ca sau lấy mọi dòng nhắc tới `TMP` (trừ khi đọc `$TMP`), `trap` và hai hàm
-# dọn, đứng ở bất cứ đâu; chỉ bỏ dòng chú thích và chữ của chính hai ca này. Đổi đoạn đầu script thì sửa bản chép này.
+# dọn, đứng ở bất cứ đâu; chỉ bỏ dòng chú thích và hai bản chép nằm trong `<<`, không bỏ dòng nào theo chữ đầu dòng.
+# Đổi đoạn đầu script thì sửa bản chép này.
 same T12-14d 'đoạn đầu script đúng nguyên văn: không xóa gì trước mktemp, mktemp hỏng thì thoát 2' "$(
   sed 's/^| //' <<'DOAN_DAU'
 | set -uo pipefail
@@ -799,7 +800,7 @@ same T12-14d 'đoạn đầu script đúng nguyên văn: không xóa gì trướ
 | trap cleanup EXIT
 DOAN_DAU
 )" "$(sed '/^[t]rap /q' deploy/smoke.sh | grep -vE '^[[:space:]]*(#|$)')"
-same T12-14d 'không chỗ nào khác nhắc tới TMP, trap hay hai hàm dọn' "$(
+same T12-14d 'không chỗ nào khác đụng tới thư mục tạm và bước dọn' "$(
   sed 's/^| //' <<'CHO_NHAC'
 | TMP=$(mktemp -d) || exit 2
 | readonly TMP
@@ -809,7 +810,8 @@ same T12-14d 'không chỗ nào khác nhắc tới TMP, trap hay hai hàm dọn'
 | trap cleanup EXIT
 | check T06-03 'dọn được container web riêng' logged remove_extra
 CHO_NHAC
-)" "$(grep -vE '^[[:space:]]*#|^\| |^same T12-14d ' deploy/smoke.sh |
+)" "$(awk '/^(DOAN_DAU|CHO_NHAC)$/ { on = 0 } !on; /^  sed .s\/\^\| \/\/. <<.(DOAN_DAU|CHO_NHAC).$/ { on = 1 }' deploy/smoke.sh |
+  grep -vE '^[[:space:]]*#' |
   grep -E '(^|[^A-Za-z0-9_${])[T]MP([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])([t]rap|[r]emove_extra|[c]leanup)([^A-Za-z0-9_]|$)')"
 
 check T12-19b 'điền được khối dừng dịch vụ, sao lưu ở bước 3B' \
