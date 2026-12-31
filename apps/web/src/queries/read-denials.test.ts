@@ -1,6 +1,6 @@
 import { onlineManager, QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { settle } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
@@ -119,6 +119,27 @@ describe('subscribeRefusals', () => {
     await failPlain(client, denied(404));
     expect(heard).toEqual([403, 404]);
   });
+
+  it.each([
+    ['không nơi nào nghe', 0],
+    ['ba nơi nghe', 3],
+  ])(
+    'khóa đọc bằng `useQuery` thường, có nơi khai `watchDenial`, %s: mỗi lỗi chặn khóa một lần, bỏ bản cũ',
+    async (_label, count) => {
+      const client = createTestQueryClient();
+      const announced = vi.fn();
+      onTestFinished(watchDenial(client, KEY, announced));
+      const places = Array.from({ length: count }, () => listen(client));
+      client.setQueryData(KEY, 'bản cũ');
+      await failPlain(client, denied(403));
+      expect([readDenial(client, HASH)?.status, client.getQueryData(KEY)]).toEqual([
+        403,
+        undefined,
+      ]);
+      expect(announced).toHaveBeenCalledTimes(1);
+      expect(places.map(({ heard }) => heard)).toEqual(places.map(() => [['a', 403]]));
+    },
+  );
 
   it('khóa đọc bằng `useQuery` thường: nghe 403 và 404 của TanStack, bỏ lỗi khác', async () => {
     const client = createTestQueryClient();

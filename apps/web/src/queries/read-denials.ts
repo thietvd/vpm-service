@@ -271,6 +271,8 @@ export function watchDenial(
   listener: DenialListener,
   isReader = true,
 ): () => void {
+  // Không màn nào nghe tin thì lỗi của `useQuery` thường vẫn phải chặn được khóa.
+  listenersOf(queryClient);
   const queryHash = hashKey(queryKey);
   const keys = watchedKeys.get(queryClient) ?? new Map<string, WatchedKey>();
   watchedKeys.set(queryClient, keys);
