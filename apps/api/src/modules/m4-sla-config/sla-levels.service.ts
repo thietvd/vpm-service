@@ -239,8 +239,7 @@ export class SlaLevelsService {
         .select()
         .from(slaLevels)
         .where(eq(slaLevels.id, id))
-        .limit(1)
-        .for('update');
+        .limit(1);
 
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'SLA level not found');
