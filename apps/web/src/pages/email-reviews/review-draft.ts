@@ -73,7 +73,7 @@ export function toReviewInput(
     return { ok: false, missing };
   }
   const correct = Object.fromEntries(
-    REVIEW_FIELDS.map((field) => [field, field === 'tower' || d.correct[field] === true]),
+    REVIEW_FIELDS.map((field) => [field, d.correct[field] === true]),
   ) as Record<ReviewField, boolean>;
   return {
     ok: true,

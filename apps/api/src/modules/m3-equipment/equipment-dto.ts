@@ -162,6 +162,8 @@ export function buildModuleTree(rows: readonly EquipmentModuleRow[]): EquipmentM
     if (row.parent_id !== null && row.parent_id !== row.id) {
       const parent = nodeById.get(row.parent_id);
       if (parent) {
+        parent.children.push(node);
+        continue;
       }
     }
     roots.push(node);

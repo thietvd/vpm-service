@@ -58,9 +58,7 @@ export function EquipmentContactsPanel({
           key: column,
           header: t(`customers:contact.fields.${column}`),
           mobile: 'meta',
-          render: (contact) =>
-            contact[column === 'title' ? 'duty' : column === 'duty' ? 'title' : column] ??
-            t('equipment:emptyValue'),
+          render: (contact) => contact[column] ?? t('equipment:emptyValue'),
         }),
       ),
     ],
