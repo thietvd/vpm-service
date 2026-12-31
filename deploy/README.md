@@ -187,7 +187,7 @@ DOMAIN=''
      docker compose up -d --no-build --wait api
    ```
 
-   `migrate` hỏng thì khối dừng, `api` chưa chạy: xem mục "Mã lỗi của lệnh `migrate`", không mở dịch vụ. Xong không lỗi thì chạy nốt `worker` và `web`. Từ lúc này quay lại bản trước sẽ mất dữ liệu ghi thêm:
+   `migrate` hỏng thì khối dừng, `api` chưa chạy: xem mục "Mã lỗi của lệnh `migrate`", không mở dịch vụ. Xong không lỗi thì chạy nốt `worker` và `web`. Từ lúc một trong hai dịch vụ này chạy, quay lại bản trước có thể mất dữ liệu, xem mục "Cấu trúc CSDL đã đổi":
 
    ```bash
    docker compose up -d --no-build --wait
@@ -254,7 +254,10 @@ Xong thì làm mục "Kiểm sau khi chạy".
 
 ### Cấu trúc CSDL đã đổi
 
-Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao lưu ở bước 3B rồi mới chạy bản cũ. **Mọi dữ liệu ghi sau lúc sao lưu sẽ mất.** Chưa mở `web` thì không mất gì. **Đã mở `web` cho người dùng thì phải hỏi chủ dự án trước.**
+Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao lưu ở bước 3B rồi mới chạy bản cũ. **Mọi dữ liệu ghi sau lúc sao lưu sẽ mất.**
+
+- **`worker` hoặc `web` của bản mới đã chạy, dù chỉ một lúc, thì phải hỏi chủ dự án trước khi phục hồi.** Từ lúc chạy, `worker` đã có thể nhận thư, dọn thư hết hạn và xóa tệp trên kho S3. Phục hồi khi đó có thể mất dữ liệu, hoặc CSDL cũ trỏ tới tệp đã xóa, kể cả khi chưa mở `web`.
+- Chỉ khi cả `worker` lẫn `web` của bản mới chưa chạy lần nào thì mới coi là không mất gì. Lệnh `up` báo lỗi thì `worker` vẫn có thể đã chạy. Không chắc thì coi là đã chạy.
 
 1. **Phục hồi bằng script của bản mã mới nhất.** Bản cũ có thể chưa có script này. `DUMP` là đường dẫn tệp đã chép lại:
 
@@ -277,16 +280,16 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
-     { SERVICES=$'\n'$(docker compose --profile migrate config --services)$'\n' &&
-       case $SERVICES in
-         *$'\nmigrate\n'*) docker compose run --rm migrate ;;
-         *$'\npostgres\n'*) [[ $SERVICES = *$'\napi\n'* && $SERVICES = *$'\nworker\n'* && $SERVICES = *$'\nweb\n'* ]] ;;
+     { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
+       case $RUN_COMPOSE in
+         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
      docker compose up -d --no-build --wait api
    ```
 
-   Bản cũ có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Khối dừng mà không có dòng lỗi nào là danh sách dịch vụ đọc được chưa đủ, nên chưa biết là trường hợp nào: chưa chạy `api`, chạy lại khối. Hai mục dưới dùng cùng cách.
+   Khối đọc `deploy/compose.yaml` của đúng bản vừa mở. Tệp có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này mà có đủ bốn dịch vụ kia, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Khối dừng ở đó mà không có dòng lỗi nào là tệp thiếu dịch vụ, tức không còn đúng như trong Git: chưa chạy `api`, xem `git status`, trả tệp về đúng bản rồi chạy lại khối. Hai mục dưới dùng cùng cách.
 
 3. **Làm mục "Kiểm tài khoản trước khi mở `web`".** Đã mở `web` ở bản mới thì luôn phải làm, dù mã thoát là 0 hay 3. Chưa mở `web` ở bản mới cũng chỉ được bỏ qua khi đủ cả ba điều ở đầu mục "Kiểm tài khoản trước khi mở `web`"; bỏ qua được mà script báo không còn quản trị nào thì vẫn làm bước 1 của mục đó.
 
@@ -358,10 +361,10 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
-     { SERVICES=$'\n'$(docker compose --profile migrate config --services)$'\n' &&
-       case $SERVICES in
-         *$'\nmigrate\n'*) docker compose run --rm migrate ;;
-         *$'\npostgres\n'*) [[ $SERVICES = *$'\napi\n'* && $SERVICES = *$'\nworker\n'* && $SERVICES = *$'\nweb\n'* ]] ;;
+     { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
+       case $RUN_COMPOSE in
+         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
      docker compose up -d --no-build --wait api
@@ -563,10 +566,10 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      VPM_VERSION=$(git rev-parse --short HEAD) &&
      export VPM_VERSION &&
      docker compose build &&
-     { SERVICES=$'\n'$(docker compose --profile migrate config --services)$'\n' &&
-       case $SERVICES in
-         *$'\nmigrate\n'*) docker compose run --rm migrate ;;
-         *$'\npostgres\n'*) [[ $SERVICES = *$'\napi\n'* && $SERVICES = *$'\nworker\n'* && $SERVICES = *$'\nweb\n'* ]] ;;
+     { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
+       case $RUN_COMPOSE in
+         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
      docker compose up -d --no-build --wait api
