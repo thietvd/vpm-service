@@ -1901,6 +1901,12 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         isLocked: false,
       },
       {
+        label: 'chi tiết thư của mình, 403',
+        key: mailboxKeys.detail(ME_ID, 301),
+        error: () => apiError(403, 'FORBIDDEN'),
+        isLocked: false,
+      },
+      {
         label: 'hàng đợi của người khác, 403',
         key: mailboxKeys.queue(OTHER_USER, { page: 1 }, 0),
         error: () => apiError(403, 'FORBIDDEN'),
@@ -1925,11 +1931,16 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         isLocked: true,
       },
     ])('chỉ có tin của $label: màn bị khóa là $isLocked', async ({ key, error, isLocked }) => {
-      const { queryClient } = await openQueue();
+      const { api, queryClient } = await openQueue();
+      const sent = api.requests.length;
       startQueueEpoch();
       settleRefusal(queryClient, buildQuery(queryClient, key), error());
       await advance();
-      expect([rowIds().length, pageShows(NO_RIGHT)]).toEqual(isLocked ? [0, true] : [2, false]);
+      expect([
+        rowIds(),
+        screen.queryAllByRole('alert').map(({ textContent }) => textContent),
+        api.requests.length,
+      ]).toEqual(isLocked ? [[], [`${NO_RIGHT}Thử lại`], sent] : [[301, 302], [], sent]);
     });
 
     it('chỉ khóa khác nhận 404, mã lượt không đổi: màn không bị khóa', async () => {
