@@ -7,7 +7,7 @@
 
 const LETTER = /\p{L}/u;
 const VIETNAMESE =
-  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/iu;
+  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
 /** Khoảng trắng đứng cạnh một từ có hai chữ cái liền nhau: `No e-mail`, `10 files`, `' at '`. */
 const PROSE = /\p{L}{2}\S*\s|\s\S*\p{L}{2}/u;
 /** Thuộc tính nhận danh sách mã cách nhau bằng khoảng trắng: lớp CSS, `id` của phần tử khác. */
@@ -17,9 +17,9 @@ const CSS_NAME =
   /^(border|outline|transition|animation|transform|font|grid|flex|background|boxShadow|margin|padding|inset|willChange)/;
 /** Tên nơi nhận chữ hiển thị, xét ở cuối tên: `label`, `submitLabel`, `emptyMessage`, `aria-label`. */
 const TEXT_NAME =
-  /(^|[a-z-])(label|title|message|placeholder|description|header|heading|text|caption|tooltip|help|hint|summary|notice|error|alt|content|legend|alert|default-value)$/;
+  /(label|title|message|placeholder|description|header|heading|text|caption|tooltip|help|hint|summary|notice|error|alt|content|legend|alert|defaultvalue)$/;
 /** Lời gọi đặt thông báo: `setErrorMessage('…')`. */
-const TEXT_SETTER = /^(set|show)[A-Z]\w*$/;
+const TEXT_SETTER = /^(set|show)[A-Z]/;
 /**
  * Mã màu, mã nghiệp vụ (`STALE_VERSION`), khóa ngôn ngữ và định danh (`mailbox:list.title`, `invalidDate`): một từ
  * liền, mở đầu bằng chữ thường. Chỉ miễn ở trường, biến và lời gọi, nơi hay chứa mã. Nội dung và thuộc tính JSX đưa
@@ -27,9 +27,7 @@ const TEXT_SETTER = /^(set|show)[A-Z]\w*$/;
  */
 const TECHNICAL = [/^#[0-9a-f]{3,8}$/i, /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/, /^[.:]?[a-z][\w:.-]*$/];
 
-const toKebab = (name) =>
-  name.replace(/([a-z])([A-Z])/g, (_, before, after) => `${before}-${after.toLowerCase()}`);
-const isTextName = (name) => !CODE_LIST.test(name) && TEXT_NAME.test(toKebab(name).toLowerCase());
+const isTextName = (name) => !CODE_LIST.test(name) && TEXT_NAME.test(name.toLowerCase());
 
 function nameOf(node) {
   if (node.type === 'Identifier' || node.type === 'JSXIdentifier') return node.name;

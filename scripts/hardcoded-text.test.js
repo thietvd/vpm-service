@@ -145,6 +145,34 @@ const PROSE = [
   ['đối số bọc trong lỗi là lời gọi khác', "export const f = () => new Error(zebra('Two words'));", ["'Two words'"]],
 ];
 
+/** Mỗi dòng giữ một vế của các biểu thức trong luật: bỏ vế đó thì ca này đỏ. */
+const EDGES = [
+  ['chữ hoa có dấu', "export const a = zebra('Đ');", ["'Đ'"]],
+  ['từ hai chữ cái đứng ngay trước khoảng trắng', "export const a = zebra('No 2');", ["'No 2'"]],
+  ['từ hai chữ cái đứng ngay sau khoảng trắng', "export const a = zebra('2 no');", ["'2 no'"]],
+  ['thuộc tính có đuôi là tên danh sách mã', el('<p xclassName="Two words" />'), ['"Two words"']],
+  ['thuộc tính có đầu là tên danh sách mã', el('<p classNameX="Two words" />'), ['"Two words"']],
+  ['tên trường có đuôi là tên CSS', "export const a = { subgrid: 'first second' };", ["'first second'"]],
+  ['đơn vị rời khỏi số', "export const a = zebra('calc(1 px + 2 px)');", ["'calc(1 px + 2 px)'"]],
+  ['tên bắt đầu bằng tên nơi nhận chữ', "export const a = { labelKey: 'Save' };", []],
+  ['lời gọi show…', "export const f = () => showMessage('Failed');", ["'Failed'"]],
+  ['lời gọi có set ở giữa tên', "export const f = () => resetMessage('Failed');", []],
+  ['chữ trước mã màu', "export const a = { text: 'A#abc' };", ["'A#abc'"]],
+  ['chữ sau mã màu', "export const a = { text: '#abcXyz' };", ["'#abcXyz'"]],
+  ['mã màu viết hoa', "export const a = { text: '#ABCDEF' };", []],
+  ['mã màu có số', "export const a = { text: '#ab12cd' };", []],
+  ['số trước mã nghiệp vụ', "export const a = { error: '1A_B' };", ["'1A_B'"]],
+  ['chữ thường sau mã nghiệp vụ', "export const a = { error: 'STALE_VERSIONs' };", ["'STALE_VERSIONs'"]],
+  ['mã nghiệp vụ ba phần', "export const a = { error: 'NOT_FOUND_YET' };", []],
+  ['mã nghiệp vụ có số', "export const a = { error: 'M3_A2' };", []],
+  ['dấu chấm than sau từ thường', "export const a = { error: 'done!' };", ["'done!'"]],
+  ...['.xlsx', ':host', 'mailbox:list', 'list.title', 'min-width', 'step2'].map((code) => [
+    `định danh ${code}`,
+    `export const a = { error: '${code}' };`,
+    [],
+  ]),
+];
+
 const VIETNAMESE = [
   ['chuỗi có dấu ở bất kỳ đâu', "export const a = notify('Đã lưu');", ["'Đã lưu'"]],
   ['chuỗi mẫu có dấu', 'export const a = (n) => notify(`Đã lưu ${n}`);', ['`Đã lưu ${']],
@@ -241,6 +269,12 @@ describe('W10: chữ giao diện viết cứng làm lint đỏ (#343)', () => {
       'border borderBottom outline transition animation transform font grid flex background backgroundColor boxShadow margin padding inset willChange';
     for (const name of names.split(' ')) {
       assert.deepEqual(flagged(`export const a = { ${name}: 'first second' };`), [], name);
+    }
+  });
+
+  it('W10-11: từng vế của các biểu thức nhận ra tên, mã và câu đều có tác dụng', () => {
+    for (const [name, code, expected] of EDGES) {
+      assert.deepEqual(flagged(code), expected, name);
     }
   });
 
