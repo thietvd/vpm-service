@@ -10,7 +10,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import { useInsertionEffect, useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
-import { readDenial } from './read-denials';
+import { loseDenialReport, noteDenial, readDenial } from './read-denials';
 
 class StaleScopeAbortError extends DOMException {
   constructor() {
@@ -27,7 +27,10 @@ export interface ForbiddenHandler {
 
 /** Điều kiện và cách đọc của một nơi, gắn vào `meta` của observer nơi đó. */
 interface ScopedRead {
+  /** Lần dựng mới nhất còn xem đúng khóa đó và đủ điều kiện. Observer áp tùy chọn mới chậm hơn lần dựng. */
   canRead: () => boolean;
+  /** Lần dựng mới nhất của nơi này còn bật. */
+  isWanted: () => boolean;
   queryFn: (signal: AbortSignal) => Promise<unknown>;
   onForbidden: ForbiddenHandler | undefined;
 }
@@ -40,7 +43,9 @@ interface ScopedRead {
 function findReads(query: Query | undefined): { read: ScopedRead; isEnabled: boolean }[] {
   return (query?.observers ?? []).flatMap(({ options }) => {
     const read = options.meta?.scopedRead as ScopedRead | undefined;
-    return read?.canRead() === true ? [{ read, isEnabled: options.enabled !== false }] : [];
+    return read?.canRead() === true
+      ? [{ read, isEnabled: options.enabled !== false && read.isWanted() }]
+      : [];
   });
 }
 
@@ -68,13 +73,15 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
   const { onForbidden } = opts;
   const capturedScope = getScopeGeneration();
 
-  const committedReadiness = useRef({ ready, isReadyNow });
+  const queryHash = hashKey(queryKey);
+  const isOn = enabled && ready;
+  const committed = useRef({ ready, isReadyNow, queryHash, isOn });
   useInsertionEffect(() => {
-    committedReadiness.current = { ready, isReadyNow };
-  }, [ready, isReadyNow]);
+    committed.current = { ready, isReadyNow, queryHash, isOn };
+  }, [ready, isReadyNow, queryHash, isOn]);
 
   const checkReadyNow = (): boolean => {
-    const { ready: currentReady, isReadyNow: currentIsReadyNow } = committedReadiness.current;
+    const { ready: currentReady, isReadyNow: currentIsReadyNow } = committed.current;
     if (currentIsReadyNow !== undefined) {
       return currentIsReadyNow();
     }
@@ -82,12 +89,13 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
   };
 
   const scopedRead: ScopedRead = {
-    // The ref holds the latest render, so a query left from an older render must also meet the
-    // condition it was created with.
+    // The ref holds the latest render: once that render reads another key, this place has left the
+    // query, even if its observer has not moved yet.
     canRead: () =>
       getScopeGeneration() === capturedScope &&
-      (isReadyNow === undefined || isReadyNow()) &&
+      committed.current.queryHash === queryHash &&
       checkReadyNow(),
+    isWanted: () => committed.current.isOn,
     queryFn,
     onForbidden,
   };
@@ -97,7 +105,6 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
   return useQuery<T, Error>({
     queryKey,
     queryFn: async ({ signal }) => {
-      const queryHash = hashKey(queryKey);
       const query = queryClient.getQueryCache().get(queryHash);
       const drop = (): never => {
         // Lượt này đã bị hủy thì truy vấn có thể đang chạy lượt khác thay nó, không được đụng tới.
@@ -136,6 +143,17 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
         ) {
           forbidden.handle(error, mark);
         }
+        // Máy chủ từ chối là tin về chính khóa này: ghi nhận ngay, dù mọi nơi đang tạm mất điều kiện đọc.
+        if (
+          error instanceof ApiRequestError &&
+          (error.status === 403 || error.status === 404) &&
+          !signal.aborted &&
+          getScopeGeneration() === sentScope &&
+          noteDenial(queryClient, queryKey, error)
+        ) {
+          signal.addEventListener('abort', () => loseDenialReport(queryClient, queryKey, error));
+          throw error;
+        }
         assertCurrent();
         throw error;
       }
@@ -158,7 +176,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
       }
       return defaultRetry(failureCount, error);
     },
-    enabled: enabled && ready,
+    enabled: isOn,
     ...(gcTime !== undefined ? { gcTime } : {}),
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
   });

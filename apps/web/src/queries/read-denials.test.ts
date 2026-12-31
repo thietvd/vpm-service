@@ -4,7 +4,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { settle } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
-import { allowReads, commitWatcher, denyReads, readDenial, watchDenial } from './read-denials';
+import {
+  allowReads,
+  commitWatcher,
+  denyReads,
+  dropUnreportedDenial,
+  loseDenialReport,
+  lostDenial,
+  noteDenial,
+  readDenial,
+  shownDenial,
+  watchDenial,
+} from './read-denials';
 
 const KEY = ['denials', 'a'];
 const HASH = '["denials","a"]';
@@ -130,6 +141,72 @@ describe('read-denials', () => {
     reader.leave();
     await settle();
     expect(readDenial(client, HASH)).toBeNull();
+  });
+
+  it('không có nơi đọc, chỉ còn nơi giữ bản ghi: không ghi nhận, vì không ai dọn và mở khóa được', () => {
+    const client = createTestQueryClient();
+    const keeper = watch(client, KEY, false);
+    expect(noteDenial(client, KEY, denied())).toBe(false);
+    expect(readDenial(client, HASH)).toBeNull();
+    expect(keeper.calls).toBe(0);
+    // Đối chứng: có nơi đọc thì ghi nhận.
+    watch(client);
+    expect(noteDenial(client, KEY, denied())).toBe(true);
+    expect(readDenial(client, HASH)?.status).toBe(403);
+  });
+
+  it('nơi đọc rời đi trước khi dọn, còn nơi giữ bản ghi: thử lại thì mở, nơi đến sau không dọn theo lỗi cũ', async () => {
+    const client = createTestQueryClient();
+    const reader = watch(client);
+    watch(client, KEY, false);
+    const error = denied();
+    expect(noteDenial(client, KEY, error)).toBe(true);
+    expect([lostDenial(client, HASH), shownDenial(client, HASH)]).toEqual([null, null]);
+    // Lỗi khác, của lượt khác, không phải tin này.
+    loseDenialReport(client, KEY, denied());
+    expect(lostDenial(client, HASH)).toBeNull();
+    loseDenialReport(client, KEY, error);
+    reader.leave();
+    await settle();
+    // Đối chứng: chưa ai dọn theo lỗi này.
+    expect(readDenial(client, HASH) === error).toBe(true);
+    expect(lostDenial(client, HASH) === error).toBe(true);
+    expect(shownDenial(client, HASH) === error).toBe(true);
+    allowReads(client, HASH);
+    await settle();
+    expect([readDenial(client, HASH), lostDenial(client, HASH)]).toEqual([null, null]);
+  });
+
+  it('truy vấn bị thay: bỏ lần từ chối chưa báo và báo các nơi xem; lần đã báo thì giữ', async () => {
+    const client = createTestQueryClient();
+    const place = watch(client);
+    expect(noteDenial(client, KEY, denied())).toBe(true);
+    // Mới chặn đọc, chưa báo.
+    expect([readDenial(client, HASH)?.status, place.calls]).toEqual([403, 0]);
+    allowReads(client, HASH);
+    expect(place.calls).toBe(1);
+    const opening = place.seen;
+    dropUnreportedDenial(client, HASH);
+    expect([readDenial(client, HASH), place.calls]).toEqual([null, 2]);
+    dropUnreportedDenial(client, HASH);
+    expect(place.calls).toBe(2);
+    // Việc xin mở của lần đó cũng bỏ: dựng xong với tin cũ thì không mở, không hủy GET mới.
+    const query = client.getQueryCache().build(client, { queryKey: KEY });
+    const reply = createDeferred<string>();
+    void query.fetch({ ...query.options, queryFn: () => reply.promise }).catch(() => undefined);
+    place.commit(opening);
+    await settle();
+    expect([query.state.fetchStatus, place.calls]).toEqual(['fetching', 2]);
+    reply.resolve('bản mới');
+    await settle();
+    expect(query.state.data).toBe('bản mới');
+
+    const reported = denied(404);
+    denyReads(client, KEY, reported);
+    dropUnreportedDenial(client, HASH);
+    expect(readDenial(client, HASH) === reported).toBe(true);
+    expect(shownDenial(client, HASH) === reported).toBe(true);
+    expect(place.calls).toBe(3);
   });
 
   it('dựng xong với tin của lần thử lại trước thì không mở cho lần sau', async () => {
@@ -698,8 +775,10 @@ describe('read-denials', () => {
       const stops = [off, first, second].map((place) => place.subscribe(() => undefined));
       await client.cancelQueries({ queryKey: KEY, exact: true });
       const before = gets();
+      const asked = [off, first, second].map((place) => vi.spyOn(place, 'refetch'));
       await finish(end);
       expect([gets() - before, offRead.mock.calls.length]).toEqual([1, 0]);
+      expect(asked.map(({ mock }) => mock.calls.length)).toEqual([0, 1, 0]);
       expect(second.getCurrentResult().data).toBe(`bản ${gets()}`);
       stops.forEach((stop) => stop());
     });

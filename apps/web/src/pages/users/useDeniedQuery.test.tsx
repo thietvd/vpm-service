@@ -116,7 +116,8 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
 
   function setup() {
     const client = createTestQueryClient();
-    const wrapper = createFakeSession({ me: makeMe({ id: 5 }) }).createWrapper(client);
+    const session = createFakeSession({ me: makeMe({ id: 5 }) });
+    const wrapper = session.createWrapper(client);
     /** Mọi GET ra mạng, theo thứ tự. */
     const gets: { name: string; by: string; reply: ReturnType<typeof createDeferred<string>> }[] =
       [];
@@ -156,6 +157,7 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
     const senders = () => gets.slice(1).map(({ name, by }) => `${name} do ${by}`);
     return {
       client,
+      session,
       wrapper,
       gets,
       names,
@@ -246,6 +248,43 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
       await answer(gets, 'bản mới');
       expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
       expect(gets.length).toBe(3);
+    },
+  );
+
+  it.each([403, 404])(
+    'GET đã bị GET sau thay rồi mới nhận %i: không chặn khóa, bản của GET sau được nhận',
+    async (status) => {
+      const { client, gets, openScreen } = setup();
+      const { result } = openScreen();
+      await answer(gets, 'bản đầu');
+      act(() => void client.refetchQueries({ queryKey: KEY }));
+      act(() => void client.refetchQueries({ queryKey: KEY }));
+      expect(gets.length).toBe(3);
+      gets[1]!.reply.reject(apiError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN'));
+      await settle();
+      expect(denialOf(client)).toBeUndefined();
+      expect(result.current).toMatchObject({ status: undefined, data: 'bản đầu' });
+      await answer(gets, 'bản mới');
+      expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+      expect(gets.length).toBe(3);
+    },
+  );
+
+  it.each([403, 404])(
+    'phạm vi phiên đổi khi GET đang chạy rồi GET đó nhận %i: không chặn khóa, đọc lại được',
+    async (status) => {
+      const { client, session, gets, openScreen } = setup();
+      const { result, rerender } = openScreen();
+      act(() => void session.bumpScopeGeneration());
+      gets[0]!.reply.reject(apiError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN'));
+      await settle();
+      expect(denialOf(client)).toBeUndefined();
+      expect(result.current).toMatchObject({ status: undefined, data: undefined });
+      rerender({ queryKey: KEY });
+      act(() => void client.refetchQueries({ queryKey: KEY }));
+      expect(gets.length).toBe(2);
+      await answer(gets, 'bản của phạm vi mới');
+      expect(result.current).toMatchObject({ status: undefined, data: 'bản của phạm vi mới' });
     },
   );
 
@@ -576,13 +615,17 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
     });
 
     it.each([
-      ['khóa trống', false, { isReadyNow: false }],
-      ['khóa có bản cũ', true, { isReadyNow: false }],
-      ['khóa trống', false, { isReady: false }],
-      ['khóa có bản cũ', true, { isReady: false }],
+      ['khóa trống, chỉ nơi gửi mất', false, { isReadyNow: false }, {}],
+      ['khóa có bản cũ, chỉ nơi gửi mất', true, { isReadyNow: false }, {}],
+      ['khóa trống, chỉ nơi gửi không còn sẵn sàng', false, { isReady: false }, {}],
+      ['khóa có bản cũ, chỉ nơi gửi không còn sẵn sàng', true, { isReady: false }, {}],
+      ['khóa trống, cả hai mất', false, { isReadyNow: false }, { isReadyNow: false }],
+      ['khóa có bản cũ, cả hai mất', true, { isReadyNow: false }, { isReadyNow: false }],
+      ['khóa trống, cả hai không còn sẵn sàng', false, { isReady: false }, { isReady: false }],
+      ['khóa có bản cũ, cả hai không còn sẵn sàng', true, { isReady: false }, { isReady: false }],
     ])(
-      '%s (có bản cũ: %s), nơi gửi mất điều kiện %o khi GET đang chạy: vẫn ghi từ chối, cả hai trống, 0 GET tới khi thử lại',
-      async (_, isCached, lost) => {
+      '%s điều kiện khi GET đang chạy: vẫn ghi từ chối, cả hai trống, 0 GET tới khi thử lại',
+      async (_, isCached, lostX, lostY) => {
         const context = setup();
         const { client, gets, names, senders } = context;
         const { result, move } = openPair(context, ON_A, ON_A);
@@ -593,10 +636,14 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
         }
         const count = isCached ? 2 : 1;
         expect(gets.at(-1)!.by).toBe('X');
-        act(() => move({ x: { ...ON_A, ...lost }, y: ON_A }));
+        act(() => move({ x: { ...ON_A, ...lostX }, y: { ...ON_A, ...lostY } }));
         await deny(client, gets, undefined, status);
-        await settle();
         const shown = { status, data: undefined };
+        expect(result.current).toMatchObject({ x: shown, y: shown });
+        expect([names().length, denialOf(client)]).toEqual([count, status]);
+        // Đủ điều kiện trở lại cũng chưa được đọc.
+        act(() => move({ x: { ...ON_A, ...lostX }, y: ON_A }));
+        await settle();
         expect(result.current).toMatchObject({ x: shown, y: shown });
         expect([names().length, denialOf(client)]).toEqual([count, status]);
         act(() => result.current.y.retry());
@@ -606,6 +653,53 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
         await answer(gets, 'bản mới');
         expect(result.current.y).toMatchObject({ status: undefined, data: 'bản mới' });
         expect(names().length).toBe(count + 1);
+      },
+    );
+
+    it.each([
+      ['làm mới', 'refetch', true],
+      ['làm mới', 'refetch', false],
+      ['hủy lượt đọc', 'cancel', true],
+      ['hủy lượt đọc', 'cancel', false],
+    ])(
+      '%s (%s) ngay sau khi nhận lỗi, trước khi TanStack báo, có bản cũ: %s: vẫn dọn đúng một lần, 0 GET tới khi thử lại',
+      async (_, action, isCached) => {
+        for (let ticks = 0; ticks < 8; ticks += 1) {
+          const { client, wrapper, gets, useRead } = setup();
+          const onDenied = vi.fn();
+          const { result, unmount } = renderHook(() => useRead(KEY, onDenied), { wrapper });
+          if (isCached) {
+            await answer(gets, 'bản cũ');
+            act(() => void client.refetchQueries({ queryKey: KEY }));
+          }
+          const count = isCached ? 2 : 1;
+          const { reply } = gets.at(-1)!;
+          let stateBefore: unknown;
+          await act(async () => {
+            // Đăng ký sau `useScopedQuery` nên chạy ngay sau khi nó nhận lỗi, `ticks` vi tác vụ nữa thì chen vào.
+            const cut = reply.promise.catch(async () => {
+              for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+              stateBefore = client.getQueryState(KEY)?.fetchStatus;
+              if (action === 'refetch') void client.refetchQueries({ queryKey: KEY });
+              else void client.cancelQueries({ queryKey: KEY });
+            });
+            reply.reject(apiError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN'));
+            await cut;
+          });
+          await settle();
+          // Đối chứng: nhịp đầu chen vào thật sự lúc lượt đọc chưa kết thúc.
+          if (ticks === 0) expect(stateBefore).toBe('fetching');
+          expect(result.current).toMatchObject({ status, data: undefined });
+          expect(client.getQueryData(KEY)).toBeUndefined();
+          expect([ticks, gets.length, onDenied.mock.calls.length]).toEqual([ticks, count, 1]);
+          act(() => result.current.retry());
+          await settle();
+          expect([ticks, gets.length]).toEqual([ticks, count + 1]);
+          await answer(gets, 'bản mới');
+          expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+          expect([gets.length, onDenied.mock.calls.length]).toEqual([count + 1, 1]);
+          unmount();
+        }
       },
     );
 

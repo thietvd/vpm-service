@@ -13,6 +13,8 @@ interface Watcher {
 
 interface WatchedKey {
   denial: ApiRequestError | null;
+  /** Lần từ chối `useScopedQuery` vừa nhận mà TanStack chưa báo. `isLost`: lượt đọc đã bị hủy, sẽ không báo nữa. */
+  unreported: { error: ApiRequestError; isLost: boolean } | null;
   /** Người dùng đã bấm thử lại, đang chờ mọi nơi đọc dựng xong ở trạng thái tắt. Khóa vẫn bị chặn. */
   opening: object | null;
   /** Khóa vừa mở, chờ một nơi đọc dựng xong để xét lại các nơi không dùng `useDeniedQuery`. */
@@ -90,6 +92,7 @@ function openWhenClosed(queryClient: QueryClient, queryHash: string, watched: Wa
     void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
   }
   watched.denial = null;
+  watched.unreported = null;
   watched.opening = null;
   watched.opened = readers.length > 0 ? change : null;
   announce(watched, change);
@@ -120,12 +123,74 @@ export function denyReads(
     return;
   }
   watched.denial = error;
+  watched.unreported = null;
   watched.opening = null;
   announce(watched, {});
 }
 
+/**
+ * GET vừa nhận 403 hoặc 404: chặn khóa ngay trong nhịp đó. TanStack báo lỗi trễ vài vi tác vụ, trong lúc đó
+ * một lệnh làm mới hay hủy có thể thay lượt đọc, làm mất lỗi và gửi thêm GET. Chưa báo các nơi xem: việc đó
+ * và việc dọn đi theo sự kiện của TanStack, hoặc `loseDenialReport` khi sự kiện đó đã mất. Trả `false` khi không có nơi
+ * đọc nào theo dõi khóa, hoặc khóa đã bị chặn từ trước.
+ */
+export function noteDenial(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  error: ApiRequestError,
+): boolean {
+  const watched = watchedKeys.get(queryClient)?.get(hashKey(queryKey));
+  if (watched === undefined || watched.denial !== null || readersOf(watched).length === 0) {
+    return false;
+  }
+  watched.denial = error;
+  watched.unreported = { error, isLost: false };
+  return true;
+}
+
+/** Lượt đọc của lần từ chối này đã bị hủy trước khi TanStack báo: các nơi xem phải tự dọn. */
+export function loseDenialReport(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  error: ApiRequestError,
+): void {
+  const watched = watchedKeys.get(queryClient)?.get(hashKey(queryKey));
+  if (watched?.unreported?.error === error) {
+    watched.unreported = { error, isLost: true };
+    announce(watched, {});
+  }
+}
+
+/** Lần từ chối đã chặn khóa mà TanStack sẽ không báo, nên dữ liệu theo nó chưa được dọn. */
+export function lostDenial(queryClient: QueryClient, queryHash: string): ApiRequestError | null {
+  const unreported = watchedKeys.get(queryClient)?.get(queryHash)?.unreported;
+  return unreported?.isLost === true ? unreported.error : null;
+}
+
+/**
+ * Truy vấn sắp bị thay hay bỏ. Lần từ chối mà nó vừa nhận nhưng chưa báo thì không còn giá trị: bản thay nó
+ * được đọc lại bình thường.
+ */
+export function dropUnreportedDenial(queryClient: QueryClient, queryHash: string): void {
+  const watched = watchedKeys.get(queryClient)?.get(queryHash);
+  if (watched === undefined || watched.unreported === null) {
+    return;
+  }
+  watched.denial = null;
+  watched.unreported = null;
+  watched.opening = null;
+  announce(watched, {});
+}
+
+/** Khóa đang bị chặn đọc, kể cả khi TanStack chưa báo. */
 export function readDenial(queryClient: QueryClient, queryHash: string): ApiRequestError | null {
   return watchedKeys.get(queryClient)?.get(queryHash)?.denial ?? null;
+}
+
+/** Lần từ chối để hiện lên màn: chỉ khi TanStack đã báo, hoặc sẽ không báo nữa, để màn đổi cùng lúc với mọi nơi nghe lỗi. */
+export function shownDenial(queryClient: QueryClient, queryHash: string): ApiRequestError | null {
+  const watched = watchedKeys.get(queryClient)?.get(queryHash);
+  return watched?.unreported?.isLost === false ? null : (watched?.denial ?? null);
 }
 
 /**
@@ -199,6 +264,7 @@ export function watchDenial(
   }
   const watched: WatchedKey = keys.get(queryHash) ?? {
     denial: null,
+    unreported: null,
     opening: null,
     opened: null,
     watchers: new Map(),

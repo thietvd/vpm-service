@@ -797,13 +797,15 @@ describe('GET nền nhận 404, màn chưa kịp tắt truy vấn thì EM-03 m�
           : Promise.resolve(copies[`${kind}#${round}`]);
       });
       const client = createTestQueryClient();
-      const hook = renderHook(
-        () => {
-          const denied = useDeniedQuery(queryKey);
-          return useWatched(denied.deniedError === null).data;
-        },
-        { wrapper: sessionOf().createWrapper(client) },
-      );
+      const open = () =>
+        renderHook(
+          () => {
+            const denied = useDeniedQuery(queryKey);
+            return useWatched(denied.deniedError === null).data;
+          },
+          { wrapper: sessionOf().createWrapper(client) },
+        );
+      const hook = open();
       await settle();
       expect(labelOf(hook.result.current)).toBe(`${kind}#1`);
       const old = client.getQueryCache().find({ queryKey, exact: true })!;
@@ -856,6 +858,15 @@ describe('GET nền nhận 404, màn chưa kịp tắt truy vấn thì EM-03 m�
       observer.updateResult();
       see();
       await settle();
+      // Lần dựng cuối của màn đã tắt truy vấn, nên đăng ký lại bằng tùy chọn cũ không tự gửi GET.
+      expect([...new Set(shown)]).toEqual(['trống']);
+      expect(read()).toEqual(['trống', 'trống']);
+      expect(round).toBe(3);
+
+      // Màn mở lại thì đọc bản mới, mọi nơi đang đăng ký cùng thấy.
+      const reopened = open();
+      await settle();
+      expect(labelOf(reopened.result.current)).toBe(`${kind}#4`);
       expect([...new Set(shown)]).toEqual(['trống', `${kind}#4`]);
       expect(read()).toEqual([`${kind}#4`, `${kind}#4`]);
       expect(round).toBe(4);
@@ -955,6 +966,22 @@ describe('GET vừa bị từ chối, một lượt thu hồi khác chạy trong
     await settle();
     expect(old.state.status).toBe('error');
     expect(replies.length).toBe(2);
+    expect(hook.result.current).toMatchObject({ status: undefined, data: undefined });
+    replies[1]!.resolve(copyOf('bản mới'));
+    await settle();
+    expect(hook.result.current).toMatchObject({ status: undefined, data: copyOf('bản mới') });
+    expect(replies.length).toBe(2);
+  });
+
+  it('mọi thư bị bỏ và làm mới rồi GET cũ mới nhận 404: không khóa màn, không hủy GET mới', async () => {
+    const { client, hook, replies } = openScreen(LIST_KEY, useList);
+    act(() => {
+      purgeMails(client, ME_ID);
+      refreshMails(client);
+    });
+    expect(replies.length).toBe(2);
+    replies[0]!.reject(apiError(404, 'NOT_FOUND'));
+    await settle();
     expect(hook.result.current).toMatchObject({ status: undefined, data: undefined });
     replies[1]!.resolve(copyOf('bản mới'));
     await settle();
