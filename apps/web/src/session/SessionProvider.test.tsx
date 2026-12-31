@@ -349,7 +349,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     });
 
     const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
-    const { router, unsubscribe } = renderWithRealRouter('/');
+    const { router, navEntries, unsubscribe } = renderWithRealRouter('/');
     await waitFor(() => {
       expect(screen.getByTestId('header-user-name').textContent).toContain('Quản trị viên');
     });
@@ -359,8 +359,10 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     const lateMeGate = new Promise<void>((resolve) => {
       releaseLateMe = resolve;
     });
+    const lateMeStarted = createDeferred<void>();
     server.use(
       mswHttp.get('*/api/v1/me', async () => {
+        lateMeStarted.resolve();
         await lateMeGate;
         return HttpResponse.json({
           id: 1,
@@ -379,11 +381,17 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
       }),
     );
 
+    const requestSpy = vi.spyOn(http, 'request');
     dateNowSpy.mockReturnValue(2_065_000);
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
+    await lateMeStarted.promise;
+    const lateMeIndex = requestSpy.mock.calls.findIndex(
+      ([method, path]) => method === 'GET' && path === '/me',
+    );
+    const lateMePromise = requestSpy.mock.results[lateMeIndex]?.value as Promise<unknown>;
 
     // User clicks logout before the visibilitychange /me resolves
     const logoutBtn = screen.getByRole('button', { name: 'Đăng xuất' });
@@ -396,9 +404,12 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     });
 
     // Now the late 200 /me arrives — it MUST NOT log the user back in!
-    releaseLateMe();
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      releaseLateMe();
+      await lateMePromise.catch(() => undefined);
+    });
     expect(router.state.location.pathname).toBe('/dang-nhap');
+    expect(navEntries.map((entry) => entry.url)).toEqual(['/dang-nhap']);
 
     dateNowSpy.mockRestore();
     unsubscribe();
@@ -409,11 +420,13 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     const bootMeGate = new Promise<void>((resolve) => {
       releaseBootMe = resolve;
     });
+    const bootMeStarted = createDeferred<void>();
     let callCount = 0;
     server.use(
       mswHttp.get('*/api/v1/me', async () => {
         callCount += 1;
         if (callCount === 1) {
+          bootMeStarted.resolve();
           await bootMeGate;
           return HttpResponse.json({
             id: 1,
@@ -437,7 +450,13 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
       }),
     );
 
-    const { router, unsubscribe } = renderWithRealRouter('/');
+    const requestSpy = vi.spyOn(http, 'request');
+    const { router, navEntries, unsubscribe } = renderWithRealRouter('/');
+    await bootMeStarted.promise;
+    const bootMeIndex = requestSpy.mock.calls.findIndex(
+      ([method, path]) => method === 'GET' && path === '/me',
+    );
+    const bootMePromise = requestSpy.mock.results[bootMeIndex]?.value as Promise<unknown>;
 
     // Before boot /me resolves, another tab broadcasts logout -> second /me returns 401 immediately
     const otherTab = new BroadcastChannel('vpm-session');
@@ -451,9 +470,12 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     });
 
     // Now boot /me finally resolves 200 out-of-order — MUST NOT overwrite anonymous state!
-    releaseBootMe();
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      releaseBootMe();
+      await bootMePromise.catch(() => undefined);
+    });
     expect(router.state.location.pathname).toBe('/dang-nhap');
+    expect(navEntries.map((entry) => entry.url)).toEqual(['/dang-nhap']);
 
     otherTab.close();
     unsubscribe();
@@ -1375,6 +1397,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         }
         return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Boom' }, { status: 500 });
       }),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(5_000_000);
@@ -1400,12 +1423,17 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     await waitFor(() => expect(screen.getByTestId('perms').textContent).toBe('customer.view'));
 
     // Trigger a slow background probe via visibilitychange
+    const requestSpy = vi.spyOn(http, 'request');
     dateNowSpy.mockReturnValue(5_065_000);
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await oldProbeStarted.promise;
+    const oldProbeIndex = requestSpy.mock.calls.findIndex(
+      ([method, path]) => method === 'GET' && path === '/me',
+    );
+    const oldProbePromise = requestSpy.mock.results[oldProbeIndex]?.value as Promise<unknown>;
 
     // Call refreshSession() while old probe is still in flight -> must NOT reuse old probe
     let refreshed: MeDto | null = null;
@@ -1419,8 +1447,11 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     );
 
     // Release old stale probe -> must NOT overwrite fresh permissions!
-    oldProbeGate.resolve();
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {
+      oldProbeGate.resolve();
+      await oldProbePromise.catch(() => undefined);
+      await http.request('GET', '/__sentinel');
+    });
     expect(screen.getByTestId('perms').textContent).toBe('customer.view,user.manage');
 
     // Server 500 on refreshSession rejects for the calling screen without wiping authenticated state
@@ -1458,6 +1489,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       mswHttp.post('*/api/v1/csrf-fail', () =>
         HttpResponse.json({ code: 'CSRF_INVALID', message: 'Bad csrf' }, { status: 403 }),
       ),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     function Probe() {
@@ -1483,10 +1515,13 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       status: 403,
       code: 'CSRF_INVALID',
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {
+      await http.request('GET', '/__sentinel');
+    });
     expect(meCalls).toBe(1);
 
     // Two concurrent 403 FORBIDDEN requests trigger only ONE coalesced GET /me
+    const requestSpy = vi.spyOn(http, 'request');
     const [resA, resB] = await Promise.allSettled([
       http.request('GET', '/forbidden-a'),
       http.request('GET', '/forbidden-b'),
@@ -1494,8 +1529,15 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     expect(resA.status).toBe('rejected');
     expect(resB.status).toBe('rejected');
     await meStarted.promise;
-    meGate.resolve();
-    await new Promise((r) => setTimeout(r, 30));
+    const meIndex = requestSpy.mock.calls.findIndex(
+      ([method, path]) => method === 'GET' && path === '/me',
+    );
+    const mePromise = requestSpy.mock.results[meIndex]?.value as Promise<unknown>;
+    await act(async () => {
+      meGate.resolve();
+      await mePromise;
+      await http.request('GET', '/__sentinel');
+    });
     expect(meCalls).toBe(2);
   });
 
@@ -1622,13 +1664,15 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       mswHttp.post('*/api/v1/auth/logout', () => {
         const encoder = new TextEncoder();
         const stream = new ReadableStream({
-          async start(controller) {
+          start(controller) {
+            controller.enqueue(encoder.encode(' '));
             headersSent.resolve();
-            await bodyGate.promise;
-            controller.enqueue(
-              encoder.encode(JSON.stringify({ code: 'UNAUTHENTICATED', message: 'Expired' })),
-            );
-            controller.close();
+            void bodyGate.promise.then(() => {
+              controller.enqueue(
+                encoder.encode(JSON.stringify({ code: 'UNAUTHENTICATED', message: 'Expired' })),
+              );
+              controller.close();
+            });
           },
         });
         return new HttpResponse(stream, {
@@ -1636,6 +1680,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
           headers: { 'Content-Type': 'application/json' },
         });
       }),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     const { router, navEntries, unsubscribe } = renderWithRealRouter('/tai-khoan');
@@ -1648,8 +1693,10 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       screen.getAllByRole('button', { name: 'Đăng xuất' })[0]!.click();
     });
     await headersSent.promise;
-    // Wait a beat while body is still pending — MUST NOT prematurely redirect with ?next=
-    await new Promise((r) => setTimeout(r, 30));
+    // Wait until a sentinel request through the same http completes while body is still pending — MUST NOT prematurely redirect with ?next=
+    await act(async () => {
+      await http.request('GET', '/__sentinel');
+    });
     expect(navEntries.length).toBe(0);
 
     bodyGate.resolve();
@@ -1691,6 +1738,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
           { status: 403 },
         ),
       ),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(6_000_000);
@@ -1700,12 +1748,17 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     });
 
     // Start slow background probe first
+    const requestSpy = vi.spyOn(http, 'request');
     dateNowSpy.mockReturnValue(6_065_000);
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await oldProbeStarted.promise;
+    const oldProbeIndex = requestSpy.mock.calls.findIndex(
+      ([method, path]) => method === 'GET' && path === '/me',
+    );
+    const oldProbePromise = requestSpy.mock.results[oldProbeIndex]?.value as Promise<unknown>;
 
     // Trigger 403 PASSWORD_CHANGE_REQUIRED while old probe is in flight
     await expect(http.request('POST', '/write-pcr', { body: {} })).rejects.toMatchObject({
@@ -1719,8 +1772,11 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     expect(meCalls).toBe(3);
 
     // Release stale old probe (returns must_change_password=false) -> MUST NOT unlock screen!
-    oldProbeGate.resolve();
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {
+      oldProbeGate.resolve();
+      await oldProbePromise.catch(() => undefined);
+      await http.request('GET', '/__sentinel');
+    });
     expect(screen.queryByTestId('header-user-name')).toBeNull();
     expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
 
@@ -1874,6 +1930,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         writeCalls += 1;
         return HttpResponse.json({ code: 'FORBIDDEN', message: 'Denied' }, { status: 403 });
       }),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     let sessionRef: ReturnType<typeof useSession> | null = null;
@@ -1898,6 +1955,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('authenticated'));
 
     // 1. 403 write triggers exactly 1 POST (never replayed) and 1 GET /me
+    const requestSpy = vi.spyOn(http, 'request');
     await expect(
       http.request('POST', '/forbidden-write', { body: { x: 1 } }),
     ).rejects.toMatchObject({
@@ -1905,7 +1963,14 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       code: 'FORBIDDEN',
     });
     await waitFor(() => expect(meCalls).toBe(2));
-    await new Promise((r) => setTimeout(r, 20));
+    const secondMeIndex = requestSpy.mock.calls.findIndex(
+      ([method, path]) => method === 'GET' && path === '/me',
+    );
+    const secondMePromise = requestSpy.mock.results[secondMeIndex]?.value as Promise<unknown>;
+    await act(async () => {
+      await secondMePromise;
+      await http.request('GET', '/__sentinel');
+    });
     expect(writeCalls).toBe(1);
     expect(meCalls).toBe(2);
 

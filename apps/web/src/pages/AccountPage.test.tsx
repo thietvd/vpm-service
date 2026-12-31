@@ -909,9 +909,14 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
 
     const { router } = renderApp('/tai-khoan');
     const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+    const requestSpy = vi.spyOn(http, 'request');
     fireEvent.change(fullNameInput, { target: { value: 'Late Stale Name' } });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
     await putStarted.promise;
+    const putIndex = requestSpy.mock.calls.findIndex(
+      ([method, path]) => method === 'PUT' && path === '/me',
+    );
+    const putPromise = requestSpy.mock.results[putIndex]?.value as Promise<unknown>;
 
     // Sign out while PUT /me is still in-flight (unmounts AccountPage and clears session)
     fireEvent.click(screen.getAllByRole('button', { name: 'Đăng xuất' })[0]!);
@@ -920,8 +925,10 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
     });
 
     // Release late PUT /me response -> MUST NOT restore authenticated session!
-    putGate.resolve();
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      putGate.resolve();
+      await putPromise;
+    });
     expect(router.state.location.pathname).toBe('/dang-nhap');
     expect(screen.queryByTestId('header-user-name')).toBeNull();
   });
