@@ -811,10 +811,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
                     missingFields={missingFields}
                     isSourceOpen={state.openSource[id] === true}
                     isReadingWithheld={isReadingWithheld(state, id)}
-                    isKnownNow={() => {
-                      const { isRevoked, known } = stateRef.current;
-                      return !isRevoked && (known === null || known[id] !== undefined);
-                    }}
+                    isKnownNow={() =>
+                      stateRef.current.known === null || stateRef.current.known[id] !== undefined
+                    }
                     cardRef={(el) => {
                       if (el === null) {
                         cardRefs.current.delete(id);

@@ -2520,6 +2520,13 @@ describe('một nguồn nội dung duy nhất: bản máy chủ ở lần tải 
     expect(isSame(send(revoked, late), revoked)).toBe(true);
   });
 
+  it('thẻ được giữ khi danh sách tạm trống mà chưa mất quyền: vẫn là bản máy chủ mới nhất', () => {
+    const { state, seq } = withDraft(0);
+    const reply = moveReviewItem(old);
+    const after = load(startSave(state, seq), [reply]);
+    expectCards(after, [], [{ ...reply, review: null }]);
+  });
+
   it('dấu vừa lưu không giữ bản nào thì vẫn không giữ, thẻ chờ bản mới', () => {
     const reply = moveReviewItem(older);
     const state = { ...load(initState(), [older]), saved: { [ID]: { version: 2, item: null } } };

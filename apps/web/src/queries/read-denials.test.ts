@@ -295,6 +295,18 @@ describe('read-denials', () => {
       stop();
     });
 
+    it.each(endings)('$label, truy vấn từng lỗi mà không nơi nào đọc: 0 GET', async ({ end }) => {
+      const { client, options, finish, gets } = open();
+      await client
+        .fetchQuery({ ...options, queryFn: () => Promise.reject(new Error('mất mạng')) })
+        .catch(() => undefined);
+      expect(client.getQueryState(KEY)?.status).toBe('error');
+      void client.getQueryCache().find({ queryKey: KEY })!.setOptions(options);
+      denyReads(client, KEY, denied());
+      await finish(end);
+      expect(gets()).toBe(0);
+    });
+
     it('khóa bị từ chối lại trước cuối nhịp: không đọc lại', async () => {
       const { client, place, sent, stop } = await openIdle();
       place.leave();
