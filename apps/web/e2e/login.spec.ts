@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { expectNoHorizontalScroll, expectTouchTarget, loginAs, switchRole } from './helpers';
+import { fillSecret } from './real/fixture';
 
 test.describe('Authentication, routing, and layout shell', () => {
   test('login page displays demo accounts and hint; clicking Điều phối viên Miền Bắc enters /', async ({
@@ -48,7 +49,7 @@ test.describe('Authentication, routing, and layout shell', () => {
   }) => {
     await page.goto('/dang-nhap');
     await page.getByLabel('Tên đăng nhập').fill('admin');
-    await page.getByLabel('Mật khẩu', { exact: true }).fill('sai-mat-khau');
+    await fillSecret(page.getByLabel('Mật khẩu', { exact: true }), 'sai-mat-khau', 'password');
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
 
     await expect(page).toHaveURL((url) => url.pathname === '/dang-nhap');

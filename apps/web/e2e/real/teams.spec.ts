@@ -127,7 +127,7 @@ function expectStationsUnchanged(
       cur.active === prev.active
     );
   });
-  expectSafe(allMatch, `${label} — every station field must remain unchanged`);
+  expectSafe(allMatch, 'Every station field must remain unchanged');
 }
 
 test.describe('Real API E2E — AD-02 Service Stations', () => {
@@ -275,10 +275,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
         const searchFontPx = await mgrPage
           .getByLabel('Tìm trạm', { exact: true })
           .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).fontSize));
-        expectSafe(
-          searchFontPx >= 16,
-          `Mobile search input font-size must be >= 16px at ${vp.width}x${vp.height}`,
-        );
+        expectSafe(searchFontPx >= 16, 'Mobile search input font-size must be >= 16px');
 
         // Measure all interactive touch targets inside main (including branch expand/collapse buttons)
         await expectAllTouchTargets(mgrPage.getByRole('main'), 48);
@@ -336,10 +333,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
               return Number.isFinite(px) ? Math.min(min, px) : min;
             }, Infinity),
           );
-        expectSafe(
-          minInputFontPx >= 16,
-          `Mobile modal input font-size must be >= 16px at ${vp.width}x${vp.height}`,
-        );
+        expectSafe(minInputFontPx >= 16, 'Mobile modal input font-size must be >= 16px');
       }
 
       await dialog.getByRole('button', { name: 'Đóng', exact: true }).click();

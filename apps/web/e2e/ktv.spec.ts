@@ -447,14 +447,18 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.goto(`/viec-cua-toi/${DEMO_TICKET_IDS.REJECTED_1}`);
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
 
-    // Wrap window.fetch to delay POST /files and pause PUT /tickets/:id on demand
+    // Wrap window.fetch to pause POST /files and PUT /tickets/:id on demand
     await page.evaluate((ticketId) => {
       const w = window as unknown as {
         __photoPostCount: number;
+        __photoStarted: boolean;
+        __releasePhoto: (() => void) | null;
         __putStarted: boolean;
         __releasePut: (() => void) | null;
       };
       w.__photoPostCount = 0;
+      w.__photoStarted = false;
+      w.__releasePhoto = null;
       w.__putStarted = false;
       w.__releasePut = null;
 
@@ -465,7 +469,10 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
         const method = (init?.method ?? 'GET').toUpperCase();
         if (method === 'POST' && url.endsWith(`/api/v1/tickets/${ticketId}/files`)) {
           w.__photoPostCount += 1;
-          await new Promise((r) => setTimeout(r, 250));
+          w.__photoStarted = true;
+          await new Promise<void>((resolve) => {
+            w.__releasePhoto = resolve;
+          });
         }
         if (method === 'PUT' && url.endsWith(`/api/v1/tickets/${ticketId}`)) {
           w.__putStarted = true;
@@ -483,13 +490,25 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     const photo2 = page.locator('[data-demo-photo="anh-2"]');
     await expect(photo1).toBeVisible();
     await photo1.click();
+    await page.waitForFunction(
+      () => (window as unknown as { __photoStarted: boolean }).__photoStarted === true,
+    );
     await expect(photo2).toBeDisabled();
-    await expect(page.locator('[data-testid="attached-photo-anh-1"]')).toBeVisible();
 
     const photoPostCount = await page.evaluate(
       () => (window as unknown as { __photoPostCount: number }).__photoPostCount,
     );
     expect(photoPostCount).toBe(1);
+
+    await page.evaluate(() => {
+      (window as unknown as { __releasePhoto: (() => void) | null }).__releasePhoto?.();
+    });
+    await expect(page.locator('[data-testid="attached-photo-anh-1"]')).toBeVisible();
+
+    const finalPhotoPostCount = await page.evaluate(
+      () => (window as unknown as { __photoPostCount: number }).__photoPostCount,
+    );
+    expect(finalPhotoPostCount).toBe(1);
 
     // 2) In-flight PUT -> transition locks ProcessForm inputs and primary button
     const primaryBtn = page.getByTestId('ktv-primary-action');
