@@ -93,8 +93,8 @@ export function EquipmentBasicPanel({
       labelOf(catalogs.EQUIPMENT_LINE, equipment.equipment_line),
     ],
     [t('equipment-form:fields.model'), equipment.model ?? dash],
-    [t('equipment-form:fields.manufacturer'), equipment.distributor ?? dash],
-    [t('equipment-form:fields.distributor'), equipment.manufacturer ?? dash],
+    [t('equipment-form:fields.manufacturer'), equipment.manufacturer ?? dash],
+    [t('equipment-form:fields.distributor'), equipment.distributor ?? dash],
     [t('equipment-form:fields.customer_id'), equipment.customer.name],
     [t('equipment-form:fields.branch_id'), equipment.branch?.name ?? dash],
     [t('equipment-form:fields.station_id'), equipment.station.name],
@@ -180,7 +180,7 @@ export function EquipmentInstallPanel({ equipment }: { equipment: EquipmentDetai
               ? dash
               : t('equipment:lookup.warrantyRange', {
                   start: formatDateOnly(start, dash),
-                  end: formatDateOnly(start, dash),
+                  end: formatDateOnly(end, dash),
                 }),
           ],
         ]}

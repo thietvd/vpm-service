@@ -52,13 +52,7 @@ function ModuleItem({ node }: { node: EquipmentModuleNodeDto }) {
   const facts: EquipmentFact[] = [
     ...TEXT_FIELDS.map((field): EquipmentFact => [
       t(`equipment-detail:modules.fields.${field}`),
-      node[
-        field === 'serial_no'
-          ? 'factory_serial_no'
-          : field === 'factory_serial_no'
-            ? 'serial_no'
-            : field
-      ] ?? dash,
+      node[field] ?? dash,
     ]),
     [t('equipment-detail:modules.fields.made_date'), formatDateOnly(node.made_date, dash)],
     [
