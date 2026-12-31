@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import type { TableFields } from '@vpm/email-parser';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   testSender,
@@ -1576,7 +1576,18 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       expect((await rowOf(defaultHit)).parsed?.is_review_fault).toBe(true);
       expect((await rowOf(defaultMiss)).parsed?.is_review_fault).toBe(false);
 
-      // 2. Custom rules stored in customer_config override defaults (case-insensitive prefix & contains)
+      // 2. Insert another customer's config first with opposite rules (matches Laser Printer / Open slow transaction,
+      // does not match Card Reader / Cash Jam) so a missing customer_id filter reads the wrong row in both turns below.
+      await testDb.db.insert(customerConfigs).values({
+        customer_id: otherCustomerId,
+        bank_notify_config: defaultNotify,
+        d10_review_rules: [
+          { match: 'prefix', pattern: 'Laser Printer' },
+          { match: 'contains', pattern: 'Open slow transaction' },
+        ],
+      });
+
+      // Custom rules stored in customer_config override defaults (case-insensitive prefix & contains)
       await testDb.db.insert(customerConfigs).values({
         customer_id: customerId,
         bank_notify_config: defaultNotify,
@@ -1602,7 +1613,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       expect((await rowOf(customContains)).parsed?.is_review_fault).toBe(true);
       expect((await rowOf(customDefaultIgnored)).parsed?.is_review_fault).toBe(false);
 
-      // 3. Explicit empty d10_review_rules [] disables default rules
+      // 3. Explicit empty d10_review_rules [] disables default rules (otherCustomerId row still matches both)
       await testDb.db
         .update(customerConfigs)
         .set({ d10_review_rules: [] })
@@ -1619,7 +1630,9 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       expect((await rowOf(emptyPrefix)).parsed?.is_review_fault).toBe(false);
       expect((await rowOf(emptyContains)).parsed?.is_review_fault).toBe(false);
     } finally {
-      await testDb.db.delete(customerConfigs).where(eq(customerConfigs.customer_id, customerId));
+      await testDb.db
+        .delete(customerConfigs)
+        .where(inArray(customerConfigs.customer_id, [customerId, otherCustomerId]));
     }
   });
 });
