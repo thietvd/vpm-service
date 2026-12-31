@@ -200,21 +200,20 @@ if (reportMode) {
     console.error(`${id} ${rule} ${message}`);
   }
   const rows = summarize(groups);
-  const totals = { met: 0, gap: 0, later: 0, pending: 0 };
-  console.log('Nhóm   | Đạt | Thiếu | Sau | Chờ');
-  console.log('-------|-----|-------|-----|----');
+  const totals = { met: 0, gap: 0, later: 0 };
+  console.log('Nhóm   | Đạt | Thiếu | Sau');
+  console.log('-------|-----|-------|----');
   for (const row of rows) {
     totals.met += row.met;
     totals.gap += row.gap;
     totals.later += row.later;
-    totals.pending += row.pending;
     console.log(
-      `${row.group.padEnd(6)} | ${String(row.met).padStart(3)} | ${String(row.gap).padStart(5)} | ${String(row.later).padStart(3)} | ${String(row.pending).padStart(3)}`,
+      `${row.group.padEnd(6)} | ${String(row.met).padStart(3)} | ${String(row.gap).padStart(5)} | ${String(row.later).padStart(3)}`,
     );
   }
-  console.log('-------|-----|-------|-----|----');
+  console.log('-------|-----|-------|----');
   console.log(
-    `${'Tổng'.padEnd(6)} | ${String(totals.met).padStart(3)} | ${String(totals.gap).padStart(5)} | ${String(totals.later).padStart(3)} | ${String(totals.pending).padStart(3)}`,
+    `${'Tổng'.padEnd(6)} | ${String(totals.met).padStart(3)} | ${String(totals.gap).padStart(5)} | ${String(totals.later).padStart(3)}`,
   );
 
   const gaps = [];

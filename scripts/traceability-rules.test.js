@@ -169,7 +169,7 @@ describe('T06-02 checkTraceability & summarize', () => {
       groups: {
         m1: {
           'FR-M1-01': validDue('FR-M1-01', 'a.test.ts', 'passes'),
-          'FR-M2-01': { status: 'pending', pr: '06b' },
+          'FR-M2-01': { status: 'later', phase: 'GĐ3' },
         },
         m2: {},
       },
@@ -247,7 +247,7 @@ describe('T06-02 checkTraceability & summarize', () => {
       requirements: ['FR-M1-01', 'FR-M2-01'],
       groups: {
         m1: { 'FR-M1-01': validDue('FR-M1-01', 'a.test.ts', 'passes') },
-        m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
+        m2: { 'FR-M2-01': { status: 'later', phase: 'GĐ3' } },
       },
       casesOf,
     });
@@ -270,7 +270,7 @@ describe('T06-02 checkTraceability & summarize', () => {
           ],
         },
       },
-      m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
+      m2: { 'FR-M2-01': { status: 'later', phase: 'GĐ3' } },
       m6: { 'FR-M6-01': { status: 'later', phase: 'GĐ3' } },
     });
 
@@ -315,25 +315,27 @@ describe('T06-02 checkTraceability & summarize', () => {
         [{ rule: 'shape', id: 'FR-M1-01' }],
       ],
       [
-        'trường thừa ở yêu cầu pending',
+        'trường pr thừa ở yêu cầu later',
         (g) => {
-          g.m2['FR-M2-01'].phase = 'GĐ3';
+          g.m2['FR-M2-01'].pr = '06b';
         },
         [{ rule: 'shape', id: 'FR-M2-01' }],
       ],
       [
-        'pending sai pr',
+        'status pending kèm pr bị từ chối',
         (g) => {
-          g.m2['FR-M2-01'].pr = '06a';
+          g.m2['FR-M2-01'] = { status: 'pending', pr: '06b' };
         },
         [{ rule: 'shape', id: 'FR-M2-01' }],
+        /status của FR-M2-01 phải là "due" hoặc "later"/,
       ],
       [
-        'pending thiếu pr',
+        'status pending không pr bị từ chối',
         (g) => {
-          delete g.m2['FR-M2-01'].pr;
+          g.m2['FR-M2-01'] = { status: 'pending' };
         },
         [{ rule: 'shape', id: 'FR-M2-01' }],
+        /status của FR-M2-01 phải là "due" hoặc "later"/,
       ],
       [
         'later sai phase',
@@ -535,7 +537,7 @@ describe('T06-02 checkTraceability & summarize', () => {
     const groupsForSummary = {
       app: { 'FR-APP-01': { status: 'later', phase: 'GĐ3' } },
       m10: { 'FR-M10-01': { status: 'later', phase: 'GĐ6' } },
-      m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } },
+      m2: { 'FR-M2-01': { status: 'later', phase: 'GĐ3' } },
       m1: {
         'FR-M1-01': {
           status: 'due',
@@ -556,10 +558,10 @@ describe('T06-02 checkTraceability & summarize', () => {
       [],
     );
     assert.deepEqual(summarize(groupsForSummary), [
-      { group: 'm1', met: 1, gap: 1, later: 1, pending: 0 },
-      { group: 'm2', met: 0, gap: 0, later: 0, pending: 1 },
-      { group: 'm10', met: 0, gap: 0, later: 1, pending: 0 },
-      { group: 'app', met: 0, gap: 0, later: 1, pending: 0 },
+      { group: 'm1', met: 1, gap: 1, later: 1 },
+      { group: 'm2', met: 0, gap: 0, later: 1 },
+      { group: 'm10', met: 0, gap: 0, later: 1 },
+      { group: 'app', met: 0, gap: 0, later: 1 },
     ]);
   });
 
@@ -2384,6 +2386,60 @@ describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc
       } finally {
         rmSync(workDir, { recursive: true, force: true });
       }
+    }
+  });
+
+  it('T06c-16: bỏ pending, trường pr bị từ chối bằng shape, summarize và --report không còn cột Chờ', () => {
+    const casesOf = () => [{ title: 'passes', line: 1, state: 'run' }];
+
+    const pendingErr = checkTraceability({
+      requirements: ['FR-M2-01'],
+      groups: { m2: { 'FR-M2-01': { status: 'pending', pr: '06b' } } },
+      casesOf,
+    });
+    assert.deepEqual(ruleIds(pendingErr), [{ rule: 'shape', id: 'FR-M2-01' }]);
+
+    const prOnDueErr = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: {
+        m1: {
+          'FR-M1-01': {
+            status: 'due',
+            pr: '06c',
+            conditions: [
+              { id: 'FR-M1-01.ok', text: 'Có ca', tests: [{ file: 'a.test.ts', title: 'passes' }] },
+            ],
+          },
+        },
+      },
+      casesOf,
+    });
+    assert.deepEqual(ruleIds(prOnDueErr), [{ rule: 'shape', id: 'FR-M1-01' }]);
+
+    const prOnLaterErr = checkTraceability({
+      requirements: ['FR-M6-01'],
+      groups: { m6: { 'FR-M6-01': { status: 'later', phase: 'GĐ3', pr: '06c' } } },
+      casesOf,
+    });
+    assert.deepEqual(ruleIds(prOnLaterErr), [{ rule: 'shape', id: 'FR-M6-01' }]);
+
+    const summary = summarize({
+      m1: { 'FR-M1-01': { status: 'later', phase: 'GĐ3' } },
+    });
+    assert.deepEqual(summary, [{ group: 'm1', met: 0, gap: 0, later: 1 }]);
+    assert.equal(Object.hasOwn(summary[0], 'pending'), false);
+
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-report-'));
+    try {
+      const { specFile, dataDir } = createMinimalCliRepo(workDir);
+      const report = runCli(['--report', '--spec', specFile, '--dir', dataDir], workDir);
+      assert.equal(report.status, 0);
+      assert.equal(report.stderr.trim(), '');
+      const headerLine = report.stdout.split(/\r?\n/)[0];
+      assert.equal(headerLine, 'Nhóm   | Đạt | Thiếu | Sau');
+      assert.equal(report.stdout.includes('Chờ'), false);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
     }
   });
 });

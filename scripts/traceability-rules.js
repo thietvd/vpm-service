@@ -8,7 +8,6 @@ const PHASE_RE = /^GĐ[3-7]$/;
 const ISSUE_REF_RE = /^#[1-9]\d*$/;
 const EXEMPT_ISSUE_RE = /#[1-9]\d*\b/;
 const TEST_CODE_RE = /^(?:\d{3} )?([A-Z][A-Z0-9_]*)(?= |$)/;
-const VALID_PENDING_PRS = new Set(['06b', '06c']);
 
 const GROUP_ORDER = [
   'm1',
@@ -948,21 +947,17 @@ export function checkTraceability({
         }
 
         const { status } = entry;
-        if (status !== 'due' && status !== 'pending' && status !== 'later') {
+        if (status !== 'due' && status !== 'later') {
           errors.push({
             rule: 'shape',
             id: reqId,
-            message: `status của ${reqId} phải là "due", "pending" hoặc "later".`,
+            message: `status của ${reqId} phải là "due" hoặc "later".`,
           });
           continue;
         }
 
         const allowedKeys =
-          status === 'due'
-            ? new Set(['status', 'conditions'])
-            : status === 'pending'
-              ? new Set(['status', 'pr'])
-              : new Set(['status', 'phase']);
+          status === 'due' ? new Set(['status', 'conditions']) : new Set(['status', 'phase']);
 
         const extraKeys = Object.keys(entry).filter((k) => !allowedKeys.has(k));
         if (extraKeys.length > 0) {
@@ -971,17 +966,6 @@ export function checkTraceability({
             id: reqId,
             message: `Trường không hợp lệ ở ${reqId}: ${extraKeys.join(', ')}; xóa trường thừa.`,
           });
-        }
-
-        if (status === 'pending') {
-          if (!VALID_PENDING_PRS.has(entry.pr)) {
-            errors.push({
-              rule: 'shape',
-              id: reqId,
-              message: `${reqId} ở trạng thái pending cần pr là "06b" hoặc "06c".`,
-            });
-          }
-          continue;
         }
 
         if (status === 'later') {
@@ -1195,22 +1179,19 @@ export function checkTraceability({
 }
 
 /**
- * met, gap: số điều kiện. later: số điều kiện và số yêu cầu `later`. pending: số yêu cầu.
- * @returns {{ group: string, met: number, gap: number, later: number, pending: number }[]}
+ * met, gap: số điều kiện. later: số điều kiện và số yêu cầu `later`.
+ * @returns {{ group: string, met: number, gap: number, later: number }[]}
  */
 export function summarize(groups) {
   return orderedGroupNames(groups).map((group) => {
     let met = 0;
     let gap = 0;
     let later = 0;
-    let pending = 0;
     const entries = groups[group];
     if (isPlainObject(entries)) {
       for (const entry of Object.values(entries)) {
         if (!isPlainObject(entry)) continue;
-        if (entry.status === 'pending') {
-          pending++;
-        } else if (entry.status === 'later') {
+        if (entry.status === 'later') {
           later++;
         } else if (entry.status === 'due' && Array.isArray(entry.conditions)) {
           for (const cond of entry.conditions) {
@@ -1222,6 +1203,6 @@ export function summarize(groups) {
         }
       }
     }
-    return { group, met, gap, later, pending };
+    return { group, met, gap, later };
   });
 }
