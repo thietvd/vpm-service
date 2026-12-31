@@ -1811,6 +1811,17 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
     for (const [label, testSrc] of cases) {
       assert.deepEqual([...readTestCodes(testSrc, 'sample.test.ts')], ['FAKE_ERR'], label);
     }
+
+    // `.only` không đổi cách đọc: bỏ tiêu đề, nhận thân của ca được chọn lẫn ca cạnh nó.
+    const onlySrc = [
+      "it.only('CODE_ONLY_TITLE', () => { expect(a).toBe('CODE_ONLY_ACTIVE'); });",
+      "it('other', () => { expect(a).toBe('CODE_ONLY_SIBLING'); });",
+      "describe.only('CODE_DESC_ONLY_TITLE', () => { const c = 'CODE_DESC_ONLY_BODY'; it('in', () => { expect(a).toBe(c); }); });",
+    ].join('\n');
+    assert.deepEqual(
+      [...readTestCodes(onlySrc, 'only.test.ts')],
+      ['CODE_ONLY_ACTIVE', 'CODE_ONLY_SIBLING', 'CODE_DESC_ONLY_BODY'],
+    );
   });
 
   it('T06c-13: luật queue — đỏ khi không khai/thiếu tệp/thiếu tiêu đề/trùng tiêu đề/tắt/runIf(false), xanh với ca thường và describe.skipIf(!HAS_POSTGRES)', () => {
@@ -1917,6 +1928,7 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
     for (const src of [
       "if (false) { it.only('dead', () => {}); }\nit('live', () => {});",
       "describe.skip('S', () => { it.only('dead', () => {}); });\nit('live', () => {});",
+      "it.only.each([])('dead', () => {});\nit('live', () => {});",
     ]) {
       assert.deepEqual(readCases(src), [
         { title: 'dead', line: 1, state: 'off' },
