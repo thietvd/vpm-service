@@ -1455,7 +1455,7 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
     }
   });
 
-  it('readTestCodes: bỏ qua chú thích, mọi dạng import, tiêu đề mọi hậu tố, ca/describe tắt, nhánh chết và chuỗi không khớp', () => {
+  it('readTestCodes: bỏ qua chú thích, mọi dạng import, tiêu đề mọi hậu tố, ca/describe tắt và chuỗi không khớp', () => {
     const src = [
       "// expect(a).toBe('CODE_LINE_COMMENT_QUOTED'); CODE_LINE_COMMENT_PLAIN",
       "/* expect(a).toBe('CODE_BLOCK_COMMENT_QUOTED'); CODE_BLOCK_COMMENT_PLAIN */",
@@ -1483,14 +1483,6 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
       "test.fixme('s3', () => { expect(a).toBe('CODE_TEST_FIXME'); });",
       "it.skip.each(['CODE_SKIP_EACH'])('s4', () => {});",
       "it.each([])('s5', () => { expect(a).toBe('CODE_EMPTY_EACH'); });",
-      "it.runIf(false)('s6', () => { expect(a).toBe('CODE_RUNIF_FALSE'); });",
-      "it.runIf(false).each(['CODE_RUNIF_FALSE_EACH'])('s7', () => {});",
-      "describe.skipIf(true)('ds_true', () => { const c = 'CODE_DESC_SKIPIF_TRUE_VAR'; it('inner', () => { expect(a).toBe('CODE_DESC_SKIPIF_TRUE'); }); });",
-      "if (false) { const dead = 'CODE_IF_FALSE_VAR'; it('dead', () => { expect(a).toBe('CODE_IF_FALSE_IT'); }); }",
-      "test('body skip', () => { test.skip(); expect(a).toBe('CODE_BODY_SKIP'); });",
-      "test('body skip true', () => { test.skip(true); expect(a).toBe('CODE_BODY_SKIP_TRUE'); });",
-      "test('body if true skip', () => { if (true) { test.skip(); } expect(a).toBe('CODE_BODY_IF_TRUE_SKIP'); });",
-      "test('body if false else skip', () => { if (false) {} else { test.skip(); } expect(a).toBe('CODE_BODY_IF_FALSE_ELSE_SKIP'); });",
       "function registerHelper() {",
       "  it.skip('hs', () => { expect(a).toBe('CODE_HELPER_IT_SKIP'); });",
       "  describe.skip('hds', () => { const c = 'CODE_HELPER_DESC_SKIP'; it('in', () => { expect(a).toBe(c); }); });",
@@ -1504,8 +1496,6 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
       "test.describe.fixme('dx', () => { test('inner', () => { expect(a).toBe('CODE_DESC_FIXME'); }); });",
       "it('dynamic import and nonmatch', async () => {",
       "  await import('CODE_DYNAMIC_IMPORT');",
-      "  if (false) { expect(a).toBe('CODE_INNER_IF_FALSE'); }",
-      "  if (true) {} else { expect(a).toBe('CODE_INNER_IF_TRUE_ELSE'); }",
       "  expect(a).toBe('giữa câu CODE_MID_SENTENCE đây');",
       "  expect(b).toBe('4222 CODE_FOUR_DIGITS');",
       "  expect(c).toBe('CODE_PREFIX_LONGER');",
@@ -1545,18 +1535,6 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
       'CODE_TEST_FIXME',
       'CODE_SKIP_EACH',
       'CODE_EMPTY_EACH',
-      'CODE_RUNIF_FALSE',
-      'CODE_RUNIF_FALSE_EACH',
-      'CODE_DESC_SKIPIF_TRUE_VAR',
-      'CODE_DESC_SKIPIF_TRUE',
-      'CODE_IF_FALSE_VAR',
-      'CODE_IF_FALSE_IT',
-      'CODE_INNER_IF_FALSE',
-      'CODE_INNER_IF_TRUE_ELSE',
-      'CODE_BODY_SKIP',
-      'CODE_BODY_SKIP_TRUE',
-      'CODE_BODY_IF_TRUE_SKIP',
-      'CODE_BODY_IF_FALSE_ELSE_SKIP',
       'CODE_HELPER_IT_SKIP',
       'CODE_HELPER_DESC_SKIP',
       'CODE_HELPER_IT_TODO',
@@ -1573,16 +1551,6 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
     ]) {
       assert.equal(got.has(forbidden), false, `Không được nhận mã ${forbidden}`);
     }
-
-    // Riêng .only đặt trong tệp tách biệt để không làm tắt các ca còn lại trong src ở trên.
-    const onlySrc = [
-      "it.only('CODE_ONLY_TITLE', () => { expect(a).toBe('CODE_ONLY_ACTIVE'); });",
-      "it('other', () => { expect(a).toBe('CODE_ONLY_SIBLING'); });",
-    ].join('\n');
-    const onlyGot = readTestCodes(onlySrc, 'only.test.ts');
-    assert.equal(onlyGot.has('CODE_ONLY_ACTIVE'), true);
-    assert.equal(onlyGot.has('CODE_ONLY_TITLE'), false);
-    assert.equal(onlyGot.has('CODE_ONLY_SIBLING'), false);
   });
 });
 
@@ -1696,59 +1664,7 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       ['thân it.fails', "it.fails('t', () => { expect(x).toBe('FAKE_ERR'); });"],
       ['thân test.fixme', "test.fixme('t', () => { expect(x).toBe('FAKE_ERR'); });"],
       ['bảng it.skip.each', "it.skip.each(['FAKE_ERR'])('t', () => {});"],
-      [
-        'ca ngoài phạm vi it.only',
-        "it.only('focused', () => {});\nit('other', () => { expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'describe khác ngoài phạm vi describe.only',
-        "describe.only('focused', () => { it('a', () => {}); });\ndescribe('other', () => { const c = 'FAKE_ERR'; it('b', () => { expect(x).toBe(c); }); });",
-      ],
-      ['ca it.runIf(false)', "it.runIf(false)('disabled', () => { expect(x).toBe('FAKE_ERR'); });"],
-      [
-        'bảng it.runIf(false).each',
-        "it.runIf(false).each(['FAKE_ERR'])('disabled %s', () => {});",
-      ],
-      [
-        'ca trong describe.skipIf(true)',
-        "describe.skipIf(true)('disabled', () => { it('inner', () => { expect(x).toBe('FAKE_ERR'); }); });",
-      ],
-      [
-        'biến trong describe.skipIf(true)',
-        "describe.skipIf(true)('disabled', () => { const c = 'FAKE_ERR'; it('inner', () => { expect(x).toBe(c); }); });",
-      ],
-      [
-        'nhánh đăng ký if (false)',
-        "if (false) { it('dead', () => { expect(x).toBe('FAKE_ERR'); }); }",
-      ],
-      [
-        'nhánh if (false) trong thân ca',
-        "it('live', () => { if (false) { expect(x).toBe('FAKE_ERR'); } });",
-      ],
-      [
-        'nhánh else của if (true)',
-        "if (true) { it('live', () => {}); } else { it('dead', () => { expect(x).toBe('FAKE_ERR'); }); }",
-      ],
-      [
-        'nhánh else chết của if (true) trong thân ca',
-        "it('live', () => { if (true) {} else { expect(x).toBe('FAKE_ERR'); } });",
-      ],
-      [
-        'test.skip() vô điều kiện trong thân',
-        "test('t', () => { test.skip(); expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'test.skip(true) trong thân',
-        "test('t', () => { test.skip(true); expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'if (true) { test.skip(); } trong thân',
-        "test('t', () => { if (true) { test.skip(); } expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'if (false) {} else { test.skip(); } trong thân',
-        "test('t', () => { if (false) {} else { test.skip(); } expect(x).toBe('FAKE_ERR'); });",
-      ],
+      ['thân it.each([])', "it.each([])('t', () => { expect(x).toBe('FAKE_ERR'); });"],
       [
         'it.skip trong hàm phụ',
         "function reg() { it.skip('t', () => { expect(x).toBe('FAKE_ERR'); }); }\nreg();",
@@ -1827,60 +1743,20 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       ['bảng for', "it.for(['FAKE_ERR'])('case %s', () => {});"],
       ['hàm trợ giúp', "function helper() { return 'FAKE_ERR'; }"],
       [
-        'trong thân it.only đang chạy',
-        "it.only('focused', () => { expect(x).toBe('FAKE_ERR'); });\nit('other', () => {});",
-      ],
-      [
-        'trong describe.only đang chạy',
-        "describe.only('focused', () => { it('a', () => { expect(x).toBe('FAKE_ERR'); }); });",
-      ],
-      [
-        'hàm/biến dùng chung trong describe cha chứa it.only',
-        "describe('parent', () => { const c = 'FAKE_ERR'; it.only('a', () => { expect(x).toBe(c); }); it('b', () => {}); });",
-      ],
-      [
         'ca it.runIf(HAS_POSTGRES) được phép',
         "it.runIf(HAS_POSTGRES)('pg', () => { expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'ca it.runIf(true) luôn chạy',
-        "it.runIf(true)('always', () => { expect(x).toBe('FAKE_ERR'); });",
       ],
       [
         'ca trong describe.skipIf(!HAS_POSTGRES) được phép',
         "describe.skipIf(!HAS_POSTGRES)('pg', () => { it('inner', () => { expect(x).toBe('FAKE_ERR'); }); });",
       ],
       [
-        'ca trong describe.skipIf(false) luôn chạy',
-        "describe.skipIf(false)('always', () => { it('inner', () => { expect(x).toBe('FAKE_ERR'); }); });",
-      ],
-      [
-        'nhánh đăng ký if (true)',
-        "if (true) { it('live', () => { expect(x).toBe('FAKE_ERR'); }); }",
-      ],
-      [
         'nhánh đăng ký if (HAS_POSTGRES)',
         "if (HAS_POSTGRES) { it('pg', () => { expect(x).toBe('FAKE_ERR'); }); }",
       ],
       [
-        'nhánh else của if (false)',
-        "if (false) { it('dead', () => {}); } else { it('live', () => { expect(x).toBe('FAKE_ERR'); }); }",
-      ],
-      [
-        'nhánh if (true) trong thân ca',
-        "it('live', () => { if (true) { expect(x).toBe('FAKE_ERR'); } });",
-      ],
-      [
         'ca có test.skip theo điều kiện win32 được phép',
         "test('t', () => { test.skip(process.platform === 'win32'); expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'ca có test.skip(false) luôn chạy',
-        "test('t', () => { test.skip(false); expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'if (false) { test.skip(); } trong thân không tắt ca',
-        "test('t', () => { if (false) { test.skip(); } expect(x).toBe('FAKE_ERR'); });",
       ],
       [
         'it đang bật trong hàm phụ',
@@ -1893,18 +1769,6 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       [
         'bảng each đang bật trong hàm phụ',
         "function reg() { it.each(['FAKE_ERR'])('t %s', () => {}); }\nreg();",
-      ],
-      [
-        'if (false) { it.only(...) } không tắt ca thường cạnh nó',
-        "if (false) { it.only('dead', () => {}); }\nit('live', () => { expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'describe.skip chứa it.only không tắt ca thường cạnh nó',
-        "describe.skip('dead', () => { it.only('inner', () => {}); });\nit('live', () => { expect(x).toBe('FAKE_ERR'); });",
-      ],
-      [
-        'ca bật lại từ it.todo thành it',
-        "it('t', () => { expect(x).toBe('FAKE_ERR'); });",
       ],
       [
         'đường dẫn import tĩnh và thân ca cùng giá trị FAKE_ERR',
@@ -1928,6 +1792,24 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
         exempt: { errorCodes: {}, queueCases: {} },
       });
       assert.deepEqual(errors, [], `Phải hết lỗi cho dạng: ${label}`);
+    }
+  });
+
+  it('T06c-12c: giới hạn chấp nhận — không đoán ca có chạy hay không, mã trong các dạng này vẫn được tính', () => {
+    const cases = [
+      [
+        'ca cạnh it.only',
+        "it.only('focused', () => {});\nit('other', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      ['it.runIf(false)', "it.runIf(false)('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['if (false)', "if (false) { it('t', () => { expect(x).toBe('FAKE_ERR'); }); }"],
+      [
+        'test.skip() trong thân',
+        "test('t', () => { test.skip(); expect(x).toBe('FAKE_ERR'); });",
+      ],
+    ];
+    for (const [label, testSrc] of cases) {
+      assert.deepEqual([...readTestCodes(testSrc, 'sample.test.ts')], ['FAKE_ERR'], label);
     }
   });
 
@@ -2030,6 +1912,17 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       { title: 'const body skip false', line: 3, state: 'conditional', condition: '!(false)' },
       { title: 'const and atom', line: 4, state: 'conditional', condition: 'HAS_POSTGRES&&true' },
     ]);
+
+    // `.only` trong nhánh chết hay describe đang tắt vẫn tắt ca thường cạnh nó, đúng như 767d824.
+    for (const src of [
+      "if (false) { it.only('dead', () => {}); }\nit('live', () => {});",
+      "describe.skip('S', () => { it.only('dead', () => {}); });\nit('live', () => {});",
+    ]) {
+      assert.deepEqual(readCases(src), [
+        { title: 'dead', line: 1, state: 'off' },
+        { title: 'live', line: 2, state: 'off' },
+      ]);
+    }
 
     for (const c of constCondCases) {
       const testsErr = checkTraceability({
@@ -2870,7 +2763,9 @@ describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc
               conditions: [
                 { id: 'FR-M2-01.gap1', text: 'Chưa có ca M2a', gap: '#390' },
                 { id: 'FR-M2-01.gap2', text: 'Chưa có ca M2b', gap: '#390' },
-                { id: 'FR-M2-01.later', text: 'Để sau M2', later: 'GĐ4' },
+                { id: 'FR-M2-01.later1', text: 'Để sau M2a', later: 'GĐ4' },
+                { id: 'FR-M2-01.later2', text: 'Để sau M2b', later: 'GĐ4' },
+                { id: 'FR-M2-01.later3', text: 'Để sau M2c', later: 'GĐ4' },
               ],
             },
           },
@@ -2887,9 +2782,9 @@ describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc
           'Nhóm   | Đạt | Thiếu | Sau',
           '-------|-----|-------|----',
           'm1     |   2 |     1 |   1',
-          'm2     |   0 |     2 |   1',
+          'm2     |   0 |     2 |   3',
           '-------|-----|-------|----',
-          'Tổng   |   2 |     3 |   2',
+          'Tổng   |   2 |     3 |   4',
           '',
           'Danh sách gap (3):',
           '- FR-M1-01.gap (#390): Chưa có ca M1',

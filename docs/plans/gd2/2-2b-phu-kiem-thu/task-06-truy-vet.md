@@ -71,7 +71,7 @@ export function readCases(sourceText)
 export function readErrorCodes(sourceText)
 /** Đối tượng `export const QUEUES`. @returns {{ key: string, name: string }[]} @throws khi có giá trị không phải chuỗi tĩnh */
 export function readQueues(sourceText)
-/** Mã lỗi mà tệp kiểm thử nhắc tới trong phần có chạy. @returns {Set<string>} */
+/** Mã lỗi mà tệp kiểm thử nhắc tới, chỉ xét cú pháp. @returns {Set<string>} */
 export function readTestCodes(sourceText, fileName)
 /**
  * @param {{

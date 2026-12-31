@@ -145,19 +145,6 @@ function unwrapExpr(node) {
   return cur;
 }
 
-function constantBoolExpr(node) {
-  if (!node) return null;
-  const inner = unwrapExpr(node);
-  if (!inner) return null;
-  if (inner.kind === ts.SyntaxKind.TrueKeyword) return true;
-  if (inner.kind === ts.SyntaxKind.FalseKeyword) return false;
-  if (ts.isPrefixUnaryExpression(inner) && inner.operator === ts.SyntaxKind.ExclamationToken) {
-    const sub = constantBoolExpr(inner.operand);
-    return sub === null ? null : !sub;
-  }
-  return null;
-}
-
 function isLiteralEmptyArray(node) {
   const inner = unwrapExpr(node);
   return Boolean(inner && ts.isArrayLiteralExpression(inner) && inner.elements.length === 0);
@@ -314,37 +301,20 @@ function scriptKindOf(fileName) {
   return ts.ScriptKind.TS;
 }
 
-function resolveEntryState(isOff, isOnly, hasOnlyDescendant, conditions, fileHasOnly) {
-  if (isOff || (fileHasOnly && !isOnly && !hasOnlyDescendant)) {
-    return { state: 'off' };
-  }
-  if (conditions.length > 0) {
-    return { state: 'conditional', condition: andExpr(conditions) };
-  }
-  return { state: 'run' };
-}
-
-function isRunnableCodeEntry(entry) {
-  return (
-    entry.state === 'run' ||
-    (entry.state === 'conditional' && isRunnableCodeCondition(entry.condition ?? ''))
-  );
-}
-
-/** Phân tích trạng thái đăng ký ca và phạm vi describe dùng chung cho readCases và readTestCodes. */
-function analyzeTestFile(sourceText, fileName = 'test.ts') {
+/**
+ * condition: điều kiện để ca **được chạy**, gộp mọi lớp bao ngoài, `if` lúc đăng ký và test.skip/fixme/fail trong thân. Chỉ có khi state là 'conditional'.
+ * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
+ */
+export function readCases(sourceText, fileName = 'test.ts') {
   const normalized = sourceText.replace(/\r\n/g, '\n');
   const sf = ts.createSourceFile(
     fileName,
     normalized,
     ts.ScriptTarget.Latest,
-    false,
+    true,
     scriptKindOf(fileName),
   );
   const rawCases = [];
-  const rawDescribes = [];
-  const activeDescribes = [];
-  const deadNodes = new Set();
   let fileHasOnly = false;
 
   function visitStatement(stmt, scopes) {
@@ -403,39 +373,20 @@ function analyzeTestFile(sourceText, fileName = 'test.ts') {
 
     const call = parseTestOrDescribeCall(inner, sf, normalized);
     if (call) {
-      const scopeOff = scopes.some((s) => s.off);
-      const activeOnly = call.only && !call.off && !scopeOff;
-      if (activeOnly) {
-        fileHasOnly = true;
-        for (const ancestor of activeDescribes) ancestor.hasOnlyDescendant = true;
-      }
+      if (call.only) fileHasOnly = true;
 
       if (call.kind === 'describe') {
-        const isOff = call.off || scopeOff;
-        const isOnly = activeOnly || scopes.some((s) => s.only);
-        const conditions = [...scopes.flatMap((s) => s.conditions), ...call.conditions];
-        const descRecord = {
-          node: inner,
-          paramNodes: call.paramNodes,
-          isOff,
-          isOnly,
-          hasOnlyDescendant: false,
-          conditions,
-        };
-        rawDescribes.push(descRecord);
         const nextScopes = [
           ...scopes,
-          { off: call.off, only: activeOnly, conditions: call.conditions },
+          { off: call.off, only: call.only, conditions: call.conditions },
         ];
         const callback = findCallbackArg(call.callArgs);
         if (callback) {
-          activeDescribes.push(descRecord);
           if (ts.isBlock(callback.body)) {
             visitStatement(callback.body, nextScopes);
           } else {
             visitExpression(callback.body, nextScopes);
           }
-          activeDescribes.pop();
         }
         return;
       }
@@ -445,8 +396,8 @@ function analyzeTestFile(sourceText, fileName = 'test.ts') {
         ? inspectBodyRuntimeModifiers(callback.body, sf, normalized)
         : { bodyOff: false, bodyConditions: [] };
 
-      const isOff = call.off || bodyOff || scopeOff;
-      const isOnly = activeOnly || scopes.some((s) => s.only);
+      const isOff = call.off || bodyOff || scopes.some((s) => s.off);
+      const isOnly = call.only || scopes.some((s) => s.only);
       const conditions = [
         ...scopes.flatMap((s) => s.conditions),
         ...call.conditions,
@@ -454,8 +405,6 @@ function analyzeTestFile(sourceText, fileName = 'test.ts') {
       ];
 
       rawCases.push({
-        node: inner,
-        paramNodes: call.paramNodes,
         title: decodeTitleNode(call.callArgs[0], sf, normalized),
         line: call.line,
         isOff,
@@ -474,7 +423,6 @@ function analyzeTestFile(sourceText, fileName = 'test.ts') {
       const cb = unwrapExpr(inner.arguments[0]);
       if (cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
         const emptyRecv = isLiteralEmptyArray(inner.expression.expression);
-        if (emptyRecv) deadNodes.add(inner);
         const nextScopes = emptyRecv
           ? [...scopes, { off: true, only: false, conditions: [] }]
           : scopes;
@@ -491,34 +439,15 @@ function analyzeTestFile(sourceText, fileName = 'test.ts') {
     visitStatement(stmt, []);
   }
 
-  const entriesByNode = new Map();
-  const cases = rawCases.map(({ node, paramNodes, title, line, isOff, isOnly, conditions }) => {
-    const resolved = resolveEntryState(isOff, isOnly, false, conditions, fileHasOnly);
-    const entry = { title, line, ...resolved };
-    entriesByNode.set(node, { ...resolved, paramNodes });
-    return entry;
+  return rawCases.map(({ title, line, isOff, isOnly, conditions }) => {
+    if (isOff || (fileHasOnly && !isOnly)) {
+      return { title, line, state: 'off' };
+    }
+    if (conditions.length > 0) {
+      return { title, line, state: 'conditional', condition: andExpr(conditions) };
+    }
+    return { title, line, state: 'run' };
   });
-
-  for (const { node, paramNodes, isOff, isOnly, hasOnlyDescendant, conditions } of rawDescribes) {
-    const resolved = resolveEntryState(
-      isOff,
-      isOnly,
-      hasOnlyDescendant,
-      conditions,
-      fileHasOnly,
-    );
-    entriesByNode.set(node, { ...resolved, paramNodes });
-  }
-
-  return { sf, normalized, cases, entriesByNode, deadNodes, fileHasOnly };
-}
-
-/**
- * condition: điều kiện để ca **được chạy**, gộp mọi lớp bao ngoài, `if` lúc đăng ký và test.skip/fixme/fail trong thân. Chỉ có khi state là 'conditional'.
- * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
- */
-export function readCases(sourceText, fileName = 'test.ts') {
-  return analyzeTestFile(sourceText, fileName).cases;
 }
 
 function isExportedConst(stmt) {
@@ -603,39 +532,23 @@ function visitWithoutChild(node, skippedChild, visit) {
   });
 }
 
-function resolveCodeCallEntry(node, sf, normalized, entriesByNode, fileHasOnly) {
-  const recorded = entriesByNode.get(node);
-  if (recorded) return recorded;
-  const call = parseTestOrDescribeCall(node, sf, normalized);
-  if (!call) return null;
-  const callback = findCallbackArg(call.callArgs);
-  const { bodyOff, bodyConditions } =
-    call.kind === 'case' && callback
-      ? inspectBodyRuntimeModifiers(callback.body, sf, normalized)
-      : { bodyOff: false, bodyConditions: [] };
-  const isOff = call.off || bodyOff;
-  const conditions = [...call.conditions, ...bodyConditions];
-  const hasOnlyDescendant = call.kind === 'describe';
-  const resolved = resolveEntryState(
-    isOff,
-    call.only,
-    hasOnlyDescendant,
-    conditions,
-    fileHasOnly,
-  );
-  return { ...resolved, paramNodes: call.paramNodes };
-}
-
-/** Mã lỗi mà tệp kiểm thử nhắc tới trong phần có chạy. @returns {Set<string>} */
+/**
+ * Mã lỗi mà tệp kiểm thử nhắc tới. Chỉ xét cú pháp, ở mọi chỗ trong tệp: bỏ đường dẫn nhập, tiêu đề ca và cả lời gọi
+ * mang `skip`, `todo`, `fails`, `fixme` hoặc bảng rỗng. Không đoán ca có chạy hay không (`.only`, điều kiện, `if`).
+ * @returns {Set<string>}
+ */
 export function readTestCodes(sourceText, fileName = 'test.ts') {
-  const { sf, normalized, entriesByNode, deadNodes, fileHasOnly } = analyzeTestFile(
-    sourceText,
+  const normalized = sourceText.replace(/\r\n/g, '\n');
+  const sf = ts.createSourceFile(
     fileName,
+    normalized,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKindOf(fileName),
   );
   const codes = new Set();
 
   function visit(node) {
-    if (!node || deadNodes.has(node)) return;
     if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
       visitWithoutChild(node, node.moduleSpecifier, visit);
       return;
@@ -648,17 +561,6 @@ export function readTestCodes(sourceText, fileName = 'test.ts') {
       visitWithoutChild(node, node.expression, visit);
       return;
     }
-    if (ts.isIfStatement(node)) {
-      const constant = constantBoolExpr(node.expression);
-      if (constant === true) {
-        visit(node.thenStatement);
-        return;
-      }
-      if (constant === false) {
-        if (node.elseStatement) visit(node.elseStatement);
-        return;
-      }
-    }
     if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         for (let i = 1; i < node.arguments.length; i++) {
@@ -666,10 +568,10 @@ export function readTestCodes(sourceText, fileName = 'test.ts') {
         }
         return;
       }
-      const entry = resolveCodeCallEntry(node, sf, normalized, entriesByNode, fileHasOnly);
-      if (entry) {
-        if (!isRunnableCodeEntry(entry)) return;
-        for (const paramNode of entry.paramNodes) {
+      const call = parseTestOrDescribeCall(node, sf, normalized);
+      if (call) {
+        if (call.off) return;
+        for (const paramNode of call.paramNodes) {
           visit(paramNode);
         }
         for (let i = 1; i < node.arguments.length; i++) {
@@ -755,21 +657,17 @@ export function orderedGroupNames(groups) {
 }
 
 /** @returns {boolean | null} null khi có phần ngoài danh sách cho phép */
-function evalCondition(node, sf, env, allowBoolLiterals = false) {
+function evalCondition(node, sf, env) {
   const inner = unwrapExpr(node);
-  if (allowBoolLiterals) {
-    if (inner.kind === ts.SyntaxKind.TrueKeyword) return true;
-    if (inner.kind === ts.SyntaxKind.FalseKeyword) return false;
-  }
   if (ts.isPrefixUnaryExpression(inner) && inner.operator === ts.SyntaxKind.ExclamationToken) {
-    const value = evalCondition(inner.operand, sf, env, allowBoolLiterals);
+    const value = evalCondition(inner.operand, sf, env);
     return value === null ? null : !value;
   }
   if (ts.isBinaryExpression(inner)) {
     const isAnd = inner.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
     if (isAnd || inner.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
-      const left = evalCondition(inner.left, sf, env, allowBoolLiterals);
-      const right = evalCondition(inner.right, sf, env, allowBoolLiterals);
+      const left = evalCondition(inner.left, sf, env);
+      const right = evalCondition(inner.right, sf, env);
       if (left === null || right === null) return null;
       return isAnd ? left && right : left || right;
     }
@@ -783,17 +681,8 @@ function isAllowedCondition(expr) {
   const sf = ts.createSourceFile('condition.ts', `(${expr})`, ts.ScriptTarget.Latest, true);
   const [stmt] = sf.statements;
   if (sf.statements.length !== 1 || !ts.isExpressionStatement(stmt)) return false;
-  const values = CONDITION_ENVS.map((env) => evalCondition(stmt.expression, sf, env, false));
+  const values = CONDITION_ENVS.map((env) => evalCondition(stmt.expression, sf, env));
   return values.includes(true) && values.includes(false) && !values.includes(null);
-}
-
-/** Dùng riêng cho readTestCodes: chấp nhận thêm hằng luôn chạy (vd runIf(true), skipIf(false), test.skip(false)). */
-function isRunnableCodeCondition(expr) {
-  const sf = ts.createSourceFile('condition.ts', `(${expr})`, ts.ScriptTarget.Latest, false);
-  const [stmt] = sf.statements;
-  if (sf.statements.length !== 1 || !ts.isExpressionStatement(stmt)) return false;
-  const values = CONDITION_ENVS.map((env) => evalCondition(stmt.expression, sf, env, true));
-  return !values.includes(null) && values.includes(true);
 }
 
 function levenshtein(a, b) {
