@@ -19,7 +19,12 @@
       {
         "id": "FR-M4-01.levels-rename-duplicate",
         "text": "Đổi tên mức SLA qua PUT /sla/levels/:id trùng tên mức khác thì từ chối với 409, tên cũ còn nguyên",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-levels-fields.e2e.test.ts",
+            "title": "T376-28: PUT /sla/levels/:id rejects renaming to an existing level name with 409 CONFLICT and leaves both levels and audit_log unchanged"
+          }
+        ]
       },
       {
         "id": "FR-M4-01.commitments",
@@ -42,7 +47,12 @@
       {
         "id": "FR-M4-01.commitments-readback-distinct",
         "text": "Khai sáu giờ đôi một khác nhau (response, handling, tat của hai nhánh) trong một lần PUT: phản hồi PUT và GET /sla/levels đều trả đúng từng ô, không nhầm nhánh hay nhầm cột",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-levels-fields.e2e.test.ts",
+            "title": "T376-29: PUT /sla/levels/:id and GET /sla/levels preserve all six distinct commitment hours across both branches on initial save and update"
+          }
+        ]
       },
       {
         "id": "FR-M4-01.unset",
@@ -102,7 +112,12 @@
       {
         "id": "FR-M4-02.assign-change-audit",
         "text": "Đổi mức SLA của máy sang mức khác và ghi nhật ký (audit_log) khi gán, đổi, bỏ mức SLA",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-assign-audit.e2e.test.ts",
+            "title": "T376-30: PUT /equipment/:id saves and audits sla_level_id across assign, change, and clear turns without affecting other equipment"
+          }
+        ]
       },
       {
         "id": "FR-M4-02.inactive-new",
@@ -176,17 +191,36 @@
       {
         "id": "FR-M4-03.hours-weekend-off",
         "text": "Lịch trống cả hai cặp cuối tuần: tạo mới rồi đọc lại GET bốn ô cuối tuần đều trống; sửa lịch đang có giờ cuối tuần sang trống cả hai cặp thì phản hồi PUT và GET đọc lại đều trống",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-31: POST and PUT /sla/calendars persist null for all four weekend cells on create and when clearing weekend hours"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.hours-saturday-distinct",
         "text": "Giờ bắt đầu thứ Bảy khác giờ bắt đầu ngày thường thì lưu và đọc lại đúng từng ô; giờ thứ Bảy kết thúc trước giờ bắt đầu bị từ chối",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-32: POST /sla/calendars saves distinct saturday_start and rejects saturday_end <= saturday_start"
+          },
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-32: PUT /sla/calendars/:id saves distinct saturday_start and rejects saturday_end <= saturday_start"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.hours-sunday",
         "text": "Khai và lưu khung giờ làm việc Chủ nhật khác rỗng và từ chối cặp Chủ nhật thiếu một đầu qua API",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-33: POST and PUT /sla/calendars save non-null Sunday hours and reject unpaired Sunday null without adding rows"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.default",
@@ -235,7 +269,12 @@
       {
         "id": "FR-M4-03.create-kinds-concurrent-sessions",
         "text": "Hai phiên độc lập cùng tạo lịch cho cùng một phạm vi: lượt thua có mã CONFLICT và CSDL chỉ có một bản, ở cả ba loại phạm vi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/writer-verification.e2e.test.ts",
+            "title": "T376-34: two independent sessions concurrently creating a %s calendar produce 201 and 409 CONFLICT with one winning row and audit"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.permission",
@@ -272,12 +311,22 @@
       {
         "id": "FR-M4-03.holidays-duplicate-put",
         "text": "Gửi hai ngày lễ trùng ngày qua PUT /sla/holidays và PUT /sla/calendars/:id bị từ chối, không ghi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-35: PUT /sla/holidays and PUT /sla/calendars/:id reject duplicate holiday dates with 400 and keep existing calendar and holidays intact"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.holidays-change-date",
         "text": "Đổi ngày của một ngày lễ đã có qua PUT /sla/holidays, đọc lại GET có ngày mới và không còn ngày cũ",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-36: PUT /sla/holidays changes a holiday date so GET returns the new date without the old date"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.order",
@@ -314,7 +363,12 @@
       {
         "id": "FR-M4-03.whole",
         "text": "Dùng trọn lịch được chọn, không cộng ngày lễ của lịch khác (D55)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendar-resolve.test.ts",
+            "title": "T376-37: uses the selected calendar whole without merging holidays or hours from other calendars (D55)"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.scope-view",
@@ -347,7 +401,12 @@
       {
         "id": "FR-M4-03.scope-edit-unchanged",
         "text": "Lượt tạo, sửa giờ, sửa ngày lễ bị từ chối vì phạm vi trạm không làm đổi nội dung (giờ, ngày áp dụng, ngày lễ) của các lịch đang có",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-38: scope-refused create, hour update, and holiday update leave all existing calendar and holiday contents unchanged"
+          }
+        ]
       },
       {
         "id": "FR-M4-03.can-edit",
@@ -418,7 +477,12 @@
       {
         "id": "FR-M4-04.commitment-audit-all-cells",
         "text": "Đổi giờ xử lý, ngưỡng cảnh báo sớm của nhánh không thay và từng ô của nhánh có thay linh kiện thì mỗi lần có phiên bản mới, bản cũ còn nguyên, nhật ký đúng trường, giá trị cũ, giá trị mới",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-levels-fields.e2e.test.ts",
+            "title": "T376-39: PUT /sla/levels/:id versions and audits each of the eight commitment cells individually while keeping prior versions immutable"
+          }
+        ]
       },
       {
         "id": "FR-M4-04.calendar",
@@ -437,7 +501,12 @@
       {
         "id": "FR-M4-04.calendar-audit-all-hours",
         "text": "Sửa lịch đổi từng ô trong sáu ô giờ và ngày áp dụng thì nhật ký có đúng trường, giá trị cũ, giá trị mới của ô đó",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/calendars-fields.e2e.test.ts",
+            "title": "T376-40: PUT /sla/calendars/:id audits each of the six hour cells and effective_from with exact old and new values"
+          }
+        ]
       },
       {
         "id": "FR-M4-04.holiday",
@@ -500,12 +569,38 @@
       {
         "id": "FR-M4-04.stale-concurrent-sessions",
         "text": "Hai phiên độc lập cùng lưu từ một phiên bản: lượt thua có mã STALE_VERSION và chỉ bản của lượt thắng được lưu, ở lần lưu đầu của cam kết và cấu hình SLA, khi sửa bản đã có của hai loại này, và ở PUT lịch",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/writer-verification.e2e.test.ts",
+            "title": "T376-41: commitment initial save from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited"
+          },
+          {
+            "file": "apps/api/test/m4/writer-verification.e2e.test.ts",
+            "title": "T376-41: commitment update from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited"
+          },
+          {
+            "file": "apps/api/test/m4/writer-verification.e2e.test.ts",
+            "title": "T376-41: sla-config initial save from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited"
+          },
+          {
+            "file": "apps/api/test/m4/writer-verification.e2e.test.ts",
+            "title": "T376-41: sla-config update from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited"
+          },
+          {
+            "file": "apps/api/test/m4/writer-verification.e2e.test.ts",
+            "title": "T376-41: calendar PUT from two sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited"
+          }
+        ]
       },
       {
         "id": "FR-M4-04.stale-holiday-concurrent",
         "text": "Hai người cùng lưu ngày lễ (PUT /sla/holidays) từ cùng phiên bản: một thành công, một nhận 409 STALE_VERSION",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/writer-verification.e2e.test.ts",
+            "title": "T376-42: PUT /sla/holidays from two independent sessions produces 200 and 409 STALE_VERSION with only winner persisted and audited"
+          }
+        ]
       },
       {
         "id": "FR-M4-04.effective",
@@ -562,12 +657,22 @@
       {
         "id": "FR-M4-05.per-customer-readback",
         "text": "Đọc lại qua GET /customers/:id/sla-config sau khi sửa cấu hình SLA khớp đủ cả bốn giá trị đã cập nhật",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-config-fields.e2e.test.ts",
+            "title": "T376-43: GET /customers/:id/sla-config returns all four updated values after editing SLA config"
+          }
+        ]
       },
       {
         "id": "FR-M4-05.per-customer-isolation",
         "text": "Lưu cấu hình SLA cho khách hàng này không làm thay đổi cấu hình của khách hàng khác",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-config-fields.e2e.test.ts",
+            "title": "T376-44: saving SLA config for one customer does not affect other configured or unconfigured customers"
+          }
+        ]
       },
       {
         "id": "FR-M4-05.warn-per-level",
@@ -586,17 +691,32 @@
       {
         "id": "FR-M4-05.warn-per-level-clear",
         "text": "Gửi null để xóa ngưỡng cảnh báo sớm đã khai rồi đọc lại GET /sla/levels: ngưỡng trống, ba giờ cam kết giữ nguyên",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-levels-fields.e2e.test.ts",
+            "title": "T376-45: PUT /sla/levels/:id clears early_arrival_warn_minutes to null on GET /sla/levels while preserving all three commitment hours"
+          }
+        ]
       },
       {
         "id": "FR-M4-05.warn-per-level-branches",
         "text": "Khai hai ngưỡng cảnh báo sớm khác nhau cho nhánh không thay linh kiện và có thay linh kiện của cùng một mức SLA rồi đọc lại GET /sla/levels: mỗi nhánh đúng ngưỡng của mình",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-levels-fields.e2e.test.ts",
+            "title": "T376-46: PUT /sla/levels/:id and GET /sla/levels keep distinct early_arrival_warn_minutes for without_part and with_part branches"
+          }
+        ]
       },
       {
         "id": "FR-M4-05.warn-per-level-independent",
         "text": "Khai ngưỡng cảnh báo sớm khác nhau cho cùng một nhánh ở hai mức SLA rồi đọc lại GET /sla/levels: mỗi mức đúng ngưỡng của mình, mức chưa khai vẫn trống ở chính nhánh đó",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m4/sla-levels-fields.e2e.test.ts",
+            "title": "T376-47: PUT /sla/levels/:id and GET /sla/levels isolate early_arrival_warn_minutes across SLA levels and keep undeclared levels null"
+          }
+        ]
       },
       {
         "id": "FR-M4-05.permission",
