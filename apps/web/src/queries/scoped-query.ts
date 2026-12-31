@@ -9,7 +9,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import { useInsertionEffect, useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
-import { readDenial } from './read-denials';
+import { handOverRead, readDenial } from './read-denials';
 
 class StaleScopeAbortError extends DOMException {
   constructor() {
@@ -82,6 +82,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
           queryClient.getQueryCache().find({ queryKey, exact: true }) === activeQuery
         ) {
           void queryClient.cancelQueries({ queryKey, exact: true });
+          handOverRead(queryClient, activeQuery);
         }
         throw new StaleScopeAbortError();
       };

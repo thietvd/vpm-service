@@ -73,6 +73,19 @@ describe('read-denials', () => {
     expect([first, second, otherKey, other].map(({ calls }) => calls)).toEqual([3, 3, 0, 0]);
   });
 
+  it('nơi đăng ký sau dựng xong trước: vẫn phải chờ nơi đăng ký đầu', async () => {
+    const client = createTestQueryClient();
+    const [first, second] = [watch(client), watch(client)];
+    denyReads(client, KEY, denied());
+    allowReads(client, HASH);
+    second.commit();
+    await settle();
+    expect(readDenial(client, HASH)?.status).toBe(403);
+    first.commit();
+    await settle();
+    expect(readDenial(client, HASH)).toBeNull();
+  });
+
   it('đang chờ mở mà nơi cuối cùng chưa dựng xong rời đi: khóa mở, nơi còn lại được báo', async () => {
     const client = createTestQueryClient();
     const [first, second] = [watch(client), watch(client)];
@@ -489,6 +502,114 @@ describe('read-denials', () => {
       await settle();
       expect(sent()).toBe(0);
       late.commit();
+      await settle();
+      expect(sent()).toBe(1);
+      stop();
+    });
+
+    it.each([
+      ['có mạng', false],
+      ['mất mạng rồi có lại', true],
+    ])(
+      '%s, khóa vừa mở, nơi đọc rời đi mà còn nơi giữ bản ghi: nơi đang bật đọc lại đúng một lần',
+      async (_, isOffline) => {
+        const { client, place, observer, sent, gets, stop } = await openIdle();
+        // Có nối thì tin có mạng lại mới tới các truy vấn.
+        client.mount();
+        watch(client, KEY, false);
+        if (isOffline) {
+          onlineManager.setOnline(false);
+          void observer.refetch();
+          expect(client.getQueryState(KEY)?.fetchStatus).toBe('paused');
+        }
+        allowReads(client, HASH);
+        place.commit();
+        await settle();
+        expect([readDenial(client, HASH), sent()]).toEqual([null, 0]);
+        place.leave();
+        await settle();
+        expect(sent()).toBe(isOffline ? 0 : 1);
+        onlineManager.setOnline(true);
+        await settle();
+        expect(sent()).toBe(1);
+        expect(observer.getCurrentResult().data).toBe(`bản ${gets()}`);
+        stop();
+        client.unmount();
+      },
+    );
+
+    it('lượt đọc treo từ trước khi mở, nơi đó đã tắt: có mạng lại trước hay sau lần dựng nhận tin mở đều 0 GET', async () => {
+      const { client, place, observer, options, sent, stop } = await openIdle();
+      client.mount();
+      onlineManager.setOnline(false);
+      void observer.refetch();
+      observer.setOptions({ ...options, enabled: false });
+      expect(client.getQueryState(KEY)?.fetchStatus).toBe('paused');
+      allowReads(client, HASH);
+      place.commit();
+      await settle();
+      expect([readDenial(client, HASH), sent()]).toEqual([null, 0]);
+      onlineManager.setOnline(true);
+      await settle();
+      expect(sent()).toBe(0);
+      place.commit();
+      await settle();
+      expect(sent()).toBe(0);
+      observer.setOptions(options);
+      await settle();
+      expect(sent()).toBe(1);
+      stop();
+      client.unmount();
+    });
+
+    it('hai nơi đọc cùng dựng xong: nơi đang bật không qua `useDeniedQuery` đọc lại đúng một lần', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      const second = watch(client);
+      allowReads(client, HASH);
+      place.commit();
+      second.commit();
+      await settle();
+      expect([readDenial(client, HASH), sent()]).toEqual([null, 0]);
+      place.commit();
+      second.commit();
+      await settle();
+      expect(sent()).toBe(1);
+      stop();
+    });
+
+    it('khóa không bị từ chối, nơi đọc cuối rời đi mà còn nơi giữ bản ghi: không đọc lại lượt đã lỗi', async () => {
+      const { client, place, options } = open();
+      watch(client, KEY, false);
+      let failed = 0;
+      const observer = new QueryObserver(client, {
+        ...options,
+        retry: false,
+        queryFn: () => {
+          failed += 1;
+          return Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'x'));
+        },
+      });
+      const stop = observer.subscribe(() => undefined);
+      await settle();
+      expect([failed, client.getQueryState(KEY)?.status]).toEqual([1, 'error']);
+      place.leave();
+      await settle();
+      expect(failed).toBe(1);
+      stop();
+    });
+
+    it('hai lần thử lại liên tiếp: lần sau dựng xong mới đọc, đúng một lần', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      allowReads(client, HASH);
+      place.commit();
+      await settle();
+      denyReads(client, KEY, denied(404));
+      allowReads(client, HASH);
+      expect(sent()).toBe(0);
+      place.commit();
+      await settle();
+      expect([readDenial(client, HASH), sent()]).toEqual([null, 0]);
+      place.commit();
       await settle();
       expect(sent()).toBe(1);
       stop();

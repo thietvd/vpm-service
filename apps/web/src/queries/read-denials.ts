@@ -28,6 +28,9 @@ interface WatchedKey {
  */
 const watchedKeys = new WeakMap<QueryClient, Map<string, WatchedKey>>();
 
+/** Truy vấn đang được `readAgain` hỏi từng nơi. Nơi tự hủy trong lúc này thì đã có nơi sau được hỏi tiếp. */
+const askingAgain = new WeakSet<Query>();
+
 /**
  * Cho nơi đang bật mà trống và không có lượt đọc nào đọc lại. Lần lượt từng nơi, bằng tùy chọn của chính nơi
  * đó: lượt đang chạy thì dùng chung, chỉ khi nơi trước vừa tự hủy thì nơi sau mới đọc.
@@ -36,10 +39,28 @@ function readAgain(query: Query): void {
   if (query.state.data !== undefined || query.state.fetchStatus !== 'idle') {
     return;
   }
+  askingAgain.add(query);
   for (const observer of query.observers) {
     if (observer.options.enabled !== false) {
       void observer.refetch({ cancelRefetch: false });
     }
+  }
+  askingAgain.delete(query);
+}
+
+/**
+ * Một nơi vừa hủy lượt đọc chung vì chính nó không còn đủ điều kiện. TanStack chạy tiếp lượt treo bằng tùy
+ * chọn của nơi áp sau cùng, nên nơi hủy có thể không phải nơi cần đọc: cho các nơi khác đọc bằng điều kiện
+ * của chúng. Mỗi nơi được hỏi đúng một lần, nơi không đủ điều kiện dừng trước khi gửi.
+ */
+export function handOverRead(queryClient: QueryClient, query: Query): void {
+  if (
+    !askingAgain.has(query) &&
+    query.observers.length > 1 &&
+    queryClient.getQueryCache().get(query.queryHash) === query &&
+    readDenial(queryClient, query.queryHash) === null
+  ) {
+    readAgain(query);
   }
 }
 
@@ -63,6 +84,10 @@ function settleReads(queryClient: QueryClient, queryHash: string): void {
   readAgain(query);
 }
 
+function readersOf(watched: WatchedKey): Watcher[] {
+  return Array.from(watched.watchers.values()).filter(({ isReader }) => isReader);
+}
+
 function announce(watched: WatchedKey, change: object): void {
   for (const notify of Array.from(watched.watchers.keys())) {
     notify(change);
@@ -78,11 +103,16 @@ function openWhenClosed(queryClient: QueryClient, queryHash: string, watched: Wa
   if (opening === null) {
     return;
   }
-  const readers = Array.from(watched.watchers.values()).filter(({ isReader }) => isReader);
+  const readers = readersOf(watched);
   if (readers.some(({ committed }) => committed !== opening)) {
     return;
   }
   const change = {};
+  // Lượt đọc còn treo lúc này là của tùy chọn cũ, có mạng lại là nó tự chạy. Hủy trước khi bỏ bản ghi.
+  const query = queryClient.getQueryCache().get(queryHash);
+  if (query !== undefined) {
+    void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+  }
   watched.denial = null;
   watched.opening = null;
   watched.opened = readers.length > 0 ? change : null;
@@ -211,9 +241,14 @@ export function watchDenial(
       watched.leaving.clear();
       if (watched.watchers.size === 0 && keys.get(queryHash) === watched) {
         forgetKey(queryClient, queryHash, watched);
+        return;
       }
-      // Nơi vừa rời có thể là nơi cuối cùng mà việc mở khóa đang chờ.
+      // Nơi vừa rời có thể là nơi cuối cùng mà việc mở khóa đang chờ, hoặc nơi sẽ xét lại sau khi mở.
       openWhenClosed(queryClient, queryHash, watched);
+      if (watched.opened !== null && readersOf(watched).length === 0) {
+        watched.opened = null;
+        settleReads(queryClient, queryHash);
+      }
     });
   };
 }
