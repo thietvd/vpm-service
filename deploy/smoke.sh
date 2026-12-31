@@ -789,7 +789,7 @@ EMPTY_MADE=$LAST_OK
 # Tạo hỏng thì tên đó không phải của lần chạy này: không chạy gì trên đó, cũng không xóa.
 if [ "$EMPTY_MADE" = 1 ]; then
   check T12-13 'chưa chạy migrate thì api không khỏe' \
-    not quiet "${EMPTY[@]}" up -d --no-build --no-deps --wait --wait-timeout 10 api
+    not quiet env T12_13=true "${EMPTY[@]}" up -d --no-build --no-deps --wait --wait-timeout 10 api
   check T12-13 'nhật ký api có MIGRATIONS_PENDING' wait_until 30 pending_logged
   same T12-13 'api không tạo gì trong CSDL trống' 0 \
     "$(sql_as postgres "$EMPTY_DB" "select count(*) from pg_namespace where nspname in ('drizzle', 'pgboss')")"

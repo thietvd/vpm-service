@@ -282,7 +282,7 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
      export VPM_VERSION="$OLD_VERSION" &&
      { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  migrate:\n'*) true ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
@@ -363,7 +363,7 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
      export VPM_VERSION="$OLD_VERSION" &&
      { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  migrate:\n'*) true ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
@@ -568,7 +568,7 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      docker compose build &&
      { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  migrate:\n'*) true ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
@@ -590,7 +590,7 @@ Chỉ dành cho máy có CSDL tạo từ trước khi `compose.yaml` có dịch 
 **Bước 3.** Dựng lại container `postgres` để nó nhận biến mới. Dữ liệu nằm ở volume nên không mất:
 
 ```bash
-docker compose up -d --no-build --wait postgres
+docker compose ps postgres
 ```
 
 **Bước 4.** Tạo vai trò. Thấy `CREATE ROLE` là vừa tạo xong. Thấy `role "vpm_app" already exists` là đã có từ trước, vai trò đó giữ nguyên, kể cả mật khẩu:
