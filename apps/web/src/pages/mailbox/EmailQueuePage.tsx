@@ -14,7 +14,7 @@ import {
 import { useMediaQuery } from '@mantine/hooks';
 import { IconListDetails, IconSearch } from '@tabler/icons-react';
 import { hashKey, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { ApiRequestError } from '@vpm/api-client';
+import type { ApiRequestError } from '@vpm/api-client';
 import {
   MANUAL_QUEUE_REASONS,
   type EmailListItemDto,
@@ -43,6 +43,7 @@ import {
   useListEmailQueue,
 } from '../../queries/mailbox';
 import { useListPreferences, useListView } from '../../queries/preferences';
+import { subscribeRefusals } from '../../queries/read-denials';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
 import { toSourceState, useDeniedQuery, type DeniedQueryHandle } from '../users/useDeniedQuery';
@@ -174,18 +175,9 @@ export function EmailQueuePage() {
   // dứt điểm một lần, chuyển sang mã lượt mới và khóa cả màn trong cùng nhịp.
   useEffect(() => {
     const watched = new Set([listKeyHash, otherTabKeyHash, alertKeyHash]);
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (
-        event.type !== 'updated' ||
-        event.action.type !== 'error' ||
-        !watched.has(event.query.queryHash) ||
-        currentQueueEpoch() !== epoch
-      ) {
-        return;
-      }
-      const error: unknown = event.action.error;
-      if (error instanceof ApiRequestError && error.status === 403) {
-        const nextEpoch = forbidMails(queryClient, userId, event.query);
+    return subscribeRefusals(queryClient, (query, error) => {
+      if (error.status === 403 && watched.has(query.queryHash) && currentQueueEpoch() === epoch) {
+        const nextEpoch = forbidMails(queryClient, userId, query);
         setEpoch(nextEpoch);
         setAlertView(nextQueueView());
         setForbidden({ userId, error });

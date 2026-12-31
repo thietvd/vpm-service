@@ -40,6 +40,7 @@ import { equipmentKeys } from '../../queries/equipment';
 import { evictQuery } from '../../queries/evict-query';
 import { markMailHidden, markMailsReloaded } from '../../queries/mail-marks';
 import { mailboxKeys } from '../../queries/mailbox';
+import { readDenial } from '../../queries/read-denials';
 
 const PATH = '/hop-thu/301';
 const DETAIL_KEY = mailboxKeys.detail(ME_ID, 301);
@@ -906,10 +907,12 @@ describe('EM-01: GET chi tiết bị từ chối thì dữ liệu EM-03 trong ca
       deny: async (inGap: () => void) => {
         await act(async () => {
           denial.reject(apiError(status, code));
-          for (let tick = 0; tick < 50 && query.state.status !== 'error'; tick += 1) {
+          // Chen vào ngay nhịp khóa vừa bị chặn, React chưa dựng lại lần nào.
+          const isTold = () => readDenial(view.queryClient, query.queryHash)?.status === status;
+          for (let tick = 0; tick < 50 && !isTold(); tick += 1) {
             await Promise.resolve();
           }
-          expect(query.state.status).toBe('error');
+          expect(isTold()).toBe(true);
           inGap();
         });
         await settle();

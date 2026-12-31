@@ -1,7 +1,7 @@
 import { ActionIcon, Badge, Button, Card, Group, Select, Stack, Text, Title } from '@mantine/core';
 import { IconPencil, IconPlus, IconX } from '@tabler/icons-react';
 import { hashKey, useQueryClient } from '@tanstack/react-query';
-import { ApiRequestError } from '@vpm/api-client';
+import type { ApiRequestError } from '@vpm/api-client';
 import type { StationDto, TeamCandidateDto, TeamDto } from '@vpm/shared';
 import {
   useCallback,
@@ -24,6 +24,7 @@ import {
 import { ListPreferences } from '../../components/ListPreferences';
 import { orgKeys, useListStations } from '../../queries/org';
 import { useListPreferences } from '../../queries/preferences';
+import { subscribeRefusals } from '../../queries/read-denials';
 import { readSettledQuery } from '../../queries/settled-query';
 import { teamsKeys, useListTeams, useTeamMutations } from '../../queries/teams';
 import { useSession } from '../../session/useSession';
@@ -214,33 +215,26 @@ export function TeamsPage() {
     modalTarget?.kind === 'edit' ? modalTarget.listQueryKey : teamsQueryKey;
   const trackedTeamListHash = useMemo(() => hashKey(trackedTeamListKey), [trackedTeamListKey]);
 
-  // Subscribe to QueryCache errors so 403/404 evicts cached rows and closes any active modal session immediately,
+  // Hear every refused GET so 403/404 evicts cached rows and closes any active modal session immediately,
   // regardless of mode or conflict phase.
   useEffect(() => {
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== 'updated' || event.action.type !== 'error') {
-        return;
-      }
-      const matchesCurrentList = event.query.queryHash === teamsQueryKeyHash;
+    return subscribeRefusals(queryClient, (query, error) => {
+      const matchesCurrentList = query.queryHash === teamsQueryKeyHash;
       const active = modalSessionRef.current;
       const activeListKey =
         active?.target.kind === 'edit' ? active.target.listQueryKey : teamsQueryKey;
-      const matchesActiveModalList =
-        active !== null && event.query.queryHash === hashKey(activeListKey);
+      const matchesActiveModalList = active !== null && query.queryHash === hashKey(activeListKey);
       if (!matchesCurrentList && !matchesActiveModalList) {
         return;
       }
-      const err: unknown = event.action.error;
-      if (err instanceof ApiRequestError && (err.status === 403 || err.status === 404)) {
-        const deniedEntry = { userId, keyHash: event.query.queryHash, error: err };
-        deniedTeamsErrorRef.current = deniedEntry;
-        setDeniedTeamsError(deniedEntry);
-        const keyToEvict = matchesCurrentList ? teamsQueryKey : activeListKey;
-        void queryClient.cancelQueries({ queryKey: keyToEvict, exact: true });
-        queryClient.removeQueries({ queryKey: keyToEvict, exact: true });
-        if (active !== null && matchesActiveModalList) {
-          handleTeamsListDenied(active.openSeq);
-        }
+      const deniedEntry = { userId, keyHash: query.queryHash, error };
+      deniedTeamsErrorRef.current = deniedEntry;
+      setDeniedTeamsError(deniedEntry);
+      const keyToEvict = matchesCurrentList ? teamsQueryKey : activeListKey;
+      void queryClient.cancelQueries({ queryKey: keyToEvict, exact: true });
+      queryClient.removeQueries({ queryKey: keyToEvict, exact: true });
+      if (active !== null && matchesActiveModalList) {
+        handleTeamsListDenied(active.openSeq);
       }
     });
   }, [queryClient, teamsQueryKey, teamsQueryKeyHash, userId, handleTeamsListDenied]);

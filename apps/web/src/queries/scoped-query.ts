@@ -10,7 +10,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import { useInsertionEffect, useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
-import { loseDenialReport, noteDenial, readDenial } from './read-denials';
+import { isRefusal, readDenial, reportRefusal } from './read-denials';
 
 class StaleScopeAbortError extends DOMException {
   constructor() {
@@ -24,6 +24,9 @@ export interface ForbiddenHandler {
   mark: () => number;
   handle: (error: ApiRequestError, mark: number) => void;
 }
+
+/** Lượt GET gửi sau cùng của mỗi truy vấn. Tin từ chối của lượt đã bị lượt khác thay thì không còn giá trị. */
+const latestSends = new WeakMap<Query, object>();
 
 /** Điều kiện và cách đọc của một nơi, gắn vào `meta` của observer nơi đó. */
 interface ScopedRead {
@@ -75,10 +78,15 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
 
   const queryHash = hashKey(queryKey);
   const isOn = enabled && ready;
-  const committed = useRef({ ready, isReadyNow, queryHash, isOn });
+  const committed = useRef({ ready, isReadyNow, queryHash, isOn, isGone: false });
+  // Không khai phụ thuộc: mỗi lần dựng xong đều ghi lại, nên không thể quên một trường.
   useInsertionEffect(() => {
-    committed.current = { ready, isReadyNow, queryHash, isOn };
-  }, [ready, isReadyNow, queryHash, isOn]);
+    committed.current = { ready, isReadyNow, queryHash, isOn, isGone: false };
+    return () => {
+      // Khung bị gỡ: observer của nó còn đăng ký tới hết loạt effect, nhưng nơi này không còn đọc gì.
+      committed.current = { ...committed.current, isGone: true };
+    };
+  });
 
   const checkReadyNow = (): boolean => {
     const { ready: currentReady, isReadyNow: currentIsReadyNow } = committed.current;
@@ -93,6 +101,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
     // query, even if its observer has not moved yet.
     canRead: () =>
       getScopeGeneration() === capturedScope &&
+      !committed.current.isGone &&
       committed.current.queryHash === queryHash &&
       checkReadyNow(),
     isWanted: () => committed.current.isOn,
@@ -129,6 +138,10 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
         }
       };
 
+      const send = {};
+      if (query !== undefined) {
+        latestSends.set(query, send);
+      }
       const { onForbidden: forbidden } = sender;
       const mark = forbidden?.mark() ?? 0;
       let result: T;
@@ -143,16 +156,16 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
         ) {
           forbidden.handle(error, mark);
         }
-        // Máy chủ từ chối là tin về chính khóa này: ghi nhận ngay, dù mọi nơi đang tạm mất điều kiện đọc.
+        // Máy chủ từ chối là tin về chính khóa này: báo ngay, dù mọi nơi đang tạm mất điều kiện đọc, hay lượt
+        // này vừa bị hủy mà không có lượt nào thay.
         if (
-          error instanceof ApiRequestError &&
-          (error.status === 403 || error.status === 404) &&
-          !signal.aborted &&
+          isRefusal(error) &&
           getScopeGeneration() === sentScope &&
-          noteDenial(queryClient, queryKey, error)
+          query !== undefined &&
+          queryClient.getQueryCache().get(queryHash) === query &&
+          latestSends.get(query) === send
         ) {
-          signal.addEventListener('abort', () => loseDenialReport(queryClient, queryKey, error));
-          throw error;
+          reportRefusal(queryClient, query, error);
         }
         assertCurrent();
         throw error;

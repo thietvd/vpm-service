@@ -1,5 +1,4 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
-import { dropUnreportedDenial } from './read-denials';
 
 /*
  * What every function here guarantees once it returns: data of a GET that started before is not in the
@@ -24,7 +23,6 @@ export function replaceObservedQuery<TData = unknown>(
   query: Query,
   seed?: TData,
 ): void {
-  dropUnreportedDenial(queryClient, query.queryHash);
   const observers = query.observers.slice();
   const cache = queryClient.getQueryCache();
   cache.remove(query);
@@ -63,7 +61,6 @@ export function evictQuery(queryClient: QueryClient, query: Query): void {
  * of them may put its own query under the key: the observers move to that one, which is not returned.
  */
 function detachObservers(queryClient: QueryClient, query: Query): Query | undefined {
-  dropUnreportedDenial(queryClient, query.queryHash);
   const observers = query.observers.slice();
   const cache = queryClient.getQueryCache();
   cache.remove(query);

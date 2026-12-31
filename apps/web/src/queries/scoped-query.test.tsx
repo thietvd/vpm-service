@@ -1361,6 +1361,8 @@ describe('nhiều nơi cùng khóa dùng chung một lượt đọc: chỉ nơi 
     ['tắt', 'a', false, true],
   ])('màn vừa %s, observer chưa áp tùy chọn mới: 0 GET cho khóa cũ', async (_, next, isOn, isA) => {
     const client = createTestQueryClient();
+    // Như `useSessionReady`: hàm không đổi giữa các lần dựng, chỉ khóa hoặc `enabled` đổi.
+    const alwaysReady = () => true;
     const sent: string[] = [];
     const canRead: Record<string, boolean> = { a: true, b: true };
     let duringCommit: unknown;
@@ -1370,7 +1372,7 @@ describe('nhiều nơi cùng khóa dùng chung một lượt đọc: chỉ nơi 
           queryKey: ['shared', name],
           ready: true,
           enabled,
-          isReadyNow: () => canRead[name]!,
+          isReadyNow: isA ? alwaysReady : () => canRead[name]!,
           queryFn: () => {
             sent.push(name);
             return Promise.resolve(name);
@@ -1397,6 +1399,121 @@ describe('nhiều nơi cùng khóa dùng chung một lượt đọc: chỉ nơi 
     expect(duringCommit).toBe(1);
     expect(sent).toEqual(next === 'b' ? ['a', 'b'] : ['a']);
   });
+
+  it('chỉ hàm đủ điều kiện đổi, khóa và trạng thái bật giữ nguyên: hỏi hàm của lần dựng mới nhất', async () => {
+    const client = createTestQueryClient();
+    let sent = 0;
+    const { rerender } = renderHook(
+      ({ isReadyNow }: { isReadyNow: () => boolean }) =>
+        useScopedQuery<string>({
+          queryKey: KEY,
+          ready: true,
+          isReadyNow,
+          queryFn: () => {
+            sent += 1;
+            return Promise.resolve('bản đầu');
+          },
+        }),
+      {
+        wrapper: createFakeSession({ me: makeMe({ id: 10 }) }).createWrapper(client),
+        initialProps: { isReadyNow: (): boolean => true },
+      },
+    );
+    await settle();
+    expect(sent).toBe(1);
+    rerender({ isReadyNow: () => false });
+    act(() => void client.refetchQueries({ queryKey: KEY }));
+    await settle();
+    expect(sent).toBe(1);
+    // Đối chứng: đủ điều kiện lại thì gửi.
+    rerender({ isReadyNow: () => true });
+    act(() => void client.refetchQueries({ queryKey: KEY }));
+    await settle();
+    expect(sent).toBe(2);
+  });
+
+  it.each([
+    ['cũng không còn sẵn sàng', false, undefined],
+    ['vẫn sẵn sàng', true, 'bản mới'],
+  ])(
+    'X tắt sẵn, không có hàm đủ điều kiện; nơi gửi mất điều kiện khi GET đang chạy, X %s',
+    async (_, isXReady, expected) => {
+      const client = createTestQueryClient();
+      const reply = createDeferred<string>();
+      const queryFn = () => reply.promise;
+      const { result, rerender } = renderHook(
+        ({ x, y }: { x: boolean; y: boolean }) => {
+          const first = useScopedQuery<string>({
+            queryKey: KEY,
+            ready: x,
+            enabled: false,
+            queryFn,
+          });
+          useScopedQuery<string>({ queryKey: KEY, ready: y, isReadyNow: () => y, queryFn });
+          return first.data;
+        },
+        {
+          wrapper: createFakeSession({ me: makeMe({ id: 10 }) }).createWrapper(client),
+          initialProps: { x: true, y: true },
+        },
+      );
+      expect(client.getQueryState(KEY)?.fetchStatus).toBe('fetching');
+      rerender({ x: isXReady, y: false });
+      reply.resolve('bản mới');
+      await settle();
+      expect(result.current).toBe(expected);
+    },
+  );
+
+  it.each([
+    ['còn bật', true, false, ['x', 'y']],
+    ['còn bật', true, true, ['x', 'y']],
+    ['đang tắt', false, false, ['x']],
+    ['đang tắt', false, true, ['x']],
+  ])(
+    'khung X vừa bị gỡ, Y %s và làm mới khi observer của X còn đăng ký (StrictMode: %s)',
+    async (_, isYOn, reactStrictMode, expected) => {
+      const client = createTestQueryClient();
+      const sent: string[] = [];
+      let observersThen = 0;
+      function Reader({ by, isOn }: { by: string; isOn: boolean }) {
+        useScopedQuery<string>({
+          queryKey: KEY,
+          ready: true,
+          isReadyNow: () => true,
+          enabled: isOn,
+          queryFn: () => {
+            sent.push(by);
+            return Promise.resolve(by);
+          },
+        });
+        return null;
+      }
+      function Screen({ isXOpen }: { isXOpen: boolean }) {
+        useLayoutEffect(() => {
+          if (isXOpen) return;
+          const query = client.getQueryCache().find({ queryKey: KEY, exact: true })!;
+          observersThen = query.observers.length;
+          void query.fetch().catch(() => undefined);
+        }, [isXOpen]);
+        return (
+          <>
+            {isXOpen ? <Reader by="x" isOn /> : null}
+            <Reader by="y" isOn={isYOn} />
+          </>
+        );
+      }
+      const wrapper = createFakeSession({ me: makeMe({ id: 10 }) }).createWrapper(client);
+      const { rerender } = render(<Screen isXOpen />, { wrapper, reactStrictMode });
+      await settle();
+      expect([...new Set(sent)]).toEqual(['x']);
+      sent.length = 1;
+      rerender(<Screen isXOpen={false} />);
+      await settle();
+      expect(observersThen).toBe(2);
+      expect(sent).toEqual(expected);
+    },
+  );
 
   it('phạm vi phiên đổi khi GET đang chạy, màn đã dựng lại với phạm vi mới: vẫn bỏ bản cũ', async () => {
     const { session, gets, handled, start, senders } = open(true);

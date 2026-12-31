@@ -1132,7 +1132,7 @@ describe('email review query and write hooks', () => {
     }
   });
 
-  it('M23 & M27 (useDeniedQuery): orphan Query rejecting 404 in gap before replaceObservedQuery does not kill new Query; when real Query rejects 404, BOTH useDeniedQuery hooks on the same key receive deniedError', async () => {
+  it('M23 & M27 (useDeniedQuery): a 404 already settled but not yet received when its Query is replaced does not kill new Query; when real Query rejects 404, BOTH useDeniedQuery hooks on the same key receive deniedError', async () => {
     const firstGet = createDeferred<EmailDetailDto>();
     const secondGet = createDeferred<EmailDetailDto>();
     let detailGets = 0;
@@ -1167,25 +1167,21 @@ describe('email review query and write hooks', () => {
     const oldQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true })!;
     expectSafe(oldQuery !== undefined, 'Phải có Query cũ trong cache');
 
-    let statusBeforeDrop: unknown = 'UNSET';
+    let stateBeforeDrop: unknown = 'UNSET';
+    let isFirstReceived = false;
     await act(async () => {
       firstGet.reject(apiError(404, 'NOT_FOUND'));
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      statusBeforeDrop = oldQuery.state.status;
+      stateBeforeDrop = oldQuery.state.fetchStatus;
       dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+      await firstGet.promise.catch(() => {
+        isFirstReceived = true;
+      });
     });
     await settle();
 
     expectSafe(
-      statusBeforeDrop === 'pending',
-      'Phải phát dấu trước khi nhánh catch của Query cũ chạy dispatch error',
-    );
-    expectSafe(
-      oldQuery.state.status === 'error',
-      'Đối chứng rằng retryer của Query cũ đã rejected nên catch vẫn chạy trên Query mồ côi',
+      stateBeforeDrop === 'fetching' && isFirstReceived,
+      'Đối chứng: Query bị thay khi GET cũ đã xong ở mạng mà chưa ai nhận 404',
     );
     const newQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true });
     expectSafe(

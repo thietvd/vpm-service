@@ -43,6 +43,7 @@ import {
   useListEmailMessages,
   useListEmailQueue,
 } from './mailbox';
+import { readDenial } from './read-denials';
 import { evictReviews, subscribeReviewsEvicted } from './review-cache';
 import { clearScopedWriteState } from './scoped-write';
 
@@ -825,9 +826,11 @@ describe('GET nền nhận 404, màn chưa kịp tắt truy vấn thì EM-03 m�
         labelOf(observer.getCurrentResult().data),
       ];
       const seen: Record<string, unknown> = {};
+      // Chen vào ngay nhịp khóa vừa bị chặn, React chưa dựng lại lần nào.
+      const isTold = () => readDenial(client, old.queryHash)?.status === 404;
       await act(async () => {
         refetch();
-        for (let tick = 0; tick < 50 && old.state.status !== 'error'; tick += 1) {
+        for (let tick = 0; tick < 50 && !isTold(); tick += 1) {
           await Promise.resolve();
         }
         seen['tùy chọn cũ còn nguyên'] = observer.options === options && options.enabled === true;
@@ -928,9 +931,10 @@ describe('GET vừa bị từ chối, một lượt thu hồi khác chạy trong
     const { options } = observer;
     act(() => void client.refetchQueries({ queryKey }));
     expect(replies.length).toBe(2);
+    const isTold = () => readDenial(client, old.queryHash)?.status === 403;
     await act(async () => {
       replies[1]!.reject(apiError(403, 'FORBIDDEN'));
-      for (let tick = 0; tick < 50 && old.state.status !== 'error'; tick += 1) {
+      for (let tick = 0; tick < 50 && !isTold(); tick += 1) {
         await Promise.resolve();
       }
       // Áp lại tùy chọn cũ làm khóa có lại, nên lượt thu hồi và làm mới kế tiếp đều thấy khóa này.
@@ -952,19 +956,19 @@ describe('GET vừa bị từ chối, một lượt thu hồi khác chạy trong
     expect(replies.length).toBe(3);
   });
 
-  it('GET cũ nhận 404 nhưng báo muộn, khi bản mới đang chờ: không khóa màn, không hủy GET mới', async () => {
+  it('GET cũ vừa bị trả 404, chưa ai nhận, thì mọi thư bị bỏ và làm mới: không khóa màn, không hủy GET mới', async () => {
     const { client, hook, replies, find } = openScreen(LIST_KEY, useList);
     const old = find();
     await act(async () => {
       replies[0]!.reject(apiError(404, 'NOT_FOUND'));
-      for (let tick = 0; tick < 3; tick += 1) await Promise.resolve();
-      // Đối chứng: đã xong ở mạng nên hủy không còn tác dụng, nhưng chưa báo lỗi.
-      expect(old.state.status).toBe('pending');
+      // Đối chứng: đã xong ở mạng, chưa báo lỗi.
+      expect([old.state.status, old.state.fetchStatus]).toEqual(['pending', 'fetching']);
       purgeMails(client, ME_ID);
       refreshMails(client);
+      await Promise.resolve();
     });
     await settle();
-    expect(old.state.status).toBe('error');
+    expect(find() !== undefined && find() !== old).toBe(true);
     expect(replies.length).toBe(2);
     expect(hook.result.current).toMatchObject({ status: undefined, data: undefined });
     replies[1]!.resolve(copyOf('bản mới'));

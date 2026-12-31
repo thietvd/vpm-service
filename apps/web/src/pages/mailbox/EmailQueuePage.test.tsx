@@ -1626,6 +1626,45 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     },
   );
 
+  it('T03-21c: cảnh báo nền nhận 403 rồi lượt đọc bị hủy ngay, ở mọi nhịp: vẫn sạch cả màn, 0 GET thêm', async () => {
+    for (let ticks = 0; ticks < 8; ticks += 1) {
+      const nextAlert = createDeferred<EmailQueueAlertDto>();
+      let isHeld = false;
+      const api = mockMailboxApi({
+        emails: [...queued(2), ...handledMails(1)],
+        handler: ({ path }) => {
+          if (path !== '/emails/queue/alert') return NOT_HANDLED;
+          return isHeld ? nextAlert.promise : makeAlert({ over_wait: true, wait_minutes: 15 });
+        },
+      });
+      const { queryClient, unmount } = renderMailbox(QUEUE);
+      await advance();
+      expect([ticks, rowIds().length]).toEqual([ticks, 2]);
+      isHeld = true;
+      const alertKey = ['mailbox', 'queueAlert', ME_ID];
+      const alertBefore = api.gets('/emails/queue/alert').length;
+      const queueBefore = api.gets('/emails/queue').length;
+      act(() => void queryClient.refetchQueries({ queryKey: alertKey }));
+      expect([ticks, api.gets('/emails/queue/alert').length]).toEqual([ticks, alertBefore + 1]);
+      await act(async () => {
+        nextAlert.reject(apiError(403, 'FORBIDDEN'));
+        for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+        await queryClient.cancelQueries({ queryKey: alertKey });
+      });
+      await advance();
+      expect([ticks, rowIds(), tabNames()]).toEqual([ticks, [], ['Chờ xử lý', 'Đã sửa']]);
+      expect(screen.queryByRole('alert')?.textContent).toContain(
+        'Bạn không có quyền thực hiện thao tác này.',
+      );
+      expect([
+        ticks,
+        api.gets('/emails/queue/alert').length,
+        api.gets('/emails/queue').length,
+      ]).toEqual([ticks, alertBefore + 1, queueBefore]);
+      unmount();
+    }
+  });
+
   it.each(['list', 'otherTab', 'alert'] as const)(
     'T03-23d: truy vấn %s trả 403 trước trong khi hai truy vấn kia giữ rồi thả 200 muộn -> sạch màn/cache, đúng 1 lần dọn, 0 GET thêm từ trước 403',
     async (forbiddenTarget) => {

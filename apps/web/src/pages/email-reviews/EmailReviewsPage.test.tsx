@@ -72,6 +72,7 @@ import {
 } from '../../queries/mail-marks';
 import * as mailboxQueries from '../../queries/mailbox';
 import { currentQueueEpoch, mailboxKeys } from '../../queries/mailbox';
+import { subscribeRefusals } from '../../queries/read-denials';
 import { evictReviews } from '../../queries/review-cache';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
@@ -8101,21 +8102,19 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'Ngay trước khi B bị từ chối hoặc ẩn, hộp sửa B phải còn mở',
       );
 
-      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-        if (
-          event.type === 'updated' &&
-          event.action.type === 'error' &&
-          event.query.queryHash === hashKey(mailboxKeys.detail(ME_ID, 502))
-        ) {
+      const unsubscribe = subscribeRefusals(queryClient, ({ queryHash }) => {
+        if (queryHash === hashKey(mailboxKeys.detail(ME_ID, 502))) {
           isDeniedSeen = true;
         }
       });
       try {
         await act(async () => {
-          // Rejected in the same tick, GET B 404 reaches the cache right before run() resumes from
+          // Rejected three microtasks later, GET B 404 reaches the screen right before run() resumes from
           // PUT B 500. `isGapHit` below fails loudly if that order ever shifts.
           putB.reject(apiError(500, 'INTERNAL_ERROR'));
           if (mode === 'denied') {
+            // B is denied the moment its GET is received, three microtasks sooner than PUT B reaches run().
+            for (let i = 0; i < 3; i += 1) await Promise.resolve();
             secondGetB.reject(apiError(404, 'NOT_FOUND'));
           }
           for (let i = 0; i < 30; i += 1) await Promise.resolve();
