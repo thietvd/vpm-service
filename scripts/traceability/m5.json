@@ -976,7 +976,7 @@
       },
       {
         "id": "FR-M5-04.template-permission",
-        "text": "Đọc và sửa mẫu chỉ người có quyền cấu hình mẫu; thiếu thì `403`, mẫu không đổi",
+        "text": "Đọc và sửa mẫu chỉ người có quyền cấu hình mẫu (`email_template.manage`); thiếu thì `403`, mẫu không đổi",
         "tests": [
           {
             "file": "apps/api/test/m5/email-templates.e2e.test.ts",
@@ -1251,6 +1251,10 @@
           {
             "file": "apps/api/test/m5/email-process.service.test.ts",
             "title": "T08-07: the device is added later; only the first mail is processed again"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "T08-20: a device that matched is kept when its code changes later"
           }
         ]
       },
@@ -1783,7 +1787,7 @@
       },
       {
         "id": "FR-M5-08.mode-permission",
-        "text": "Đổi chế độ cần quyền cấu hình mẫu, có nhật ký giá trị cũ, mới",
+        "text": "Đổi chế độ cần quyền cấu hình mẫu (`email_template.manage`), có nhật ký giá trị cũ, mới",
         "tests": [
           {
             "file": "apps/api/test/m5/email-templates.e2e.test.ts",
@@ -1971,7 +1975,7 @@
       },
       {
         "id": "FR-M5-09.manual-permission",
-        "text": "Thiếu quyền thì `403`, không ghi",
+        "text": "Thiếu quyền `email.handle` thì `403`, không ghi",
         "tests": [
           {
             "file": "apps/api/test/m5/email-reviews.e2e.test.ts",
@@ -2085,6 +2089,10 @@
           },
           {
             "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "T08-14: markExhausted keeps a mail that has a result"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
             "title": "(a) before the job runs: no read, no failure, also when the queue gives up"
           }
         ]
@@ -2115,11 +2123,15 @@
       },
       {
         "id": "FR-M5-10.state-not-allowed",
-        "text": "Sửa, bỏ qua thư `DA_PHAN_TICH`, `BO_QUA`; chạy lại thư `BO_QUA`: trả `422 EMAIL_STATE_NOT_ALLOWED`, thư không đổi; mỗi thao tác một lần thử",
+        "text": "Sửa thư `DA_PHAN_TICH`; bỏ qua thư `DA_PHAN_TICH`, `BO_QUA`; chạy lại thư `BO_QUA`: trả `422 EMAIL_STATE_NOT_ALLOWED`, thư không đổi; mỗi thao tác một lần thử",
         "tests": [
           {
             "file": "apps/api/test/m5/email-actions.e2e.test.ts",
             "title": "T03-05: %s: 404, then an old version, then the state"
+          },
+          {
+            "file": "apps/api/test/m5/email-actions.e2e.test.ts",
+            "title": "only that: it cannot be corrected or processed, and needs a note and the version"
           },
           {
             "file": "apps/api/test/m5/email-actions.e2e.test.ts",
@@ -2129,12 +2141,12 @@
       },
       {
         "id": "FR-M5-10.state-not-allowed-others",
-        "text": "Sửa, bỏ qua thư `MOI`, `LOI`; chạy lại thư `LOI`: trả `422 EMAIL_STATE_NOT_ALLOWED`, thư không đổi",
+        "text": "Sửa thư `MOI`, `LOI`, `BO_QUA`; bỏ qua thư `MOI`, `LOI`; chạy lại thư `LOI`: trả `422 EMAIL_STATE_NOT_ALLOWED`, thư không đổi",
         "gap": "#376"
       },
       {
         "id": "FR-M5-10.no-customer",
-        "text": "Thư chưa rõ khách hàng: chỉ bỏ qua được; sửa, chạy lại bị từ chối; mọi người có quyền đều thấy",
+        "text": "Thư chưa rõ khách hàng: chỉ bỏ qua được; sửa, chạy lại bị từ chối; mọi người có `email.handle` đều thấy",
         "tests": [
           {
             "file": "apps/api/test/m5/email-actions.e2e.test.ts",
@@ -2152,7 +2164,7 @@
       },
       {
         "id": "FR-M5-10.permission",
-        "text": "Ba thao tác cần quyền xử lý hàng đợi; thiếu thì `403`, thư không đổi",
+        "text": "Ba thao tác cần quyền xử lý hàng đợi (`email.handle`); thiếu thì `403`, thư không đổi",
         "tests": [
           {
             "file": "apps/api/test/m5/email-actions.e2e.test.ts",
@@ -2529,7 +2541,7 @@
       },
       {
         "id": "FR-M5-12.permission",
-        "text": "Giám sát cần quyền quản trị; thiếu thì `403`",
+        "text": "Giám sát cần quyền quản trị mẫu (`email_template.manage`); thiếu thì `403`",
         "tests": [
           {
             "file": "apps/api/test/m5/email-health.e2e.test.ts",
