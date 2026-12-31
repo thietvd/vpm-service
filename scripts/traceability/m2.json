@@ -498,7 +498,7 @@
     "conditions": [
       {
         "id": "FR-M2-07.create-edit",
-        "text": "Tạo chi nhánh đủ sáu trường (tên, địa chỉ, công ty CIT, loại, hai tọa độ), đọc lại đúng cả sáu; tạo không khai loại thì nhật ký có đúng hai dòng, khách hàng và tên; sửa tên giữ năm trường kia; sửa loại thì đọc lại đúng, xóa loại ghi một dòng nhật ký ONSITE → trống",
+        "text": "Tạo chi nhánh đủ sáu trường (tên, địa chỉ, công ty CIT, loại, hai tọa độ), đọc lại đúng cả sáu; tạo chỉ với tên và `type: null` thì nhật ký có đúng hai dòng, khách hàng và tên; sửa tên giữ năm trường kia; sửa loại thì đọc lại đúng, xóa loại ghi một dòng nhật ký ONSITE → trống",
         "tests": [
           {
             "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
