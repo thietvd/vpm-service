@@ -395,13 +395,16 @@ jobs:
       - run: pnpm build
       - name: Đo độ phủ
         id: coverage
-        # Ngắn hơn giới hạn của job: quá giờ thì chỉ bước này hỏng, job không bị hủy.
+        # Quá 20 phút thì chỉ bước này hỏng, vẫn có tóm tắt. Nhưng phần chuẩn bị mà quá 10 phút thì job có thể chạm
+        # 30 phút trước: job bị hủy, có thể không có tóm tắt. `continue-on-error` ở job để `dev` vẫn không đỏ.
         timeout-minutes: 20
         continue-on-error: true
         env:
           AREA: ${{ matrix.area }}
-          TEST_DATABASE_URL: ${{ matrix.area == 'api' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
         run: |
+          if [ "$AREA" = api ]; then
+            export TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
+          fi
           pnpm --filter "@vpm/$AREA" exec vitest run --coverage \
             --coverage.include='src/**/*.{ts,tsx}' --coverage.exclude='**/*.test.{ts,tsx}' \
             --coverage.reporter=text --coverage.reporter=json-summary --coverage.reportOnFailure
@@ -411,30 +414,34 @@ jobs:
           AREA: ${{ matrix.area }}
           OUTCOME: ${{ steps.coverage.outcome }}
         run: |
-          node -e '
+          report=$(node -e '
             const fs = require("node:fs");
             const path = require("node:path");
             const { AREA, OUTCOME } = process.env;
+            const METRICS = ["statements", "branches", "functions", "lines"];
+            const valid = (count) =>
+              [count?.pct, count?.covered, count?.total].every(Number.isFinite) && count.covered <= count.total;
             const ratio = (count) => `${count.covered}/${count.total}`;
             const missed = (file) => file.branches.total - file.branches.covered;
             const report = () => {
+              const prefix = AREA === "api" ? "apps/api/src/modules/" : "apps/web/src/";
               const { total, ...files } = JSON.parse(
                 fs.readFileSync(`apps/${AREA}/coverage/coverage-summary.json`, "utf8"),
               );
-              const prefix = AREA === "api" ? "apps/api/src/modules/" : "apps/web/src/";
-              const worst = Object.entries(files)
+              const rows = Object.entries(files)
                 // Khóa là đường dẫn tuyệt đối.
                 .map(([key, file]) => [path.relative(".", key).split(path.sep).join("/"), file])
-                .filter(([name]) => name.startsWith(prefix))
+                .filter(([name]) => name.startsWith(prefix));
+              const counts = [...METRICS.map((name) => total[name]), ...rows.map(([, file]) => file?.branches)];
+              if (!counts.every(valid)) throw new Error("Tệp số hỏng");
+              const worst = rows
                 .sort(([a, x], [b, y]) => missed(y) - missed(x) || (a < b ? -1 : 1))
                 .slice(0, 20);
               return [
                 ...(OUTCOME === "success" ? [] : ["Có ca hỏng, số có thể thiếu.", ""]),
                 "| Số đo | Phần trăm | Đã chạy/tổng |",
                 "|---|---|---|",
-                ...["statements", "branches", "functions", "lines"].map(
-                  (name) => `| ${name} | ${total[name].pct}% | ${ratio(total[name])} |`,
-                ),
+                ...METRICS.map((name) => `| ${name} | ${total[name].pct}% | ${ratio(total[name])} |`),
                 "",
                 "20 tệp có nhiều nhánh chưa chạy qua nhất:",
                 "",
@@ -450,4 +457,6 @@ jobs:
               lines = ["Không đo được, xem nhật ký."];
             }
             console.log([`## Độ phủ mã: ${AREA}`, "", ...lines].join("\n"));
-          ' | tee -a "$GITHUB_STEP_SUMMARY"
+          ') || report='Không dựng được tóm tắt, xem nhật ký.'
+          echo "$report"
+          echo "$report" >>"$GITHUB_STEP_SUMMARY" || echo 'Không ghi được trang tóm tắt.'
