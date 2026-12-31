@@ -428,7 +428,7 @@ export class CalendarsService {
 
       const existing = await this.lockScopeAndGetLatest(tx, input.customer_id, input.station_id);
       if (existing) {
-        throw new ApiError(409, 'STALE_VERSION', 'Work calendar already exists for this scope', {
+        throw new ApiError(409, 'CONFLICT', 'Work calendar already exists for this scope', {
           field: 'scope',
         });
       }
@@ -462,7 +462,7 @@ export class CalendarsService {
           .returning();
       } catch (err) {
         if (isCalendarScopeConflict(err)) {
-          throw new ApiError(409, 'STALE_VERSION', 'Work calendar already exists for this scope', {
+          throw new ApiError(409, 'CONFLICT', 'Work calendar already exists for this scope', {
             field: 'scope',
           });
         }
@@ -692,6 +692,8 @@ export class CalendarsService {
       if (!latest) {
         throw calendarNotFound();
       }
+
+      assertBaseIsLatest(baseRow.id, input.base_version, latest);
 
       const latestHolidays = await tx
         .select()
