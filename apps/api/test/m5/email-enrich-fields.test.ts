@@ -140,25 +140,11 @@ describe(
 
       const [s1] = await db
         .insert(slaLevels)
-        .values({
-          name: 'Enrich SLA 1',
-          response_hours: '2.00',
-          handling_hours_no_parts: '4.00',
-          handling_hours_with_parts: '8.00',
-          tat_hours_no_parts: '6.00',
-          tat_hours_with_parts: '10.00',
-        })
+        .values({ name: 'Enrich SLA 1' })
         .returning({ id: slaLevels.id });
       const [s2] = await db
         .insert(slaLevels)
-        .values({
-          name: 'Enrich SLA 2',
-          response_hours: '4.00',
-          handling_hours_no_parts: '8.00',
-          handling_hours_with_parts: '16.00',
-          tat_hours_no_parts: '12.00',
-          tat_hours_with_parts: '20.00',
-        })
+        .values({ name: 'Enrich SLA 2' })
         .returning({ id: slaLevels.id });
       slaLevelId = s1!.id;
       otherSlaLevelId = s2!.id;
