@@ -223,7 +223,7 @@ function assertBaseIsLatest(
   if (baseId !== latest.id || baseVersion !== latest.version) {
     throw new ApiError(
       409,
-      'CONFLICT',
+      'STALE_VERSION',
       'Work calendar version does not match latest version',
       { current_version: latest.version },
     );
@@ -428,7 +428,7 @@ export class CalendarsService {
 
       const existing = await this.lockScopeAndGetLatest(tx, input.customer_id, input.station_id);
       if (existing) {
-        throw new ApiError(409, 'STALE_VERSION', 'Work calendar already exists for this scope', {
+        throw new ApiError(409, 'CONFLICT', 'Work calendar already exists for this scope', {
           field: 'scope',
         });
       }
@@ -462,7 +462,7 @@ export class CalendarsService {
           .returning();
       } catch (err) {
         if (isCalendarScopeConflict(err)) {
-          throw new ApiError(409, 'STALE_VERSION', 'Work calendar already exists for this scope', {
+          throw new ApiError(409, 'CONFLICT', 'Work calendar already exists for this scope', {
             field: 'scope',
           });
         }
@@ -625,7 +625,7 @@ export class CalendarsService {
           .returning();
       } catch (err) {
         if (isCalendarScopeConflict(err)) {
-          throw new ApiError(409, 'CONFLICT', 'Work calendar was modified concurrently');
+          throw new ApiError(409, 'STALE_VERSION', 'Work calendar was modified concurrently');
         }
         throw err;
       }
@@ -692,6 +692,8 @@ export class CalendarsService {
       if (!latest) {
         throw calendarNotFound();
       }
+
+      assertBaseIsLatest(baseRow.id, input.base_version, latest);
 
       const latestHolidays = await tx
         .select()
