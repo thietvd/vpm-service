@@ -34,7 +34,12 @@
       {
         "id": "FR-M5-01.plugin-same-result",
         "text": "Đổi nguồn thư không đổi kết quả lưu",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/mail-source-equivalence.test.ts",
+            "title": "T376-70 the same mails from another kind of source are stored and read the same"
+          }
+        ]
       },
       {
         "id": "FR-M5-01.sweep",
@@ -65,7 +70,12 @@
       {
         "id": "FR-M5-01.sweep-three-loi",
         "text": "Ba thư `LOI` liên tiếp vẫn quét tiếp sang thư thứ tư (không dừng lượt như ba `THAT_BAI` liên tiếp)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/mail-source-equivalence.test.ts",
+            "title": "T376-71 three mails in a row that end as LOI do not stop the scan"
+          }
+        ]
       },
       {
         "id": "FR-M5-01.sweep-stop-after-three",
@@ -88,7 +98,12 @@
       {
         "id": "FR-M5-01.sweep-first-error-ingest",
         "text": "Trong một lượt quét, khi `settle` thư trước lỗi rồi thu nhận (`ingest`) thư sau ném lỗi thì vẫn giữ mã lỗi đầu tiên `MAILBOX_SETTLE_FAILED` (không bị ghi đè thành `MAIL_INGEST_FAILED`)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/mail-source-equivalence.test.ts",
+            "title": "T376-72 a mail that cannot be stored does not replace the first error of the scan"
+          }
+        ]
       },
       {
         "id": "FR-M5-01.sweep-interval",
@@ -163,7 +178,12 @@
       {
         "id": "FR-M5-01.stop-safe-failed-again",
         "text": "Lần chạy sau nguồn đưa lại thư `LOI`, `THAT_BAI`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/mail-source-equivalence.test.ts",
+            "title": "T376-73 the next run gets the mails that ended as LOI or THAT_BAI again, and stores them"
+          }
+        ]
       },
       {
         "id": "FR-M5-01.resume",
@@ -206,7 +226,12 @@
       {
         "id": "FR-M5-02.metadata-auth-distinct",
         "text": "Lưu `auth_result` vào CSDL với ba giá trị `spf`, `dkim`, `dmarc` khác nhau để phát hiện lỗi tráo cột",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-storage-fields.e2e.test.ts",
+            "title": "T376-74 the results of spf, dkim and dmarc are stored each in its own place"
+          }
+        ]
       },
       {
         "id": "FR-M5-02.no-duplicate",
@@ -287,7 +312,12 @@
       {
         "id": "FR-M5-02.reprocess-api-no-extra-row",
         "text": "Chạy lại qua API `POST /emails/:id/reprocess` không tạo thêm dòng mới trong bảng `email_message`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-storage-fields.e2e.test.ts",
+            "title": "T376-75 processing a mail again through the API adds no row"
+          }
+        ]
       },
       {
         "id": "FR-M5-02.no-secret-fields",
@@ -640,7 +670,12 @@
       {
         "id": "FR-M5-02.read-session-source",
         "text": "Phiên bị thu hồi hoặc hết hạn sau bước kiểm quyền trên `GET /emails/:id` (ID thư có thật), `GET /emails/:id/source`, `GET /emails/queue`, `GET /emails/reviews/summary` và `GET /emails/templates/:id` (ID mẫu có thật); cùng phiên hết hạn trên `GET /emails/queue/alert`, `GET /emails/reviews` trả `401`, không kèm dữ liệu",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-read-session-more.e2e.test.ts",
+            "title": "T376-76 a session that is %s after the guards gets 401 and no data: %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-02.audit-scope",
@@ -695,7 +730,12 @@
       {
         "id": "FR-M5-02.audit-mask-mail-old",
         "text": "Sửa `fault_description` từ giá trị có thật sang giá trị khác ghi nhật ký che `***` ở cả giá trị cũ và mới",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-storage-fields.e2e.test.ts",
+            "title": "T376-77 the log hides the old and the new description of a mail"
+          }
+        ]
       },
       {
         "id": "FR-M5-02.audit-mask-equipment",
@@ -724,7 +764,12 @@
       {
         "id": "FR-M5-02.audit-mask-review-hash-old",
         "text": "Lưu lại `email_review` khi `reading_hash` đổi từ giá trị cũ sang giá trị mới ghi nhật ký che `***` ở cả hai phía",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-storage-fields.e2e.test.ts",
+            "title": "T376-78 the log hides the old and the new hash of a review"
+          }
+        ]
       },
       {
         "id": "FR-M5-02.audit-mask-template",
@@ -798,17 +843,32 @@
       {
         "id": "FR-M5-03.order-reply-system",
         "text": "Thư trả lời gửi từ địa chỉ của VPM ghi `RE_FW`, không ghi `VONG_LAP`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "packages/email-parser/test/source-filter-order.test.ts",
+            "title": "T376-79 a reply from an address of VPM is RE_FW, known by its %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-03.order-sender-auto",
         "text": "Thư ngoài danh sách có `Auto-Submitted` hoặc `X-Autoreply` ghi `NGUOI_GUI_LA`, không ghi `VONG_LAP`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "packages/email-parser/test/source-filter-order.test.ts",
+            "title": "T376-80 an automatic mail from outside the list is NGUOI_GUI_LA: %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-03.order-loop-dmarc",
         "text": "Thư có dấu hiệu tự động hoặc tiêu đề iService mà không đạt DMARC ghi `VONG_LAP`, không ghi `XAC_THUC_THAT_BAI`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "packages/email-parser/test/source-filter-order.test.ts",
+            "title": "T376-81 a loop that also fails DMARC is VONG_LAP: %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-03.sender",
@@ -831,7 +891,12 @@
       {
         "id": "FR-M5-03.sender-near",
         "text": "Địa chỉ gần giống địa chỉ trong danh sách (thêm chữ trước, thêm đuôi tên miền) cho `NGUOI_GUI_LA`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "packages/email-parser/test/source-filter-order.test.ts",
+            "title": "T376-82 is NGUOI_GUI_LA: %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-03.dmarc",
@@ -924,7 +989,16 @@
       {
         "id": "FR-M5-03.loop-boundaries",
         "text": "Biên tiêu đề vòng lặp (11 chữ số không bị loại; từ 12 chữ số trở lên gồm cả chữ số thứ 13 vẫn khớp theo biểu thức hiện hành) và giá trị `Auto-Submitted` khác `no` ngoài `auto-generated` (như `auto-replied`) cũng cho `VONG_LAP`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "packages/email-parser/test/source-filter-order.test.ts",
+            "title": "T376-83 number of digits in the subject: %s"
+          },
+          {
+            "file": "packages/email-parser/test/source-filter-order.test.ts",
+            "title": "T376-83 value of Auto-Submitted: %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-03.iservice-sender",
@@ -967,7 +1041,12 @@
       {
         "id": "FR-M5-04.golden-db-metadata",
         "text": "Luồng xử lý có CSDL (`email-golden`) đối chiếu thêm `sender`, `auth_result` (70 thư), hai trường `parsed.subject_ok`, `parsed.has_field_table` (67 thư) với `expected.json`, kiểm `lifecycle` và `parsed` đều `null` trên 3 thư `BO_QUA`, và so cột `equipment_id` với kỳ vọng độc lập theo `terminal_no` thay vì chỉ so tự khớp với `parsed.enrich`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-golden.test.ts",
+            "title": "T376-85: the sender, the results of the checks, two fields and the device match expected.json"
+          }
+        ]
       },
       {
         "id": "FR-M5-04.template-version",
@@ -1010,7 +1089,12 @@
       {
         "id": "FR-M5-04.template-version-column-db",
         "text": "Trong luồng xử lý có CSDL (`EmailProcessService`), đổi tên một cột của mẫu sang tên mới khác mặc định rồi phân tích thư có bảng dùng tên cột mới và đọc lại giá trị trường tương ứng trong `parsed`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-template-fields.e2e.test.ts",
+            "title": "T376-86 a renamed column of the template is read from the table of the next mail"
+          }
+        ]
       },
       {
         "id": "FR-M5-04.template-audit",
@@ -1039,7 +1123,20 @@
       {
         "id": "FR-M5-04.template-audit-values",
         "text": "Nhật ký `email_template` có đúng giá trị cũ, mới khi tạo mẫu, khi sửa các tên cột còn lại ngoài `terminal_no`, và khi sửa hai tùy chọn (bắt buộc DMARC, cửa sổ lặp)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-template-fields.e2e.test.ts",
+            "title": "T376-87 holds every value of a new template, and no old value"
+          },
+          {
+            "file": "apps/api/test/m5/email-template-fields.e2e.test.ts",
+            "title": "T376-87 holds the old and the new name of the column %s"
+          },
+          {
+            "file": "apps/api/test/m5/email-template-fields.e2e.test.ts",
+            "title": "T376-87 holds the old and the new value of the option %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-04.template-sender-taken",
@@ -1058,7 +1155,12 @@
       {
         "id": "FR-M5-04.template-sender-taken-other-unchanged",
         "text": "Khi tạo hoặc sửa bị `422 EMAIL_SENDER_TAKEN`, đọc lại mẫu đang sở hữu địa chỉ người gửi xác nhận mọi trường không đổi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-template-fields.e2e.test.ts",
+            "title": "T376-88 the template that holds the sender stays as it was after EMAIL_SENDER_TAKEN: %s"
+          }
+        ]
       },
       {
         "id": "FR-M5-04.template-stale",
@@ -1239,7 +1341,12 @@
       {
         "id": "FR-M5-04.intro-fallback-cdm",
         "text": "Câu mở đầu dạng (c) đọc được với tiền tố `CDM`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "packages/email-parser/test/intro-cdm.test.ts",
+            "title": "T376-89 reads an intro that starts with CDM, as a line and in a layout table"
+          }
+        ]
       },
       {
         "id": "FR-M5-04.review-rules",
@@ -1270,7 +1377,12 @@
       {
         "id": "FR-M5-04.review-rules-customer",
         "text": "Luật loại lỗi cần duyệt lấy theo cấu hình của khách hàng: đổi luật ở cấu hình thì thư xử lý sau theo luật mới",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-template-fields.e2e.test.ts",
+            "title": "T376-90 the faults to review follow the rules of the customer, from the change on"
+          }
+        ]
       },
       {
         "id": "FR-M5-04.terminal-no",
