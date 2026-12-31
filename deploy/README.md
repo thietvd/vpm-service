@@ -279,9 +279,9 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
    OLD_VERSION=''
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
+     git show HEAD:./deploy/compose.yaml | cmp -s - deploy/compose.yaml &&
      export VPM_VERSION="$OLD_VERSION" &&
-     git diff --quiet HEAD -- deploy/compose.yaml &&
-     { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
+     { RUN_COMPOSE=$'\n'$(git show HEAD:./deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
          *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
@@ -290,12 +290,30 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
      docker compose up -d --no-build --wait api
    ```
 
-   Khối chỉ đi tiếp khi `deploy/compose.yaml` trên máy đúng y như trong bản vừa mở, rồi đọc nội dung tệp từ chính bản đó. Tệp có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này mà có đủ bốn dịch vụ kia, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Hai mục dưới dùng cùng cách.
+   Ngay sau `git checkout`, khối so từng byte `deploy/compose.yaml` trên máy với tệp đó trong bản vừa mở, khác thì dừng trước mọi lệnh `docker`. Đúng bản rồi thì khối đọc nội dung từ chính bản đó. Tệp có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này mà có đủ bốn dịch vụ kia, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Hai mục dưới dùng cùng cách.
 
-   Khối dừng ở đó mà không có dòng lỗi nào thì `api` chưa chạy. Xem `git diff HEAD -- deploy/compose.yaml`:
+   Khối dừng mà không có dòng lỗi nào, hoặc `git` báo lỗi ở `deploy/compose.yaml`, thì `api` chưa chạy. Xem lý do bằng lệnh dưới đây. Lệnh chỉ nói hai tệp có khác nhau không, không in nội dung:
 
-   - Có in ra: tệp trên máy đã bị sửa. Chép phần sửa ra chỗ khác nếu còn cần, trả tệp về đúng bản bằng `git restore --source=HEAD --staged --worktree deploy/compose.yaml`, rồi chạy lại khối.
-   - Không in gì: bản đó thiếu dịch vụ. Dừng, hỏi người phụ trách.
+   ```bash
+   git show HEAD:./deploy/compose.yaml | cmp - deploy/compose.yaml
+   ```
+
+   - Có dòng `fatal:`: đang đứng sai thư mục, hoặc bản đó không có tệp này. Về thư mục gốc của kho rồi chạy lại khối. Vẫn vậy thì dừng, hỏi người phụ trách.
+   - Không in gì: tệp đúng bản, nhưng bản đó thiếu dịch vụ. Dừng, hỏi người phụ trách.
+   - In dòng khác: tệp trên máy đã bị sửa hoặc bị xóa. Chạy khối dưới đây để cất rồi trả tệp về đúng bản, sau đó chạy lại khối phục hồi:
+
+     ```bash
+     KEEP=$(mktemp -d ~/compose-lech.XXXXXX) &&
+       git show :./deploy/compose.yaml >"$KEEP/index.yaml" &&
+       { [ ! -e deploy/compose.yaml ] || cp deploy/compose.yaml "$KEEP/dia.yaml"; } &&
+       echo "Đã cất ở $KEEP" &&
+       git update-index --no-assume-unchanged deploy/compose.yaml &&
+       git update-index --no-skip-worktree deploy/compose.yaml &&
+       git restore --staged deploy/compose.yaml &&
+       git restore deploy/compose.yaml
+     ```
+
+     `dia.yaml` là tệp đang nằm trên máy, `index.yaml` là bản đã `git add` (chưa `git add` lần nào thì là bản gốc). Chưa thấy dòng `Đã cất ở` thì tệp chưa bị đụng tới: hỏi người phụ trách. Hai bản này có thể có mật khẩu: không gửi đi, không cần nữa thì xóa.
 
 3. **Làm mục "Kiểm tài khoản trước khi mở `web`".** Đã mở `web` ở bản mới thì luôn phải làm, dù mã thoát là 0 hay 3. Chưa mở `web` ở bản mới cũng chỉ được bỏ qua khi đủ cả ba điều ở đầu mục "Kiểm tài khoản trước khi mở `web`"; bỏ qua được mà script báo không còn quản trị nào thì vẫn làm bước 1 của mục đó.
 
@@ -366,9 +384,9 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
    OLD_VERSION=''
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
+     git show HEAD:./deploy/compose.yaml | cmp -s - deploy/compose.yaml &&
      export VPM_VERSION="$OLD_VERSION" &&
-     git diff --quiet HEAD -- deploy/compose.yaml &&
-     { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
+     { RUN_COMPOSE=$'\n'$(git show HEAD:./deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
          *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
@@ -570,11 +588,11 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
    RUN_COMMIT=''
    : "${RUN_COMMIT:?}" &&
      git checkout "$RUN_COMMIT" &&
+     git show HEAD:./deploy/compose.yaml | cmp -s - deploy/compose.yaml &&
      VPM_VERSION=$(git rev-parse --short HEAD) &&
      export VPM_VERSION &&
      docker compose build &&
-     git diff --quiet HEAD -- deploy/compose.yaml &&
-     { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
+     { RUN_COMPOSE=$'\n'$(git show HEAD:./deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
          *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
