@@ -252,7 +252,13 @@ for name in "${leftover_list[@]}"; do
   sql postgres postgres "drop database if exists $name with (force)" ||
     fail 'không xóa được CSDL tạm còn sót'
 done
-sql postgres postgres "create database $temp owner vpm template template0" || fail 'không tạo được CSDL tạm'
+# Vai trò `vpm_app` nối bằng quyền của `PUBLIC`: thu quyền đó để không ai ghi vào CSDL tạm giữa lúc nạp xong và lúc
+# chặn hẳn. `vpm` là chủ nên vẫn nạp được. Tạo với giới hạn 0 để không ai kịp nối trước khi thu.
+sql postgres postgres "create database $temp owner vpm template template0 connection limit 0" ||
+  fail 'không tạo được CSDL tạm'
+sql postgres postgres "
+  revoke connect on database $temp from public;
+  alter database $temp connection limit -1" || fail 'không chặn được vai trò khác nối vào CSDL tạm'
 oid=$(value vpm postgres "select oid from pg_database where datname = '$temp'") ||
   fail 'không đọc được OID của CSDL tạm'
 [[ $oid =~ ^[0-9]+$ ]] || fail 'không đọc được OID của CSDL tạm'
@@ -560,6 +566,7 @@ sql postgres postgres "
       raise exception 'new database is not owned by postgres';
     end if;
   end \$\$;
+  grant connect on database vpm to public;
   alter database vpm owner to vpm;
   alter database vpm connection limit $limit" || fail 'không đổi được tên CSDL'
 phase=XONG
