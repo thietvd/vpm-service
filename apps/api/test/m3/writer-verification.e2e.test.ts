@@ -1,8 +1,9 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafeEqual } from '../../../web/test/helpers/safe-expect.js';
 import * as cryptoModule from '../../src/common/crypto.js';
+import { extractRows } from '../../src/db/pg-utils.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import {
   rolePermissions,
@@ -19,7 +20,13 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
-import { errorOf, errorWithoutDetails, versionOf } from '../helpers/record-version.js';
+import {
+  errorOf,
+  errorWithoutDetails,
+  sendJson,
+  versionOf,
+  type ApiResult,
+} from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -41,6 +48,33 @@ import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 
 const BIOS_VALUE_BASE = ['bios', 'test', '1'].join('-');
 const BIOS_VALUE_NEW = ['bios', 'test', '2'].join('-');
+
+const BLOCKED_POLL_INTERVAL_MS = 10;
+const BLOCKED_POLL_TIMEOUT_MS = 4000;
+
+/** Số tiến trình khác nhau đang cùng chờ `blockerPid`; dừng khi đủ `wanted`, `isDone` hoặc hết hạn. */
+async function waitForBlockedBackends(
+  db: TestApp['db'],
+  blockerPid: number,
+  wanted: number,
+  isDone: () => boolean,
+): Promise<number> {
+  const deadline = Date.now() + BLOCKED_POLL_TIMEOUT_MS;
+  let blocked = 0;
+  while (blocked < wanted && !isDone() && Date.now() < deadline) {
+    const res = await db.execute<{ blocked: number }>(sql`
+      SELECT COUNT(DISTINCT pid)::int AS blocked
+      FROM pg_locks
+      WHERE NOT granted
+        AND ${blockerPid} = ANY(pg_blocking_pids(pid))
+    `);
+    blocked = Number(extractRows<{ blocked: number }>(res)[0]?.blocked ?? 0);
+    if (blocked < wanted) {
+      await new Promise<void>((resolve) => setTimeout(resolve, BLOCKED_POLL_INTERVAL_MS));
+    }
+  }
+  return blocked;
+}
 
 describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
   let testApp: TestApp;
@@ -722,6 +756,137 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         links.map((r) => r.contact_id),
         [...targets[winnerIdx]!],
         'stored equipment_contact links must match the winning concurrent PUT',
+      );
+    });
+
+    it('T376-69: two sessions sending POST /equipment with the same serial_no at once give one 201 and one 409 CONFLICT, and only the winner is stored', async () => {
+      const server = testApp.app.getHttpServer();
+      const serialNo = 'SN-M3-T376-69';
+      const machinesWithSerial = () =>
+        testApp.db.select().from(equipment).where(eq(equipment.serial_no, serialNo));
+      const callers = [
+        { user: adminUser, model: 'T69 admin model', terminal_no: 'TML-T69-ADMIN' },
+        { user: m3Writer, model: 'T69 writer model', terminal_no: 'TML-T69-WRITER' },
+      ] as const;
+      const sessions = [
+        await loginFresh(testApp.db, server, adminUser.username, adminUser.password),
+        await loginFresh(testApp.db, server, m3Writer.username, m3Writer.password),
+      ] as const;
+      const otherMachinesBefore = await testApp.db
+        .select()
+        .from(equipment)
+        .orderBy(asc(equipment.id));
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      // Giao dịch riêng chèn trước cùng serial_no mà chưa commit: cả hai POST phải đứng chờ nó.
+      const blockerPid = Promise.withResolvers<number>();
+      const release = Promise.withResolvers<void>();
+      const blocker = testApp.db
+        .transaction(async (tx) => {
+          await tx.insert(equipment).values({
+            serial_no: serialNo,
+            equipment_type: 'I60XL',
+            model: 'T69 blocker model',
+            customer_id: customerId,
+            station_id: hnStationId,
+          });
+          blockerPid.resolve(await getBackendPid(tx));
+          await awaitWithTimeout(release.promise, 6000, 'Blocker release');
+          tx.rollback();
+        })
+        .catch((err: unknown) => {
+          blockerPid.reject(err);
+        });
+
+      let finishedPosts = 0;
+      let posts: Array<Promise<ApiResult>> = [];
+      let results: ApiResult[];
+      try {
+        const pid = await awaitWithTimeout(blockerPid.promise, 4000, 'Blocker insert');
+        posts = callers.map((caller, i) =>
+          sendJson(server, sessions[i]!, 'post', '/equipment', {
+            serial_no: serialNo,
+            equipment_type: 'I60XL',
+            model: caller.model,
+            terminal_no: caller.terminal_no,
+            customer_id: customerId,
+            station_id: hnStationId,
+          }).finally(() => {
+            finishedPosts += 1;
+          }),
+        );
+        for (const post of posts) {
+          post.catch(() => undefined);
+        }
+        expect(await waitForBlockedBackends(testApp.db, pid, 2, () => finishedPosts > 0)).toBe(2);
+        expect(finishedPosts).toBe(0);
+        release.resolve();
+        await blocker;
+        results = await Promise.all(posts);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([blocker, ...posts]);
+      }
+
+      expect(results.map((res) => res.status).sort()).toEqual([201, 409]);
+      const winnerIndex = results.findIndex((res) => res.status === 201);
+      const winner = callers[winnerIndex]!;
+      const loserResult = results[1 - winnerIndex]!;
+      expectSafeEqual(
+        errorOf(loserResult),
+        { status: 409, code: 'CONFLICT', details: 'other', currentVersion: undefined },
+        'the losing POST must return 409 CONFLICT',
+      );
+      expectSafeEqual(
+        (loserResult.body as { details?: unknown }).details,
+        { field: 'serial_no' },
+        'the losing POST must name only the serial_no field',
+      );
+
+      const stored = await machinesWithSerial();
+      expect(stored.length).toBe(1);
+      const machine = stored[0]!;
+      expectSafeEqual(
+        {
+          id: machine.id,
+          model: machine.model,
+          terminal_no: machine.terminal_no,
+          created_by: machine.created_by,
+          version: machine.version,
+        },
+        {
+          id: (results[winnerIndex]!.body as { id: number }).id,
+          model: winner.model,
+          terminal_no: winner.terminal_no,
+          created_by: winner.user.id,
+          version: 1,
+        },
+        'the only stored machine must be the one sent by the winner',
+      );
+      expectSafeEqual(
+        await testApp.db
+          .select()
+          .from(equipment)
+          .where(ne(equipment.serial_no, serialNo))
+          .orderBy(asc(equipment.id)),
+        otherMachinesBefore,
+        'the other machines must stay unchanged',
+      );
+
+      const auditRows = await getAuditRowsAfter(testApp.db, auditBefore);
+      expectSafeEqual(
+        auditRows
+          .map((row) => [row.entity, row.entity_id, row.user_id, row.field, row.new_value])
+          .sort((a, b) => (String(a[3]) < String(b[3]) ? -1 : 1)),
+        [
+          ['customer_id', String(customerId)],
+          ['equipment_type', 'I60XL'],
+          ['model', winner.model],
+          ['serial_no', serialNo],
+          ['station_id', String(hnStationId)],
+          ['terminal_no', winner.terminal_no],
+        ].map(([field, value]) => ['equipment', String(machine.id), winner.user.id, field, value]),
+        'only the winner may write audit rows, with exactly the stored values',
       );
     });
   });
