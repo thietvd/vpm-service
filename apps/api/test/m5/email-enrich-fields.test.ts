@@ -279,7 +279,10 @@ describe(
     };
 
     const rowOf = async (id: number): Promise<EmailMessageRow> => {
-      const [row] = await testDb.db.select().from(emailMessages).where(eq(emailMessages.id, id));
+      const [row] = await awaitSensitiveDb(
+        'read email_message',
+        testDb.db.select().from(emailMessages).where(eq(emailMessages.id, id)),
+      );
       return row!;
     };
 
@@ -299,10 +302,13 @@ describe(
           .values({ customer_id: customerId, gender: 'MALE', ...person })
           .returning({ id: contacts.id }),
       );
-      await testDb.db.insert(equipmentContacts).values({
-        equipment_id: deviceId,
-        contact_id: row!.id,
-      });
+      await awaitSensitiveDb(
+        'link equipment_contact',
+        testDb.db.insert(equipmentContacts).values({
+          equipment_id: deviceId,
+          contact_id: row!.id,
+        }),
+      );
       return row!.id;
     };
 

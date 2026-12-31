@@ -175,10 +175,17 @@ describe(
       return row!.id;
     };
 
-    const allMailsSnapshot = () => db.select().from(emailMessages).orderBy(asc(emailMessages.id));
+    const allMailsSnapshot = () =>
+      awaitSensitiveDb(
+        'snapshot email_message',
+        db.select().from(emailMessages).orderBy(asc(emailMessages.id)),
+      );
 
     const rowOf = async (id: number): Promise<EmailMessageRow> => {
-      const [row] = await db.select().from(emailMessages).where(eq(emailMessages.id, id));
+      const [row] = await awaitSensitiveDb(
+        'read email_message',
+        db.select().from(emailMessages).where(eq(emailMessages.id, id)),
+      );
       return row!;
     };
 

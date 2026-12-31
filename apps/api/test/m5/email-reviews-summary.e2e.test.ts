@@ -291,26 +291,32 @@ describe(
       const now = new Date('2026-12-09T04:00:00Z');
 
       const seedBatch = async (day: string, total: number, wrongCount: number) => {
-        const mailRows = await db
-          .insert(emailMessages)
-          .values(
-            Array.from({ length: total }, () =>
-              reviewMailValues(specOf({ receivedAt: `${day}T10:00:00+07:00` })),
-            ),
-          )
-          .returning({ id: emailMessages.id });
-        await db.insert(emailReviews).values(
-          mailRows.map(({ id }, index) => ({
-            email_id: id,
-            reading_hash: hash,
-            correct: index < wrongCount ? answers('tower') : answers(),
-            note: null,
-            version: 1,
-            reviewed_by: reviewer.id,
-            reviewed_at: now,
-            created_at: now,
-            updated_at: now,
-          })),
+        const mailRows = await awaitSensitiveDb(
+          'insert review batch mails',
+          db
+            .insert(emailMessages)
+            .values(
+              Array.from({ length: total }, () =>
+                reviewMailValues(specOf({ receivedAt: `${day}T10:00:00+07:00` })),
+              ),
+            )
+            .returning({ id: emailMessages.id }),
+        );
+        await awaitSensitiveDb(
+          'insert review batch rows',
+          db.insert(emailReviews).values(
+            mailRows.map(({ id }, index) => ({
+              email_id: id,
+              reading_hash: hash,
+              correct: index < wrongCount ? answers('tower') : answers(),
+              note: null,
+              version: 1,
+              reviewed_by: reviewer.id,
+              reviewed_at: now,
+              created_at: now,
+              updated_at: now,
+            })),
+          ),
         );
       };
 
@@ -427,33 +433,32 @@ describe(
 
       // Pin reviewed_at to a fixed earlier timestamp so any overwrite with now() is detected.
       const fixedReviewedAt = new Date('2026-12-09T02:00:00.000Z');
-      await db
-        .update(emailReviews)
-        .set({ reviewed_at: fixedReviewedAt, updated_at: fixedReviewedAt })
-        .where(eq(emailReviews.email_id, targetId));
+      await awaitSensitiveDb(
+        'pin email_review reviewed_at',
+        db
+          .update(emailReviews)
+          .set({ reviewed_at: fixedReviewedAt, updated_at: fixedReviewedAt })
+          .where(eq(emailReviews.email_id, targetId)),
+      );
 
-      const [targetRowBefore] = await db
-        .select()
-        .from(emailReviews)
-        .where(eq(emailReviews.email_id, targetId));
-      const [decoyRowBefore] = await db
-        .select()
-        .from(emailReviews)
-        .where(eq(emailReviews.email_id, decoyId));
+      const reviewRowOf = async (emailId: number) => {
+        const [row] = await awaitSensitiveDb(
+          'read email_review',
+          db.select().from(emailReviews).where(eq(emailReviews.email_id, emailId)),
+        );
+        return row;
+      };
+
+      const targetRowBefore = await reviewRowOf(targetId);
+      const decoyRowBefore = await reviewRowOf(decoyId);
       const doneBefore = await listOf('2026-12-09', 'DONE');
       const targetItemBefore = doneBefore.items.find((x) => x.email.id === targetId)!;
 
       // Reprocess targetId: produces the exact same reading.
       await awaitSensitiveDb('reprocess target mail', processor.process(targetId));
 
-      const [targetRowAfter] = await db
-        .select()
-        .from(emailReviews)
-        .where(eq(emailReviews.email_id, targetId));
-      const [decoyRowAfter] = await db
-        .select()
-        .from(emailReviews)
-        .where(eq(emailReviews.email_id, decoyId));
+      const targetRowAfter = await reviewRowOf(targetId);
+      const decoyRowAfter = await reviewRowOf(decoyId);
 
       expectSafe(targetRowAfter !== undefined, 'T376-105: review row must not be deleted');
       expectSafe(

@@ -133,10 +133,17 @@ describe('Email template rerun on MOI and 366-day boundary (#376)', { timeout: 3
       `),
     ).map(({ id }) => id);
 
-  const allMailsSnapshot = () => db.select().from(emailMessages).orderBy(asc(emailMessages.id));
+  const allMailsSnapshot = () =>
+    awaitSensitiveDb(
+      'snapshot email_message',
+      db.select().from(emailMessages).orderBy(asc(emailMessages.id)),
+    );
 
   const templateRowOf = async (id: number) => {
-    const [row] = await db.select().from(emailTemplates).where(eq(emailTemplates.id, id));
+    const [row] = await awaitSensitiveDb(
+      'read email_template',
+      db.select().from(emailTemplates).where(eq(emailTemplates.id, id)),
+    );
     return row!;
   };
 

@@ -176,7 +176,10 @@ describe('M5 TMS step matching and late assignment (#376)', { timeout: 30_000 },
   };
 
   const rowOf = async (id: number): Promise<EmailMessageRow> => {
-    const [row] = await testDb.db.select().from(emailMessages).where(eq(emailMessages.id, id));
+    const [row] = await awaitSensitiveDb(
+      'read email_message',
+      testDb.db.select().from(emailMessages).where(eq(emailMessages.id, id)),
+    );
     return row!;
   };
 

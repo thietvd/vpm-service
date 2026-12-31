@@ -159,7 +159,10 @@ describe(
     };
 
     const rowOf = async (id: number): Promise<EmailMessageRow> => {
-      const [row] = await testDb.db.select().from(emailMessages).where(eq(emailMessages.id, id));
+      const [row] = await awaitSensitiveDb(
+        'read email_message',
+        testDb.db.select().from(emailMessages).where(eq(emailMessages.id, id)),
+      );
       return row!;
     };
 
@@ -251,10 +254,13 @@ describe(
 
       // Even if the TMS_KHONG_KHOP row carries the device's equipment_id in DB, refreshRepeats must
       // still exclude it solely because its lifecycle is TMS_KHONG_KHOP.
-      await testDb.db
-        .update(emailMessages)
-        .set({ equipment_id: devUnmatched.id })
-        .where(eq(emailMessages.id, unmatchedStepId));
+      await awaitSensitiveDb(
+        'update email_message equipment',
+        testDb.db
+          .update(emailMessages)
+          .set({ equipment_id: devUnmatched.id })
+          .where(eq(emailMessages.id, unmatchedStepId)),
+      );
       await awaitSensitiveDb(
         'reprocess after equipment_id set',
         processor.process(afterUnmatchedId),
