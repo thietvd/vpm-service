@@ -454,8 +454,10 @@ describe(
       const doneBefore = await listOf('2026-12-09', 'DONE');
       const targetItemBefore = doneBefore.items.find((x) => x.email.id === targetId)!;
 
-      // Reprocess targetId: produces the exact same reading.
-      await awaitSensitiveDb('reprocess target mail', processor.process(targetId));
+      // Reprocess targetId: produces the exact same reading and must actually write (return true).
+      expect(await awaitSensitiveDb('reprocess target mail', processor.process(targetId))).toBe(
+        true,
+      );
 
       const targetRowAfter = await reviewRowOf(targetId);
       const decoyRowAfter = await reviewRowOf(decoyId);
