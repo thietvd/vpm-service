@@ -223,7 +223,7 @@ function assertBaseIsLatest(
   if (baseId !== latest.id || baseVersion !== latest.version) {
     throw new ApiError(
       409,
-      'CONFLICT',
+      'STALE_VERSION',
       'Work calendar version does not match latest version',
       { current_version: latest.version },
     );
@@ -625,7 +625,7 @@ export class CalendarsService {
           .returning();
       } catch (err) {
         if (isCalendarScopeConflict(err)) {
-          throw new ApiError(409, 'CONFLICT', 'Work calendar was modified concurrently');
+          throw new ApiError(409, 'STALE_VERSION', 'Work calendar was modified concurrently');
         }
         throw err;
       }
