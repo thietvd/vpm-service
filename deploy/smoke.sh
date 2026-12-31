@@ -2088,7 +2088,6 @@ check T12-14b 'điền được khối chạy api ở mục Phục hồi vì s�
   fill_block 'Phục hồi vì sự cố' 3 "$TMP/chay-api.sh" OLD=ma-cu OLD_VERSION="${VPM_VERSION:-local}"
 check T12-14b 'chạy nguyên khối đó: migrate xong' \
   exits 0 'Database ready' with_tool gia-git run_block "$TMP/chay-api.sh"
-quiet sql_admin "grant delete on audit_log to public"
 check T12-14b 'khối đó không in bí mật' no_secret "$TMP/exits.log"
 check_app_role T12-14b
 same T12-14b 'xong khối thì api đang chạy và khỏe' 'running healthy' "$(state_of api)"

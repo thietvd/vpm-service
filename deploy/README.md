@@ -600,7 +600,6 @@ docker compose exec -T postgres psql -U postgres -d postgres --no-psqlrc -v ON_E
 \getenv app_db_password APP_DB_PASSWORD
 set log_min_error_statement = panic;
 create role vpm_app login nosuperuser nocreatedb nocreaterole noreplication password :'app_db_password';
-select :'app_db_password';
 SQL
 ```
 
