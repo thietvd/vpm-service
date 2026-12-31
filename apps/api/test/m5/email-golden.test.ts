@@ -267,6 +267,53 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
     expect(counts).toEqual({ DA_PHAN_TICH: 62, HANG_DOI_TAY: 5, BO_QUA: 3 });
   });
 
+  it('T376-85: the sender, the results of the checks, two fields and the device match expected.json', async () => {
+    // From the devices themselves, not from what the pipeline found.
+    const devices = await awaitSensitiveDb(
+      'read the devices',
+      testDb.db.select({ id: equipment.id, terminal: equipment.terminal_no }).from(equipment),
+    );
+    const deviceOf = new Map(devices.map(({ id, terminal }) => [terminal, id]));
+    expectSafe(deviceOf.size === devices.length, 'T376-85: a terminal has two devices');
+
+    const byFile = new Map(first.map((row) => [fileOf(row), row]));
+    const wrong: string[] = [];
+    const compared = { mails: 0, read: 0, skipped: 0, withDevice: 0 };
+    for (const e of expected) {
+      const row = byFile.get(e.file)!;
+      const check = (field: string, isRight: boolean) => {
+        if (!isRight) {
+          wrong.push(`${e.file}.${field}`);
+        }
+      };
+      compared.mails += 1;
+      check('sender', typeof e['sender'] === 'string' && row.sender === e['sender']);
+      const auth = e['auth'] as { spf: string; dkim: string; dmarc: string };
+      check(
+        'auth_result',
+        isDeepStrictEqual(row.auth_result, { spf: auth.spf, dkim: auth.dkim, dmarc: auth.dmarc }),
+      );
+      if (e['filter_action'] === 'BO_QUA') {
+        compared.skipped += 1;
+        check('parsed', row.parsed === null);
+        check('lifecycle', row.lifecycle === null);
+        check('equipment_id', row.equipment_id === null);
+        continue;
+      }
+      compared.read += 1;
+      check('subject_ok', row.parsed?.subject_ok === e['subject_ok']);
+      check('has_field_table', row.parsed?.has_field_table === e['has_field_table']);
+      // Only a mail that assigns the work looks for a device.
+      const isAssignment = e['step'] === 'Assigned' || e['step'] === 'In Progress';
+      const device = isAssignment ? deviceOf.get(e['terminal_no'] as string) : null;
+      check('equipment_id', device !== undefined && row.equipment_id === device);
+      compared.withDevice += typeof device === 'number' ? 1 : 0;
+    }
+    // Only file and field names, never a value.
+    expect(wrong).toEqual([]);
+    expect(compared).toEqual({ mails: 70, read: 67, skipped: 3, withDevice: 50 });
+  });
+
   it('T08-02: processing all of them again changes nothing', async () => {
     expect(first.filter((row) => row.parsed?.repeat.repeat).length).toBe(2);
     await processAllAgain(first.map((row) => row.id));
