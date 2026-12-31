@@ -3,13 +3,14 @@ import {
   hashKey,
   useQuery,
   useQueryClient,
+  type Query,
   type UseQueryResult,
 } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
 import { useInsertionEffect, useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
-import { handOverRead, readDenial } from './read-denials';
+import { readDenial } from './read-denials';
 
 class StaleScopeAbortError extends DOMException {
   constructor() {
@@ -24,6 +25,25 @@ export interface ForbiddenHandler {
   handle: (error: ApiRequestError, mark: number) => void;
 }
 
+/** Điều kiện và cách đọc của một nơi, gắn vào `meta` của observer nơi đó. */
+interface ScopedRead {
+  canRead: () => boolean;
+  queryFn: (signal: AbortSignal) => Promise<unknown>;
+  onForbidden: ForbiddenHandler | undefined;
+}
+
+/**
+ * Các nơi dùng `useScopedQuery` đang xem truy vấn mà lúc này đủ điều kiện đọc. TanStack dùng chung một lượt
+ * đọc cho mọi nơi cùng khóa và chạy nó bằng tùy chọn của một nơi bất kỳ, nên phải hỏi mọi nơi, không chỉ nơi
+ * đó.
+ */
+function findReads(query: Query | undefined): { read: ScopedRead; isEnabled: boolean }[] {
+  return (query?.observers ?? []).flatMap(({ options }) => {
+    const read = options.meta?.scopedRead as ScopedRead | undefined;
+    return read?.canRead() === true ? [{ read, isEnabled: options.enabled !== false }] : [];
+  });
+}
+
 export interface UseScopedQueryOptions<T> {
   queryKey: readonly unknown[];
   ready: boolean;
@@ -36,6 +56,11 @@ export interface UseScopedQueryOptions<T> {
   onForbidden?: ForbiddenHandler | undefined;
 }
 
+/**
+ * Đọc dữ liệu trong phạm vi phiên hiện tại. GET chỉ gửi khi có nơi đang bật và đủ điều kiện, bằng `queryFn`
+ * của chính nơi đó: `refetch()` khi mọi nơi đều tắt thì không gửi gì. Kết quả được nhận khi còn bất kỳ nơi nào
+ * đủ điều kiện, dù nơi gửi đã rời đi.
+ */
 export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResult<T, Error> {
   const queryClient = useQueryClient();
   const { getScopeGeneration, getLiveSession } = useSession();
@@ -56,50 +81,60 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
     return currentReady && isLiveSessionReady(getLiveSession());
   };
 
+  const scopedRead: ScopedRead = {
+    // The ref holds the latest render, so a query left from an older render must also meet the
+    // condition it was created with.
+    canRead: () =>
+      getScopeGeneration() === capturedScope &&
+      (isReadyNow === undefined || isReadyNow()) &&
+      checkReadyNow(),
+    queryFn,
+    onForbidden,
+  };
+
   const defaultRetry = queryClient.defaultQueryOptions({ queryKey }).retry;
 
   return useQuery<T, Error>({
     queryKey,
     queryFn: async ({ signal }) => {
-      const activeQuery = queryClient.getQueryCache().find({ queryKey, exact: true });
-      const assertCurrent = (): void => {
-        // The same Query may already own a replacement fetch after cancellation.
-        if (signal.aborted) {
-          throw new StaleScopeAbortError();
-        }
-        // The ref holds the latest render, so a query left from an older render must also meet the
-        // condition it was created with.
-        if (
-          getScopeGeneration() === capturedScope &&
-          readDenial(queryClient, hashKey(queryKey)) === null &&
-          (isReadyNow === undefined || isReadyNow()) &&
-          checkReadyNow()
-        ) {
-          return;
-        }
-        if (
-          activeQuery !== undefined &&
-          queryClient.getQueryCache().find({ queryKey, exact: true }) === activeQuery
-        ) {
+      const queryHash = hashKey(queryKey);
+      const query = queryClient.getQueryCache().get(queryHash);
+      const drop = (): never => {
+        // Lượt này đã bị hủy thì truy vấn có thể đang chạy lượt khác thay nó, không được đụng tới.
+        if (!signal.aborted) {
           void queryClient.cancelQueries({ queryKey, exact: true });
-          handOverRead(queryClient, activeQuery);
         }
         throw new StaleScopeAbortError();
       };
 
-      assertCurrent();
-      const mark = onForbidden?.mark() ?? 0;
+      const sender = findReads(query).find(({ isEnabled }) => isEnabled)?.read;
+      if (sender === undefined || readDenial(queryClient, queryHash) !== null) {
+        return drop();
+      }
+      const sentScope = getScopeGeneration();
+      const assertCurrent = (): void => {
+        if (
+          getScopeGeneration() !== sentScope ||
+          readDenial(queryClient, queryHash) !== null ||
+          findReads(query).length === 0
+        ) {
+          drop();
+        }
+      };
+
+      const { onForbidden: forbidden } = sender;
+      const mark = forbidden?.mark() ?? 0;
       let result: T;
       try {
-        result = await queryFn(signal);
+        result = (await sender.queryFn(signal)) as T;
       } catch (error) {
         if (
-          onForbidden !== undefined &&
+          forbidden !== undefined &&
           error instanceof ApiRequestError &&
           error.status === 403 &&
-          getScopeGeneration() === capturedScope
+          getScopeGeneration() === sentScope
         ) {
-          onForbidden.handle(error, mark);
+          forbidden.handle(error, mark);
         }
         assertCurrent();
         throw error;
@@ -107,6 +142,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
       assertCurrent();
       return result;
     },
+    meta: { scopedRead },
     retry: (failureCount, error) => {
       if (error instanceof StaleScopeAbortError) {
         return false;

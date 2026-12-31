@@ -28,40 +28,16 @@ interface WatchedKey {
  */
 const watchedKeys = new WeakMap<QueryClient, Map<string, WatchedKey>>();
 
-/** Truy vấn đang được `readAgain` hỏi từng nơi. Nơi tự hủy trong lúc này thì đã có nơi sau được hỏi tiếp. */
-const askingAgain = new WeakSet<Query>();
-
 /**
- * Cho nơi đang bật mà trống và không có lượt đọc nào đọc lại. Lần lượt từng nơi, bằng tùy chọn của chính nơi
- * đó: lượt đang chạy thì dùng chung, chỉ khi nơi trước vừa tự hủy thì nơi sau mới đọc.
+ * Cho truy vấn đang trống và không có lượt đọc nào đọc lại, nếu còn nơi bật. Lượt đọc là chung cho mọi nơi,
+ * `useScopedQuery` tự chọn nơi đủ điều kiện để gửi, nên chỉ cần xin một lần.
  */
 function readAgain(query: Query): void {
   if (query.state.data !== undefined || query.state.fetchStatus !== 'idle') {
     return;
   }
-  askingAgain.add(query);
-  for (const observer of query.observers) {
-    if (observer.options.enabled !== false) {
-      void observer.refetch({ cancelRefetch: false });
-    }
-  }
-  askingAgain.delete(query);
-}
-
-/**
- * Một nơi vừa hủy lượt đọc chung vì chính nó không còn đủ điều kiện. TanStack chạy tiếp lượt treo bằng tùy
- * chọn của nơi áp sau cùng, nên nơi hủy có thể không phải nơi cần đọc: cho các nơi khác đọc bằng điều kiện
- * của chúng. Mỗi nơi được hỏi đúng một lần, nơi không đủ điều kiện dừng trước khi gửi.
- */
-export function handOverRead(queryClient: QueryClient, query: Query): void {
-  if (
-    !askingAgain.has(query) &&
-    query.observers.length > 1 &&
-    queryClient.getQueryCache().get(query.queryHash) === query &&
-    readDenial(queryClient, query.queryHash) === null
-  ) {
-    readAgain(query);
-  }
+  const observer = query.observers.find(({ options }) => options.enabled !== false);
+  void observer?.refetch({ cancelRefetch: false });
 }
 
 /** Lượt đọc còn treo mà không nơi nào bật thì hủy, nếu không có mạng lại là nó tự chạy. */
@@ -124,6 +100,8 @@ function openWhenClosed(queryClient: QueryClient, queryHash: string, watched: Wa
 
 function forgetKey(queryClient: QueryClient, queryHash: string, watched: WatchedKey): void {
   watchedKeys.get(queryClient)?.delete(queryHash);
+  // Việc xin mở đang chờ của bản ghi này bỏ luôn: nơi đến sau có lượt đọc riêng, không được hủy lượt đó.
+  watched.opening = null;
   if (watched.denial !== null || watched.opened !== null) {
     // Chờ hết loạt effect đang chạy: observer của nơi vừa rời có thể chưa chuyển sang khóa mới.
     queueMicrotask(() => settleReads(queryClient, queryHash));

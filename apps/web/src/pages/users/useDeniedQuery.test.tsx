@@ -575,6 +575,40 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
       expect(names()).toEqual(['a', 'a']);
     });
 
+    it.each([
+      ['khóa trống', false, { isReadyNow: false }],
+      ['khóa có bản cũ', true, { isReadyNow: false }],
+      ['khóa trống', false, { isReady: false }],
+      ['khóa có bản cũ', true, { isReady: false }],
+    ])(
+      '%s (có bản cũ: %s), nơi gửi mất điều kiện %o khi GET đang chạy: vẫn ghi từ chối, cả hai trống, 0 GET tới khi thử lại',
+      async (_, isCached, lost) => {
+        const context = setup();
+        const { client, gets, names, senders } = context;
+        const { result, move } = openPair(context, ON_A, ON_A);
+        if (isCached) {
+          await answer(gets, 'bản cũ');
+          expect([result.current.x.data, result.current.y.data]).toEqual(['bản cũ', 'bản cũ']);
+          act(() => void client.refetchQueries({ queryKey: KEY }));
+        }
+        const count = isCached ? 2 : 1;
+        expect(gets.at(-1)!.by).toBe('X');
+        act(() => move({ x: { ...ON_A, ...lost }, y: ON_A }));
+        await deny(client, gets, undefined, status);
+        await settle();
+        const shown = { status, data: undefined };
+        expect(result.current).toMatchObject({ x: shown, y: shown });
+        expect([names().length, denialOf(client)]).toEqual([count, status]);
+        act(() => result.current.y.retry());
+        await settle();
+        expect(names().length).toBe(count + 1);
+        expect(senders().at(-1)).toBe('a do Y');
+        await answer(gets, 'bản mới');
+        expect(result.current.y).toMatchObject({ status: undefined, data: 'bản mới' });
+        expect(names().length).toBe(count + 1);
+      },
+    );
+
     describe.each([
       ['có mạng', false],
       ['mất mạng rồi có lại', true],
@@ -612,12 +646,22 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
         expect(names()).toEqual(isOffline ? ['a'] : ['a', 'a']);
         await setOnline(true);
         expect(names()).toEqual(['a', 'a']);
-        // Nơi không đủ điều kiện lúc gửi thì không được là nơi gửi.
-        if ('isReadyNow' in nextY) expect(senders()).toEqual(['a do X']);
+        expect(senders()).toEqual(['a do X']);
         expect(denialOf(client)).toBeUndefined();
         await answer(gets, 'bản mới');
         expect(result.current.x).toMatchObject({ status: undefined, data: 'bản mới' });
         expect(names()).toEqual(['a', 'a']);
+      });
+
+      it.each([
+        ['X bật mà không đủ điều kiện, Y đủ mà tắt', { queryKey: KEY, isReadyNow: false }, OFF_A],
+        ['X đủ mà tắt, Y bật mà không đủ điều kiện', OFF_A, { queryKey: KEY, isReadyNow: false }],
+      ])('Y thử lại rồi %s: 0 GET', async (_, x, y) => {
+        const { client, senders } = await denyThenRetry(ON_A, ON_A, { x, y }, isOffline);
+        await setOnline(true);
+        expect(senders()).toEqual([]);
+        expect(denialOf(client)).toBeUndefined();
+        expect(client.getQueryState(KEY)?.fetchStatus).toBe('idle');
       });
 
       it('Y thử lại rồi cả hai cùng tắt: 0 GET; X bật lên thì X đọc đúng một GET', async () => {

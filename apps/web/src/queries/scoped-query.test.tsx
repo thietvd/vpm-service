@@ -124,7 +124,6 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
         useScopedQuery({
           queryKey: ['teams', 'listTeams', 10],
           ready: true,
-          enabled: false,
           queryFn: () => {
             clientCalls2 += 1;
             return Promise.resolve(['stale-scope-data']);
@@ -133,11 +132,12 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
       { wrapper: session2.createWrapper(queryClient2) },
     );
 
+    await settle();
+    expect([getFetchStarts2(), clientCalls2]).toEqual([1, 1]);
     session2.bumpScopeGeneration();
     await hook2.result.current.refetch();
-    expect(getFetchStarts2()).toBe(1);
-    expect(clientCalls2).toBe(0);
-    expect(queryClient2.getQueryData(['teams', 'listTeams', 10])).toBeUndefined();
+    expect(getFetchStarts2()).toBe(2);
+    expect(clientCalls2).toBe(1);
   });
 
   it('KC-2d: control case with ready=true starts exactly one fetch, calls client once, and caches data', async () => {
@@ -349,7 +349,6 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
               queryKey,
               ready,
               isReadyNow,
-              enabled: false,
               queryFn: () => {
                 started.resolve();
                 return response.promise;
@@ -359,7 +358,8 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
         },
         { wrapper: session.createWrapper(client) },
       );
-      const pending = result.current.refetch();
+      // Nơi đang bật tự đọc nền khi dựng; `pending` chờ chung lượt đó.
+      const pending = result.current.refetch({ cancelRefetch: false });
       await started.promise;
       await waitFor(() => expectSafe(result.current.isFetching, 'background GET must start'));
       session.setLiveState({ isRevalidating: true });
@@ -599,7 +599,6 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
         useScopedQuery({
           queryKey: ['teams', 'retry'],
           ready: true,
-          enabled: false,
           queryFn: get,
         }),
       { wrapper: session.createWrapper(client) },
@@ -1041,8 +1040,16 @@ describe('khóa đang có bản ghi từ chối', () => {
   });
 });
 
-describe('hai nơi cùng khóa, nơi gửi không còn đủ điều kiện thì nhường cho nơi kia', () => {
+describe('nhiều nơi cùng khóa dùng chung một lượt đọc: chỉ nơi bật và đủ điều kiện được gửi', () => {
   const KEY = ['shared', 'a'];
+  const KEY_B = ['shared', 'b'];
+  type Name = 'x' | 'y';
+  interface Read {
+    key?: string[];
+    ready?: boolean;
+    enabled?: boolean;
+  }
+  type Reads = Partial<Record<Name, Read>>;
 
   afterEach(() => onlineManager.setOnline(true));
 
@@ -1052,28 +1059,37 @@ describe('hai nơi cùng khóa, nơi gửi không còn đủ điều kiện thì
     const session = createFakeSession({ me: makeMe({ id: 10 }) });
     const canRead = { x: true, y: true };
     let checks = 0;
-    const isReadyNow = (by: 'x' | 'y') => {
+    const isReadyNow = (by: Name) => {
       checks += 1;
       // Hỏi nhau mãi thì ca phải đỏ, không treo.
       if (checks > 100) throw new Error('hỏi lặp mãi');
       return canRead[by];
     };
-    const gets: { by: 'x' | 'y'; reply: ReturnType<typeof createDeferred<string>> }[] = [];
-    const useRead = (by: 'x' | 'y') =>
+    const gets: { by: Name; reply: ReturnType<typeof createDeferred<string>> }[] = [];
+    const handled: Name[] = [];
+    const useRead = (by: Name, { key = KEY, ready = true, enabled = true }: Read = {}) =>
       useScopedQuery<string>({
-        queryKey: KEY,
-        ready: true,
-        isReadyNow: () => isReadyNow(by),
+        queryKey: key,
+        ready,
+        isReadyNow: () => ready && isReadyNow(by),
+        enabled,
         queryFn: () => {
           const reply = createDeferred<string>();
           gets.push({ by, reply });
           return reply.promise;
         },
+        onForbidden: { mark: () => 0, handle: () => handled.push(by) },
       });
     const wrapper = session.createWrapper(client);
-    const start = () => renderHook(() => [useRead('x').data, useRead('y').data], { wrapper });
-    const startOne = () => renderHook(() => useRead('x'), { wrapper });
-    return { client, canRead, startOne, gets, start, senders: () => gets.map(({ by }) => by) };
+    const start = (initialProps: Reads = {}) =>
+      renderHook(({ x, y }: Reads) => [useRead('x', x).data, useRead('y', y).data], {
+        wrapper,
+        initialProps,
+      });
+    const startOne = (initialProps: Read = {}) =>
+      renderHook((read: Read) => useRead('x', read), { wrapper, initialProps });
+    const senders = () => gets.map(({ by }) => by);
+    return { client, session, canRead, startOne, gets, handled, start, senders };
   }
 
   async function reconnect() {
@@ -1098,31 +1114,161 @@ describe('hai nơi cùng khóa, nơi gửi không còn đủ điều kiện thì
     },
   );
 
-  it('mất mạng rồi có lại, không nơi nào đủ điều kiện: 0 GET và dừng hẳn', async () => {
+  it.each([
+    ['cả hai bật mà không đủ điều kiện', ['x', 'y'], {}],
+    ['X bật mà không đủ điều kiện, Y đủ mà tắt', ['x'], { y: { enabled: false } }],
+    ['X đủ mà tắt, Y bật mà không đủ điều kiện', ['y'], { x: { enabled: false } }],
+  ] as const)('mất mạng rồi có lại, %s: 0 GET và dừng hẳn', async (_, closed, reads) => {
     const { client, canRead, start, senders } = open(false);
-    canRead.x = false;
-    canRead.y = false;
-    start();
-    await reconnect();
+    closed.forEach((name) => (canRead[name] = false));
+    start(reads);
+    await settle();
+    // Đối chứng: có lượt đọc treo thật.
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe('paused');
     const getFetchStarts = trackFetchStarts(client);
+    await reconnect();
     await settle();
     expect([senders(), getFetchStarts()]).toEqual([[], 0]);
     expect(client.getQueryState(KEY)).toMatchObject({ status: 'pending', fetchStatus: 'idle' });
   });
 
-  it('nơi gửi mất điều kiện khi GET đang chạy: bỏ kết quả đó, nơi kia gửi đúng một GET', async () => {
-    const { canRead, gets, start, senders } = open(true);
+  it('chỉ có một nơi, tắt khi lượt đọc còn treo: có mạng lại thì 0 GET; bật lên thì đúng một GET', async () => {
+    const { client, startOne, senders } = open(false);
+    const { rerender } = startOne();
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe('paused');
+    rerender({ enabled: false });
+    await reconnect();
+    expect(senders()).toEqual([]);
+    rerender({ enabled: true });
+    await settle();
+    expect(senders()).toEqual(['x']);
+  });
+
+  it('gọi refetch() ở nơi đang tắt: 0 GET khi không nơi nào bật, nơi đang bật gửi thay khi có', async () => {
+    const alone = open(true);
+    const { result } = alone.startOne({ enabled: false });
+    await act(() => result.current.refetch());
+    expect(alone.senders()).toEqual([]);
+
+    const pair = open(true);
+    pair.start({ x: { enabled: false } });
+    pair.gets[0]!.reply.resolve('bản đầu');
+    await settle();
+    const [off] = pair.client.getQueryCache().find({ queryKey: KEY, exact: true })!.observers;
+    expect(off!.options.enabled).toBe(false);
+    act(() => void off!.refetch());
+    expect(pair.senders()).toEqual(['y', 'y']);
+  });
+
+  it.each([
+    ['sang khóa khác chưa sẵn sàng', { key: KEY_B, ready: false }],
+    ['ở lại nhưng không còn sẵn sàng', { ready: false }],
+    ['ở lại nhưng tắt', { enabled: false }],
+  ])('nơi gửi %s khi GET đang chạy: đúng một GET, nơi còn lại có bản mới', async (_, next) => {
+    for (const [sender, other] of [
+      ['x', 'y'],
+      ['y', 'x'],
+    ] as const) {
+      const { gets, start, senders, client } = open(true);
+      const { result, rerender } = start({ [other]: { enabled: false } });
+      expect(senders()).toEqual([sender]);
+      rerender({});
+      rerender({ [sender]: next });
+      const getFetchStarts = trackFetchStarts(client);
+      gets[0]!.reply.resolve('bản mới');
+      await settle();
+      expect(result.current[other === 'x' ? 0 : 1]).toBe('bản mới');
+      expect([senders(), getFetchStarts()]).toEqual([[sender], 0]);
+    }
+  });
+
+  it('nơi gửi không còn đủ điều kiện lúc nhận mà nơi kia còn: nhận bản đó, không gửi thêm', async () => {
+    const { client, canRead, gets, start, senders } = open(true);
     const { result } = start();
     expect(senders()).toEqual(['x']);
+    const getFetchStarts = trackFetchStarts(client);
     canRead.x = false;
-    gets[0]!.reply.resolve('bản bị bỏ');
-    await settle();
-    expect(senders()).toEqual(['x', 'y']);
-    expect(result.current).toEqual([undefined, undefined]);
-    gets[1]!.reply.resolve('bản mới');
+    gets[0]!.reply.resolve('bản mới');
     await settle();
     expect(result.current).toEqual(['bản mới', 'bản mới']);
-    expect(senders()).toEqual(['x', 'y']);
+    expect([senders(), getFetchStarts()]).toEqual([['x'], 0]);
+  });
+
+  it('không còn nơi nào đủ điều kiện lúc nhận: bỏ bản đó, không tự đọc lại', async () => {
+    const { client, canRead, gets, start, senders } = open(true);
+    const { result } = start();
+    const getFetchStarts = trackFetchStarts(client);
+    canRead.x = false;
+    canRead.y = false;
+    gets[0]!.reply.resolve('bản bị bỏ');
+    await settle();
+    expect(result.current).toEqual([undefined, undefined]);
+    expect([senders(), getFetchStarts()]).toEqual([['x'], 0]);
+    expect(client.getQueryState(KEY)).toMatchObject({ status: 'pending', fetchStatus: 'idle' });
+  });
+
+  it('403 báo cho đúng nơi đã gửi, dù lượt đọc do nơi khác khởi động', async () => {
+    const { client, canRead, gets, handled, start, senders } = open(true);
+    canRead.x = false;
+    canRead.y = false;
+    start();
+    await settle();
+    canRead.y = true;
+    const [first] = client.getQueryCache().find({ queryKey: KEY, exact: true })!.observers;
+    act(() => void first!.refetch());
+    expect(senders()).toEqual(['y']);
+    gets[0]!.reply.reject(new ApiRequestError(403, 'FORBIDDEN', 'x'));
+    await settle();
+    expect(handled).toEqual(['y']);
+  });
+
+  it('màn vừa sang khóa khác, observer chưa áp tùy chọn mới: khóa cũ vẫn xét theo điều kiện của chính nó', async () => {
+    const client = createTestQueryClient();
+    const sent: string[] = [];
+    const canRead: Record<string, boolean> = { a: true, b: true };
+    let duringCommit: unknown;
+    const { rerender } = renderHook(
+      ({ name }: { name: string }) => {
+        useScopedQuery<string>({
+          queryKey: ['shared', name],
+          ready: true,
+          isReadyNow: () => canRead[name]!,
+          queryFn: () => {
+            sent.push(name);
+            return Promise.resolve(name);
+          },
+        });
+        useLayoutEffect(() => {
+          if (name !== 'b') return;
+          const query = client.getQueryCache().find({ queryKey: KEY, exact: true })!;
+          duringCommit = query.observers.length;
+          void query.fetch().catch(() => undefined);
+        }, [name]);
+      },
+      {
+        wrapper: createFakeSession({ me: makeMe({ id: 10 }) }).createWrapper(client),
+        initialProps: { name: 'a' },
+      },
+    );
+    await settle();
+    expect(sent).toEqual(['a']);
+    canRead.a = false;
+    rerender({ name: 'b' });
+    await settle();
+    // Đối chứng: lúc làm mới, observer còn xem khóa cũ.
+    expect(duringCommit).toBe(1);
+    expect(sent).toEqual(['a', 'b']);
+  });
+
+  it('phạm vi phiên đổi khi GET đang chạy, màn đã dựng lại với phạm vi mới: vẫn bỏ bản cũ', async () => {
+    const { session, gets, handled, start, senders } = open(true);
+    const { result, rerender } = start();
+    session.bumpScopeGeneration();
+    rerender({});
+    gets[0]!.reply.resolve('bản của phạm vi cũ');
+    await settle();
+    expect(result.current).toEqual([undefined, undefined]);
+    expect([senders(), handled]).toEqual([['x'], []]);
   });
 
   it('làm mới khi trống bằng tùy chọn của nơi không đủ điều kiện: nơi kia gửi, ai chờ chung lượt đó cũng nhận bản mới', async () => {
@@ -1144,41 +1290,52 @@ describe('hai nơi cùng khóa, nơi gửi không còn đủ điều kiện thì
     expect(senders()).toEqual(['x']);
   });
 
-  it('chỉ có một nơi: mất điều kiện khi GET đang chạy thì dừng, không tự xin đọc lại', async () => {
-    const { client, canRead, gets, startOne, senders } = open(true);
-    startOne();
-    const getFetchStarts = trackFetchStarts(client);
-    canRead.x = false;
-    gets[0]!.reply.resolve('bản bị bỏ');
-    await settle();
-    expect([senders(), getFetchStarts()]).toEqual([['x'], 0]);
-  });
-
-  it('truy vấn bị gỡ ngay sau khi hủy: không nhường', async () => {
-    const { client, canRead, gets, start, senders } = open(true);
-    start();
-    canRead.x = false;
-    const stop = client.getQueryCache().subscribe(({ type, query }) => {
-      if (type === 'updated' && query.state.fetchStatus === 'idle') {
-        stop();
-        client.removeQueries({ queryKey: KEY, exact: true });
-      }
-    });
-    gets[0]!.reply.resolve('bản bị bỏ');
-    await settle();
-    expect(client.getQueryCache().find({ queryKey: KEY, exact: true })).toBeUndefined();
-    expect(senders()).toEqual(['x']);
-  });
-
-  it('khóa bị từ chối khi GET đang chạy: không nhường, 0 GET thêm', async () => {
+  it('truy vấn bị gỡ khi GET đang chạy rồi đọc lại cùng khóa: GET cũ về muộn không đụng lượt mới', async () => {
     const { client, gets, start, senders } = open(true);
-    start();
+    const { result, rerender } = start();
+    const old = client.getQueryCache().find({ queryKey: KEY, exact: true });
+    act(() => client.removeQueries({ queryKey: KEY, exact: true }));
+    rerender({ x: { key: KEY_B, ready: false }, y: { key: KEY_B, ready: false } });
+    rerender({});
+    expect(client.getQueryCache().find({ queryKey: KEY, exact: true })).not.toBe(old);
+    expect(senders()).toEqual(['x', 'x']);
+    gets[0]!.reply.resolve('bản bị bỏ');
+    await settle();
+    expect(result.current).toEqual([undefined, undefined]);
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe('fetching');
+    gets[1]!.reply.resolve('bản mới');
+    await settle();
+    expect(result.current).toEqual(['bản mới', 'bản mới']);
+    expect(senders()).toEqual(['x', 'x']);
+  });
+
+  it('khóa bị từ chối khi GET đang chạy: bỏ bản đó, 0 GET thêm', async () => {
+    const { client, gets, start, senders } = open(true);
+    const { result } = start();
     const unwatch = watchDenial(client, KEY, () => undefined);
     denyReads(client, KEY, new ApiRequestError(403, 'FORBIDDEN', 'x'));
     const getFetchStarts = trackFetchStarts(client);
     gets[0]!.reply.resolve('bản bị bỏ');
     await settle();
+    expect(result.current).toEqual([undefined, undefined]);
     expect([senders(), getFetchStarts()]).toEqual([['x'], 0]);
     unwatch();
+  });
+
+  it('bản ghi từ chối hết, nơi bật đầu tiên không đủ điều kiện: nơi sau gửi đúng một GET', async () => {
+    const { client, canRead, gets, start, senders } = open(true);
+    const unwatch = watchDenial(client, KEY, () => undefined);
+    denyReads(client, KEY, new ApiRequestError(403, 'FORBIDDEN', 'x'));
+    canRead.x = false;
+    const { result } = start();
+    await settle();
+    expect(senders()).toEqual([]);
+    unwatch();
+    await settle();
+    expect(senders()).toEqual(['y']);
+    gets[0]!.reply.resolve('bản mới');
+    await settle();
+    expect(result.current).toEqual(['bản mới', 'bản mới']);
+    expect(senders()).toEqual(['y']);
   });
 });

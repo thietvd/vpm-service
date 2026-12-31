@@ -528,6 +528,8 @@ describe('read-denials', () => {
         expect([readDenial(client, HASH), sent()]).toEqual([null, 0]);
         place.leave();
         await settle();
+        // Mất mạng thì phải có lượt đọc treo của lần xét này, không trông vào việc TanStack tự đọc khi có mạng.
+        expect(client.getQueryState(KEY)?.fetchStatus).toBe(isOffline ? 'paused' : 'idle');
         expect(sent()).toBe(isOffline ? 0 : 1);
         onlineManager.setOnline(true);
         await settle();
@@ -537,6 +539,23 @@ describe('read-denials', () => {
         client.unmount();
       },
     );
+
+    it('khóa vừa mở, nơi đọc rời đi, lần đọc lại bị 500 rồi nơi giữ bản ghi cũng rời: không đọc thêm', async () => {
+      const { client, place, observer, options, stop } = await openIdle();
+      const keeper = watch(client, KEY, false);
+      const queryFn = vi.fn(() => Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'x')));
+      observer.setOptions({ ...options, retry: false, queryFn });
+      allowReads(client, HASH);
+      place.commit();
+      await settle();
+      place.leave();
+      await settle();
+      expect(queryFn.mock.calls.length).toBe(1);
+      keeper.leave();
+      await settle();
+      expect([queryFn.mock.calls.length, client.getQueryState(KEY)?.status]).toEqual([1, 'error']);
+      stop();
+    });
 
     it('lượt đọc treo từ trước khi mở, nơi đó đã tắt: có mạng lại trước hay sau lần dựng nhận tin mở đều 0 GET', async () => {
       const { client, place, observer, options, sent, stop } = await openIdle();
@@ -599,7 +618,7 @@ describe('read-denials', () => {
     });
 
     it('hai lần thử lại liên tiếp: lần sau dựng xong mới đọc, đúng một lần', async () => {
-      const { client, place, sent, stop } = await openIdle();
+      const { client, place, observer, sent, gets, stop } = await openIdle();
       allowReads(client, HASH);
       place.commit();
       await settle();
@@ -612,6 +631,7 @@ describe('read-denials', () => {
       place.commit();
       await settle();
       expect(sent()).toBe(1);
+      expect(observer.getCurrentResult().data).toBe(`bản ${gets()}`);
       stop();
     });
 
@@ -666,29 +686,56 @@ describe('read-denials', () => {
       stop();
     });
 
-    it.each(endings)(
-      '$label, nơi đang bật đầu tiên tự hủy vì chưa sẵn sàng: nơi sau đọc đúng một lần',
-      async ({ end }) => {
-        const { client, options, finish, gets } = open();
-        denyReads(client, KEY, denied());
-        let tried = 0;
-        const first = new QueryObserver(client, {
-          ...options,
-          queryFn: () => {
-            tried += 1;
-            void client.cancelQueries({ queryKey: KEY, exact: true });
-            throw new Error('chưa sẵn sàng');
-          },
+    it.each(endings)('$label, một nơi tắt và hai nơi bật: một GET chung', async ({ end }) => {
+      const { client, options, finish, gets } = open();
+      denyReads(client, KEY, denied());
+      const offRead = vi.fn(() => 'bản của nơi tắt');
+      const off = new QueryObserver(client, { ...options, enabled: false, queryFn: offRead });
+      const [first, second] = [
+        new QueryObserver(client, options),
+        new QueryObserver(client, options),
+      ];
+      const stops = [off, first, second].map((place) => place.subscribe(() => undefined));
+      await client.cancelQueries({ queryKey: KEY, exact: true });
+      const before = gets();
+      await finish(end);
+      expect([gets() - before, offRead.mock.calls.length]).toEqual([1, 0]);
+      expect(second.getCurrentResult().data).toBe(`bản ${gets()}`);
+      stops.forEach((stop) => stop());
+    });
+
+    it.each([
+      ['chưa dựng xong', false, false],
+      ['đã dựng xong, khóa chưa kịp mở', true, false],
+      ['khóa đã mở, dựng xong lần nữa', true, true],
+    ])(
+      'bấm thử lại, nơi cũ %s thì rời, nơi mới đến và đọc trong cùng nhịp: lượt đó không bị hủy, đúng một GET',
+      async (_, isCommitted, isOpened) => {
+        const { client, place, observer, options, stop } = await openIdle();
+        allowReads(client, HASH);
+        if (isCommitted) place.commit();
+        if (isOpened) {
+          await settle();
+          expect(readDenial(client, HASH)).toBeNull();
+          place.commit();
+        }
+        place.leave();
+        watch(client);
+        const reply = createDeferred<string>();
+        const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => {
+          signal.addEventListener('abort', () => reply.resolve('đã hủy'));
+          return reply.promise;
         });
-        const second = new QueryObserver(client, options);
-        const off = new QueryObserver(client, { ...options, enabled: false });
-        const stops = [off, first, second].map((place) => place.subscribe(() => undefined));
-        await client.cancelQueries({ queryKey: KEY, exact: true });
-        const [triedBefore, before] = [tried, gets()];
-        await finish(end);
-        expect([tried - triedBefore, gets() - before]).toEqual([1, 1]);
-        expect(second.getCurrentResult().data).toBe(`bản ${gets()}`);
-        stops.forEach((stop) => stop());
+        observer.setOptions({ ...options, queryFn });
+        void observer.refetch();
+        await settle();
+        expect(queryFn.mock.calls.length).toBe(1);
+        expect(queryFn.mock.calls[0]![0].signal.aborted).toBe(false);
+        reply.resolve('bản đầu tiên');
+        await settle();
+        expect(observer.getCurrentResult().data).toBe('bản đầu tiên');
+        expect(queryFn.mock.calls.length).toBe(1);
+        stop();
       },
     );
 
