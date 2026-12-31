@@ -283,7 +283,7 @@ describe(
         expect(answerOf(res), `T376-107 ${label}`).toBe('422 EMAIL_STATE_NOT_ALLOWED');
         expectSafe(
           isDeepStrictEqual(await allMailsSnapshot(), mailsBefore),
-          `T376-107: rejected ${label} must not change any mail row`,
+          'T376-107: rejected action must not change any mail row',
         );
         expect(await getAuditRowsAfter(db, auditBefore)).toEqual([]);
       }
