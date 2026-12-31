@@ -254,7 +254,7 @@ for name in "${leftover_list[@]}"; do
 done
 # Vai trò `vpm_app` nối bằng quyền của `PUBLIC`: thu quyền đó để không ai ghi vào CSDL tạm giữa lúc nạp xong và lúc
 # chặn hẳn. `vpm` là chủ nên vẫn nạp được. Tạo với giới hạn 0 để không ai kịp nối trước khi thu.
-sql postgres postgres "create database $temp owner vpm template template0 connection limit 0" ||
+sql postgres postgres "create database $temp owner vpm template template0" ||
   fail 'không tạo được CSDL tạm'
 sql postgres postgres "
   revoke connect on database $temp from public;

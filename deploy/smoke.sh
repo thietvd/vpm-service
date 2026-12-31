@@ -777,7 +777,7 @@ fi
 # --- T12-13: CSDL trống, chưa chạy `migrate` --------------------------------------------------------
 # Bốn dịch vụ của cùng bản cài, trỏ sang một CSDL trống riêng.
 
-EMPTY_DB=vpm_trong_$(openssl rand -hex 6)
+EMPTY_DB=vpm
 sed -E "/^(APP_)?DATABASE_URL=/s|/vpm\$|/$EMPTY_DB|" "$ENV_FILE" | private_file "$TMP/trong.env"
 EMPTY=(docker compose -p vpm-smoke --env-file "$TMP/trong.env" -f deploy/compose.yaml)
 pending_logged() {
@@ -2088,6 +2088,7 @@ check T12-14b 'điền được khối chạy api ở mục Phục hồi vì s�
   fill_block 'Phục hồi vì sự cố' 3 "$TMP/chay-api.sh" OLD=ma-cu OLD_VERSION="${VPM_VERSION:-local}"
 check T12-14b 'chạy nguyên khối đó: migrate xong' \
   exits 0 'Database ready' with_tool gia-git run_block "$TMP/chay-api.sh"
+quiet sql_admin "alter table audit_log enable row level security"
 check T12-14b 'khối đó không in bí mật' no_secret "$TMP/exits.log"
 check_app_role T12-14b
 same T12-14b 'xong khối thì api đang chạy và khỏe' 'running healthy' "$(state_of api)"

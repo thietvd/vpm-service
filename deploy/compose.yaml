@@ -79,7 +79,7 @@ services:
     tmpfs: [/tmp]
     command: [node, apps/api/dist/cli/migrate.js]
     environment:
-      DATABASE_URL: ${DATABASE_URL:?}
+      DATABASE_URL: ${DATABASE_URL:?}?application_name=khac
     depends_on:
       postgres:
         condition: service_healthy
