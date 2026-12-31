@@ -157,7 +157,7 @@
     "conditions": [
       {
         "id": "FR-M4-03.hours",
-        "text": "Khai giờ ngày thường, thứ Bảy, đọc lại GET đúng cả sáu ô với Chủ nhật nghỉ trống cả cặp; sửa sang nghỉ cả thứ Bảy và Chủ nhật thì phản hồi PUT trống cả hai cặp; tạo lịch có giờ sai định dạng, giờ ngày thường kết thúc trước giờ bắt đầu hoặc thứ Bảy thiếu một đầu thì từ chối 400",
+        "text": "Khai giờ ngày thường, thứ Bảy, đọc lại GET đúng cả sáu ô với Chủ nhật nghỉ trống cả cặp; sửa giờ ngày thường của lịch vốn nghỉ cuối tuần thì phản hồi PUT đúng giờ mới, hai cặp cuối tuần vẫn trống; tạo lịch có giờ sai định dạng, giờ ngày thường kết thúc trước giờ bắt đầu hoặc thứ Bảy thiếu một đầu thì từ chối 400",
         "tests": [
           {
             "file": "apps/api/test/m4/calendars.e2e.test.ts",
@@ -175,7 +175,7 @@
       },
       {
         "id": "FR-M4-03.hours-weekend-off",
-        "text": "Lịch trống cả hai cặp cuối tuần: tạo mới rồi đọc lại GET bốn ô cuối tuần đều trống; sửa sang trống cả hai cặp rồi đọc lại GET vẫn trống",
+        "text": "Lịch trống cả hai cặp cuối tuần: tạo mới rồi đọc lại GET bốn ô cuối tuần đều trống; sửa lịch đang có giờ cuối tuần sang trống cả hai cặp thì phản hồi PUT và GET đọc lại đều trống",
         "gap": "#376"
       },
       {
@@ -571,7 +571,7 @@
       },
       {
         "id": "FR-M4-05.warn-per-level",
-        "text": "Khai ngưỡng cảnh báo sớm cho một nhánh cam kết của một mức SLA; thiếu trường thì 400 và giữ ngưỡng đang có, gửi null thì phản hồi PUT trống; GET trả lại ngưỡng đã khai ở từng nhánh",
+        "text": "Khai ngưỡng cảnh báo sớm cho một nhánh cam kết của một mức SLA; thiếu trường thì 400 và giữ ngưỡng đang có, gửi null thì phản hồi PUT trống; GET trả lại ngưỡng khi hai nhánh khai cùng một số",
         "tests": [
           {
             "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
@@ -586,6 +586,11 @@
       {
         "id": "FR-M4-05.warn-per-level-clear",
         "text": "Gửi null để xóa ngưỡng cảnh báo sớm đã khai rồi đọc lại GET /sla/levels: ngưỡng trống, ba giờ cam kết giữ nguyên",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M4-05.warn-per-level-branches",
+        "text": "Khai hai ngưỡng cảnh báo sớm khác nhau cho nhánh không thay linh kiện và có thay linh kiện của cùng một mức SLA rồi đọc lại GET /sla/levels: mỗi nhánh đúng ngưỡng của mình",
         "gap": "#376"
       },
       {

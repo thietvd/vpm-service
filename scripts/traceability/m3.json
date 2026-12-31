@@ -643,7 +643,7 @@
       },
       {
         "id": "FR-M3-03.branch-match",
-        "text": "Khớp theo khách hàng và tên đã chuẩn hóa, không phân biệt hoa thường; có rồi thì dùng lại; mỗi tên mới chỉ tạo một chi nhánh",
+        "text": "Khớp theo khách hàng và tên đã chuẩn hóa, không phân biệt hoa thường; có rồi thì dùng lại; các dòng viết cùng một tên mới khác nhau ở hoa thường, dấu nháy đơn đầu chỉ tạo một chi nhánh",
         "tests": [
           {
             "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
@@ -652,6 +652,10 @@
           {
             "file": "apps/web/e2e/real/excel.spec.ts",
             "title": "14-E4: hai dòng cùng chi nhánh mới chỉ tạo một chi nhánh, lấy địa chỉ của dòng đầu"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "Ca gộp D52: merges branch_address & branch_type independently by ascending Excel row order and emits BRANCH_VALUE_MISMATCH warnings"
           }
         ]
       },

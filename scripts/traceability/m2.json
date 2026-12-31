@@ -62,7 +62,7 @@
       },
       {
         "id": "FR-M2-01.edit",
-        "text": "Sửa riêng mức giữ nguyên tên, tên khác, địa chỉ, email khi đọc lại; nhật ký ghi giá trị cũ và mới của mức; sửa riêng tên chỉ ghi đúng một dòng nhật ký, ở trường tên",
+        "text": "Sửa riêng mức giữ nguyên tên, tên khác, địa chỉ, email khi đọc lại; sửa mức cùng lúc với tên khác thì nhật ký ghi giá trị cũ và mới của mức; sửa riêng tên chỉ ghi đúng một dòng nhật ký, ở trường tên",
         "tests": [
           {
             "file": "apps/web/e2e/real/customers.spec.ts",
@@ -77,6 +77,11 @@
             "title": "V-A9: creating and editing $name never audits version"
           }
         ]
+      },
+      {
+        "id": "FR-M2-01.edit-level-audit",
+        "text": "Sửa riêng mức khách hàng, không đổi trường nào khác: nhật ký có đúng một dòng, ở trường mức, ghi giá trị cũ và mới",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-01.edit-other-fields",
@@ -493,7 +498,7 @@
     "conditions": [
       {
         "id": "FR-M2-07.create-edit",
-        "text": "Tạo chi nhánh đủ sáu trường (tên, địa chỉ, công ty CIT, loại, hai tọa độ), đọc lại đúng cả sáu; sửa tên giữ năm trường kia; sửa loại thì đọc lại đúng, xóa loại ghi một dòng nhật ký ONSITE → trống",
+        "text": "Tạo chi nhánh đủ sáu trường (tên, địa chỉ, công ty CIT, loại, hai tọa độ), đọc lại đúng cả sáu; tạo không khai loại thì nhật ký có đúng hai dòng, khách hàng và tên; sửa tên giữ năm trường kia; sửa loại thì đọc lại đúng, xóa loại ghi một dòng nhật ký ONSITE → trống",
         "tests": [
           {
             "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
