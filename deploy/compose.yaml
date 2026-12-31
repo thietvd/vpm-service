@@ -22,7 +22,7 @@ x-server: &server
   tmpfs: [/tmp]
   environment:
     # Vai trò `vpm_app`: đọc, ghi dữ liệu, không đổi được cấu trúc. Tài khoản chủ chỉ có ở `migrate`.
-    DATABASE_URL: ${DATABASE_URL:?}
+    DATABASE_URL: ${APP_DATABASE_URL:?}
     # Chỉ kiểm: thiếu migration thì dừng, không tự chạy.
     MIGRATE_ON_START: 'false'
     APP_ORIGIN: ${APP_ORIGIN:?}
