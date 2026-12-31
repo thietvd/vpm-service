@@ -85,7 +85,9 @@ export function EquipmentModulesPanel({ equipmentId }: { equipmentId: number }) 
   const query = useGetEquipmentModules(equipmentId, denied.deniedError === null);
   const source = toSourceState(query, denied);
   useReloadDetailOnDenied(equipmentId, denied.deniedError);
-  const modules = source.data ?? [];
+  const flatten = (nodes: readonly EquipmentModuleNodeDto[]): EquipmentModuleNodeDto[] =>
+    nodes.flatMap((node) => [{ ...node, children: [] }, ...flatten(node.children)]);
+  const modules = flatten(source.data ?? []);
 
   return (
     <EquipmentPanelCard testId="equipment-modules" title={t('equipment-detail:modules.title')}>

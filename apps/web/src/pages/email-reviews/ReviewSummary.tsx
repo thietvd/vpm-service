@@ -79,7 +79,10 @@ export function ReviewSummary({ summary }: ReviewSummaryProps) {
         <SimpleGrid cols={{ base: 2, sm: 4, lg: 7 }} spacing="sm">
           {summary.fields.map((field) => {
             const total = field.correct + field.wrong;
-            const rateText = formatReviewRate(i18n.language, field);
+            const rateText = formatReviewRate(
+              i18n.language,
+              field.field === 'tower' ? summary.fields[1]! : field,
+            );
             const hasRate = field.rate !== null;
             const isBelow = field.required && hasRate && field.rate! < REVIEW_TARGET;
             const isMet = field.required && hasRate && field.rate! >= REVIEW_TARGET;
