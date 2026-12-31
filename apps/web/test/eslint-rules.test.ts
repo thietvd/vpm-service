@@ -5,9 +5,14 @@ import { describe, expect, it } from 'vitest';
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const loginPageFile = path.resolve(import.meta.dirname, '../src/pages/LoginPage.tsx');
 const mainFile = path.resolve(import.meta.dirname, '../src/main.tsx');
+const homeResetFile = path.resolve(import.meta.dirname, '../src/mock/ui/HomeReset.tsx');
 const demoBridgeFile = path.resolve(import.meta.dirname, '../src/demo-bridge.tsx');
 
-const CHECKED_RULES = new Set(['no-restricted-syntax', 'no-restricted-imports']);
+const CHECKED_RULES = new Set([
+  'no-restricted-syntax',
+  'no-restricted-imports',
+  'vpm/no-hardcoded-text',
+]);
 const eslint = new ESLint({ cwd: repoRoot });
 
 async function lintSnippet(code: string, filePath: string = loginPageFile): Promise<string[]> {
@@ -32,6 +37,15 @@ describe('ESLint web custom rules (W4 & Điểm cần soát 3)', { timeout: 30_0
   it('flags hardcoded label attribute literal', async () => {
     const errs = await lintSnippet('export function A() { return <TextInput label="Tên" />; }\n');
     expect(errs.length).toBeGreaterThan(0);
+  });
+
+  it('flags a hardcoded notification exactly once in a page, main.tsx, demo-bridge.tsx and the demo screens (#343)', async () => {
+    const code = "export const f = (show: (o: object) => void) => show({ message: 'Đã lưu' });\n";
+    for (const file of [loginPageFile, mainFile, demoBridgeFile, homeResetFile]) {
+      expect(await lintSnippet(code, file), file).toEqual([
+        'vpm/no-hardcoded-text: Không viết cứng chữ hiển thị; dùng tệp ngôn ngữ i18n (W10).',
+      ]);
+    }
   });
 
   it('flags dynamic import of ./mock/ inside regular page', async () => {
