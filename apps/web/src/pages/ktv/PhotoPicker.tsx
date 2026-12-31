@@ -287,7 +287,7 @@ export function PhotoPicker({ ticketId, files, editable, disabled = false }: Pho
             disabled: isPicking,
           }}
         >
-          {modalOpen ? <PhotoSourceHost disabled={isPicking} onPick={handlePick} /> : null}
+          {modalOpen ? <PhotoSourceHost disabled={false} onPick={handlePick} /> : null}
         </Modal>
       </Stack>
     </Card>
