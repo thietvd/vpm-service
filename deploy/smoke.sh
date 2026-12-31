@@ -29,6 +29,7 @@ COMPOSE_VARS=("${SERVER_VARS[@]}" POSTGRES_PASSWORD DB_PASSWORD APP_DB_PASSWORD 
 FAKE_IP=203.0.113.77
 
 TMP=$(mktemp -d) || exit 2
+readonly TMP
 FAILED=0
 
 remove_extra() {
@@ -764,8 +765,16 @@ check T12-14c 'đoạn so compose.yaml và chạy migrate ở ba khối giống 
 
 # T12-14d: không tạo được thư mục tạm thì phải thoát ngay. Đi tiếp với tên rỗng thì các lệnh ghi, xóa rơi vào thư mục gốc
 # của máy. Chỉ đọc chữ, không chạy thử: đoạn đó có `rm -rf` và `docker rm` thật.
-same T12-14d 'gán TMP đúng một chỗ, mktemp hỏng thì thoát 2, trước khi đặt trap' \
-  $'TMP=$(mktemp -d) || exit 2\ntrap cleanup EXIT' "$(grep -E '^[[:space:]]*((export|readonly|declare|local) .*)?TMP=|^[[:space:]]*trap ' deploy/smoke.sh)"
+# `readonly` chặn mọi cách gán lại lúc chạy. Ca đầu so nguyên văn cả khối, gồm từng lệnh dọn; ca sau dò gán lại, đặt `trap`
+# lại hay viết lại hai hàm dọn ở chỗ khác, kể cả sau `&&`, `||`.
+same T12-14d 'khối tạo và dọn thư mục tạm đúng nguyên văn: mktemp hỏng thì thoát 2, khóa TMP rồi mới đặt trap' \
+  $'TMP=$(mktemp -d) || exit 2\nreadonly TMP\nFAILED=0\n\n'\
+$'remove_extra() {\n  docker rm -f vpm-smoke-web vpm-smoke-sink\n  docker network rm vpm-smoke-extra\n}\n'\
+$'cleanup() {\n  remove_extra >/dev/null 2>&1\n  rm -rf "$TMP"\n}\ntrap cleanup EXIT' \
+  "$(sed -n '/^TMP=/,/^trap /p' deploy/smoke.sh)"
+same T12-14d 'gán TMP, đặt trap, viết hai hàm dọn đúng một chỗ' \
+  $'TMP=$(mktemp -d) || exit 2\nremove_extra() {\ncleanup() {\ntrap cleanup EXIT' \
+  "$(grep -E "(^|[^A-Za-z0-9_'])TMP\+?=|^[[:space:]]*(function )?(remove_extra|cleanup) ?\(\)|(^|[;&|][[:space:]]*|^[[:space:]]+)trap [^/]" deploy/smoke.sh)"
 
 check T12-19b 'điền được khối dừng dịch vụ, sao lưu ở bước 3B' \
   fill_block 'Nâng cấp' 4 "$TMP/khoi-sao-luu.sh" BACKUP_DIR='/sao luu'
