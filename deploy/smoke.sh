@@ -29,6 +29,8 @@ COMPOSE_VARS=("${SERVER_VARS[@]}" POSTGRES_PASSWORD DB_PASSWORD APP_DB_PASSWORD 
 FAKE_IP=203.0.113.77
 
 TMP=$(mktemp -d) || exit 2
+# TMPDIR tương đối thì tên cũng tương đối, đổi thư mục là trỏ sang chỗ khác.
+TMP=$(realpath "$TMP") || exit 2
 FAILED=0
 
 remove_extra() {
@@ -769,7 +771,7 @@ HEAD_DIR=$TMP/dau
 HEAD_TMP=$HEAD_DIR/tam
 HEAD_PATH=$HEAD_DIR/ghi:$PATH
 # make_head: trích đoạn đầu, dựng ba lệnh giả. Chỉ đạt khi trích dừng đúng ở dòng `trap` (không gặp dòng đó thì `sed` chép
-# cả tệp) và cả ba tên đều dẫn tới lệnh giả.
+# cả tệp), cả ba tên đều dẫn tới lệnh giả, và gọi thử thì lệnh giả làm đúng việc của nó (tệp ghi dở vẫn gọi được).
 make_head() {
   local name
   mkdir -p "$HEAD_DIR/deploy" "$HEAD_DIR/ghi" || return 1
@@ -784,6 +786,12 @@ make_head() {
   for name in mktemp docker rm; do
     [ "$(PATH=$HEAD_PATH && command -v "$name")" = "$HEAD_DIR/ghi/$name" ] || return 1
   done
+  : >"$TMP/calls" || return 1
+  for name in docker rm; do
+    CALLS=$TMP/calls FAIL_AT='' VPM_VERSION='' "$HEAD_DIR/ghi/$name" thu || return 1
+  done
+  [ "$(cat "$TMP/calls")" = $'0 - docker thu\n0 - rm thu' ] || return 1
+  [ "$(MKTEMP_SAYS=ten MKTEMP_CODE=3 "$HEAD_DIR/ghi/mktemp" || echo " $?")" = 'ten 3' ]
 }
 HEAD_READY=false
 make_head && HEAD_READY=true
@@ -804,6 +812,11 @@ same T12-14d 'mktemp đạt thì đoạn đầu chạy hết rồi dọn' "0 - d
 0 - docker network rm vpm-smoke-extra
 0 - rm -rf $(printf %q "$HEAD_TMP")
 thoát 0" "$(script_head "$HEAD_TMP" 0)"
+same T12-14d 'mktemp trả tên tương đối thì vẫn dọn theo đường dẫn tuyệt đối' "0 - docker rm -f vpm-smoke-web vpm-smoke-sink
+0 - docker network rm vpm-smoke-extra
+0 - rm -rf $(printf %q "$HEAD_TMP")
+thoát 0" "$(script_head tam 0)"
+same T12-14d 'mktemp đạt mà không in tên thì thoát 2, không gọi docker, rm' 'thoát 2' "$(script_head '' 0)"
 same T12-14d 'mktemp hỏng thì thoát 2, không gọi docker, rm' 'thoát 2' "$(script_head '' 1)"
 same T12-14d 'mktemp hỏng mà vẫn in tên thì cũng vậy' 'thoát 2' "$(script_head "$HEAD_TMP" 1)"
 
@@ -2490,7 +2503,7 @@ names_only() { [ "$(grep -owE "$ALL_VARS" "$1" | sort -u)" = "$2" ] && no_secret
 # chỗ dùng biến, nên tên ở đó có thể khác. Compose đọc cả khối chung `x-server`, gặp chỗ nào trước thì nêu chỗ đó.
 compose_names() {
   local where='(services\.(postgres|migrate|api|worker|web)|x-server)\.environment\.[A-Z0-9_]+'
-  [ "$(grep -c '' "$1")" = 1 ] && no_secret "$1" &&
+  no_secret "$1" && [ "$(grep -c '' "$1")" = 1 ] &&
     [[ $(cat "$1") =~ ^"error while interpolating "$where": required variable $2 is missing a value"$ ]]
 }
 check T06-08 'compose.yaml không kèm lý do ở biến bắt buộc nào' lacks '\$\{[A-Za-z0-9_]+:?\?[^}]' deploy/compose.yaml
