@@ -1626,7 +1626,15 @@ describe('GET bị từ chối: lõi tự chặn khóa và dọn, không nhờ m
   const refusal = (status: number) =>
     new ApiRequestError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN', 'x');
 
-  function open({ isWatched }: { isWatched: boolean }) {
+  function open({
+    isWatched,
+    x = true,
+    y = false,
+  }: {
+    isWatched: boolean;
+    x?: boolean;
+    y?: boolean;
+  }) {
     const client = createTestQueryClient();
     const session = createFakeSession({ me: makeMe({ id: 10 }) });
     const gets: { by: Name; reply: ReturnType<typeof createDeferred<string>> }[] = [];
@@ -1659,7 +1667,7 @@ describe('GET bị từ chối: lõi tự chặn khóa và dọn, không nhờ m
       ],
       {
         wrapper: session.createWrapper(client),
-        initialProps: { x: true, y: false, version: 1 },
+        initialProps: { x, y, version: 1 },
       },
     );
     const answer = async (data: string) => {
@@ -1709,6 +1717,29 @@ describe('GET bị từ chối: lõi tự chặn khóa và dọn, không nhờ m
       ]);
       expect(result.current.map(({ data }) => data)).toEqual([undefined, undefined]);
       expect(client.isFetching()).toBe(0);
+    });
+
+    it('nơi đứng đầu đủ điều kiện nhưng tắt, nơi sau gửi rồi đổi hàm dọn: chỉ gọi hàm của nơi gửi, bản lúc gửi, đúng một lần', async () => {
+      const { client, gets, events, refresh, rerender, query } = open({
+        isWatched: true,
+        x: false,
+        y: true,
+      });
+      await refresh();
+      expect(gets.map(({ by }) => by)).toEqual(['y', 'y']);
+      const old = query();
+      rerender({ x: false, y: true, version: 2 });
+      gets[1]!.reply.reject(refusal(status));
+      await settle();
+      expect(events).toEqual([
+        ['dọn kèm y1', status, status, 'bản cũ'],
+        ['nơi nghe', status, status, undefined],
+      ]);
+      expect([query() === old, client.getQueryData(KEY), gets.length]).toEqual([
+        false,
+        undefined,
+        2,
+      ]);
     });
 
     it.each([0, 1, 2, 3, 4, 5, 6, 7])(
