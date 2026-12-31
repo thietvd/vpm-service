@@ -365,7 +365,7 @@ jobs:
   # Đo độ phủ mã, chỉ để xem. Không chặn: ca hỏng đã có `check-test` và `api-postgres` báo, còn số đo chưa có ngưỡng.
   # Vì vậy không job nào `needs` job này, và nó hỏng thì `dev` vẫn xanh.
   do-phu:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
