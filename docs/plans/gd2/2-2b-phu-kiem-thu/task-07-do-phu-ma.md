@@ -99,8 +99,8 @@ Bộ sinh 1–8 thư, đủ trường của `IncidentMail`: `key` **không trùn
 Mọi cặp trạng thái thì duyệt **đủ bằng vòng lặp**, không sinh ngẫu nhiên; `fast-check` chỉ dựng phần còn lại của ticket và người thao tác.
 
 - Mọi ID (`user_id`, `engineer_id`, `station_id`, `customer_id`, `branch_id`, `submission_no`, `led_team_engineer_ids`) lấy từ `1..2`, nơi nào cho phép thì có cả `null`. Lấy số bất kỳ thì gần như không bao giờ trùng, nhánh KTV và người ký không chạy lần nào.
-- `signs`: một nửa là 0–5 chữ ký bất kỳ (`stage`, `signer_type`, `submission_no`, `invalidated_at` có hoặc `null`), một nửa là đủ ba chữ ký còn hiệu lực của cùng một lần nộp. `missing_fields`: rỗng hai phần ba số lần.
-- `roles`: một nửa là đúng một vai của `ROLE_CODES`, một nửa là từ hai vai trở lên. `station_ids`: `'ALL'`, `[1]`, `[1, 2]`.
+- `signs`: một nửa là 0–5 chữ ký bất kỳ (`stage`, `signer_type`, `submission_no`, `invalidated_at` có hoặc `null`), một nửa là đủ ba chữ ký còn hiệu lực, `submission_no` bằng của ticket. `missing_fields`: rỗng hai phần ba số lần.
+- `roles`: một nửa là đúng một vai của `ROLE_CODES`, một nửa là từ hai vai trở lên. `station_ids`, `branch_ids`: `'ALL'`, `[1]`, `[1, 2]`.
 - `opts`: `undefined`, hoặc có/không `assignee`, `note` (`''`, `' '`, `'x'`).
 
 | ID | Tính chất | Phải sinh ra |
