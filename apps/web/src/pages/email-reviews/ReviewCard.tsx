@@ -26,10 +26,12 @@ import {
   type EmailReviewHandle,
 } from '../../queries/email-reviews';
 import { currentMarkSeq, isMailHiddenSince } from '../../queries/mail-marks';
+import { mailboxKeys } from '../../queries/mailbox';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { EmailSourcePanel } from '../mailbox/EmailSourcePanel';
 import { codeLabel } from '../mailbox/mailbox-format';
+import { useKeepDenial } from '../users/useDeniedQuery';
 import { formatUserDateTime } from '../users/user-helpers';
 import type { ReviewDraft } from './review-draft';
 import type { ReviewProblem } from './review-state';
@@ -133,6 +135,8 @@ export function ReviewCard({
   }, [isReadingWithheld]);
   const write = useEmailReviewWrite(item.email.id, view, openSeq);
   const onForbidden = useReviewForbidden(userId);
+  // Thẻ bị che thì khung thư gốc bị gỡ, còn việc thư gốc từng bị từ chối thì phải nhớ tới khi hết che.
+  useKeepDenial(isSourceOpen ? mailboxKeys.source(userId, item.email.id) : null);
   const radioRefs = useRef<
     Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>
   >({});

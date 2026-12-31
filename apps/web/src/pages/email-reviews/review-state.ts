@@ -205,6 +205,18 @@ function finalize(state: ReviewState): ReviewState {
   return state;
 }
 
+/**
+ * Bản để hiển thị của thẻ đang được giữ. `reading_hash` không gồm trạm, tiêu đề hay giờ nhận, nên cùng
+ * vân tay vẫn có thể khác nội dung: chỉ bản máy chủ vừa trả mới được hiện. `review` giữ bản cũ vì nháp
+ * dựa trên phiên bản đó. Khác vân tay thì giữ nguyên, thẻ đang bị che theo `isReadingWithheld`.
+ */
+export function withConfirmedReading(
+  item: EmailReviewItemDto,
+  incoming: EmailReviewItemDto,
+): EmailReviewItemDto {
+  return item.reading_hash === incoming.reading_hash ? { ...incoming, review: item.review } : item;
+}
+
 type ReconcileResult =
   | { kept: true; entry: ReviewEntry }
   | { kept: false; notice: { kind: 'removedFromPage' } | { kind: 'readingChanged' } };
@@ -219,7 +231,12 @@ function reconcile(entry: ReviewEntry, item: EmailReviewItemDto | null): Reconci
   if ((item.review?.version ?? 0) !== entry.draft.base_version) {
     return {
       kept: true,
-      entry: { ...entry, problem: 'STALE_VERSION', pending: null },
+      entry: {
+        ...entry,
+        item: withConfirmedReading(entry.item, item),
+        problem: 'STALE_VERSION',
+        pending: null,
+      },
     };
   }
   return {
@@ -390,8 +407,18 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       for (const item of incomingById.values()) {
         const id = item.email.id;
         const mark = nextSaved[id];
-        if (mark !== undefined && (item.review?.version ?? 0) >= mark.version) {
+        if (mark === undefined) {
+          continue;
+        }
+        if ((item.review?.version ?? 0) >= mark.version) {
           nextSaved = omitKey(nextSaved, id);
+        } else if (mark.item !== null) {
+          // Khác vân tay thì bản vừa lưu không còn được xác nhận: thẻ chờ bản mới hơn.
+          const isConfirmed = mark.item.reading_hash === item.reading_hash;
+          nextSaved = {
+            ...nextSaved,
+            [id]: { ...mark, item: isConfirmed ? withConfirmedReading(mark.item, item) : null },
+          };
         }
       }
 
@@ -402,6 +429,10 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         const id = Number(idStr);
         const incoming = incomingById.get(id);
         const savedMark = nextSaved[id];
+        const confirmed: ReviewEntry =
+          incoming === undefined
+            ? entry
+            : { ...entry, item: withConfirmedReading(entry.item, incoming) };
 
         // Incoming version older than what we just saved is stale: never reconcile against it.
         if (
@@ -409,17 +440,17 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
           savedMark !== undefined &&
           (incoming.review?.version ?? 0) < savedMark.version
         ) {
-          nextEntries[id] = entry;
+          nextEntries[id] = confirmed;
           continue;
         }
 
         if (state.saving[id] !== undefined) {
-          nextEntries[id] = { ...entry, pending: { item: incoming ?? null } };
+          nextEntries[id] = { ...confirmed, pending: { item: incoming ?? null } };
           continue;
         }
 
         if (entry.problem === 'STALE_VERSION') {
-          nextEntries[id] = entry;
+          nextEntries[id] = confirmed;
           continue;
         }
 

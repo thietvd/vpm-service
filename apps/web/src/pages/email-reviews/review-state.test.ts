@@ -14,6 +14,7 @@ import {
   isReadingWithheld,
   reviewReducer,
   visibleReviewCards,
+  withConfirmedReading,
   type ReviewEdit,
   type ReviewEntry,
   type ReviewEvent,
@@ -385,9 +386,10 @@ describe('reviewReducer (pure state machine)', () => {
       items: [v1],
       startedSeq: 0,
     });
-    expectSafe(
-      afterV1.saved[501]?.version === 2 && afterV1.saved[501]?.item === v2,
-      'GET chậm trả v1 phải giữ nguyên saved[501] (version 2 và đúng item v2)',
+    expectSafeEqual(
+      afterV1.saved[501],
+      { version: 2, item: v2 },
+      'GET chậm trả v1 phải giữ nguyên saved[501] (version 2 và đủ mọi trường của v2)',
     );
     expectSafe(
       visibleReviewCards(afterV1, [v1])[0]?.review?.version === 2,
@@ -2205,5 +2207,192 @@ describe('readingRevoked', () => {
       error: apiError(403, 'FORBIDDEN'),
     });
     expect(reviewReducer(denied, { type: 'readingRevoked' }) === denied).toBe(true);
+  });
+});
+
+describe('thẻ được giữ lấy nội dung hiển thị từ bản máy chủ vừa xác nhận', () => {
+  const old = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2, subject: 'Tiêu đề cũ' });
+  const older = makeReviewedItem(old, 1, { tower: false, note: 'kiểm lần một' });
+  const justSaved = makeReviewedItem(old, 2, { note: 'vừa lưu' });
+  /** Cùng vân tay, nhưng máy đã sang trạm khác, tiêu đề và giờ nhận cũng khác. */
+  const moved = (item: EmailReviewItemDto): EmailReviewItemDto => ({
+    ...item,
+    email: {
+      ...item.email,
+      subject: 'Tiêu đề mới',
+      received_at: '2026-12-21T11:45:00+07:00',
+    },
+    reading: {
+      ...item.reading,
+      equipment: {
+        ...item.reading.equipment!,
+        station: { ...item.reading.equipment!.station, name: 'Trạm Mới' },
+      },
+    },
+  });
+  const shownOf = (item: EmailReviewItemDto | null | undefined) =>
+    item && [item.email.subject, item.email.received_at, item.reading.equipment?.station.name];
+  const OLD_SHOWN = ['Tiêu đề cũ', '2026-12-20T09:30:00+07:00', 'Trạm Mẫu'];
+  const NEW_SHOWN = ['Tiêu đề mới', '2026-12-21T11:45:00+07:00', 'Trạm Mới'];
+  const load = (state: ReviewState, items: EmailReviewItemDto[]) =>
+    reviewReducer(state, {
+      type: 'listLoaded',
+      ownerKey: OWNER,
+      view: VIEW,
+      items,
+      startedSeq: 0,
+    });
+  const DRAFT = {
+    correct: fullCorrect({ tower: false }),
+    note: 'nháp',
+    reading_hash: REVIEW_HASH_2,
+  };
+
+  /** Nháp của B dựa trên bản có `version`. */
+  function withDraft(version: 0 | 1 | 2) {
+    const item = [old, older, justSaved][version]!;
+    const state = applyEdits(load(initState(), [item]), item, { note: 'nháp' });
+    return { item, state, seq: state.entries[502]!.seq };
+  }
+
+  it('withConfirmedReading: cùng vân tay thì chỉ giữ lại phần kiểm, khác vân tay thì giữ nguyên', () => {
+    const incoming = moved(makeReviewedItem(old, 5, { note: 'của người khác' }));
+    expectSafeEqual(
+      withConfirmedReading(older, incoming),
+      { ...incoming, review: older.review },
+      'Mọi trường trừ review phải lấy từ bản mới',
+    );
+    const changed = { ...incoming, reading_hash: REVIEW_HASH_3 };
+    expect(withConfirmedReading(older, changed) === older).toBe(true);
+  });
+
+  const KEPT = [
+    {
+      label: 'đang lưu',
+      version: 0,
+      enter: (state: ReviewState, seq: number) =>
+        reviewReducer(state, { type: 'saveStarted', id: 502, seq }),
+      reply: moved(old),
+      problem: null,
+    },
+    {
+      label: 'đang lưu, bản tới đã được người khác kiểm',
+      version: 0,
+      enter: (state: ReviewState, seq: number) =>
+        reviewReducer(state, { type: 'saveStarted', id: 502, seq }),
+      reply: moved(makeReviewedItem(old, 1)),
+      problem: null,
+    },
+    {
+      label: 'đã xung đột',
+      version: 0,
+      enter: (state: ReviewState) => ({
+        ...state,
+        entries: { 502: { ...state.entries[502]!, problem: 'STALE_VERSION' as const } },
+      }),
+      reply: moved(makeReviewedItem(old, 1)),
+      problem: 'STALE_VERSION',
+    },
+    {
+      label: 'bản tới cũ hơn bản vừa lưu',
+      version: 2,
+      enter: (state: ReviewState) => ({
+        ...state,
+        saved: { 502: { version: 2, item: justSaved } },
+      }),
+      reply: moved(older),
+      problem: null,
+    },
+    {
+      label: 'bản tới có phiên bản khác, vừa thành xung đột',
+      version: 1,
+      enter: (state: ReviewState) => state,
+      reply: moved(makeReviewedItem(old, 3, { note: 'của người khác' })),
+      problem: 'STALE_VERSION',
+    },
+  ] as const;
+
+  it.each(KEPT)(
+    '$label: hiện nội dung mới, giữ nháp, phiên bản gốc, phần kiểm cũ và trạng thái',
+    ({ version, enter, reply, problem }) => {
+      const { item, state, seq } = withDraft(version);
+      const before = reviewReducer(enter(state, seq), { type: 'readingRevoked' });
+      expect(isReadingWithheld(before, 502)).toBe(true);
+      expect(shownOf(before.entries[502]!.item)).toEqual(OLD_SHOWN);
+
+      const after = load(before, [reply]);
+      const entry = after.entries[502]!;
+      expect(isReadingWithheld(after, 502)).toBe(false);
+      expect(shownOf(entry.item)).toEqual(NEW_SHOWN);
+      expect(visibleReviewCards(after, [reply]).map(shownOf)).toEqual([NEW_SHOWN]);
+      expectSafeEqual(entry.item, { ...reply, review: item.review }, 'Chỉ review là của bản cũ');
+      expectSafeEqual(entry.draft, { ...DRAFT, base_version: version }, 'Nháp phải còn nguyên');
+      expect([entry.seq, entry.problem]).toEqual([seq, problem]);
+      expect(after.saving).toEqual(before.saving);
+    },
+  );
+
+  it.each(KEPT.filter(({ label }) => label !== 'bản tới có phiên bản khác, vừa thành xung đột'))(
+    '$label, bản tới khác vân tay: vẫn che, không lấy nội dung mới lẫn vào nháp cũ',
+    ({ version, enter, reply }) => {
+      const { state, seq } = withDraft(version);
+      const before = reviewReducer(enter(state, seq), { type: 'readingRevoked' });
+      const after = load(before, [{ ...reply, reading_hash: REVIEW_HASH_3 }]);
+      expect(after.entries[502]!.item === before.entries[502]!.item).toBe(true);
+      expect(isReadingWithheld(after, 502)).toBe(true);
+    },
+  );
+
+  it('đang lưu, có bản mới rồi lệnh lưu lỗi vì bản khác đã được kiểm: xung đột với nội dung mới', () => {
+    const { state, seq } = withDraft(0);
+    const reply = moved(makeReviewedItem(old, 1));
+    const saving = load(reviewReducer(state, { type: 'saveStarted', id: 502, seq }), [reply]);
+    const failed = reviewReducer(saving, {
+      type: 'saveFinished',
+      ownerKey: OWNER,
+      view: VIEW,
+      id: 502,
+      seq,
+      markSeq: 0,
+      outcome: { kind: 'failed', error: apiError(500, 'INTERNAL_ERROR') },
+    });
+    const entry = failed.entries[502]!;
+    expect([entry.problem, entry.pending]).toEqual(['STALE_VERSION', null]);
+    expect(shownOf(entry.item)).toEqual(NEW_SHOWN);
+    expect(entry.item.review).toBeNull();
+  });
+
+  describe('bản vừa lưu (saved)', () => {
+    const savedState = (item: EmailReviewItemDto | null): ReviewState => ({
+      ...load(initState(), [older]),
+      saved: { 502: { version: 2, item } },
+    });
+
+    it('bản tới cũ hơn, cùng vân tay: nội dung mới, phần kiểm vừa lưu', () => {
+      const revoked = reviewReducer(savedState(justSaved), { type: 'readingRevoked' });
+      const reply = moved(older);
+      const after = load(revoked, [reply]);
+      expectSafeEqual(
+        after.saved,
+        { 502: { version: 2, item: { ...reply, review: justSaved.review } } },
+        'Dấu vừa lưu phải lấy nội dung mới',
+      );
+      expect(visibleReviewCards(after, [reply]).map(shownOf)).toEqual([NEW_SHOWN]);
+    });
+
+    it('bản tới cũ hơn, khác vân tay: không hiện nội dung cũ, vẫn nhớ phiên bản đã lưu', () => {
+      const revoked = reviewReducer(savedState(justSaved), { type: 'readingRevoked' });
+      const reply = { ...moved(older), reading_hash: REVIEW_HASH_3 };
+      const after = load(revoked, [reply]);
+      expect(after.saved).toEqual({ 502: { version: 2, item: null } });
+      expect(visibleReviewCards(after, [reply])).toEqual([]);
+    });
+
+    it('[Hồi quy] dấu không giữ bản nào thì vẫn không giữ, thẻ chờ bản mới', () => {
+      const reply = moved(older);
+      const after = load(savedState(null), [reply]);
+      expect(after.saved).toEqual({ 502: { version: 2, item: null } });
+      expect(visibleReviewCards(after, [reply])).toEqual([]);
+    });
   });
 });
