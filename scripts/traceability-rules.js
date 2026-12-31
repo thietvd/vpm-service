@@ -6,6 +6,7 @@ const APPENDIX_B_HEADING_RE = /^##\s+Phụ lục B\b/;
 const REQUIREMENT_ID_RE = /^FR-([A-Z0-9]+)-\d+[a-z]?$/;
 const PHASE_RE = /^GĐ[3-7]$/;
 const ISSUE_REF_RE = /^#[1-9]\d*$/;
+const TEST_CODE_RE = /^(?:\d{3} )?([A-Z][A-Z0-9_]*)(?= |$)/;
 const VALID_PENDING_PRS = new Set(['06b', '06c']);
 
 const GROUP_ORDER = [
@@ -444,6 +445,121 @@ export function readCases(sourceText, fileName = 'test.ts') {
     }
     return { title, line, state: 'run' };
   });
+}
+
+function isExportedConst(stmt) {
+  return (
+    ts.isVariableStatement(stmt) &&
+    Boolean(stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) &&
+    (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0
+  );
+}
+
+/** Mọi `export const *_CODES`. @returns {{ name: string, codes: string[] }[]} @throws khi có phần tử không phải chuỗi tĩnh */
+export function readErrorCodes(sourceText) {
+  const sf = ts.createSourceFile(
+    'api.ts',
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TS,
+  );
+  const groups = [];
+  for (const stmt of sf.statements) {
+    if (!isExportedConst(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || !decl.name.text.endsWith('_CODES')) continue;
+      const init = unwrapExpr(decl.initializer);
+      if (!init || !ts.isArrayLiteralExpression(init)) {
+        throw new Error(`${decl.name.text} phải là mảng chuỗi tĩnh`);
+      }
+      const codes = [];
+      for (const el of init.elements) {
+        const item = unwrapExpr(el);
+        if (!ts.isStringLiteral(item) && !ts.isNoSubstitutionTemplateLiteral(item)) {
+          throw new Error(`${decl.name.text} chứa phần tử không phải chuỗi tĩnh`);
+        }
+        codes.push(item.text);
+      }
+      groups.push({ name: decl.name.text, codes });
+    }
+  }
+  return groups;
+}
+
+/** Đối tượng `export const QUEUES`. @returns {{ key: string, name: string }[]} @throws khi có giá trị không phải chuỗi tĩnh */
+export function readQueues(sourceText) {
+  const sf = ts.createSourceFile(
+    'job-queue.ts',
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TS,
+  );
+  const queues = [];
+  for (const stmt of sf.statements) {
+    if (!isExportedConst(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || decl.name.text !== 'QUEUES') continue;
+      const init = unwrapExpr(decl.initializer);
+      if (!init || !ts.isObjectLiteralExpression(init)) {
+        throw new Error('QUEUES phải là đối tượng có giá trị chuỗi tĩnh');
+      }
+      for (const prop of init.properties) {
+        if (!ts.isPropertyAssignment(prop)) {
+          throw new Error('QUEUES chỉ được chứa cặp khóa: giá trị chuỗi tĩnh');
+        }
+        if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) {
+          throw new Error('Khóa trong QUEUES phải là tên tĩnh');
+        }
+        const val = unwrapExpr(prop.initializer);
+        if (!ts.isStringLiteral(val) && !ts.isNoSubstitutionTemplateLiteral(val)) {
+          throw new Error(`Giá trị của QUEUES.${prop.name.text} phải là chuỗi tĩnh`);
+        }
+        queues.push({ key: prop.name.text, name: val.text });
+      }
+    }
+  }
+  return queues;
+}
+
+/** Mã lỗi mà tệp kiểm thử nhắc tới trong phần có chạy. @returns {Set<string>} */
+export function readTestCodes(sourceText, fileName = 'test.ts') {
+  const sf = ts.createSourceFile(
+    fileName,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKindOf(fileName),
+  );
+  const codes = new Set();
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node)) return;
+    if (ts.isCallExpression(node)) {
+      const call = parseTestOrDescribeCall(node, sf, sourceText);
+      if (call) {
+        if (call.off) return;
+        visit(node.expression);
+        for (let i = 1; i < node.arguments.length; i++) {
+          visit(node.arguments[i]);
+        }
+        return;
+      }
+    }
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node)
+    ) {
+      const match = TEST_CODE_RE.exec(node.text);
+      if (match) codes.add(match[1]);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return codes;
 }
 
 /** Tìm khóa lặp trong từng đối tượng JSON ở mọi cấp; trả đường dẫn đầy đủ (vd `FR-M1-05.conditions[2].tests`). */

@@ -10,7 +10,10 @@ import {
   checkTraceability,
   findDuplicateJsonKeys,
   readCases,
+  readErrorCodes,
+  readQueues,
   readRequirements,
+  readTestCodes,
   summarize,
 } from './traceability-rules.js';
 
@@ -1281,6 +1284,186 @@ describe('T06-06 CLI check-traceability — danh mục tệp kiểm thử và l�
       assert.match(reportBad.stdout, /Nhóm\s+\| Đạt/);
     } finally {
       rmSync(parentDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestCodes)', () => {
+  it('readErrorCodes: đọc mọi export const *_CODES, bóc as const/satisfies/ngoặc, nhận chuỗi tĩnh và bỏ phần không thuộc', () => {
+    const src = [
+      'export type Ignored = string;',
+      "const PRIVATE_CODES = ['NO_EXPORT'] as const;",
+      "export let MUTABLE_CODES = ['NOT_CONST'] as const;",
+      "export const EXCEL_IMPORT_MODES = ['VALID_ONLY'] as const;",
+      "export const FIRST_CODES = ['ERR_ONE', `ERR_TPL`] as const;",
+      "export const SECOND_CODES = (['ERR_PAREN', ('ERR_INNER' as const)]) satisfies readonly string[];",
+      "export const THIRD_WARNING_CODES = <const>['WARN_ONE'];",
+    ].join('\n');
+
+    assert.deepEqual(readErrorCodes(src), [
+      { name: 'FIRST_CODES', codes: ['ERR_ONE', 'ERR_TPL'] },
+      { name: 'SECOND_CODES', codes: ['ERR_PAREN', 'ERR_INNER'] },
+      { name: 'THIRD_WARNING_CODES', codes: ['WARN_ONE'] },
+    ]);
+  });
+
+  it('readErrorCodes: ném lỗi khi phần tử hoặc giá trị không phải mảng chuỗi tĩnh', () => {
+    const badInputs = [
+      ['spread', "export const A_CODES = [...OTHER_CODES, 'OK'] as const;"],
+      ['biến phần tử', "const X = 'A'; export const A_CODES = [X] as const;"],
+      ['biểu thức cộng', "export const A_CODES = ['A' + 'B'] as const;"],
+      ['chuỗi mẫu có biến', 'export const A_CODES = [`A_${x}`] as const;'],
+      ['phần tử trống', "export const A_CODES = ['A', , 'B'] as const;"],
+      ['không phải mảng', 'export const A_CODES = OTHER_CODES;'],
+      ['thiếu giá trị khởi tạo', 'export declare const A_CODES: readonly string[];'],
+    ];
+
+    for (const [label, src] of badInputs) {
+      assert.throws(() => readErrorCodes(src), /chuỗi tĩnh/, `Phải ném lỗi cho ca: ${label}`);
+    }
+  });
+
+  it('readQueues: đọc export const QUEUES, bóc as const/satisfies/ngoặc, nhận khóa và giá trị tĩnh', () => {
+    const srcAsConst = [
+      "const QUEUES = { IGNORED: 'ignored' } as const;",
+      "export let QUEUES = { IGNORED2: 'ignored2' };",
+      "export const OTHER = { X: 'other' } as const;",
+      "export const QUEUES = { EMAIL_PROCESS: 'email.process', 'EMAIL_TPL': `email.tpl` } as const;",
+    ].join('\n');
+    assert.deepEqual(readQueues(srcAsConst), [
+      { key: 'EMAIL_PROCESS', name: 'email.process' },
+      { key: 'EMAIL_TPL', name: 'email.tpl' },
+    ]);
+
+    const srcSatisfies =
+      "export const QUEUES = ({ A: ('q.a' as const) }) satisfies Record<string, string>;";
+    assert.deepEqual(readQueues(srcSatisfies), [{ key: 'A', name: 'q.a' }]);
+
+    const srcTypeAssert = "export const QUEUES = <const>{ B: 'q.b' };";
+    assert.deepEqual(readQueues(srcTypeAssert), [{ key: 'B', name: 'q.b' }]);
+
+    assert.deepEqual(readQueues("export const OTHER = { A: 'a' } as const;"), []);
+    assert.deepEqual(readQueues('export const QUEUES = {} as const;'), []);
+  });
+
+  it('readQueues: ném lỗi khi giá trị, khóa hoặc biểu thức không phải đối tượng chuỗi tĩnh', () => {
+    const badInputs = [
+      ['giá trị là biến', "const Q = 'a'; export const QUEUES = { A: Q } as const;"],
+      ['giá trị biểu thức', "export const QUEUES = { A: 'a' + '.b' } as const;"],
+      ['giá trị mẫu có biến', 'export const QUEUES = { A: `q.${x}` } as const;'],
+      ['spread', 'export const QUEUES = { ...OTHER } as const;'],
+      ['shorthand', 'export const QUEUES = { EMAIL_PROCESS } as const;'],
+      ['khóa động', "export const QUEUES = { [KEY]: 'a' } as const;"],
+      ['không phải đối tượng', 'export const QUEUES = OTHER;'],
+      ['thiếu giá trị khởi tạo', 'export declare const QUEUES: Record<string, string>;'],
+    ];
+
+    for (const [label, src] of badInputs) {
+      assert.throws(() => readQueues(src), /QUEUES|tĩnh/, `Phải ném lỗi cho ca: ${label}`);
+    }
+  });
+
+  it('readTestCodes: nhận đủ StringLiteral, NoSubstitutionTemplateLiteral, TemplateHead, bảng each và hàm trợ giúp', () => {
+    const src = [
+      "function helper() { return 'CODE_HELPER'; }",
+      "it('t1', () => {",
+      "  expect(a).toBe('CODE_PLAIN');",
+      '  expect(b).toBe(`CODE_NOSUB`);',
+      "  expect(c).toBe('422 CODE_HTTP');",
+      "  expect(d).toBe('422 CODE_HTTP_FIELD field=x');",
+      '  expect(e).toBe(`503 CODE_TPL_HEAD reason=${x}`);',
+      '});',
+      "it.each(['CODE_EACH_ARR'])('title %s', () => {});",
+      "it.for(['CODE_FOR_ARR'])('title %s', () => {});",
+      "it.each`\n  code\n  ${'CODE_EACH_TAG'}\n`('title $code', () => {});",
+    ].join('\n');
+
+    const got = readTestCodes(src, 'sample.test.ts');
+    for (const expected of [
+      'CODE_HELPER',
+      'CODE_PLAIN',
+      'CODE_NOSUB',
+      'CODE_HTTP',
+      'CODE_HTTP_FIELD',
+      'CODE_TPL_HEAD',
+      'CODE_EACH_ARR',
+      'CODE_FOR_ARR',
+      'CODE_EACH_TAG',
+    ]) {
+      assert.equal(got.has(expected), true, `Thiếu mã ${expected}`);
+    }
+  });
+
+  it('readTestCodes: bỏ qua chú thích, import, tiêu đề mọi hậu tố, ca/describe tắt và chuỗi không khớp', () => {
+    const src = [
+      '// CODE_LINE_COMMENT',
+      '/* CODE_BLOCK_COMMENT */',
+      "import x from 'CODE_IMPORT';",
+      "it('CODE_IT_TITLE', () => {});",
+      "test('CODE_TEST_TITLE', () => {});",
+      "describe('CODE_DESCRIBE_TITLE', () => { it('ok', () => {}); });",
+      "test.describe('CODE_TEST_DESCRIBE_TITLE', () => { test('ok', () => {}); });",
+      "it.each([1])('CODE_EACH_TITLE', () => {});",
+      'it.each`\n  n\n  ${1}\n`("CODE_EACH_TAG_TITLE", () => {});',
+      "it.for([1])('CODE_FOR_TITLE', () => {});",
+      "it.skipIf(cond)('CODE_SKIPIF_TITLE', () => {});",
+      "it.runIf(cond)('CODE_RUNIF_TITLE', () => {});",
+      "it.concurrent('CODE_CONCURRENT_TITLE', () => {});",
+      "it.only('CODE_ONLY_TITLE', () => {});",
+      "describe.skipIf(cond)('CODE_DESC_SKIPIF_TITLE', () => { it('ok', () => {}); });",
+      "it.skip('s1', () => { expect(a).toBe('CODE_IT_SKIP'); });",
+      "it.todo('CODE_IT_TODO');",
+      "it.fails('s2', () => { expect(a).toBe('CODE_IT_FAILS'); });",
+      "test.fixme('s3', () => { expect(a).toBe('CODE_TEST_FIXME'); });",
+      "it.skip.each(['CODE_SKIP_EACH'])('s4', () => {});",
+      "it.each([])('s5', () => { expect(a).toBe('CODE_EMPTY_EACH'); });",
+      "describe.skip('ds', () => { it('inner', () => { expect(a).toBe('CODE_DESC_SKIP'); }); });",
+      "describe.todo('dt', () => { it('inner', () => { expect(a).toBe('CODE_DESC_TODO'); }); });",
+      "describe.fails('df', () => { it('inner', () => { expect(a).toBe('CODE_DESC_FAILS'); }); });",
+      "test.describe.fixme('dx', () => { test('inner', () => { expect(a).toBe('CODE_DESC_FIXME'); }); });",
+      "it('nonmatch', () => {",
+      "  expect(a).toBe('giữa câu CODE_MID_SENTENCE đây');",
+      "  expect(b).toBe('4222 CODE_FOUR_DIGITS');",
+      "  expect(c).toBe('CODE_PREFIX_LONGER');",
+      "  expect(d).toBe('CODE_BOUNDARY=1');",
+      '  expect(e).toBe(`prefix ${x} CODE_TPL_TAIL`);',
+      '});',
+    ].join('\n');
+
+    const got = readTestCodes(src, 'ignored.test.ts');
+    for (const forbidden of [
+      'CODE_LINE_COMMENT',
+      'CODE_BLOCK_COMMENT',
+      'CODE_IMPORT',
+      'CODE_IT_TITLE',
+      'CODE_TEST_TITLE',
+      'CODE_DESCRIBE_TITLE',
+      'CODE_TEST_DESCRIBE_TITLE',
+      'CODE_EACH_TITLE',
+      'CODE_EACH_TAG_TITLE',
+      'CODE_FOR_TITLE',
+      'CODE_SKIPIF_TITLE',
+      'CODE_RUNIF_TITLE',
+      'CODE_CONCURRENT_TITLE',
+      'CODE_ONLY_TITLE',
+      'CODE_DESC_SKIPIF_TITLE',
+      'CODE_IT_SKIP',
+      'CODE_IT_TODO',
+      'CODE_IT_FAILS',
+      'CODE_TEST_FIXME',
+      'CODE_SKIP_EACH',
+      'CODE_EMPTY_EACH',
+      'CODE_DESC_SKIP',
+      'CODE_DESC_TODO',
+      'CODE_DESC_FAILS',
+      'CODE_DESC_FIXME',
+      'CODE_MID_SENTENCE',
+      'CODE_FOUR_DIGITS',
+      'CODE_PREFIX',
+      'CODE_BOUNDARY',
+      'CODE_TPL_TAIL',
+    ]) {
+      assert.equal(got.has(forbidden), false, `Không được nhận mã ${forbidden}`);
     }
   });
 });
