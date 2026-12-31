@@ -848,7 +848,7 @@ export class EquipmentService {
         .returning();
     } catch (err: unknown) {
       if (isSerialNoConflict(err)) {
-        throw new ApiError(409, 'CONFLICT', 'Equipment serial number already exists', {
+        throw new ApiError(500, 'CONFLICT', 'Equipment serial number already exists', {
           field: 'serial_no',
         });
       }
