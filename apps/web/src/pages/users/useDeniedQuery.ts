@@ -8,7 +8,13 @@ import {
 import { ApiRequestError } from '@vpm/api-client';
 import { useCallback, useEffect, useInsertionEffect, useReducer, useRef, useState } from 'react';
 import { discardQuery } from '../../queries/evict-query';
-import { allowReads, denyReads, readDenial, watchDenial } from '../../queries/read-denials';
+import {
+  allowReads,
+  denyReads,
+  readDenial,
+  resumeReads,
+  watchDenial,
+} from '../../queries/read-denials';
 
 export interface DeniedQueryHandle {
   deniedError: ApiRequestError | null;
@@ -34,6 +40,7 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
   const keyHash = hashKey(queryKey);
   // Không dùng useSyncExternalStore: nó luôn dựng ở làn đồng bộ, nên `retry()` rồi đổi khóa trong một
   // transition sẽ dựng xen giữa với khóa cũ đang bật và gửi thừa một GET.
+  const [seenChange, setSeenChange] = useState<object | null>(null);
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const deniedError = readDenial(queryClient, keyHash);
   const rendered = useRef({ queryKey, deniedError });
@@ -42,13 +49,16 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
   });
 
   useEffect(() => {
-    const unwatch = watchDenial(queryClient, rendered.current.queryKey, rerender);
+    const unwatch = watchDenial(queryClient, rendered.current.queryKey, setSeenChange);
     // Bản ghi có thể đã đổi từ lúc dựng tới lúc này.
     if (readDenial(queryClient, keyHash) !== rendered.current.deniedError) {
       rerender();
     }
     return unwatch;
   }, [queryClient, keyHash]);
+
+  // Chạy sau mỗi lần dựng, không theo danh sách phụ thuộc.
+  useEffect(() => resumeReads(queryClient, keyHash, seenChange));
 
   useEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
@@ -84,22 +94,20 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
 
 /**
  * Giữ bản ghi từ chối của một khóa khi khung đọc nó tạm bị gỡ, để khung dựng lại vẫn chờ người dùng thử
- * lại. `null`: không giữ gì.
+ * lại. Nơi gọi phải sống lâu hơn khung đó.
  */
-export function useKeepDenial(queryKey: QueryKey | null): void {
+export function useKeepDenial(queryKey: QueryKey): void {
   const queryClient = useQueryClient();
-  const keyHash = queryKey === null ? null : hashKey(queryKey);
+  const keyHash = hashKey(queryKey);
   const [watcher] = useState(() => () => undefined);
   const latestKey = useRef(queryKey);
   useInsertionEffect(() => {
     latestKey.current = queryKey;
   });
-  useEffect(() => {
-    if (keyHash !== null && latestKey.current !== null) {
-      return watchDenial(queryClient, latestKey.current, watcher);
-    }
-    return undefined;
-  }, [queryClient, keyHash, watcher]);
+  useEffect(
+    () => watchDenial(queryClient, latestKey.current, watcher),
+    [queryClient, keyHash, watcher],
+  );
 }
 
 /** Một nguồn chọn của màn. Bị từ chối thì không còn dữ liệu, dù truy vấn vẫn giữ bản cũ. */

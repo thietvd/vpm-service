@@ -1,25 +1,31 @@
 import { onlineManager, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { settle } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
-import { allowReads, denyReads, readDenial, watchDenial } from './read-denials';
+import { allowReads, denyReads, readDenial, resumeReads, watchDenial } from './read-denials';
 
 const KEY = ['denials', 'a'];
 const HASH = '["denials","a"]';
 const OTHER_KEY = ['denials', 'b'];
 const OTHER_HASH = '["denials","b"]';
-const denied = (status = 403) => new ApiRequestError(status, 'FORBIDDEN', 'x');
+const denied = (status = 403) =>
+  new ApiRequestError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN', 'x');
 const microtask = () => Promise.resolve();
 
 afterEach(() => onlineManager.setOnline(true));
 
 /** Một nơi xem, đếm số lần được báo. */
 function watch(client: QueryClient, queryKey = KEY) {
-  const place = { calls: 0, leave: () => undefined as void, listener: () => undefined as void };
-  place.listener = () => {
-    place.calls += 1;
+  const place = {
+    calls: 0,
+    seen: null as object | null,
+    leave: () => undefined as void,
+    listener: (change: object) => {
+      place.calls += 1;
+      place.seen = change;
+    },
   };
   place.leave = watchDenial(client, queryKey, place.listener);
   return place;
@@ -130,6 +136,44 @@ describe('read-denials', () => {
     expect(readDenial(client, HASH)).toBeNull();
   });
 
+  it('nơi vừa rời đăng ký khóa khác: bỏ bản ghi ngay, quay lại trong cùng nhịp cũng không thấy lỗi cũ', () => {
+    const client = createTestQueryClient();
+    const place = watch(client);
+    denyReads(client, KEY, denied());
+    place.leave();
+    expect(readDenial(client, HASH)?.status).toBe(403);
+    const leaveOther = watchDenial(client, OTHER_KEY, place.listener);
+    expect(readDenial(client, HASH)).toBeNull();
+    leaveOther();
+    watchDenial(client, KEY, place.listener);
+    expect(readDenial(client, HASH)).toBeNull();
+  });
+
+  it('hai nơi vừa rời, một nơi sang khóa khác: nơi kia đăng ký lại vẫn còn bản ghi; cả hai sang khóa khác thì hết', () => {
+    const client = createTestQueryClient();
+    const [first, second] = [watch(client), watch(client)];
+    denyReads(client, KEY, denied());
+    first.leave();
+    second.leave();
+    watchDenial(client, OTHER_KEY, first.listener);
+    expect(readDenial(client, HASH)?.status).toBe(403);
+    const leaveSecond = watchDenial(client, KEY, second.listener);
+    expect(readDenial(client, HASH)?.status).toBe(403);
+    leaveSecond();
+    watchDenial(client, OTHER_KEY, second.listener);
+    expect(readDenial(client, HASH)).toBeNull();
+  });
+
+  it('một nơi sang khóa khác, nơi kia vẫn xem: bản ghi còn nguyên', () => {
+    const client = createTestQueryClient();
+    const first = watch(client);
+    watch(client);
+    denyReads(client, KEY, denied());
+    first.leave();
+    watchDenial(client, OTHER_KEY, first.listener);
+    expect(readDenial(client, HASH)?.status).toBe(403);
+  });
+
   describe('lượt đọc còn lại khi bản ghi hết', () => {
     const endings = [
       { label: 'nơi cuối cùng rời đi', end: 'leave' },
@@ -148,11 +192,22 @@ describe('read-denials', () => {
         },
       };
       const finish = async (end: 'leave' | 'allow') => {
-        if (end === 'leave') place.leave();
-        else allowReads(client, HASH);
+        const before = gets;
+        if (end === 'leave') {
+          place.leave();
+        } else {
+          const old = place.seen;
+          allowReads(client, HASH);
+          // Chưa dựng xong, hoặc lần dựng chưa nhận tin thử lại, thì chưa đọc.
+          resumeReads(client, HASH, old);
+          resumeReads(client, HASH, null);
+          await settle();
+          expect(gets).toBe(before);
+          resumeReads(client, HASH, place.seen);
+        }
         await settle();
       };
-      return { client, options, finish, gets: () => gets };
+      return { client, place, options, finish, gets: () => gets };
     }
 
     it.each(endings)(
@@ -212,6 +267,86 @@ describe('read-denials', () => {
       await finish(end);
       expect(gets()).toBe(1);
       expect(observer.getCurrentResult().data).toBe('bản 1');
+      stop();
+    });
+
+    /** Nơi đọc không qua chốt nào, đang bật mà trống và không có lượt đọc: đúng trạng thái sau khi bị chặn. */
+    async function openIdle() {
+      const context = open();
+      const { client, options } = context;
+      denyReads(client, KEY, denied());
+      const observer = new QueryObserver(client, options);
+      const stop = observer.subscribe(() => undefined);
+      await client.cancelQueries({ queryKey: KEY, exact: true });
+      expect(client.getQueryState(KEY)).toMatchObject({ data: undefined, fetchStatus: 'idle' });
+      const start = context.gets();
+      const refetch = vi.spyOn(client, 'refetchQueries');
+      return { ...context, observer, stop, refetch, sent: () => context.gets() - start };
+    }
+
+    it('nơi đang bật chuyển sang khóa khác trong cùng nhịp nơi xem rời đi: 0 GET cho khóa cũ', async () => {
+      const { client, place, observer, options, sent, stop } = await openIdle();
+      place.leave();
+      watchDenial(client, OTHER_KEY, place.listener);
+      expect([readDenial(client, HASH), sent()]).toEqual([null, 0]);
+      observer.setOptions({ ...options, queryKey: OTHER_KEY, enabled: false });
+      await settle();
+      expect(sent()).toBe(0);
+      stop();
+    });
+
+    it('khóa bị từ chối lại trước cuối nhịp: không đọc lại', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      place.leave();
+      watch(client);
+      denyReads(client, KEY, denied(404));
+      await settle();
+      expect([readDenial(client, HASH)?.status, sent()]).toEqual([404, 0]);
+      stop();
+    });
+
+    it('bấm thử lại rồi bị từ chối lại trước khi dựng xong: không đọc lại', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      allowReads(client, HASH);
+      const retried = place.seen;
+      denyReads(client, KEY, denied(404));
+      resumeReads(client, HASH, retried);
+      resumeReads(client, HASH, place.seen);
+      await settle();
+      expect([readDenial(client, HASH)?.status, sent()]).toEqual([404, 0]);
+      stop();
+    });
+
+    it('bấm thử lại rồi nơi xem rời đi trước khi dựng xong: nơi đang bật đọc lại đúng một lần', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      allowReads(client, HASH);
+      place.leave();
+      expect(sent()).toBe(0);
+      await settle();
+      expect(sent()).toBe(1);
+      stop();
+    });
+
+    it('dựng thêm lần nữa sau khi đã đọc lại: không đọc thêm', async () => {
+      const { client, place, sent, refetch, stop } = await openIdle();
+      allowReads(client, HASH);
+      resumeReads(client, HASH, place.seen);
+      resumeReads(client, HASH, place.seen);
+      expect(refetch.mock.calls.length).toBe(1);
+      await settle();
+      expect(sent()).toBe(1);
+      stop();
+    });
+
+    it.each(endings)('$label, nơi đang bật đã tự đọc rồi: không gọi đọc thêm', async ({ end }) => {
+      const { client, place, observer, sent, refetch, stop } = await openIdle();
+      if (end === 'leave') place.leave();
+      else allowReads(client, HASH);
+      void observer.refetch();
+      expect(client.getQueryState(KEY)?.fetchStatus).toBe('fetching');
+      if (end === 'allow') resumeReads(client, HASH, place.seen);
+      await settle();
+      expect([refetch.mock.calls.length, sent()]).toEqual([0, 1]);
       stop();
     });
 

@@ -9,7 +9,7 @@ import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { useSessionReady } from '../session/useSessionReady';
-import { allowReads, denyReads, watchDenial } from './read-denials';
+import { allowReads, denyReads, resumeReads, watchDenial } from './read-denials';
 import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import { runScopedWrite, useScopedWrite } from './scoped-write';
 
@@ -965,11 +965,17 @@ describe('khóa đang có bản ghi từ chối', () => {
         },
       );
     const flush = () => settle();
-    /** Có bản ghi từ chối, giữ bởi một nơi xem riêng. Hàm trả về là bấm thử lại. */
+    /** Có bản ghi từ chối, giữ bởi một nơi xem riêng. Hàm trả về là bấm thử lại và nơi đó dựng xong. */
     const block = () => {
-      watchDenial(client, KEY, () => undefined);
+      let seen: object | null = null;
+      watchDenial(client, KEY, (change) => {
+        seen = change;
+      });
       denyReads(client, KEY, new ApiRequestError(403, 'FORBIDDEN', 'x'));
-      return () => allowReads(client, JSON.stringify(KEY));
+      return () => {
+        allowReads(client, JSON.stringify(KEY));
+        resumeReads(client, JSON.stringify(KEY), seen);
+      };
     };
     return { client, gets, handled, errors, start, flush, block };
   }
