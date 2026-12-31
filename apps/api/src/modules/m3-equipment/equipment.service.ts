@@ -1289,7 +1289,8 @@ export class EquipmentService {
   ): Promise<ContactDto[]> {
     const nextIds = Array.from(new Set(input.contact_ids)).sort((a, b) => a - b);
 
-    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+    try {
+      return await this.callerVerification.runAdminTx(this.db, async (tx) => {
       const verified = await this.callerVerification.verifyWriterInTx(tx, caller, 'contact.manage');
       const { row: existing } = await this.requireScopedEquipment(
         id,
@@ -1374,7 +1375,16 @@ export class EquipmentService {
       await this.auditService.write(tx, caller.actor, auditRows);
 
       return this.contactsService.findByIds(nextIds, tx);
-    });
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'STALE_VERSION') {
+        await this.db
+          .update(equipment)
+          .set({ version: sql`${equipment.version} + 1` })
+          .where(eq(equipment.id, id));
+      }
+      throw err;
+    }
   }
 
   async getLog(id: number, page: PageQuery, caller: WriteCaller): Promise<Page<AuditLogDto>> {
