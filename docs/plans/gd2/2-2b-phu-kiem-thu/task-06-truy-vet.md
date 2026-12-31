@@ -220,19 +220,19 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.hint` | Màn đăng nhập hướng dẫn liên hệ quản trị viên | tìm; dự kiến `gap` |
 
 **Trạng thái nhóm khác (đã hoàn tất từ 06b, 06c; bỏ `pending` ở 06c-2)**
-- Đã chuyển sang `due` ở 06b: `FR-M2-*`, `FR-M3-01`…`09`, `FR-M4-*`.
-- Đã chuyển sang `due` ở 06c-1: các yêu cầu của mục 5.5.2 (`FR-M5-01`…`12`).
-- `later`, tổng 108 yêu cầu, theo Phụ lục B.2 và mục 2.4:
+- Đã chuyển sang `due` ở 06b: `FR-M2-01`…`05`, `07`…`08` (7; ngoại lệ `FR-M2-06` giữ `later` GĐ3), `FR-M3-01`…`08` (8; ngoại lệ `FR-M3-09` giữ `later` GĐ4), `FR-M4-*` (5).
+- Đã chuyển sang `due` ở 06c-1: các yêu cầu của mục 5.5.2 (`FR-M5-01`…`12`, 12).
+- `later`, tổng 110 yêu cầu, theo Phụ lục B.2, mục 2.4 và hai ngoại lệ đã chốt ở 06b:
 
 | Giai đoạn | Yêu cầu |
 |---|---|
-| GĐ3 | `FR-M5-20` trở đi trừ `43` (55), `FR-M6-01`…`04`, `FR-M7-02`…`06`, `FR-APP-*` (11) |
-| GĐ4 | `FR-M3-10`, `FR-M6-05`, `FR-M9-*` trừ `04` (7) |
+| GĐ3 | `FR-M2-06`, `FR-M5-20` trở đi trừ `43` (55), `FR-M6-01`…`04`, `FR-M7-02`…`06`, `FR-APP-*` (11) |
+| GĐ4 | `FR-M3-09`, `FR-M3-10`, `FR-M6-05`, `FR-M9-*` trừ `04` (7) |
 | GĐ5 | `FR-M5-43` (D21), `FR-M7-01`, `FR-M8-*` (3) |
 | GĐ6 | `FR-M10-*` (15) |
 | GĐ7 | `FR-M9-04`, `FR-M11-*` (3) |
 
-  `FR-M7-02` có hai phần: thông báo trong ứng dụng ở GĐ3, email nội bộ và chọn kênh ở GĐ5; tới GĐ3 thì tách thành hai điều kiện. `FR-M7-03` (không gửi lặp, ghi nhật ký gửi) không có giai đoạn riêng ở B.2; xếp GĐ3 vì thư báo ngân hàng ở GĐ3 đã cần. Còn lại: `due` 13 (M1), `pending` 8 + 9 + 5 + 12 = 34. Tổng: 13 + 34 + 108 `later` = 155.
+  `FR-M7-02` có hai phần: thông báo trong ứng dụng ở GĐ3, email nội bộ và chọn kênh ở GĐ5; tới GĐ3 thì tách thành hai điều kiện. `FR-M7-03` (không gửi lặp, ghi nhật ký gửi) không có giai đoạn riêng ở B.2; xếp GĐ3 vì thư báo ngân hàng ở GĐ3 đã cần. Tổng: `13 + 7 + 8 + 5 + 12 = 45` `due`, cộng `110` `later` = 155 (0 `pending`).
 
 ## Tiêu chí đạt 06a
 
