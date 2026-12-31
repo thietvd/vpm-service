@@ -9,7 +9,7 @@ import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { useSessionReady } from '../session/useSessionReady';
-import { holdReads } from './held-reads';
+import { allowReads, denyReads, watchDenial } from './read-denials';
 import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import { runScopedWrite, useScopedWrite } from './scoped-write';
 
@@ -932,7 +932,7 @@ describe('E-12: useScopedQuery báo 403 ngay khi nhận', () => {
   });
 });
 
-describe('khóa đang bị chặn đọc (holdReads)', () => {
+describe('khóa đang có bản ghi từ chối', () => {
   const KEY = ['held', 'a'];
 
   function open() {
@@ -965,12 +965,18 @@ describe('khóa đang bị chặn đọc (holdReads)', () => {
         },
       );
     const flush = () => settle();
-    return { client, gets, handled, errors, start, flush, hash: JSON.stringify(KEY) };
+    /** Có bản ghi từ chối, giữ bởi một nơi xem riêng. Hàm trả về là bấm thử lại. */
+    const block = () => {
+      watchDenial(client, KEY, () => undefined);
+      denyReads(client, KEY, new ApiRequestError(403, 'FORBIDDEN', 'x'));
+      return () => allowReads(client, JSON.stringify(KEY));
+    };
+    return { client, gets, handled, errors, start, flush, block };
   }
 
   it('chặn lúc gửi: 0 GET, không báo 403, không lỗi; bỏ chặn rồi bật lại thì đúng một GET', async () => {
-    const { client, gets, handled, errors, start, flush, hash } = open();
-    const release = holdReads(client, hash);
+    const { gets, handled, errors, start, flush, block } = open();
+    const release = block();
     const { result, rerender } = start();
     await flush();
     expect([gets.length, handled, errors]).toEqual([0, [], []]);
@@ -987,26 +993,34 @@ describe('khóa đang bị chặn đọc (holdReads)', () => {
     expect(gets.length).toBe(1);
   });
 
-  it('chặn lúc GET đang chạy: kết quả trả về không được ghi, không lỗi', async () => {
-    const { client, gets, errors, start, flush, hash } = open();
+  it('chặn lúc GET đang chạy: kết quả trả về không được ghi, không lỗi; hết chặn thì tự đọc lại một lần', async () => {
+    const { gets, errors, start, flush, block } = open();
     const { result } = start();
     expect(gets.length).toBe(1);
-    const release = holdReads(client, hash);
+    const release = block();
     gets[0]!.resolve('bản cũ');
     await flush();
-    release();
     expect(result.current).toMatchObject({
       data: undefined,
       status: 'pending',
       fetchStatus: 'idle',
     });
     expect([gets.length, errors]).toEqual([1, []]);
+
+    // Nơi này đang bật mà không qua `useDeniedQuery`, nên không ai bật lại giúp.
+    act(release);
+    await flush();
+    expect(gets.length).toBe(2);
+    gets[1]!.resolve('bản mới');
+    await flush();
+    expect(result.current.data).toBe('bản mới');
+    expect([gets.length, errors]).toEqual([2, []]);
   });
 
   it('chặn lúc GET đang chạy mà GET đó nhận 403: vẫn báo 403, vì 403 là tin mất quyền', async () => {
-    const { client, gets, handled, errors, start, flush, hash } = open();
+    const { gets, handled, errors, start, flush, block } = open();
     start();
-    const release = holdReads(client, hash);
+    const release = block();
     gets[0]!.reject(new ApiRequestError(403, 'FORBIDDEN', 'x'));
     await flush();
     release();

@@ -9,7 +9,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import { useInsertionEffect, useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
-import { isReadHeld } from './held-reads';
+import { readDenial } from './read-denials';
 
 class StaleScopeAbortError extends DOMException {
   constructor() {
@@ -71,7 +71,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
         // condition it was created with.
         if (
           getScopeGeneration() === capturedScope &&
-          !isReadHeld(queryClient, hashKey(queryKey)) &&
+          readDenial(queryClient, hashKey(queryKey)) === null &&
           (isReadyNow === undefined || isReadyNow()) &&
           checkReadyNow()
         ) {

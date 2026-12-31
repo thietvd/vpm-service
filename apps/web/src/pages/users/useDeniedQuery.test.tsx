@@ -1,13 +1,21 @@
-import { hashKey, useQuery, type Query, type QueryClient } from '@tanstack/react-query';
-import { act, renderHook } from '@testing-library/react';
+import {
+  hashKey,
+  onlineManager,
+  useQuery,
+  type Query,
+  type QueryClient,
+} from '@tanstack/react-query';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { apiError, settle } from '../../../test/helpers/customers';
 import { createTestQueryClient, hookWrapper } from '../../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../../test/helpers/session';
-import { isReadHeld } from '../../queries/held-reads';
+import { emptyQuery } from '../../queries/evict-query';
+import { readDenial } from '../../queries/read-denials';
 import { useScopedQuery } from '../../queries/scoped-query';
-import { useDeniedQuery } from './useDeniedQuery';
+import { useDeniedQuery, useKeepDenial } from './useDeniedQuery';
 
 const KEY = ['denied', 'a'];
 const REFRESH_MS = 60_000;
@@ -89,35 +97,46 @@ describe('useDeniedQuery', () => {
   );
 });
 
-describe('từ lúc bị từ chối tới lúc màn dựng xong, khóa bị chặn đọc', () => {
+describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử lại hoặc nơi xem cuối cùng rời khóa', () => {
   const KEY_B = ['denied', 'b'];
+  const denialOf = (client: QueryClient, key = KEY) => readDenial(client, hashKey(key))?.status;
+
+  afterEach(() => onlineManager.setOnline(true));
 
   function setup() {
     const client = createTestQueryClient();
     const wrapper = createFakeSession({ me: makeMe({ id: 5 }) }).createWrapper(client);
     /** Mọi GET ra mạng, theo thứ tự. */
     const gets: { name: string; reply: ReturnType<typeof createDeferred<string>> }[] = [];
-    const useRead = (queryKey: string[]) => {
-      const denied = useDeniedQuery(queryKey);
+    const optionsOf = (queryKey: string[]) => ({
+      queryKey,
+      queryFn: () => {
+        const reply = createDeferred<string>();
+        gets.push({ name: queryKey[1]!, reply });
+        return reply.promise;
+      },
+    });
+    const useRead = (queryKey: string[], onDenied?: () => void) => {
+      const denied = useDeniedQuery(queryKey, onDenied);
       const query = useScopedQuery<string>({
-        queryKey,
+        ...optionsOf(queryKey),
         ready: true,
         isReadyNow: () => true,
-        queryFn: () => {
-          const reply = createDeferred<string>();
-          gets.push({ name: queryKey[1]!, reply });
-          return reply.promise;
-        },
         enabled: denied.deniedError === null,
       });
       return { status: denied.deniedError?.status, retry: denied.retry, data: query.data };
     };
-    const openScreen = (initialKey = KEY) =>
+    /** Nơi đọc cùng khóa mà không dùng `useDeniedQuery`. */
+    const usePlainScoped = (queryKey: string[]) =>
+      useScopedQuery<string>({ ...optionsOf(queryKey), ready: true, isReadyNow: () => true });
+    const openScreen = (initialKey = KEY, reactStrictMode = false) =>
       renderHook(({ queryKey }) => useRead(queryKey), {
         wrapper,
+        reactStrictMode,
         initialProps: { queryKey: initialKey },
       });
-    return { client, wrapper, gets, useRead, openScreen };
+    const names = () => gets.map(({ name }) => name);
+    return { client, wrapper, gets, names, optionsOf, useRead, usePlainScoped, openScreen };
   }
 
   const findQuery = (client: QueryClient) =>
@@ -141,7 +160,7 @@ describe('từ lúc bị từ chối tới lúc màn dựng xong, khóa bị ch�
   async function deny(
     client: QueryClient,
     gets: ReturnType<typeof setup>['gets'],
-    inGap: () => void,
+    inGap: () => void = () => undefined,
     status = 403,
   ) {
     const query = findQuery(client);
@@ -158,6 +177,11 @@ describe('từ lúc bị từ chối tới lúc màn dựng xong, khóa bị ch�
 
   async function answer(gets: ReturnType<typeof setup>['gets'], data: string) {
     gets.at(-1)!.reply.resolve(data);
+    await settle();
+  }
+
+  async function setOnline(isOnline: boolean) {
+    act(() => onlineManager.setOnline(isOnline));
     await settle();
   }
 
@@ -185,10 +209,11 @@ describe('từ lúc bị từ chối tới lúc màn dựng xong, khóa bị ch�
       expect(shown).toBeUndefined();
       expect(result.current).toMatchObject({ status, data: undefined });
       expect(gets.length).toBe(2);
-      expect(isReadHeld(client, hashKey(KEY))).toBe(false);
+      expect(denialOf(client)).toBe(status);
 
       act(() => result.current.retry());
       await settle();
+      expect(denialOf(client)).toBeUndefined();
       expect(gets.length).toBe(3);
       await answer(gets, 'bản mới');
       expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
@@ -196,88 +221,317 @@ describe('từ lúc bị từ chối tới lúc màn dựng xong, khóa bị ch�
     },
   );
 
-  it('hai nơi cùng khóa: cả hai nhận lỗi, 0 GET thêm; thử lại cả hai thì đúng một GET', async () => {
-    const { client, wrapper, gets, useRead } = setup();
-    const { result } = renderHook(() => [useRead(KEY), useRead(KEY)], { wrapper });
-    const watched = watch(findQuery(client));
-    expect(watched.length).toBe(2);
-    await deny(client, gets, () => watched.forEach(({ replay }) => replay()));
-    expect(result.current.map(({ status }) => status)).toEqual([403, 403]);
-    expect(gets.length).toBe(1);
+  describe.each([403, 404])('nhận %i, mất mạng rồi tùy chọn cũ được áp lại', (status) => {
+    async function denyThenPause() {
+      const context = setup();
+      const { client, gets, openScreen } = context;
+      const screenOf = openScreen();
+      const [watched] = watch(findQuery(client));
+      await deny(
+        client,
+        gets,
+        () => {
+          onlineManager.setOnline(false);
+          watched!.replay();
+          // Đối chứng: lượt đọc treo thật, chưa chạy tới chốt chặn.
+          expect(client.getQueryState(KEY)?.fetchStatus).toBe('paused');
+        },
+        status,
+      );
+      expect(screenOf.result.current.status).toBe(status);
+      expect(gets.length).toBe(1);
+      return { ...context, ...screenOf };
+    }
 
-    act(() => result.current.forEach(({ retry }) => retry()));
-    await settle();
-    expect(gets.length).toBe(2);
-    await answer(gets, 'bản mới');
-    expect(result.current.map(({ data }) => data)).toEqual(['bản mới', 'bản mới']);
-    expect(gets.length).toBe(2);
+    it('có mạng lại: 0 GET; thử lại thì đúng một GET', async () => {
+      const { gets, result } = await denyThenPause();
+      await setOnline(true);
+      expect(gets.length).toBe(1);
+      expect(result.current).toMatchObject({ status, data: undefined });
+      act(() => result.current.retry());
+      await settle();
+      expect(gets.length).toBe(2);
+      await answer(gets, 'bản mới');
+      expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+      expect(gets.length).toBe(2);
+    });
+
+    it('thử lại khi còn mất mạng: có mạng thì đúng một GET', async () => {
+      const { gets, result } = await denyThenPause();
+      act(() => result.current.retry());
+      await settle();
+      expect(gets.length).toBe(1);
+      await setOnline(true);
+      expect(gets.length).toBe(2);
+      await answer(gets, 'bản mới');
+      expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+    });
+
+    it('gỡ màn, rồi có mạng: 0 GET, không còn bản ghi; mở lại thì đúng một GET', async () => {
+      const { client, gets, unmount, openScreen } = await denyThenPause();
+      unmount();
+      await settle();
+      expect(denialOf(client)).toBeUndefined();
+      await setOnline(true);
+      expect(gets.length).toBe(1);
+      const reopened = openScreen();
+      await settle();
+      expect(gets.length).toBe(2);
+      await answer(gets, 'bản mới');
+      expect(reopened.result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+    });
   });
 
-  it('hai màn cùng khóa, một màn bị gỡ ngay: màn còn lại vẫn bị chặn tới khi dựng xong', async () => {
+  describe.each([403, 404])('nhận %i, thử lại và đổi khóa trong một nhịp', (status) => {
+    it.each(['trong sự kiện bấm', 'ngoài sự kiện'])(
+      '%s: một GET cho khóa mới, 0 GET cho khóa cũ, quay lại khóa cũ thì đúng một GET',
+      async (how) => {
+        const { client, gets, names, useRead, wrapper } = setup();
+        const view: { current: ReturnType<typeof useRead> | null } = { current: null };
+        const rendered: string[] = [];
+        let go: (queryKey: string[]) => void = () => undefined;
+        function Screen() {
+          const [queryKey, setQueryKey] = useState(KEY);
+          const read = useRead(queryKey);
+          rendered.push(`${queryKey[1]}:${read.status ?? 'mở'}`);
+          const change = (next: string[]) => {
+            read.retry();
+            setQueryKey(next);
+          };
+          return (
+            <button
+              type="button"
+              ref={() => {
+                view.current = read;
+                go = change;
+              }}
+              onClick={() => change(KEY_B)}
+            />
+          );
+        }
+        render(<Screen />, { wrapper });
+        await deny(client, gets, undefined, status);
+        expect(view.current?.status).toBe(status);
+        rendered.length = 0;
+
+        if (how === 'trong sự kiện bấm') {
+          fireEvent.click(screen.getByRole('button'));
+        } else {
+          await act(async () => {
+            // Hết sự kiện bấm: React xếp cập nhật vào làn mặc định.
+            await Promise.resolve();
+            go(KEY_B);
+          });
+        }
+        await settle();
+        expect(names()).toEqual(['a', 'b']);
+        // Không có lần dựng xen giữa với khóa cũ đang bật.
+        expect([...new Set(rendered)]).toEqual(['b:mở']);
+        expect([denialOf(client), denialOf(client, KEY_B)]).toEqual([undefined, undefined]);
+        await answer(gets, 'bản của b');
+        expect(view.current).toMatchObject({ status: undefined, data: 'bản của b' });
+
+        act(() => go(KEY));
+        await settle();
+        expect(names()).toEqual(['a', 'b', 'a']);
+        await answer(gets, 'bản của a');
+        expect(view.current).toMatchObject({ status: undefined, data: 'bản của a' });
+        expect(names()).toEqual(['a', 'b', 'a']);
+      },
+    );
+  });
+
+  it.each([403, 404])(
+    'nhận %i, đổi khóa mà không thử lại, rồi quay lại: đúng một GET cho mỗi lần',
+    async (status) => {
+      const { client, gets, names, openScreen } = setup();
+      const { result, rerender } = openScreen();
+      await deny(client, gets, undefined, status);
+      rerender({ queryKey: KEY_B });
+      await settle();
+      expect(names()).toEqual(['a', 'b']);
+      expect(result.current.status).toBeUndefined();
+      expect(denialOf(client)).toBeUndefined();
+      await answer(gets, 'bản của b');
+      rerender({ queryKey: KEY });
+      await settle();
+      expect(names()).toEqual(['a', 'b', 'a']);
+      await answer(gets, 'bản của a');
+      expect(result.current).toMatchObject({ status: undefined, data: 'bản của a' });
+    },
+  );
+
+  it('đổi khóa trong cùng nhịp bị từ chối: khóa mới đọc đúng một lần, khóa cũ không sót bản ghi', async () => {
+    const { client, gets, names, openScreen } = setup();
+    const { result, rerender } = openScreen();
+    await deny(client, gets, () => rerender({ queryKey: KEY_B }));
+    expect(names()).toEqual(['a', 'b']);
+    await answer(gets, 'bản của b');
+    expect(result.current).toMatchObject({ status: undefined, data: 'bản của b' });
+    expect(denialOf(client)).toBeUndefined();
+
+    const other = openScreen();
+    await settle();
+    expect(names()).toEqual(['a', 'b', 'a']);
+    await answer(gets, 'bản của a');
+    expect(other.result.current.data).toBe('bản của a');
+  });
+
+  describe.each([403, 404])('hai nơi cùng khóa nhận %i', (status) => {
+    it.each([
+      { label: 'không nơi nào có onDenied', has: [false, false], calls: 0 },
+      { label: 'cả hai có onDenied', has: [true, true], calls: 1 },
+      { label: 'chỉ nơi đầu có onDenied', has: [true, false], calls: 1 },
+      { label: 'chỉ nơi sau có onDenied', has: [false, true], calls: 1 },
+    ])(
+      '$label: cả hai thấy lỗi, 0 GET; một nơi thử lại thì cả hai mở, đúng một GET',
+      async ({ has, calls }) => {
+        const { client, wrapper, gets, useRead } = setup();
+        const onDenied = [vi.fn(), vi.fn()] as const;
+        const { result } = renderHook(
+          () => [
+            useRead(KEY, has[0] ? onDenied[0] : undefined),
+            useRead(KEY, has[1] ? onDenied[1] : undefined),
+          ],
+          { wrapper },
+        );
+        const watched = watch(findQuery(client));
+        expect(watched.length).toBe(2);
+        await deny(client, gets, () => watched.forEach(({ replay }) => replay()), status);
+        expect(result.current.map((place) => place.status)).toEqual([status, status]);
+        expect(onDenied[0].mock.calls.length + onDenied[1].mock.calls.length).toBe(calls);
+        expect(gets.length).toBe(1);
+
+        act(() => result.current[1]!.retry());
+        await settle();
+        expect(result.current.map((place) => place.status)).toEqual([undefined, undefined]);
+        expect(gets.length).toBe(2);
+        await answer(gets, 'bản mới');
+        expect(result.current.map(({ data }) => data)).toEqual(['bản mới', 'bản mới']);
+        expect(gets.length).toBe(2);
+      },
+    );
+
+    it('phần dọn của nơi đầu đã thay truy vấn: nơi sau vẫn thấy lỗi, 0 GET', async () => {
+      const { client, wrapper, gets, useRead } = setup();
+      const clean = vi.fn(() => emptyQuery(client, findQuery(client)));
+      const { result } = renderHook(() => [useRead(KEY, clean), useRead(KEY, clean)], { wrapper });
+      await deny(client, gets, () => void client.invalidateQueries({ queryKey: KEY }), status);
+      expect(result.current.map((place) => place.status)).toEqual([status, status]);
+      expect([clean.mock.calls.length, gets.length]).toEqual([1, 1]);
+    });
+  });
+
+  it('bị từ chối hai lần thì onDenied gọi hai lần', async () => {
+    const { client, wrapper, gets, useRead } = setup();
+    const onDenied = vi.fn();
+    const { result } = renderHook(() => useRead(KEY, onDenied), { wrapper });
+    await deny(client, gets);
+    act(() => result.current.retry());
+    await settle();
+    await deny(client, gets);
+    expect(onDenied.mock.calls.length).toBe(2);
+  });
+
+  it('hai màn cùng khóa, một màn bị gỡ ngay: màn còn lại vẫn bị chặn và vẫn báo lỗi', async () => {
     const { client, gets, openScreen } = setup();
     const first = openScreen();
     const second = openScreen();
     const watched = watch(findQuery(client));
     expect(watched.length).toBe(2);
-    let isHeldAfterFirst = false;
     await deny(client, gets, () => {
       first.unmount();
-      isHeldAfterFirst = isReadHeld(client, hashKey(KEY));
       watched[1]!.replay();
     });
-    expect(isHeldAfterFirst).toBe(true);
     expect(second.result.current.status).toBe(403);
     expect(gets.length).toBe(1);
-    expect(isReadHeld(client, hashKey(KEY))).toBe(false);
+    expect(denialOf(client)).toBe(403);
   });
 
-  it('màn bị gỡ trước khi React dựng lại: không sót dấu, màn mở sau đọc được ngay', async () => {
+  it('nơi mở sau, khi khóa đang bị từ chối: thấy lỗi ngay, 0 GET', async () => {
     const { client, gets, openScreen } = setup();
-    const { unmount } = openScreen();
-    await deny(client, gets, unmount);
-    expect(isReadHeld(client, hashKey(KEY))).toBe(false);
-    const reopened = openScreen();
+    openScreen();
+    await deny(client, gets);
+    const later = openScreen();
+    expect(later.result.current.status).toBe(403);
+    await settle();
+    expect(gets.length).toBe(1);
+  });
+
+  it.each([403, 404])(
+    'nhận %i, màn bị gỡ trước khi React dựng lại: không sót bản ghi, màn mở sau đọc đúng một lần',
+    async (status) => {
+      const { client, gets, openScreen } = setup();
+      const { unmount } = openScreen();
+      await deny(client, gets, unmount, status);
+      expect(denialOf(client)).toBeUndefined();
+      expect(gets.length).toBe(1);
+      const reopened = openScreen();
+      await settle();
+      expect(gets.length).toBe(2);
+      await answer(gets, 'bản mới');
+      expect(reopened.result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+    },
+  );
+
+  it('màn bị dựng lại từ đầu trong một nhịp (đổi phạm vi phiên): đọc lại đúng một lần, không giữ lỗi cũ', async () => {
+    const { client, gets, wrapper, useRead } = setup();
+    const view: { current: ReturnType<typeof useRead> | null } = { current: null };
+    function Screen() {
+      const read = useRead(KEY);
+      return (
+        <i
+          ref={() => {
+            view.current = read;
+          }}
+        />
+      );
+    }
+    const { rerender } = render(<Screen key="1" />, { wrapper });
+    await deny(client, gets);
+    expect(view.current?.status).toBe(403);
+    rerender(<Screen key="2" />);
     await settle();
     expect(gets.length).toBe(2);
     await answer(gets, 'bản mới');
-    expect(reopened.result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+    expect(view.current).toMatchObject({ status: undefined, data: 'bản mới' });
+    expect(gets.length).toBe(2);
   });
 
-  it('đổi khóa trong cùng nhịp: khóa mới đọc đúng một lần, khóa cũ không sót dấu', async () => {
-    const { client, gets, openScreen } = setup();
-    const { result, rerender } = openScreen();
-    await deny(client, gets, () => rerender({ queryKey: KEY_B }));
-    expect(gets.map(({ name }) => name)).toEqual(['a', 'b']);
-    await answer(gets, 'bản của b');
-    expect(result.current).toMatchObject({ status: undefined, data: 'bản của b' });
-    expect(isReadHeld(client, hashKey(KEY))).toBe(false);
+  it.each([false, true])(
+    'thử lại rồi bị từ chối lần nữa: lần hai cũng chặn, thử lại nữa vẫn đọc được (StrictMode: %s)',
+    async (isStrict) => {
+      const { client, gets, openScreen } = setup();
+      const { result } = openScreen(KEY, isStrict);
+      const first = gets.length;
+      for (const round of [0, 1]) {
+        expect(gets.length).toBe(first + round);
+        const [watched] = watch(findQuery(client));
+        await deny(client, gets, () => watched!.replay());
+        expect(result.current.status).toBe(403);
+        expect(gets.length).toBe(first + round);
+        expect(denialOf(client)).toBe(403);
+        act(() => result.current.retry());
+        await settle();
+      }
+      expect(gets.length).toBe(first + 2);
+      await answer(gets, 'bản mới');
+      expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
+    },
+  );
 
-    const other = openScreen();
+  it('StrictMode chạy lại effect của nơi mở sau: bản ghi của khóa còn nguyên', async () => {
+    const { client, gets, openScreen } = setup();
+    openScreen();
+    await deny(client, gets);
+    const strict = openScreen(KEY, true);
     await settle();
-    expect(gets.map(({ name }) => name)).toEqual(['a', 'b', 'a']);
-    await answer(gets, 'bản của a');
-    expect(other.result.current.data).toBe('bản của a');
+    expect(strict.result.current.status).toBe(403);
+    expect(denialOf(client)).toBe(403);
+    expect(gets.length).toBe(1);
   });
 
-  it('thử lại rồi bị từ chối lần nữa: lần hai cũng chặn, thử lại nữa vẫn đọc được', async () => {
-    const { client, gets, openScreen } = setup();
-    const { result } = openScreen();
-    for (const round of [1, 2]) {
-      expect(gets.length).toBe(round);
-      const [watched] = watch(findQuery(client));
-      await deny(client, gets, () => watched!.replay());
-      expect(result.current.status).toBe(403);
-      expect(gets.length).toBe(round);
-      expect(isReadHeld(client, hashKey(KEY))).toBe(false);
-      act(() => result.current.retry());
-      await settle();
-    }
-    expect(gets.length).toBe(3);
-    await answer(gets, 'bản mới');
-    expect(result.current).toMatchObject({ status: undefined, data: 'bản mới' });
-  });
-
-  it('lỗi của một GET cũ khác báo thêm trong cùng nhịp: không sót dấu', async () => {
+  it('lỗi của một GET cũ khác báo thêm trong cùng nhịp: giữ lỗi mới nhất, vẫn thử lại được', async () => {
     const { client, gets, openScreen } = setup();
     const { result } = openScreen();
     const query = findQuery(client);
@@ -289,6 +543,120 @@ describe('từ lúc bị từ chối tới lúc màn dựng xong, khóa bị ch�
       }),
     );
     expect(result.current.status).toBe(404);
-    expect(isReadHeld(client, hashKey(KEY))).toBe(false);
+    expect(denialOf(client)).toBe(404);
+    act(() => result.current.retry());
+    await settle();
+    expect(gets.length).toBe(2);
+  });
+
+  describe('nơi khác đọc cùng khóa mà không dùng useDeniedQuery', () => {
+    it('bị chặn khi bản ghi còn; nơi kia thử lại thì cả hai có bản mới từ một GET', async () => {
+      const { client, gets, openScreen, wrapper, usePlainScoped } = setup();
+      const watcher = openScreen();
+      const plain = renderHook(() => usePlainScoped(KEY), { wrapper });
+      await deny(client, gets);
+      expect(plain.result.current).toMatchObject({ status: 'pending', fetchStatus: 'idle' });
+      expect(gets.length).toBe(1);
+      act(() => watcher.result.current.retry());
+      await settle();
+      expect(gets.length).toBe(2);
+      await answer(gets, 'bản mới');
+      expect([watcher.result.current.data, plain.result.current.data]).toEqual([
+        'bản mới',
+        'bản mới',
+      ]);
+      expect(gets.length).toBe(2);
+    });
+
+    it('nơi cuối cùng dùng useDeniedQuery bị gỡ: nơi còn lại tự đọc đúng một lần', async () => {
+      const { client, gets, openScreen, wrapper, usePlainScoped } = setup();
+      const watcher = openScreen();
+      const plain = renderHook(() => usePlainScoped(KEY), { wrapper });
+      await deny(client, gets);
+      watcher.unmount();
+      await settle();
+      expect(gets.length).toBe(2);
+      await answer(gets, 'bản mới');
+      expect(plain.result.current.data).toBe('bản mới');
+      expect(gets.length).toBe(2);
+    });
+
+    it.each(['useScopedQuery', 'useQuery'])(
+      'chuyển thẳng sang màn đọc bằng %s: đúng một GET, không bị chặn, không bị hủy',
+      async (kind) => {
+        const { client, gets, wrapper, optionsOf, useRead, usePlainScoped } = setup();
+        const view: { data: string | undefined } = { data: undefined };
+        const Denied = () => <i data-status={useRead(KEY).status} />;
+        const Scoped = () => <Shown data={usePlainScoped(KEY).data} />;
+        const Plain = () => <Shown data={useQuery(optionsOf(KEY)).data} />;
+        const Shown = ({ data }: { data: string | undefined }) => (
+          <i
+            ref={() => {
+              view.data = data;
+            }}
+          />
+        );
+        const { rerender } = render(<Denied />, { wrapper });
+        await deny(client, gets);
+        rerender(kind === 'useQuery' ? <Plain /> : <Scoped />);
+        await settle();
+        expect(gets.length).toBe(2);
+        await answer(gets, 'bản mới');
+        expect(view.data).toBe('bản mới');
+        expect(gets.length).toBe(2);
+      },
+    );
+  });
+
+  describe('useKeepDenial', () => {
+    function openKept(initial: { isOpen: boolean; isKept: boolean }) {
+      const context = setup();
+      const { useRead, wrapper } = context;
+      const view: { current: ReturnType<typeof useRead> | null } = { current: null };
+      function Panel() {
+        const read = useRead(KEY);
+        return (
+          <i
+            ref={() => {
+              view.current = read;
+            }}
+          />
+        );
+      }
+      function Card({ isOpen, isKept }: { isOpen: boolean; isKept: boolean }) {
+        useKeepDenial(isKept ? KEY : null);
+        return isOpen ? <Panel /> : null;
+      }
+      const { rerender } = render(<Card {...initial} />, { wrapper });
+      const set = async (props: { isOpen: boolean; isKept: boolean }) => {
+        rerender(<Card {...props} />);
+        await settle();
+      };
+      return { ...context, view, set };
+    }
+
+    it('khung bị gỡ rồi dựng lại khi còn giữ: vẫn hiện lỗi, 0 GET; thử lại thì đúng một GET', async () => {
+      const { client, gets, view, set } = openKept({ isOpen: true, isKept: true });
+      await deny(client, gets);
+      await set({ isOpen: false, isKept: true });
+      expect(denialOf(client)).toBe(403);
+      await set({ isOpen: true, isKept: true });
+      expect(view.current?.status).toBe(403);
+      expect(gets.length).toBe(1);
+      act(() => view.current!.retry());
+      await settle();
+      expect(gets.length).toBe(2);
+    });
+
+    it('thôi giữ khi khung đã gỡ: hết bản ghi, mở lại thì đúng một GET', async () => {
+      const { client, gets, view, set } = openKept({ isOpen: true, isKept: true });
+      await deny(client, gets);
+      await set({ isOpen: false, isKept: true });
+      await set({ isOpen: false, isKept: false });
+      expect(denialOf(client)).toBeUndefined();
+      await set({ isOpen: true, isKept: true });
+      expect(view.current?.status).toBeUndefined();
+      expect(gets.length).toBe(2);
+    });
   });
 });

@@ -89,8 +89,8 @@ export function emptyQuery(queryClient: QueryClient, query: Query): void {
  *
  * An observer left enabled reads again if React applies the options of an earlier render, because the
  * key is gone. The caller must block that read first, either by making it not ready (`isReadyNow` of
- * `useScopedQuery`: a hidden mail by its mark, the queue by its epoch, EM-03 by its view) or by holding
- * the key (`holdReads`, as `useDeniedQuery` does).
+ * `useScopedQuery`: a hidden mail by its mark, the queue by its epoch, EM-03 by its view) or by
+ * recording the denial (`denyReads`, as `useDeniedQuery` does).
  */
 export function discardQuery(queryClient: QueryClient, query: Query): void {
   const replacement = detachObservers(queryClient, query);

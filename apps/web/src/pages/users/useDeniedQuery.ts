@@ -6,31 +6,49 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useInsertionEffect, useReducer, useRef, useState } from 'react';
 import { discardQuery } from '../../queries/evict-query';
-import { holdReads } from '../../queries/held-reads';
+import { allowReads, denyReads, readDenial, watchDenial } from '../../queries/read-denials';
 
 export interface DeniedQueryHandle {
   deniedError: ApiRequestError | null;
   retry: () => void;
 }
 
+/** Các lần từ chối đã gọi `onDenied`. Mỗi GET hỏng tạo một lỗi riêng nên lỗi là danh tính của lần đó. */
+const cleanedDenials = new WeakSet<ApiRequestError>();
+
 /**
  * GET trả 403 hoặc 404 thì hủy, xóa đúng khóa đó và làm trống ngay mọi nơi đang xem. Màn dùng
  * `deniedError` để tắt truy vấn cho đến khi người dùng bấm thử lại.
  *
- * Từ lúc bị từ chối tới lúc màn dựng xong với `deniedError`, truy vấn vẫn còn bật. Khoảng đó khóa bị
- * chặn đọc bằng `holdReads`, nên không GET nào tự phát. Chỉ có tác dụng với khóa đọc qua `useScopedQuery`.
+ * `deniedError` đọc thẳng bản ghi chung của khóa ở `read-denials.ts`. Từ lúc có bản ghi, khóa bị chặn
+ * đọc cho tới khi có nơi gọi `retry`, hoặc nơi xem cuối cùng rời khóa. Hai nơi cùng khóa thấy chung một
+ * lỗi, một nơi thử lại thì cả hai mở. Chỉ chặn được khóa đọc qua `useScopedQuery`.
+ *
+ * `onDenied` dọn những gì đi theo khóa này. Nhiều nơi cùng khóa cùng truyền vào thì mỗi lần từ chối chỉ
+ * một nơi được gọi, nên phần dọn không được phụ thuộc vào nơi gọi.
  */
 export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): DeniedQueryHandle {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
-  const [denied, setDenied] = useState<{ keyHash: string; error: ApiRequestError } | null>(null);
-  const releaseRef = useRef<(() => void) | null>(null);
-  const release = useCallback(() => {
-    releaseRef.current?.();
-    releaseRef.current = null;
-  }, []);
+  // Không dùng useSyncExternalStore: nó dựng ngay ở làn đồng bộ, nên `retry()` rồi đổi khóa ngoài sự
+  // kiện bấm sẽ dựng xen giữa với khóa cũ đang bật và gửi thừa một GET.
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
+  const deniedError = readDenial(queryClient, keyHash);
+  const rendered = useRef({ queryKey, deniedError });
+  useInsertionEffect(() => {
+    rendered.current = { queryKey, deniedError };
+  });
+
+  useEffect(() => {
+    const unwatch = watchDenial(queryClient, rendered.current.queryKey, rerender);
+    // Bản ghi có thể đã đổi từ lúc dựng tới lúc này.
+    if (readDenial(queryClient, keyHash) !== rendered.current.deniedError) {
+      rerender();
+    }
+    return unwatch;
+  }, [queryClient, keyHash]);
 
   useEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
@@ -48,28 +66,40 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
       const error: unknown = event.action.error;
       if (error instanceof ApiRequestError && (error.status === 403 || error.status === 404)) {
         const deniedKey = event.query.queryKey as QueryKey;
-        release();
-        releaseRef.current = holdReads(queryClient, keyHash);
-        setDenied({ keyHash, error });
-        onDenied?.();
+        denyReads(queryClient, deniedKey, error);
+        if (onDenied !== undefined && !cleanedDenials.has(error)) {
+          cleanedDenials.add(error);
+          onDenied();
+        }
         void queryClient.cancelQueries({ queryKey: deniedKey, exact: true });
         discardQuery(queryClient, event.query as Query);
       }
     });
-  }, [queryClient, keyHash, onDenied, release]);
+  }, [queryClient, keyHash, onDenied]);
 
-  // Phải là effect thường và gọi hook này trước hook đọc: lúc bỏ dấu, truy vấn được tắt ngay sau đó.
+  const retry = useCallback(() => allowReads(queryClient, keyHash), [queryClient, keyHash]);
+
+  return { deniedError, retry };
+}
+
+/**
+ * Giữ bản ghi từ chối của một khóa khi khung đọc nó tạm bị gỡ, để khung dựng lại vẫn chờ người dùng thử
+ * lại. `null`: không giữ gì.
+ */
+export function useKeepDenial(queryKey: QueryKey | null): void {
+  const queryClient = useQueryClient();
+  const keyHash = queryKey === null ? null : hashKey(queryKey);
+  const [watcher] = useState(() => () => undefined);
+  const latestKey = useRef(queryKey);
+  useInsertionEffect(() => {
+    latestKey.current = queryKey;
+  });
   useEffect(() => {
-    if (denied !== null) {
-      release();
+    if (keyHash !== null && latestKey.current !== null) {
+      return watchDenial(queryClient, latestKey.current, watcher);
     }
-  }, [denied, release]);
-  // Màn bị gỡ trước khi kịp dựng lại.
-  useEffect(() => release, [release]);
-
-  const retry = useCallback(() => setDenied(null), []);
-
-  return { deniedError: denied?.keyHash === keyHash ? denied.error : null, retry };
+    return undefined;
+  }, [queryClient, keyHash, watcher]);
 }
 
 /** Một nguồn chọn của màn. Bị từ chối thì không còn dữ liệu, dù truy vấn vẫn giữ bản cũ. */
