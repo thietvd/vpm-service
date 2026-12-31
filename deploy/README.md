@@ -272,7 +272,7 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
      { SERVICES=$(docker compose --profile migrate config --services) &&
-       { ! grep -qx migrate <<<"$SERVICES" || true; }; } &&
+       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
      docker compose up -d --no-build --wait api
    ```
 
@@ -349,7 +349,7 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
      { SERVICES=$(docker compose --profile migrate config --services) &&
-       { ! grep -qx migrate <<<"$SERVICES" || true; }; } &&
+       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
      docker compose up -d --no-build --wait api
    ```
 
@@ -550,7 +550,7 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      export VPM_VERSION &&
      docker compose build &&
      { SERVICES=$(docker compose --profile migrate config --services) &&
-       { ! grep -qx migrate <<<"$SERVICES" || true; }; } &&
+       { ! grep -qx migrate <<<"$SERVICES" || docker compose run --rm migrate; }; } &&
      docker compose up -d --no-build --wait api
    ```
 

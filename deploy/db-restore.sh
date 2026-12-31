@@ -278,7 +278,7 @@ lock_db() {
   sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
     fail 'không chặn được kết nối mới'
   sql postgres postgres "
-    select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db' and usename = 'vpm'" >/dev/null ||
+    select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db'" >/dev/null ||
     fail 'không ngắt được kết nối đang có'
   connections=$(value postgres postgres "
     select count(*) from pg_stat_activity where datname = '$db' and backend_type = 'client backend'") ||
