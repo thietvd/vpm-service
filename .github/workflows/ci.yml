@@ -367,7 +367,9 @@ jobs:
   do-phu:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Job quá giờ là bị hủy, và `continue-on-error` không che được: cả lượt chạy thành `cancelled`, `dev` không xanh.
+    # Nên bước nào cũng có giờ riêng, tổng 33 phút, để luôn là một bước hỏng trước. Thêm bước thì khai giờ và tính lại.
+    timeout-minutes: 45
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -389,14 +391,16 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 2
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        timeout-minutes: 5
       - run: pnpm build
+        timeout-minutes: 5
       - name: Đo độ phủ
         id: coverage
-        # Quá 20 phút thì chỉ bước này hỏng, vẫn có tóm tắt. Nhưng phần chuẩn bị mà quá 10 phút thì job có thể chạm
-        # 30 phút trước: job bị hủy, có thể không có tóm tắt. `continue-on-error` ở job để `dev` vẫn không đỏ.
+        # Quá giờ thì chỉ bước này hỏng, vẫn có tóm tắt.
         timeout-minutes: 20
         continue-on-error: true
         env:
@@ -410,6 +414,7 @@ jobs:
             --coverage.reporter=text --coverage.reporter=json-summary --coverage.reportOnFailure
       - name: Tóm tắt số đo
         if: always()
+        timeout-minutes: 1
         env:
           AREA: ${{ matrix.area }}
           OUTCOME: ${{ steps.coverage.outcome }}
