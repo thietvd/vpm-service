@@ -46,6 +46,7 @@ import { equipmentKeys } from '../../queries/equipment';
 import {
   currentQueueEpoch,
   mailboxKeys,
+  nextQueueView,
   startQueueEpoch,
   useEmailActions,
 } from '../../queries/mailbox';
@@ -1498,6 +1499,8 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
     expect([queueBefore, alertBefore]).toEqual([2, 1]);
     expect(alertViewBefore).not.toBeNull();
 
+    // Mã lượt và mã lần xem chung một bộ đếm: lượt mới mang đúng số kế tiếp nghĩa là chỉ mở một lượt.
+    const seqRound1 = nextQueueView();
     // Chỉ thả danh sách 200 SAU KHI đã xác nhận forbidMails chạy xong qua tín hiệu từ spy.
     round1Alert.reject(apiError(403, 'FORBIDDEN'));
     await round1ForbidDone.promise;
@@ -1511,7 +1514,7 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
 
     expect(order).toEqual(['forbidMails:done', 'list:resolve']);
     expect(forbidSpy).toHaveBeenCalledTimes(1);
-    expect(currentQueueEpoch()).toBeGreaterThan(epochBefore);
+    expect(currentQueueEpoch()).toBe(seqRound1 + 1);
     expect(screen.queryByRole('alert')?.textContent).toContain(
       'Bạn không có quyền thực hiện thao tác này.',
     );
@@ -1540,13 +1543,14 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         ?.queryKey,
     );
     expect(alertViewRound2).not.toBeNull();
+    const seqRound2 = nextQueueView();
     await act(async () => {
       round2Alert.reject(apiError(403, 'FORBIDDEN'));
       round2List.reject(apiError(403, 'FORBIDDEN'));
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(forbidSpy).toHaveBeenCalledTimes(2);
-    expect(currentQueueEpoch()).toBeGreaterThan(epochRound2);
+    expect(currentQueueEpoch()).toBe(seqRound2 + 1);
     expect(screen.queryByRole('alert')?.textContent).toContain(
       'Bạn không có quyền thực hiện thao tác này.',
     );
@@ -1724,7 +1728,7 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
         isHeld = true;
         const sent = api.requests.length;
         const oldKeys = userQueueKeysOf(queryClient).map((queryKey) => JSON.stringify(queryKey));
-        const epochBefore = currentQueueEpoch();
+        const seqBefore = nextQueueView();
         const forbidSpy = spyForbidDone();
         void queryClient.refetchQueries({ queryKey: refused.queryKey, exact: true });
         expect([ticks, api.requests.length]).toEqual([ticks, sent + 1]);
@@ -1744,7 +1748,7 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
             queryClient.getQueryData(queryKey) !== undefined,
         );
         expect([ticks, oldKeys.length, kept]).toEqual([ticks, 3, []]);
-        expect(currentQueueEpoch()).toBeGreaterThan(epochBefore);
+        expect([ticks, currentQueueEpoch()]).toEqual([ticks, seqBefore + 1]);
         await advance(2 * REFRESH_MS);
         expect([ticks, api.requests.length]).toEqual([ticks, sent + 1]);
         forbidSpy.mockRestore();

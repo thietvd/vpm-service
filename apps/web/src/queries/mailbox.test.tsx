@@ -704,12 +704,14 @@ describe('useListEmailQueue (EM-02)', () => {
     queryClient.setQueryData(detailKey, { id: 999 });
     if (isPast) startQueueEpoch();
     const before = currentQueueEpoch();
-    held.reject(new ApiRequestError(status, 'FORBIDDEN', 'x'));
+    // Mã lượt và mã lần xem chung một bộ đếm: lượt mới mang đúng số kế tiếp nghĩa là chỉ mở một lượt.
+    const seq = nextQueueView();
+    held.reject(new ApiRequestError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN', 'x'));
     await settle();
     expect([
-      currentQueueEpoch() > before,
+      currentQueueEpoch(),
       queryClient.getQueryCache().find({ queryKey: detailKey }) === undefined,
-    ]).toEqual([isCleaned, isCleaned]);
+    ]).toEqual([isCleaned ? seq + 1 : before, isCleaned]);
   });
 
   it('T03-23e (mức hook, danh sách): forbidMails rồi observer.setOptions với options cũ -> 0 GET thêm, không có dữ liệu; dựng lại với mã mới thì gửi được', async () => {
@@ -904,10 +906,9 @@ describe('useEmailHealth', () => {
   it('nextQueueView, startQueueEpoch và forbidMails tăng mã lượt, tắt observer và gỡ sạch khóa queue/queueAlert', async () => {
     const v1 = nextQueueView();
     const v2 = nextQueueView();
-    expect(v2).toBeGreaterThan(v1);
-    const e1 = currentQueueEpoch();
+    expect(v2).toBe(v1 + 1);
     const e2 = startQueueEpoch();
-    expect(e2).toBeGreaterThan(e1);
+    expect(e2).toBe(v2 + 1);
     expect(currentQueueEpoch()).toBe(e2);
 
     const request = vi.spyOn(http, 'request').mockResolvedValue({
@@ -940,7 +941,7 @@ describe('useEmailHealth', () => {
     ).toBeDefined();
 
     const nextEpoch = forbidMails(queryClient, 5);
-    expect(nextEpoch).toBeGreaterThan(e2);
+    expect(nextEpoch).toBe(view + 1);
     expect(currentQueueEpoch()).toBe(nextEpoch);
     expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queue', 5] })).toEqual([]);
     expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queueAlert', 5] })).toEqual(
