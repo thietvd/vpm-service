@@ -134,6 +134,7 @@ const PROSE = [
   ['chữ đứng trước calc', "export const a = zebra('Total calc(1px + 2px)');", ["'Total calc(1px + 2px)'"]],
   ['chữ đứng sau calc', "export const a = zebra('calc(1px + 2px): Total');", ["'calc(1px + 2px): Total'"]],
   ['chữ trong calc', "export const a = zebra('calc(Total count)');", ["'calc(Total count)'"]],
+  ['chữ chèn vào mẫu calc', "export const a = zebra(`calc(${'Total count'})`);", ["'Total count'"]],
   ['câu đưa vào useMediaQuery', "export const f = () => useMediaQuery('No subject');", ["'No subject'"]],
   ['chữ sau truy vấn màn hình', "export const a = zebra('(min-width: 48em) wide');", ["'(min-width: 48em) wide'"]],
   ['chữ, dấu câu rồi tới số', "export const a = zebra('Total: 2');", ["'Total: 2'"]],
@@ -218,6 +219,28 @@ describe('W10: chữ giao diện viết cứng làm lint đỏ (#343)', () => {
       'className aria-controls aria-describedby aria-details aria-errormessage aria-flowto aria-labelledby aria-owns';
     for (const name of names.split(' ')) {
       assert.deepEqual(flagged(el(`<p ${name}="first second" />`)), [], name);
+    }
+  });
+
+  it('W10-10: mọi dạng giá trị CSS và mọi tên trường CSS nhận nhiều từ đều được miễn', () => {
+    const units = 'px em rem vw vh dvh dvw %'.split(' ');
+    const values = [
+      ...units.map((unit) => `calc(1${unit} + 2${unit})`),
+      'calc((1.5px - 2px) * 3 / 4)',
+      'calc(1px + env(safe-area-inset-bottom))',
+      ...['min-width', 'max-width', 'min-height', 'max-height'].flatMap((side) =>
+        ['48em', '768px', '47.99em'].map((size) => `(${side}: ${size})`),
+      ),
+    ];
+    for (const value of values) {
+      assert.deepEqual(flagged(`export const a = zebra('${value}');`), [], value);
+      // Đối chứng: thừa một từ ở ngoài thì bị báo.
+      assert.deepEqual(flagged(`export const a = zebra('${value} wide');`), [`'${value} wide'`], value);
+    }
+    const names =
+      'border borderBottom outline transition animation transform font grid flex background backgroundColor boxShadow margin padding inset willChange';
+    for (const name of names.split(' ')) {
+      assert.deepEqual(flagged(`export const a = { ${name}: 'first second' };`), [], name);
     }
   });
 

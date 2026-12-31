@@ -62,7 +62,8 @@ function isTechnicalPlace(node) {
   for (let at = node.parent; at; child = at, at = at.parent) {
     switch (at.type) {
       case 'TemplateLiteral':
-        if (isCssValue(at)) return true;
+        // Chỉ phần viết sẵn của mẫu; giá trị chèn vào vẫn bị xét riêng.
+        if (child.type === 'TemplateElement' && isCssValue(at)) return true;
         break;
       case 'ConditionalExpression':
       case 'LogicalExpression':
