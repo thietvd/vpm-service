@@ -473,7 +473,7 @@
       },
       {
         "id": "FR-M5-02.retention-audit",
-        "text": "Lượt có xóa (`deleted > 0`), chỉ có lỗi (`failed > 0`), chỉ dọn tệp mồ côi (`orphans > 0`), hoặc nhiều lô đều ghi đúng một dòng `email_retention` đủ `deleted`, `failed`, `orphans`, `run`; không xóa và không lỗi thì không ghi",
+        "text": "Lượt có xóa (`deleted > 0`), chỉ có lỗi (`failed > 0`), chỉ dọn tệp mồ côi (`orphans > 0`), hoặc nhiều lô đều ghi đúng một dòng `email_retention` đủ `cutoff`, `deleted`, `failed`, `orphans`, `run`; không xóa và không lỗi thì không ghi",
         "tests": [
           {
             "file": "apps/api/test/m5/email-retention.service.test.ts",
@@ -948,7 +948,7 @@
     "conditions": [
       {
         "id": "FR-M5-04.golden",
-        "text": "Khớp 100% `expected.json` trên đủ 70 thư ở lõi phân tích (34/34 trường phi siêu dữ liệu); luồng xử lý có CSDL (`email-golden`) so `state` và `reason` trên đủ 70 thư (3 thư `BO_QUA` dừng sau hai cột này), 67 thư còn lại so tiếp `lifecycle` và 21 trường trích trong `parsed` với `expected.json`, so cột `reference_no`, `step`, `fault_start_time` với `parsed`, và so cột `equipment_id` với `parsed.enrich.equipment_id` (chưa so độc lập với `expected.json`)",
+        "text": "Khớp 100% `expected.json` trên đủ 70 thư ở lõi phân tích (34/34 trường phi siêu dữ liệu); luồng xử lý có CSDL (`email-golden`) so `state` và `reason` trên đủ 70 thư (3 thư `BO_QUA` dừng sau hai cột này), 67 thư còn lại so tiếp `lifecycle`, 21 trường trích trong `parsed` (`terminal_no`, `reference_no`, `step`, `step_raw`, `step_valid`, `fault_start_time`, `fault_name`, `fault_category`, `email_type`, `machine_type`, `location_tag`, `tower`, `tower_note`, `tower_inferred`, `problem_first_line`, `contacts_count`, `events_count`, `has_primary_contact`, `is_d10_review_fault`, `repeat_24h`, `repeat_24h_same_problem`) với `expected.json`, so cột `reference_no`, `step`, `fault_start_time` với `parsed`, và so cột `equipment_id` với `parsed.enrich.equipment_id` (chưa so độc lập với `expected.json`)",
         "tests": [
           {
             "file": "packages/email-parser/test/golden.test.ts",
@@ -966,7 +966,7 @@
       },
       {
         "id": "FR-M5-04.golden-db-metadata",
-        "text": "Luồng xử lý có CSDL (`email-golden`) đối chiếu thêm `sender` và `auth_result` trên đủ 70 thư với `expected.json`, kiểm `lifecycle` và `parsed` đều `null` trên 3 thư `BO_QUA`, và so cột `equipment_id` với kỳ vọng độc lập theo `terminal_no` thay vì chỉ so tự khớp với `parsed.enrich`",
+        "text": "Luồng xử lý có CSDL (`email-golden`) đối chiếu thêm `sender`, `auth_result` (70 thư), hai trường `parsed.subject_ok`, `parsed.has_field_table` (67 thư) với `expected.json`, kiểm `lifecycle` và `parsed` đều `null` trên 3 thư `BO_QUA`, và so cột `equipment_id` với kỳ vọng độc lập theo `terminal_no` thay vì chỉ so tự khớp với `parsed.enrich`",
         "gap": "#376"
       },
       {
@@ -1339,7 +1339,7 @@
       },
       {
         "id": "FR-M5-05.steps-skip-match",
-        "text": "Thư bước `Close` không khớp được máy vẫn không vào hàng đợi tay (`T05-10` ở lõi); `Arrived` khi chưa có máy trong danh mục không vào hàng đợi tay ở nhánh `GAN_CHO` (`T08-07`); `Close` tra và gắn chuỗi theo mã sự cố kể cả khi nhiều mã sự cố dùng cùng một máy (`a mail moves...`) hoặc mã máy của thiết bị đã đổi (`T08-20`)",
+        "text": "Thư bước `Close` không khớp được máy vẫn không vào hàng đợi tay (`T05-10` ở lõi); `Close` tra và gắn chuỗi theo mã sự cố kể cả khi nhiều mã sự cố dùng cùng một máy (`a mail moves...`)",
         "tests": [
           {
             "file": "packages/email-parser/test/trial-state.test.ts",
@@ -1347,25 +1347,13 @@
           },
           {
             "file": "apps/api/test/m5/email-process.service.test.ts",
-            "title": "T08-05: %s, processed first"
-          },
-          {
-            "file": "apps/api/test/m5/email-process.service.test.ts",
-            "title": "T08-07: the device is added later; only the first mail is processed again"
-          },
-          {
-            "file": "apps/api/test/m5/email-process.service.test.ts",
             "title": "a mail moves from incident A to B, where B is on %s"
-          },
-          {
-            "file": "apps/api/test/m5/email-process.service.test.ts",
-            "title": "T08-20: a device that matched is kept when its code changes later"
           }
         ]
       },
       {
         "id": "FR-M5-05.steps-skip-match-others",
-        "text": "`Arrived` (ngoài nhánh `GAN_CHO`, như đứng độc lập `TMS_KHONG_KHOP`) và `Pending Arrival` không khớp được máy vẫn không vào hàng đợi tay; và xác nhận cả ba bước `Arrived`, `Pending Arrival`, `Close` không gọi bước khớp máy (`matchDevice`)",
+        "text": "`Arrived` (kể cả nhánh `GAN_CHO` và đứng độc lập `TMS_KHONG_KHOP`) và `Pending Arrival` không khớp được máy vẫn không vào hàng đợi tay; cả ba bước `Arrived`, `Pending Arrival`, `Close` không gọi bước khớp máy (`matchDevice`); và thư bước tra đúng chuỗi theo mã sự cố khi mã máy của thiết bị trong danh mục đã đổi",
         "gap": "#376"
       },
       {
@@ -2002,7 +1990,7 @@
       },
       {
         "id": "FR-M5-09.manual-save",
-        "text": "Lưu đúng, sai và ghi chú theo phạm vi đọc lại của từng ca: `stores exactly the body...` lưu `equipment=false`, `lifecycle=false` và ghi chú rồi đọc lại khớp bảng `email_reviews`, phản hồi API và danh sách; `T04-12` lưu `contact=false` rồi `true` và đọc lại `correct` trong nhật ký `audit_logs`; `T04-13` sửa `tower=false` và kiểm bảng `email_message` không đổi; E2E `T05-10` lưu một thư `tower=false` rồi kiểm kết quả tổng hợp `tower` (`correct=1, wrong=1, rate=0.5`) trên API và UI",
+        "text": "Lưu đúng, sai và ghi chú theo phạm vi đọc lại của từng ca: `stores exactly the body...` lưu `equipment=false`, `lifecycle=false` và ghi chú rồi đọc lại khớp bảng `email_reviews`, phản hồi API và danh sách; `T04-12` lưu `contact=false` rồi `true` và đọc lại `correct` trong nhật ký `audit_logs`; `T04-13` lưu bản kiểm và kiểm bảng `email_message` không đổi",
         "tests": [
           {
             "file": "apps/api/test/m5/email-reviews.e2e.test.ts",
@@ -2015,16 +2003,12 @@
           {
             "file": "apps/api/test/m5/email-reviews.e2e.test.ts",
             "title": "T04-13: the mail itself does not change"
-          },
-          {
-            "file": "apps/web/e2e/real/email-reviews.spec.ts",
-            "title": "T05-10: kiểm hai thư CRS, một thư sai tháp — tập id ba thẻ và tổng hợp khớp API"
           }
         ]
       },
       {
         "id": "FR-M5-09.manual-save-each-field",
-        "text": "Lưu và đọc lại trực tiếp ở API từng trường riêng lẻ (đặc biệt `reference_no`, `fault_start_time`, `fault_description` và `tower` ở giá trị `false`, và tách riêng `equipment` với `lifecycle`) để phát hiện lỗi ép `true` hoặc tráo trường",
+        "text": "Lưu và đọc lại trực tiếp ở API từng trường riêng lẻ (đặc biệt `reference_no`, `fault_start_time`, `fault_description` và `tower` ở giá trị `false`, và tách riêng `equipment` với `lifecycle`) cùng tổng hợp `tower` trên giao diện (`T05-10`, Playwright chưa chạy cục bộ) để phát hiện lỗi ép `true` hoặc tráo trường",
         "gap": "#376"
       },
       {
