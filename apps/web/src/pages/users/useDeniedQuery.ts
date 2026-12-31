@@ -1,18 +1,9 @@
-import {
-  hashKey,
-  useQueryClient,
-  type Query,
-  type QueryClient,
-  type QueryKey,
-  type UseQueryResult,
-} from '@tanstack/react-query';
+import { hashKey, useQueryClient, type QueryKey, type UseQueryResult } from '@tanstack/react-query';
 import type { ApiRequestError } from '@vpm/api-client';
 import { useCallback, useEffect, useInsertionEffect, useReducer, useRef, useState } from 'react';
-import { discardQuery } from '../../queries/evict-query';
 import {
   allowReads,
   commitWatcher,
-  denyReads,
   readDenial,
   subscribeRefusals,
   watchDenial,
@@ -23,35 +14,17 @@ export interface DeniedQueryHandle {
   retry: () => void;
 }
 
-/** Các lần từ chối đã gọi `onDenied`. Mỗi GET hỏng tạo một lỗi riêng nên lỗi là danh tính của lần đó. */
-const cleanedDenials = new WeakSet<ApiRequestError>();
-
-/** Chặn khóa rồi hủy, xóa đúng khóa đó và làm trống ngay mọi nơi đang xem. */
-function cleanDenied(
-  queryClient: QueryClient,
-  query: Query,
-  error: ApiRequestError,
-  onDenied?: () => void,
-): void {
-  denyReads(queryClient, query.queryKey, error);
-  if (onDenied !== undefined && !cleanedDenials.has(error)) {
-    cleanedDenials.add(error);
-    onDenied();
-  }
-  void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
-  discardQuery(queryClient, query);
-}
-
 /**
- * GET trả 403 hoặc 404 thì hủy, xóa đúng khóa đó và làm trống ngay mọi nơi đang xem. Màn dùng
- * `deniedError` để tắt truy vấn cho đến khi người dùng bấm thử lại.
+ * Khai với lõi rằng nơi này biết xử lý khi khóa bị từ chối: GET trả 403 hoặc 404 thì `settleRefusal` chặn khóa,
+ * xóa đúng khóa đó và làm trống ngay mọi nơi đang xem. Màn dùng `deniedError` để tắt truy vấn cho đến khi người
+ * dùng bấm thử lại.
  *
  * `deniedError` đọc thẳng bản ghi chung của khóa ở `read-denials.ts`. Từ lúc có bản ghi, khóa bị chặn
  * đọc cho tới khi có nơi gọi `retry`, hoặc nơi xem cuối cùng rời khóa. Hai nơi cùng khóa thấy chung một
  * lỗi, một nơi thử lại thì cả hai mở, sau khi cả hai đã dựng xong với truy vấn tắt. Chỉ chặn được khóa đọc qua `useScopedQuery`.
  *
- * `onDenied` dọn những gì đi theo khóa này. Nhiều nơi cùng khóa cùng truyền vào thì mỗi lần từ chối chỉ
- * một nơi được gọi, nên phần dọn không được phụ thuộc vào nơi gọi.
+ * `onDenied` chỉ để đổi state của màn, mỗi nơi được gọi đúng một lần cho mỗi lần từ chối. Màn đã gỡ thì không
+ * được gọi, nên phần dọn cache phải khai ở `onRefused` của `useScopedQuery`.
  */
 export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): DeniedQueryHandle {
   const queryClient = useQueryClient();
@@ -83,9 +56,9 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
 
   useEffect(
     () =>
-      subscribeRefusals(queryClient, (query, error) => {
-        if (query.queryHash === keyHash) {
-          cleanDenied(queryClient, query, error, onDenied);
+      subscribeRefusals(queryClient, ({ queryHash }) => {
+        if (queryHash === keyHash) {
+          onDenied?.();
         }
       }),
     [queryClient, keyHash, onDenied],
@@ -98,7 +71,8 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
 
 /**
  * Giữ bản ghi từ chối của một khóa khi khung đọc nó tạm bị gỡ, để khung dựng lại vẫn chờ người dùng thử
- * lại. GET bị từ chối lúc khung đó vừa gỡ thì cũng ghi và dọn ở đây. Nơi gọi phải sống lâu hơn khung đó.
+ * lại. GET bị từ chối lúc khung đó vừa gỡ thì lõi cũng ghi được, vì khóa còn nơi này xem. Nơi gọi phải sống lâu
+ * hơn khung đó.
  */
 export function useKeepDenial(queryKey: QueryKey): void {
   const queryClient = useQueryClient();
@@ -111,15 +85,6 @@ export function useKeepDenial(queryKey: QueryKey): void {
   useEffect(
     () => watchDenial(queryClient, latestKey.current, watcher, false),
     [queryClient, keyHash, watcher],
-  );
-  useEffect(
-    () =>
-      subscribeRefusals(queryClient, (query, error) => {
-        if (query.queryHash === keyHash) {
-          cleanDenied(queryClient, query, error);
-        }
-      }),
-    [queryClient, keyHash],
   );
 }
 

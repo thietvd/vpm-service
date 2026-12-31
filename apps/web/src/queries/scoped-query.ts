@@ -10,7 +10,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import { useInsertionEffect, useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
-import { isRefusal, readDenial, reportRefusal } from './read-denials';
+import { isRefusal, readDenial, settleRefusal } from './read-denials';
 
 class StaleScopeAbortError extends DOMException {
   constructor() {
@@ -25,6 +25,9 @@ export interface ForbiddenHandler {
   handle: (error: ApiRequestError, mark: number) => void;
 }
 
+/** Dọn những bản khác trong cache đi theo khóa vừa bị từ chối. Màn có thể đã gỡ, nên không được đụng state. */
+type RefusedHandler = (error: ApiRequestError) => void;
+
 /** Lượt GET gửi sau cùng của mỗi truy vấn. Tin từ chối của lượt đã bị lượt khác thay thì không còn giá trị. */
 const latestSends = new WeakMap<Query, object>();
 
@@ -36,6 +39,7 @@ interface ScopedRead {
   isWanted: () => boolean;
   queryFn: (signal: AbortSignal) => Promise<unknown>;
   onForbidden: ForbiddenHandler | undefined;
+  onRefused: RefusedHandler | undefined;
 }
 
 /**
@@ -62,6 +66,8 @@ export interface UseScopedQueryOptions<T> {
   /** In milliseconds. The query is not repeated while the tab is hidden or the query is disabled. */
   refetchInterval?: number;
   onForbidden?: ForbiddenHandler | undefined;
+  /** Gọi đúng một lần cho mỗi lượt nhận 403 hoặc 404, xem `settleRefusal`. Lấy từ nơi gửi, lúc gửi. */
+  onRefused?: RefusedHandler | undefined;
 }
 
 /**
@@ -73,7 +79,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
   const queryClient = useQueryClient();
   const { getScopeGeneration, getLiveSession } = useSession();
   const { queryKey, ready, isReadyNow, queryFn, enabled = true, gcTime, refetchInterval } = opts;
-  const { onForbidden } = opts;
+  const { onForbidden, onRefused } = opts;
   const capturedScope = getScopeGeneration();
 
   const queryHash = hashKey(queryKey);
@@ -107,72 +113,85 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
     isWanted: () => committed.current.isOn,
     queryFn,
     onForbidden,
+    onRefused,
   };
 
-  const defaultRetry = queryClient.defaultQueryOptions({ queryKey }).retry;
+  const { retry: defaultRetry, networkMode = 'online' } = queryClient.defaultQueryOptions({
+    queryKey,
+  });
+
+  /**
+   * Một lượt đọc của `query`. Phải nhận chính truy vấn đang chạy, không tra cache theo khóa: truy vấn có thể bị
+   * thay ngay lúc bắt đầu, tra thì gặp bản thay và lượt này gửi, khóa hay hủy nhầm cho bản đó.
+   */
+  const read = async (query: Query, signal: AbortSignal): Promise<T> => {
+    const isInCache = (): boolean => queryClient.getQueryCache().get(queryHash) === query;
+    if (!isInCache()) {
+      throw new StaleScopeAbortError();
+    }
+    const drop = (): never => {
+      // Lượt này đã bị hủy thì truy vấn có thể đang chạy lượt khác thay nó, không được đụng tới.
+      if (!signal.aborted) {
+        void query.cancel({ revert: true });
+      }
+      throw new StaleScopeAbortError();
+    };
+
+    const sender = findReads(query).find(({ isEnabled }) => isEnabled)?.read;
+    if (sender === undefined || readDenial(queryClient, queryHash) !== null) {
+      return drop();
+    }
+    const sentScope = getScopeGeneration();
+    const assertCurrent = (): void => {
+      if (
+        getScopeGeneration() !== sentScope ||
+        readDenial(queryClient, queryHash) !== null ||
+        findReads(query).length === 0
+      ) {
+        drop();
+      }
+    };
+
+    const send = {};
+    latestSends.set(query, send);
+    const { onForbidden: forbidden, onRefused: refused } = sender;
+    const mark = forbidden?.mark() ?? 0;
+    let result: T;
+    try {
+      result = (await sender.queryFn(signal)) as T;
+    } catch (error) {
+      if (
+        forbidden !== undefined &&
+        error instanceof ApiRequestError &&
+        error.status === 403 &&
+        getScopeGeneration() === sentScope
+      ) {
+        forbidden.handle(error, mark);
+      }
+      // Máy chủ từ chối là tin về chính khóa này: chặn và dọn ngay, dù mọi nơi đã gỡ hay đang tạm mất điều kiện
+      // đọc, hay lượt này vừa bị hủy mà không có lượt nào thay.
+      if (
+        isRefusal(error) &&
+        getScopeGeneration() === sentScope &&
+        isInCache() &&
+        latestSends.get(query) === send
+      ) {
+        settleRefusal(queryClient, query, error, refused);
+      }
+      assertCurrent();
+      throw error;
+    }
+    assertCurrent();
+    return result;
+  };
 
   return useQuery<T, Error>({
     queryKey,
-    queryFn: async ({ signal }) => {
-      const query = queryClient.getQueryCache().get(queryHash);
-      const drop = (): never => {
-        // Lượt này đã bị hủy thì truy vấn có thể đang chạy lượt khác thay nó, không được đụng tới.
-        if (!signal.aborted) {
-          void queryClient.cancelQueries({ queryKey, exact: true });
-        }
-        throw new StaleScopeAbortError();
-      };
-
-      const sender = findReads(query).find(({ isEnabled }) => isEnabled)?.read;
-      if (sender === undefined || readDenial(queryClient, queryHash) !== null) {
-        return drop();
-      }
-      const sentScope = getScopeGeneration();
-      const assertCurrent = (): void => {
-        if (
-          getScopeGeneration() !== sentScope ||
-          readDenial(queryClient, queryHash) !== null ||
-          findReads(query).length === 0
-        ) {
-          drop();
-        }
-      };
-
-      const send = {};
-      if (query !== undefined) {
-        latestSends.set(query, send);
-      }
-      const { onForbidden: forbidden } = sender;
-      const mark = forbidden?.mark() ?? 0;
-      let result: T;
-      try {
-        result = (await sender.queryFn(signal)) as T;
-      } catch (error) {
-        if (
-          forbidden !== undefined &&
-          error instanceof ApiRequestError &&
-          error.status === 403 &&
-          getScopeGeneration() === sentScope
-        ) {
-          forbidden.handle(error, mark);
-        }
-        // Máy chủ từ chối là tin về chính khóa này: báo ngay, dù mọi nơi đang tạm mất điều kiện đọc, hay lượt
-        // này vừa bị hủy mà không có lượt nào thay.
-        if (
-          isRefusal(error) &&
-          getScopeGeneration() === sentScope &&
-          query !== undefined &&
-          queryClient.getQueryCache().get(queryHash) === query &&
-          latestSends.get(query) === send
-        ) {
-          reportRefusal(queryClient, query, error);
-        }
-        assertCurrent();
-        throw error;
-      }
-      assertCurrent();
-      return result;
-    },
+    // TanStack chỉ đưa truy vấn đang chạy cho `persister`. Có `persister` thì `queryFn` không được gọi.
+    queryFn: () => Promise.reject(new StaleScopeAbortError()),
+    persister: (_queryFn, { signal }, query) => read(query as Query, signal),
+    // Có `persister` mà không khai thì TanStack đổi sang `offlineFirst`: mất mạng vẫn gửi GET.
+    networkMode,
     meta: { scopedRead },
     retry: (failureCount, error) => {
       if (error instanceof StaleScopeAbortError) {

@@ -2,14 +2,22 @@ import { onlineManager, QueryObserver, type QueryClient } from '@tanstack/react-
 import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { ApiRequestError } from '@vpm/api-client';
 import { startTransition, Suspense, use, useLayoutEffect, useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { settle } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { useSessionReady } from '../session/useSessionReady';
-import { allowReads, commitWatcher, denyReads, watchDenial } from './read-denials';
+import { evictQuery } from './evict-query';
+import {
+  allowReads,
+  commitWatcher,
+  denyReads,
+  readDenial,
+  subscribeRefusals,
+  watchDenial,
+} from './read-denials';
 import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import { runScopedWrite, useScopedWrite } from './scoped-write';
 
@@ -615,7 +623,8 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
       'HTTP must use the key retry and delay policy',
     );
     // Normally cancellation settles the retryer before it sees the marker. Isolate retry here.
-    const cancel = vi.spyOn(client, 'cancelQueries').mockResolvedValue(undefined);
+    const query = client.getQueryCache().find({ queryKey: ['teams', 'retry'], exact: true })!;
+    const cancel = vi.spyOn(query, 'cancel').mockResolvedValue(undefined);
     session.setLiveState({ isLoggingOut: true });
     const marked = await result.current.refetch();
     expectSafe(
@@ -1608,4 +1617,264 @@ describe('nhiều nơi cùng khóa dùng chung một lượt đọc: chỉ nơi 
       unwatch();
     },
   );
+});
+
+describe('GET bị từ chối: lõi tự chặn khóa và dọn, không nhờ màn nào', () => {
+  const KEY = ['refused', 'a'];
+  const HASH = '["refused","a"]';
+  type Name = 'x' | 'y';
+  const refusal = (status: number) =>
+    new ApiRequestError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN', 'x');
+
+  function open({ isWatched }: { isWatched: boolean }) {
+    const client = createTestQueryClient();
+    const session = createFakeSession({ me: makeMe({ id: 10 }) });
+    const gets: { by: Name; reply: ReturnType<typeof createDeferred<string>> }[] = [];
+    /** Việc xảy ra khi bị từ chối, theo thứ tự, kèm khóa đã bị chặn chưa và bản cũ còn không. */
+    const events: unknown[] = [];
+    const now = () => [readDenial(client, HASH)?.status, client.getQueryData(KEY)];
+    onTestFinished(
+      subscribeRefusals(client, (_query, { status }) => {
+        events.push(['nơi nghe', status, ...now()]);
+      }),
+    );
+    const unwatch = isWatched ? watchDenial(client, KEY, () => undefined) : () => undefined;
+    const useRead = (by: Name, enabled: boolean, version: number) =>
+      useScopedQuery<string>({
+        queryKey: KEY,
+        ready: true,
+        isReadyNow: () => true,
+        enabled,
+        queryFn: () => {
+          const reply = createDeferred<string>();
+          gets.push({ by, reply });
+          return reply.promise;
+        },
+        onRefused: ({ status }) => events.push([`dọn kèm ${by}${version}`, status, ...now()]),
+      });
+    const { result, rerender, unmount } = renderHook(
+      ({ x, y, version }: { x: boolean; y: boolean; version: number }) => [
+        useRead('x', x, version),
+        useRead('y', y, version),
+      ],
+      {
+        wrapper: session.createWrapper(client),
+        initialProps: { x: true, y: false, version: 1 },
+      },
+    );
+    const answer = async (data: string) => {
+      gets.at(-1)!.reply.resolve(data);
+      await settle();
+    };
+    const query = () => client.getQueryCache().find({ queryKey: KEY, exact: true });
+    /** Đang hiện bản cũ, GET nền đã gửi. */
+    const refresh = async () => {
+      await answer('bản cũ');
+      act(() => void client.refetchQueries({ queryKey: KEY }));
+      expect([gets.length, client.getQueryData(KEY)]).toEqual([2, 'bản cũ']);
+    };
+    return {
+      client,
+      session,
+      gets,
+      events,
+      unwatch,
+      result,
+      rerender,
+      unmount,
+      answer,
+      query,
+      refresh,
+    };
+  }
+
+  describe.each([403, 404])('nhận %i', (status) => {
+    it('chặn khóa, dọn kèm bằng nơi gửi của lúc gửi, bỏ bản cũ, rồi mới báo nơi nghe; mỗi việc đúng một lần', async () => {
+      const { client, gets, events, refresh, rerender, result, query } = open({ isWatched: true });
+      await refresh();
+      const old = query();
+      // Nơi gửi đã tắt, nơi kia bật, cả hai có hàm dọn mới: vẫn dùng hàm của lúc gửi.
+      rerender({ x: false, y: true, version: 2 });
+      gets[1]!.reply.reject(refusal(status));
+      await settle();
+      expect(events).toEqual([
+        ['dọn kèm x1', status, status, 'bản cũ'],
+        ['nơi nghe', status, status, undefined],
+      ]);
+      // Khung còn dựng nên khóa có thể có truy vấn trống mới, không phải truy vấn cũ.
+      expect([query() === old, client.getQueryData(KEY), gets.length]).toEqual([
+        false,
+        undefined,
+        2,
+      ]);
+      expect(result.current.map(({ data }) => data)).toEqual([undefined, undefined]);
+      expect(client.isFetching()).toBe(0);
+    });
+
+    it.each([0, 1, 2, 3, 4, 5, 6, 7])(
+      'mọi khung gỡ %i vi tác vụ sau khi máy chủ trả lời: vẫn dọn kèm đúng một lần, bản cũ rời cache, 0 GET',
+      async (ticks) => {
+        const { gets, events, refresh, unmount, unwatch, query } = open({ isWatched: true });
+        await refresh();
+        gets[1]!.reply.reject(refusal(status));
+        for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+        unwatch();
+        unmount();
+        await settle();
+        expect(events.map((event) => (event as unknown[]).slice(0, 2))).toEqual([
+          ['dọn kèm x1', status],
+          ['nơi nghe', status],
+        ]);
+        expect([query(), gets.length]).toEqual([undefined, 2]);
+      },
+    );
+
+    it('không nơi nào khai `watchDenial` mà còn khung đọc: không dọn, màn nhận lỗi, không tự GET lại', async () => {
+      const { client, gets, events, refresh, result } = open({ isWatched: false });
+      await refresh();
+      gets[1]!.reply.reject(refusal(status));
+      await settle();
+      expect(events).toEqual([]);
+      expect(result.current[0]).toMatchObject({ status: 'error', data: 'bản cũ' });
+      expect(result.current[0]!.error).toMatchObject({ status });
+      expect([client.getQueryData(KEY), gets.length]).toEqual(['bản cũ', 2]);
+    });
+
+    it('không nơi nào khai `watchDenial`, khung đọc gỡ trước khi mã nhận được: dọn kèm, bản cũ rời cache', async () => {
+      const { gets, events, refresh, unmount, query } = open({ isWatched: false });
+      await refresh();
+      gets[1]!.reply.reject(refusal(status));
+      unmount();
+      await settle();
+      expect(events).toEqual([
+        ['dọn kèm x1', status, undefined, 'bản cũ'],
+        ['nơi nghe', status, undefined, undefined],
+      ]);
+      expect([query(), gets.length]).toEqual([undefined, 2]);
+    });
+
+    it('phạm vi phiên đã đổi: không chặn, không dọn, không báo', async () => {
+      const { client, session, gets, events, refresh } = open({ isWatched: true });
+      await refresh();
+      act(() => void session.bumpScopeGeneration());
+      gets[1]!.reply.reject(refusal(status));
+      await settle();
+      expect([events, readDenial(client, HASH), client.getQueryData(KEY)]).toEqual([
+        [],
+        null,
+        'bản cũ',
+      ]);
+    });
+
+    it('đã có GET sau thay, trước khi mã nhận được: bỏ tin cũ, nhận bản mới', async () => {
+      const { client, gets, events, refresh, answer, result } = open({ isWatched: true });
+      await refresh();
+      await act(async () => {
+        gets[1]!.reply.reject(refusal(status));
+        void client.refetchQueries({ queryKey: KEY });
+        await Promise.resolve();
+      });
+      await settle();
+      expect([events, readDenial(client, HASH), gets.length]).toEqual([[], null, 3]);
+      await answer('bản mới');
+      expect(result.current[0]!.data).toBe('bản mới');
+    });
+
+    it('lỗi thường mang `status` này: không chặn, không dọn, không báo, bản cũ còn nguyên', async () => {
+      const { client, gets, events, refresh, result } = open({ isWatched: true });
+      await refresh();
+      gets[1]!.reply.reject(Object.assign(new Error('không phải máy chủ'), { status }));
+      await settle();
+      expect([events, readDenial(client, HASH)]).toEqual([[], null]);
+      expect([client.getQueryData(KEY), result.current[0]!.data]).toEqual(['bản cũ', 'bản cũ']);
+      expect(result.current[0]!.status).toBe('error');
+    });
+  });
+
+  it('đang mất mạng: chờ có mạng mới gửi GET', async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    onlineManager.setOnline(false);
+    const { gets, answer, query, result } = open({ isWatched: true });
+    await settle();
+    expect([gets.length, query()?.state.fetchStatus]).toEqual([0, 'paused']);
+    act(() => onlineManager.setOnline(true));
+    await settle();
+    expect(gets.length).toBe(1);
+    await answer('bản mới');
+    expect(result.current[0]!.data).toBe('bản mới');
+  });
+
+  it('mặc định của khóa khai `networkMode` khác thì giữ theo mặc định đó', async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    onlineManager.setOnline(false);
+    const client = createTestQueryClient();
+    client.setQueryDefaults(KEY, { networkMode: 'always' });
+    const get = vi.fn(() => Promise.resolve('bản mới'));
+    const { result } = renderHook(
+      () => useScopedQuery({ queryKey: KEY, ready: true, queryFn: get }),
+      { wrapper: createFakeSession().createWrapper(client) },
+    );
+    await settle();
+    expect([get.mock.calls.length, result.current.data]).toEqual([1, 'bản mới']);
+  });
+
+  describe('truy vấn Q0 bị thay đúng lúc bắt đầu làm mới, trước khi gửi', () => {
+    /** Nơi nghe sự kiện `fetch` thay Q0 bằng Q1 một lần, Q1 tự gửi GET ngay trong đó. */
+    async function replaceAtFetch() {
+      const context = open({ isWatched: true });
+      const { client, gets, answer, query } = context;
+      await answer('bản cũ');
+      const old = query()!;
+      let isReplaced = false;
+      const stop = client.getQueryCache().subscribe((event) => {
+        if (event.type !== 'updated' || event.action.type !== 'fetch' || event.query !== old)
+          return;
+        if (isReplaced) return;
+        isReplaced = true;
+        evictQuery(client, old);
+      });
+      onTestFinished(stop);
+      act(() => void client.refetchQueries({ queryKey: KEY }));
+      const next = query()!;
+      expect([isReplaced, next === old]).toEqual([true, false]);
+      return { ...context, next, extra: () => gets.slice(2) };
+    }
+
+    it('chỉ GET của Q1 ra mạng, không hủy lượt của Q1, Q1 nhận bản mới', async () => {
+      const { gets, next, result } = await replaceAtFetch();
+      await settle();
+      expect([gets.length, next.state.fetchStatus]).toEqual([2, 'fetching']);
+      gets[1]!.reply.resolve('bản mới');
+      await settle();
+      expect([gets.length, result.current[0]!.data]).toEqual([2, 'bản mới']);
+    });
+
+    it.each([403, 404])('mọi GET khác của Q0 nhận %i: không khóa được Q1', async (status) => {
+      const { client, gets, extra, events, next, result } = await replaceAtFetch();
+      for (const { reply } of extra()) reply.reject(refusal(status));
+      await settle();
+      expect([events, readDenial(client, HASH), next.state.fetchStatus]).toEqual([
+        [],
+        null,
+        'fetching',
+      ]);
+      gets[1]!.reply.resolve('bản mới');
+      await settle();
+      expect(result.current[0]!.data).toBe('bản mới');
+    });
+
+    it.each([403, 404])('Q1 nhận %i rồi bị hủy ngay: tin vẫn tới, 0 GET thêm', async (status) => {
+      const { client, gets, events } = await replaceAtFetch();
+      await act(async () => {
+        gets[1]!.reply.reject(refusal(status));
+        await client.cancelQueries({ queryKey: KEY });
+      });
+      await settle();
+      expect(events).toEqual([
+        ['dọn kèm x1', status, status, undefined],
+        ['nơi nghe', status, status, undefined],
+      ]);
+      expect([readDenial(client, HASH)?.status, gets.length]).toEqual([status, 2]);
+    });
+  });
 });

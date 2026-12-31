@@ -2698,6 +2698,71 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       },
     );
 
+    it.each([403, 404])(
+      'danh sách đội nhận %i khi hộp sửa đang mở, tùy chọn cũ được áp lại trước lần dựng kế tiếp: 0 GET, bảng trống, hộp đóng; thử lại thì đúng một GET',
+      async (status) => {
+        const team = makeTeam();
+        const denial = createDeferred<TeamDto[]>();
+        const fresh = createDeferred<TeamDto[]>();
+        let teamGets = 0;
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+          if (method === 'GET' && reqPath === '/me/preferences') {
+            return Promise.resolve(DEFAULT_PREF);
+          }
+          if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+          if (method === 'GET' && reqPath === '/teams/candidates') {
+            return Promise.resolve(CANDIDATES_A);
+          }
+          if (method === 'GET' && reqPath === '/teams') {
+            teamGets += 1;
+            return [Promise.resolve([team]), denial.promise, fresh.promise][teamGets - 1]!;
+          }
+          return Promise.reject(new Error('Unexpected team request'));
+        });
+        const session = createFakeSession({
+          me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+        fireEvent.click(await screen.findByRole('button', { name: 'Sửa nhóm Nhóm Bảo Trì A1' }));
+        await screen.findByRole('dialog');
+        const teamsKey = teamsKeys.listTeams(3);
+        const query = qc.getQueryCache().find({ queryKey: teamsKey, exact: true })!;
+        expect(query.observers.length).toBe(1);
+        const observer = query.observers[0]!;
+
+        let atReplay: unknown;
+        await act(async () => {
+          void qc.refetchQueries({ queryKey: teamsKey, exact: true });
+          denial.reject(new ApiRequestError(status, 'FORBIDDEN', 'denied'));
+          for (let tick = 0; tick < 50 && qc.getQueryData(teamsKey) !== undefined; tick += 1) {
+            await Promise.resolve();
+          }
+          // Đối chứng: danh sách vừa bị dọn, React chưa tắt truy vấn.
+          const { options } = observer;
+          atReplay = [qc.getQueryData(teamsKey) === undefined, options.enabled];
+          observer.setOptions(options);
+          await Promise.resolve();
+        });
+        expect(atReplay).toEqual([true, true]);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(teamGets).toBe(2);
+        expect(screen.queryByTestId('team-row-501')).toBeNull();
+        expectSafe(qc.getQueryData(teamsKey) === undefined, 'Danh sách đội phải rời cache');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        await waitFor(() => expect(teamGets).toBe(3));
+        expect(screen.queryByTestId('team-row-501')).toBeNull();
+        await act(async () => {
+          fresh.resolve([team]);
+          await fresh.promise;
+        });
+        expect(await screen.findByTestId('team-row-501')).toBeTruthy();
+        expect(teamGets).toBe(3);
+        expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+      },
+    );
+
     it('A18: candidate-only invalidation locks Save and reloads the exact candidate key while preserving the draft', async () => {
       const team = makeTeam();
       const refreshed = createDeferred<TeamCandidateDto[]>();

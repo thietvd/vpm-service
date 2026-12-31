@@ -13,7 +13,7 @@ import {
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconListDetails, IconSearch } from '@tabler/icons-react';
-import { hashKey, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import type { ApiRequestError } from '@vpm/api-client';
 import {
   MANUAL_QUEUE_REASONS,
@@ -36,7 +36,6 @@ import {
 import { ListPreferences } from '../../components/ListPreferences';
 import {
   currentQueueEpoch,
-  forbidMails,
   mailboxKeys,
   nextQueueView,
   useEmailQueueAlert,
@@ -167,23 +166,21 @@ export function EmailQueuePage() {
     isQueryable && !isForbidden && alertDenied.deniedError === null,
   );
 
-  const listKeyHash = hashKey(listKey);
-  const otherTabKeyHash = hashKey(otherTabKey);
-  const alertKeyHash = hashKey(alertKey);
-
-  // Ba truy vấn cùng cần `email.handle`: bỏ qua sự kiện mang mã khác mã hiện tại; đúng mã thì dọn
-  // dứt điểm một lần, chuyển sang mã lượt mới và khóa cả màn trong cùng nhịp.
-  useEffect(() => {
-    const watched = new Set([listKeyHash, otherTabKeyHash, alertKeyHash]);
-    return subscribeRefusals(queryClient, (query, error) => {
-      if (error.status === 403 && watched.has(query.queryHash) && currentQueueEpoch() === epoch) {
-        const nextEpoch = forbidMails(queryClient, userId, query);
-        setEpoch(nextEpoch);
-        setAlertView(nextQueueView());
-        setForbidden({ userId, error });
-      }
-    });
-  }, [alertKeyHash, epoch, listKeyHash, otherTabKeyHash, queryClient, userId]);
+  // Ba truy vấn cùng cần `email.handle`: một truy vấn nhận 403 là khóa cả màn. Lõi đã dọn cache và mở lượt mới trước
+  // khi tin tới đây (`useQueueRefused`). So mã lượt, không so khóa đang xem: GET của thẻ hay trang vừa rời cũng mở
+  // lượt mới, và từ lúc đó màn không đọc được gì ở lượt cũ.
+  useEffect(
+    () =>
+      subscribeRefusals(queryClient, (_query, error) => {
+        const nextEpoch = currentQueueEpoch();
+        if (nextEpoch !== epoch) {
+          setEpoch(nextEpoch);
+          setAlertView(nextQueueView());
+          setForbidden({ userId, error });
+        }
+      }),
+    [epoch, queryClient, userId],
+  );
 
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
   const data = isQueryable && !isForbidden ? source.data : undefined;

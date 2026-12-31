@@ -6,6 +6,7 @@ import {
   type QueryKey,
 } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
+import { discardQuery } from './evict-query';
 
 /** Mỗi lần bị từ chối, xin mở hay được mở là một `change` riêng. */
 export type DenialListener = (change: object) => void;
@@ -123,32 +124,48 @@ export function isRefusal(error: unknown): error is ApiRequestError {
 }
 
 /**
- * `useScopedQuery` vừa nhận 403 hoặc 404 cho lượt đọc mới nhất của truy vấn đang ở cache. Báo ngay trong nhịp
- * đó: TanStack báo lỗi trễ vài vi tác vụ, và không báo gì nếu lượt đọc bị hủy hay thay trong lúc đó.
+ * Máy chủ vừa từ chối GET của `query`: chặn khóa, dọn những gì đi theo khóa (`onRefused`), hủy và bỏ đúng truy
+ * vấn đó, rồi mới báo nơi nghe. Tất cả trong một nhịp và không nhờ React, nên màn đã gỡ, đang đổi khóa hay chưa
+ * dựng lại thì vẫn dọn đủ.
+ *
+ * Khóa còn nơi đọc mà không nơi nào khai `watchDenial` thì để nguyên, lỗi tới màn như lỗi thường: bỏ truy vấn mà
+ * không chặn được khóa thì nơi đọc đó tự GET lại mãi.
  */
-export function reportRefusal(
+export function settleRefusal(
   queryClient: QueryClient,
   query: Query,
   error: ApiRequestError,
+  onRefused?: (error: ApiRequestError) => void,
 ): void {
+  const isWatched = watchedKeys.get(queryClient)?.has(query.queryHash) === true;
+  if (!isWatched && query.getObserversCount() > 0) {
+    return;
+  }
   notifyManager.batch(() => {
-    for (const listener of refusalListeners.get(queryClient) ?? []) {
+    denyReads(queryClient, query.queryKey, error);
+    onRefused?.(error);
+    // Rời cache là lượt đọc đang chạy của truy vấn bị hủy luôn.
+    discardQuery(queryClient, query);
+    // Chụp trước khi phát: nơi nghe có thể gỡ nhau hoặc tự đăng ký lại ngay trong lúc nhận tin.
+    for (const listener of Array.from(listenersOf(queryClient))) {
       listener(query, error);
     }
   });
 }
 
 /**
- * Nghe mọi lần GET bị từ chối, của mọi khóa. Nơi nghe tự lọc khóa, và phải hủy hoặc bỏ truy vấn đó: lượt đọc
- * qua `useScopedQuery` nhờ vậy không bị TanStack báo thêm lần nữa. Khóa đọc bằng `useQuery` thường chỉ có tin
- * của TanStack.
+ * Nơi nghe của client. Lần đầu dùng thì nghe luôn sự kiện lỗi của TanStack: khóa đọc bằng `useQuery` thường chỉ có
+ * tin đó. Chỉ một lượt nghe cho cả client, nên mỗi lỗi chỉ được dọn một lần dù có bao nhiêu nơi nghe.
  */
-export function subscribeRefusals(queryClient: QueryClient, listener: RefusalListener): () => void {
-  const listeners = refusalListeners.get(queryClient) ?? new Set<RefusalListener>();
+function listenersOf(queryClient: QueryClient): Set<RefusalListener> {
+  const known = refusalListeners.get(queryClient);
+  if (known !== undefined) {
+    return known;
+  }
+  const listeners = new Set<RefusalListener>();
   refusalListeners.set(queryClient, listeners);
-  listeners.add(listener);
   const cache = queryClient.getQueryCache();
-  const unsubscribe = cache.subscribe((event) => {
+  cache.subscribe((event) => {
     if (event.type !== 'updated' || event.action.type !== 'error') {
       return;
     }
@@ -156,12 +173,21 @@ export function subscribeRefusals(queryClient: QueryClient, listener: RefusalLis
     const current = cache.get(event.query.queryHash);
     // Truy vấn đã bị thay: tin này không còn nói về bản đang ở cache.
     if (isRefusal(error) && (current === undefined || current === event.query)) {
-      listener(event.query as Query, error);
+      settleRefusal(queryClient, event.query as Query, error);
     }
   });
+  return listeners;
+}
+
+/**
+ * Nghe mọi lần GET bị từ chối, của mọi khóa, để làm việc giao diện. Nơi nghe tự lọc khóa. Lúc nhận tin thì khóa đã
+ * bị chặn và cache đã dọn xong.
+ */
+export function subscribeRefusals(queryClient: QueryClient, listener: RefusalListener): () => void {
+  const listeners = listenersOf(queryClient);
+  listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    unsubscribe();
   };
 }
 

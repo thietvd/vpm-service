@@ -39,11 +39,9 @@ import {
   isOutdatedMailError,
   mailboxKeys,
   purgeMails,
-  refreshMails,
   useEmailActions,
   useEmailMessage,
 } from '../../queries/mailbox';
-import { evictReviews } from '../../queries/review-cache';
 import type { ScopedWriteResult } from '../../queries/scoped-write';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
@@ -143,19 +141,14 @@ function EmailDetail({ emailId }: { emailId: number }) {
   /** Tăng mỗi lần thư bị từ chối hoặc ẩn. Bấm thử lại xóa `isDenied` nhưng không giảm số này. */
   const deniedSeqRef = useRef(0);
 
-  // Lệnh ghi bị từ chối thì đã tự dọn cache. Ở đây là GET của trang bị từ chối: dọn ngay lúc nhận, vì
-  // trang có thể bị gỡ trước lần dựng kế tiếp.
+  // Cache do `useEmailMessage` tự dọn, kể cả khi trang đã gỡ. Ở đây chỉ còn việc của trang.
   const onDetailDenied = useCallback(() => {
     deniedSeqRef.current += 1;
     isModalOpenRef.current = false;
     setModal(null);
     setIsSourceOpen(false);
     setNotice(null);
-    purgeMails(queryClient, userId);
-    dropEquipmentSearches(queryClient, userId);
-    evictReviews(queryClient, userId);
-    refreshMails(queryClient, { exceptId: emailId });
-  }, [queryClient, userId, emailId]);
+  }, []);
 
   const denied = useDeniedQuery(detailKey, onDetailDenied);
   const isDenied = denied.deniedError !== null || hidden !== null;

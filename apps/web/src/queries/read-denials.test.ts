@@ -9,7 +9,7 @@ import {
   commitWatcher,
   denyReads,
   readDenial,
-  reportRefusal,
+  settleRefusal,
   subscribeRefusals,
   watchDenial,
 } from './read-denials';
@@ -78,9 +78,9 @@ describe('subscribeRefusals', () => {
     });
     const last = listen(client);
     const other = listen(otherClient);
-    reportRefusal(client, build(client), denied(403));
+    settleRefusal(client, build(client), denied(403));
     expect([first.heard, last.heard]).toEqual([[['a', 403]], [['a', 403]]]);
-    reportRefusal(client, build(client, OTHER_KEY), denied(404));
+    settleRefusal(client, build(client, OTHER_KEY), denied(404));
     expect([first.heard, last.heard, other.heard]).toEqual([
       [['a', 403]],
       [
@@ -89,6 +89,35 @@ describe('subscribeRefusals', () => {
       ],
       [],
     ]);
+  });
+
+  it('nơi nghe trước gỡ nơi nghe sau trong lúc nhận tin: nơi sau vẫn nhận đúng một lần', async () => {
+    const client = createTestQueryClient();
+    const later: { stop: () => void; heard: unknown[] } = { stop: () => undefined, heard: [] };
+    const first = vi.fn(() => later.stop());
+    subscribeRefusals(client, first);
+    Object.assign(later, listen(client));
+    await failPlain(client, denied(403));
+    expect([first.mock.calls.length, later.heard]).toEqual([1, [['a', 403]]]);
+    await failPlain(client, denied(404));
+    expect([first.mock.calls.length, later.heard]).toEqual([2, [['a', 403]]]);
+  });
+
+  it('nơi nghe tự gỡ rồi đăng ký lại trong lúc nhận tin: nhận đúng một lần', async () => {
+    const client = createTestQueryClient();
+    const heard: number[] = [];
+    let stop = () => undefined as void;
+    const listener = (_query: unknown, { status }: ApiRequestError) => {
+      heard.push(status);
+      if (heard.length > 5) throw new Error('nhận tin lặp mãi');
+      stop();
+      stop = subscribeRefusals(client, listener);
+    };
+    stop = subscribeRefusals(client, listener);
+    await failPlain(client, denied(403));
+    expect(heard).toEqual([403]);
+    await failPlain(client, denied(404));
+    expect(heard).toEqual([403, 404]);
   });
 
   it('khóa đọc bằng `useQuery` thường: nghe 403 và 404 của TanStack, bỏ lỗi khác', async () => {

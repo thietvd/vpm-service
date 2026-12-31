@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, renderHook, screen } from '@testing-library/react';
 import {
   MANUAL_QUEUE_REASONS,
@@ -42,12 +43,24 @@ import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { makeMe } from '../../../test/helpers/session';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { equipmentKeys } from '../../queries/equipment';
-import * as mailboxQueries from '../../queries/mailbox';
 import { currentQueueEpoch, mailboxKeys, useEmailActions } from '../../queries/mailbox';
+import * as reviewCache from '../../queries/review-cache';
 import i18n from '../../i18n';
 import { managementRoutes } from '../../routes/management';
 import { canEnter, hasRouteAccess } from '../../routes/route-access';
 import { announceLeftScope } from './mail-return';
+
+/**
+ * Theo dõi `forbidMails`. Hàm đó gọi `evictReviews` đúng một lần ở bước cuối, và trên `EM-02` không việc nào khác
+ * gọi `evictReviews`. `onDone` chạy ngay khi bước cuối xong, trong cùng nhịp nhận 403.
+ */
+function spyForbidDone(onDone: (client: QueryClient) => void = () => undefined) {
+  const evictReviews = reviewCache.evictReviews;
+  return vi.spyOn(reviewCache, 'evictReviews').mockImplementation((client, userId) => {
+    evictReviews(client, userId);
+    onDone(client);
+  });
+}
 
 const QUEUE = '/hang-doi-thu';
 const realSetImmediate = (globalThis as { setImmediate?: (cb: () => void) => unknown })
@@ -1432,19 +1445,14 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
   });
 
   it('T03-23a: cảnh báo 403 -> chờ forbidMails chạy xong rồi mới thả danh sách 200, bấm Thử lại giữ GET mới -> sạch màn và cache; trả 403 lần nữa -> sạch, đúng 2 lần dọn', async () => {
-    const realForbid = mailboxQueries.forbidMails;
     const round1ForbidDone = createDeferred<void>();
     const order: string[] = [];
-    const forbidSpy = vi
-      .spyOn(mailboxQueries, 'forbidMails')
-      .mockImplementation((qc, uid, trigger) => {
-        const next = realForbid(qc, uid, trigger);
-        if (forbidSpy.mock.calls.length === 1) {
-          order.push('forbidMails:done');
-          round1ForbidDone.resolve();
-        }
-        return next;
-      });
+    const forbidSpy = spyForbidDone(() => {
+      if (forbidSpy.mock.calls.length === 1) {
+        order.push('forbidMails:done');
+        round1ForbidDone.resolve();
+      }
+    });
     const round1List = createDeferred<{ items: EmailDetailDto[]; total: number }>();
     const round1Other = createDeferred<{ items: EmailDetailDto[]; total: number }>();
     const round1Alert = createDeferred<EmailQueueAlertDto>();
@@ -1666,9 +1674,129 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
   });
 
   it.each(['list', 'otherTab', 'alert'] as const)(
+    'T03-21d: GET nền của %s nhận 403 rồi màn gỡ, ở mọi nhịp, kể cả trước khi mã nhận được: vẫn dọn đủ, đúng một lần, 0 GET thêm',
+    async (target) => {
+      for (let ticks = 0; ticks < 8; ticks += 1) {
+        const denial = createDeferred<never>();
+        let isHeld = false;
+        const api = mockMailboxApi({
+          emails: [...queued(2), ...handledMails(1)],
+          handler: ({ path, query }) => {
+            const name =
+              path === '/emails/queue/alert'
+                ? 'alert'
+                : path !== '/emails/queue'
+                  ? null
+                  : query['page_size'] === 1
+                    ? 'otherTab'
+                    : 'list';
+            if (isHeld && name === target) return denial.promise;
+            return name === 'alert'
+              ? makeAlert({ over_wait: true, wait_minutes: 15 })
+              : NOT_HANDLED;
+          },
+        });
+        const { queryClient, unmount } = renderMailbox(QUEUE);
+        await advance();
+        expect([ticks, rowIds().length]).toEqual([ticks, 2]);
+        const detailKey = mailboxKeys.detail(ME_ID, 301);
+        const searchKey = equipmentKeys.listEquipment(ME_ID, { terminal_no: '009' });
+        const reviewsKey = ['emailReviews', 'list', ME_ID, 1, null];
+        const seed = () => {
+          queryClient.setQueryData(detailKey, makeQueued({ id: 301 }));
+          queryClient.setQueryData(searchKey, { items: [], total: 0 });
+          queryClient.setQueryData(reviewsKey, { items: [], total: 0 });
+        };
+        seed();
+        const refused = userQueueEntriesOf(queryClient).find(({ queryKey }) =>
+          target === 'alert'
+            ? queryKey[1] === 'queueAlert'
+            : queryKey[1] === 'queue' &&
+              (queryKey[3] as { page_size: number }).page_size === (target === 'list' ? 50 : 1),
+        )!;
+        isHeld = true;
+        const sent = api.requests.length;
+        const oldKeys = userQueueKeysOf(queryClient).map((queryKey) => JSON.stringify(queryKey));
+        const epochBefore = currentQueueEpoch();
+        const forbidSpy = spyForbidDone();
+        void queryClient.refetchQueries({ queryKey: refused.queryKey, exact: true });
+        expect([ticks, api.requests.length]).toEqual([ticks, sent + 1]);
+        denial.reject(apiError(403, 'FORBIDDEN'));
+        for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+        unmount();
+        await drainMicrotasks();
+        const left = [detailKey, searchKey, reviewsKey].filter(
+          (queryKey) => queryClient.getQueryData(queryKey) !== undefined,
+        );
+        expect([ticks, forbidSpy.mock.calls.length, left]).toEqual([ticks, 1, []]);
+        // Màn kịp dựng lại trước khi gỡ thì để lại khóa trống của lượt mới, chưa từng đọc.
+        const queueKeys = userQueueKeysOf(queryClient);
+        const kept = queueKeys.filter(
+          (queryKey) =>
+            oldKeys.includes(JSON.stringify(queryKey)) ||
+            queryClient.getQueryData(queryKey) !== undefined,
+        );
+        expect([ticks, oldKeys.length, kept]).toEqual([ticks, 3, []]);
+        expect(currentQueueEpoch()).toBeGreaterThan(epochBefore);
+        await advance(2 * REFRESH_MS);
+        expect([ticks, api.requests.length]).toEqual([ticks, sent + 1]);
+        forbidSpy.mockRestore();
+      }
+    },
+  );
+
+  it('T03-21e: đổi thẻ khi GET nền của thẻ cũ vừa nhận 403, ở mọi nhịp: màn báo không có quyền và chờ thử lại, không kẹt trống', async () => {
+    for (let ticks = 0; ticks < 8; ticks += 1) {
+      const denial = createDeferred<never>();
+      let isHeld = false;
+      const api = mockMailboxApi({
+        emails: [...queued(2), ...handledMails(1)],
+        handler: ({ path, query }) => {
+          if (path === '/emails/queue/alert') return makeAlert();
+          return isHeld &&
+            path === '/emails/queue' &&
+            query['handled'] === false &&
+            query['page_size'] === 50
+            ? denial.promise
+            : NOT_HANDLED;
+        },
+      });
+      const { queryClient, unmount } = renderMailbox(QUEUE);
+      await advance();
+      expect([ticks, rowIds().length]).toEqual([ticks, 2]);
+      const forbidSpy = spyForbidDone();
+      const listKey = userQueueKeysOf(queryClient).find(
+        (queryKey) => (queryKey[3] as { page_size?: number }).page_size === 50,
+      )!;
+      isHeld = true;
+      act(() => void queryClient.refetchQueries({ queryKey: listKey, exact: true }));
+      denial.reject(apiError(403, 'FORBIDDEN'));
+      // Không bọc `act`: bọc thì mọi vi tác vụ chạy hết trước khi bấm.
+      for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+      openTab('handled');
+      await advance();
+      expect([ticks, forbidSpy.mock.calls.length, rowIds().length]).toEqual([ticks, 1, 0]);
+      expect([ticks, screen.queryAllByRole('button', { name: 'Thử lại' }).length]).toEqual([
+        ticks,
+        1,
+      ]);
+      const sent = api.requests.length;
+      await advance(2 * REFRESH_MS);
+      expect([ticks, api.requests.length]).toEqual([ticks, sent]);
+
+      isHeld = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+      await advance();
+      expect([ticks, api.requests.length, rowIds().length]).toEqual([ticks, sent + 3, 1]);
+      forbidSpy.mockRestore();
+      unmount();
+    }
+  });
+
+  it.each(['list', 'otherTab', 'alert'] as const)(
     'T03-23d: truy vấn %s trả 403 trước trong khi hai truy vấn kia giữ rồi thả 200 muộn -> sạch màn/cache, đúng 1 lần dọn, 0 GET thêm từ trước 403',
     async (forbiddenTarget) => {
-      const forbidSpy = vi.spyOn(mailboxQueries, 'forbidMails');
+      const forbidSpy = spyForbidDone();
       const heldList = createDeferred<void>();
       const heldOther = createDeferred<void>();
       const heldAlert = createDeferred<EmailQueueAlertDto>();
@@ -1883,15 +2011,12 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
 
       // Khi forbidMails vừa xong (sau remove, trước khi React chạy passive useEffect), nổ hẹn giờ 60s.
       let timerFiredBeforeEffect = false;
-      const realForbid = mailboxQueries.forbidMails;
-      vi.spyOn(mailboxQueries, 'forbidMails').mockImplementationOnce((qc, uid, trigger) => {
-        const next = realForbid(qc, uid, trigger);
+      spyForbidDone((qc) => {
         expect(qc.getQueryCache().find({ queryKey: oldAlertKey! })).toBeUndefined();
         expect(hasQueueEpoch(userQueueKeysOf(qc), epochBefore)).toBe(false);
         expect(hasAlertView(userQueueKeysOf(qc), oldAlertView!)).toBe(false);
         vi.advanceTimersByTime(source403 === 'list' ? 1 : REFRESH_MS);
         timerFiredBeforeEffect = true;
-        return next;
       });
 
       // 403 xảy ra ngoài act(): forbidMails chạy và hẹn giờ 60s nổ trước passive useEffect!
@@ -1972,12 +2097,9 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
       // Theo dõi thứ tự: forbidMails xong TRƯỚC, rồi mới tới setOptions(enabled: true) của effect cũ.
       const events: string[] = [];
       const forbidDone = createDeferred<void>();
-      const realForbid = mailboxQueries.forbidMails;
-      vi.spyOn(mailboxQueries, 'forbidMails').mockImplementation((qc, uid, trigger) => {
-        const next = realForbid(qc, uid, trigger);
+      spyForbidDone(() => {
         events.push('forbidMails:done');
         forbidDone.resolve();
-        return next;
       });
 
       for (const entry of oldEntries) {

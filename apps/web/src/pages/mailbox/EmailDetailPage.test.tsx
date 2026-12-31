@@ -966,6 +966,62 @@ describe('EM-01: GET chi tiết bị từ chối thì dữ liệu EM-03 trong ca
     },
   );
 
+  it.each(
+    STATUSES.flatMap(([status, code]) =>
+      [0, 1, 2, 3, 4, 5, 6, 7].map((ticks) => ({ status, code, ticks })),
+    ),
+  )(
+    'nhận $status rồi trang bị gỡ sau $ticks vi tác vụ, kể cả trước khi mã nhận được: mọi bản đã dọn; mở lại khi GET mới còn chờ thì không hiện bản cũ',
+    async ({ status, code, ticks }) => {
+      const api = mockMailboxApi({
+        handler: ({ path }) =>
+          path === '/emails/301' && held !== undefined ? held.promise : NOT_HANDLED,
+      });
+      let held: ReturnType<typeof createDeferred<never>> | undefined;
+      const { queryClient, router, unmount } = renderMailbox(PATH);
+      await waitForDetail();
+      await clickButton(SHOW_SOURCE);
+      await waitForSafe(() => pageShows(SOURCE_CANARY), 'Thư gốc phải hiện');
+      const keys = {
+        'chi tiết': DETAIL_KEY,
+        'thư gốc': SOURCE_KEY,
+        'tìm máy': equipmentKeys.listEquipment(ME_ID, { page: 9 }),
+        'EM-03': REVIEWS_KEY,
+        'tổng hợp': SUMMARY_KEY,
+      };
+      queryClient.setQueryData(keys['tìm máy'], copy('tìm máy'));
+      queryClient.setQueryData(REVIEWS_KEY, copy('EM-03#1'));
+      queryClient.setQueryData(SUMMARY_KEY, copy('tổng hợp#1'));
+      const cached = () =>
+        Object.entries(keys)
+          .filter(([, queryKey]) => queryClient.getQueryData(queryKey) !== undefined)
+          .map(([name]) => name);
+      expect(cached()).toEqual(Object.keys(keys));
+      held = createDeferred<never>();
+      refetchInBackground(queryClient, DETAIL_KEY);
+      const mark = api.requests.length;
+
+      held.reject(apiError(status, code));
+      for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+      act(() => router().navigate('/'));
+      await settle();
+      expect(cached()).toEqual([]);
+      const sentOf = (path: string) =>
+        api.requests.slice(mark).filter((request) => request.path === path).length;
+      expect([sentOf('/emails/301'), sentOf('/emails/301/source')]).toEqual([0, 0]);
+
+      held = createDeferred<never>();
+      act(() => router().navigate(PATH));
+      await settle();
+      expect(sentOf('/emails/301')).toBe(1);
+      expectSafe(
+        !pageShows('Thư mẫu 301') && !pageShows(SOURCE_CANARY),
+        'Chờ GET mới thì không được hiện bản cũ',
+      );
+      unmount();
+    },
+  );
+
   it.each(STATUSES)(
     'nhận %i khi EM-03 và thư khác đang có người xem, GET cũ của EM-03 ghi muộn: không nơi nào còn bản cũ, mỗi khóa đọc lại một lần, chi tiết của trang không tự đọc',
     async (status, code) => {

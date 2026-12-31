@@ -1,4 +1,9 @@
-import type { Query, QueryClient, UseQueryResult } from '@tanstack/react-query';
+import {
+  useQueryClient,
+  type Query,
+  type QueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import {
   ApiRequestError,
   getEmailHealth,
@@ -97,6 +102,7 @@ export function useEmailMessage(
   enabled = true,
   isAllowedNow: () => boolean = () => true,
 ): UseQueryResult<EmailDetailDto, Error> {
+  const queryClient = useQueryClient();
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailDetailDto>({
     queryKey: mailboxKeys.detail(userId, id),
@@ -108,6 +114,7 @@ export function useEmailMessage(
       }
       return getEmailMessage(http, id, signal);
     },
+    onRefused: () => dropDeniedMail(queryClient, userId, id),
     enabled: enabled && id !== null,
   });
 }
@@ -155,12 +162,14 @@ export function useEmailQueueAlert(
   epoch: number,
   enabled = true,
 ): UseQueryResult<EmailQueueAlertDto, Error> {
+  const onRefused = useQueueRefused(epoch);
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<EmailQueueAlertDto>({
     queryKey: mailboxKeys.queueAlert(userId, view),
     ready,
     isReadyNow: () => isReadyNow() && currentQueueEpoch() === epoch,
     queryFn: (signal) => getEmailQueueAlert(http, signal),
+    onRefused,
     enabled,
     gcTime: 0,
     refetchInterval: HEALTH_REFRESH_MS,
@@ -188,24 +197,16 @@ function findUserQueueQueries(queryClient: QueryClient, userId: number | null): 
 
 /**
  * Dọn dứt điểm khi hàng đợi nhận 403:
- * (1) Tắt ngay mọi observer của các khóa `queue`/`queueAlert` thuộc người dùng (kể cả `triggerQuery`
- *     đã rời cache mà còn nơi xem) để hủy `refetchInterval` trước khi React chạy passive effect;
+ * (1) Tắt ngay mọi observer của các khóa `queue`/`queueAlert` thuộc người dùng để hủy `refetchInterval`
+ *     trước khi React chạy passive effect;
  * (2) Quét lại cache và gỡ hẳn khóa bằng `discardQuery`, gồm cả khóa rỗng mà bước (1) dựng lại nếu có;
  * (3) Gọi `purgeMails`, `dropEquipmentSearches` và `evictReviews`, vì `EM-03` cùng cần `email.handle`.
  *     Trả về mã lượt mới.
  */
-export function forbidMails(
-  queryClient: QueryClient,
-  userId: number | null,
-  triggerQuery?: Query,
-): number {
+export function forbidMails(queryClient: QueryClient, userId: number | null): number {
   const nextEpoch = startQueueEpoch();
 
-  const queries = new Set<Query>(findUserQueueQueries(queryClient, userId));
-  if (triggerQuery !== undefined) {
-    queries.add(triggerQuery);
-  }
-  for (const query of queries) {
+  for (const query of findUserQueueQueries(queryClient, userId)) {
     for (const observer of query.observers.slice()) {
       observer.setOptions({ ...observer.options, enabled: false });
     }
@@ -219,6 +220,31 @@ export function forbidMails(
   dropEquipmentSearches(queryClient, userId);
   evictReviews(queryClient, userId);
   return nextEpoch;
+}
+
+/**
+ * Dọn kèm của danh sách hàng đợi và cảnh báo, ở lượt `epoch`. Ba truy vấn của `EM-02` cùng cần `email.handle`, nên
+ * lượt đã dọn vì một truy vấn thì 403 của hai truy vấn kia không dọn nữa.
+ */
+function useQueueRefused(epoch: number): (error: ApiRequestError) => void {
+  const queryClient = useQueryClient();
+  const { userId } = useSessionReady({ permission: 'email.handle' });
+  return ({ status }) => {
+    if (status === 403 && currentQueueEpoch() === epoch) {
+      forbidMails(queryClient, userId);
+    }
+  };
+}
+
+/**
+ * Dọn kèm khi GET chi tiết của thư `id` bị từ chối: mọi bản thư, kết quả tìm máy, `EM-03`, rồi làm mới các khóa còn
+ * người xem trừ chính thư này.
+ */
+function dropDeniedMail(queryClient: QueryClient, userId: number | null, id: number | null): void {
+  purgeMails(queryClient, userId);
+  dropEquipmentSearches(queryClient, userId);
+  evictReviews(queryClient, userId);
+  refreshMails(queryClient, { exceptId: id });
 }
 
 /**
@@ -255,7 +281,7 @@ export function purgeMails(
  */
 export function refreshMails(
   queryClient: QueryClient,
-  { exceptId }: { exceptId?: number } = {},
+  { exceptId }: { exceptId?: number | null } = {},
 ): void {
   for (const queryKey of MAIL_KEYS) {
     void queryClient.invalidateQueries({
@@ -287,12 +313,14 @@ export function useListEmailQueue(
   epoch: number,
   enabled = true,
 ): UseQueryResult<Page<EmailListItemDto>, Error> {
+  const onRefused = useQueueRefused(epoch);
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
   return useScopedQuery<Page<EmailListItemDto>>({
     queryKey: mailboxKeys.queue(userId, query, epoch),
     ready,
     isReadyNow: () => isReadyNow() && currentQueueEpoch() === epoch,
     queryFn: (signal) => listEmailQueue(http, query, signal),
+    onRefused,
     enabled,
   });
 }

@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { ApiRequestError } from '@vpm/api-client';
 import type { EmailActionResultDto, Permission } from '@vpm/shared';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { apiError, makeEmail, ME_ID, settle } from '../../test/helpers/mailbox';
@@ -28,6 +28,7 @@ import {
   useListEmailQueue,
   type EmailActionsHandle,
 } from './mailbox';
+import { watchDenial } from './read-denials';
 import * as scopedWrites from './scoped-write';
 import { clearScopedWriteState } from './scoped-write';
 
@@ -673,6 +674,44 @@ describe('useListEmailQueue (EM-02)', () => {
     ).toBe(true);
   });
 
+  it.each([
+    ['danh sách nhận 403 ở lượt hiện tại: dọn, mở lượt mới', 'queue', 403, false, true],
+    ['danh sách nhận 403 của lượt đã qua: không dọn', 'queue', 403, true, false],
+    ['danh sách nhận 404: không dọn', 'queue', 404, false, false],
+    ['cảnh báo nhận 403 ở lượt hiện tại: dọn, mở lượt mới', 'alert', 403, false, true],
+    ['cảnh báo nhận 403 của lượt đã qua: không dọn', 'alert', 403, true, false],
+    ['cảnh báo nhận 404: không dọn', 'alert', 404, false, false],
+  ] as const)('dọn kèm: %s', async (_label, kind, status, isPast, isCleaned) => {
+    const epoch = startQueueEpoch();
+    const view = nextQueueView();
+    const held = createDeferred<never>();
+    vi.spyOn(http, 'request').mockReturnValue(held.promise);
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions: ['email.handle'] }) });
+    const key =
+      kind === 'queue'
+        ? mailboxKeys.queue(ME_ID, query, epoch)
+        : mailboxKeys.queueAlert(ME_ID, view);
+    onTestFinished(watchDenial(queryClient, key, () => undefined));
+    renderHook(
+      () => {
+        useListEmailQueue(query, epoch, kind === 'queue');
+        useEmailQueueAlert(view, epoch, kind === 'alert');
+      },
+      { wrapper: session.createWrapper(queryClient) },
+    );
+    const detailKey = mailboxKeys.detail(ME_ID, 999);
+    queryClient.setQueryData(detailKey, { id: 999 });
+    if (isPast) startQueueEpoch();
+    const before = currentQueueEpoch();
+    held.reject(new ApiRequestError(status, 'FORBIDDEN', 'x'));
+    await settle();
+    expect([
+      currentQueueEpoch() > before,
+      queryClient.getQueryCache().find({ queryKey: detailKey }) === undefined,
+    ]).toEqual([isCleaned, isCleaned]);
+  });
+
   it('T03-23e (mức hook, danh sách): forbidMails rồi observer.setOptions với options cũ -> 0 GET thêm, không có dữ liệu; dựng lại với mã mới thì gửi được', async () => {
     const epoch = startQueueEpoch();
     const held = createDeferred<{ items: unknown[]; total: number }>();
@@ -696,7 +735,7 @@ describe('useListEmailQueue (EM-02)', () => {
     expect(staleOptions.enabled).toBe(true);
 
     const order: string[] = [];
-    const nextEpoch = forbidMails(queryClient, ME_ID, oldQuery);
+    const nextEpoch = forbidMails(queryClient, ME_ID);
     order.push('forbidMails:done');
     observer.setOptions(staleOptions);
     order.push('stale:setOptions');
@@ -896,14 +935,11 @@ describe('useEmailHealth', () => {
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(request).toHaveBeenCalledTimes(1);
 
-    // Giả lập useDeniedQuery đã gỡ trước triggerQuery khỏi cache.
-    const alertQuery = queryClient
-      .getQueryCache()
-      .find({ queryKey: mailboxKeys.queueAlert(5, view) })!;
-    expect(alertQuery).toBeDefined();
-    queryClient.getQueryCache().remove(alertQuery);
+    expect(
+      queryClient.getQueryCache().find({ queryKey: mailboxKeys.queueAlert(5, view) }),
+    ).toBeDefined();
 
-    const nextEpoch = forbidMails(queryClient, 5, alertQuery);
+    const nextEpoch = forbidMails(queryClient, 5);
     expect(nextEpoch).toBeGreaterThan(e2);
     expect(currentQueueEpoch()).toBe(nextEpoch);
     expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queue', 5] })).toEqual([]);
@@ -966,7 +1002,7 @@ describe('useEmailHealth', () => {
     expect(staleOptions.enabled).toBe(true);
 
     const order: string[] = [];
-    const nextEpoch = forbidMails(queryClient, 5, oldQuery);
+    const nextEpoch = forbidMails(queryClient, 5);
     order.push('forbidMails:done');
     observer.setOptions(staleOptions);
     order.push('stale:setOptions');
