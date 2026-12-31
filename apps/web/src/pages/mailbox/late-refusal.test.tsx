@@ -1,4 +1,4 @@
-import { act, cleanup } from '@testing-library/react';
+import { act, cleanup, screen } from '@testing-library/react';
 import type { EmailQueueAlertDto } from '@vpm/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '../../../test/helpers/deferred';
@@ -35,23 +35,29 @@ const BODIES: Record<string, (version: number) => unknown> = {
   '/emails/302': (version) => makeEmail({ id: 302, subject: textOf(version) }),
   '/emails/queue 50': (version) => ({
     items: [makeQueued({ id: 302, subject: textOf(version) })],
-    total: 1,
+    total: version * 10 + 1,
   }),
-  '/emails/queue 1': (version) => ({ items: [], total: version }),
+  '/emails/queue 1': (version) => ({ items: [], total: version * 10 + 2 }),
   '/emails/queue/alert': (version) =>
     ({
-      waiting: version,
-      over_count: false,
-      longest_wait_ms: null,
-      over_wait: false,
-      max_waiting: 10,
-      wait_minutes: 15,
+      waiting: version * 10 + 3,
+      over_count: true,
+      longest_wait_ms: (version * 10 + 5) * 60_000,
+      over_wait: true,
+      max_waiting: version + 3,
+      wait_minutes: version * 10 + 5,
     }) satisfies EmailQueueAlertDto,
   '/emails/reviews': (version) => ({
     items: [makeReviewItem({ id: 302, subject: textOf(version) })],
     total: 1,
   }),
-  '/emails/reviews/summary': (version) => makeSummary([], { total: version }),
+  '/emails/reviews/summary': (version) =>
+    makeSummary([], {
+      reviewed: version * 10 + 1,
+      unreviewed: version * 10 + 2,
+      stale: version * 10 + 3,
+      total: version * 30 + 6,
+    }),
   '/equipment': (version) => ({
     items: [makeEquipment({ id: 302, serial_no: textOf(version) })],
     total: 1,
@@ -157,6 +163,106 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
 
   const shown = () => [1, 2, 3, 4].filter((version) => pageShows(textOf(version)));
 
+  const screenState = (to: NextScreen) => {
+    const main = shown();
+    if (to === 'EM-03') {
+      return {
+        main,
+        summaryChecked: screen.queryByTestId('review-summary-checked')?.textContent ?? null,
+        summaryCounts: screen.queryByTestId('review-summary-counts')?.textContent ?? null,
+        reviewTabs: [
+          screen.getByTestId('review-tab-TODO').textContent,
+          screen.getByTestId('review-tab-DONE').textContent,
+          screen.getByTestId('review-tab-STALE').textContent,
+        ],
+      };
+    }
+    if (to === 'hàng đợi') {
+      return {
+        main,
+        waitingTab: screen.getByTestId('queue-tab-waiting').textContent,
+        handledTab: screen.getByTestId('queue-tab-handled').textContent,
+        alerts: screen.queryAllByRole('alert').map(({ textContent }) => textContent),
+      };
+    }
+    return { main };
+  };
+
+  type Phase = 'v1' | 'beforeDenial' | 'empty' | 'v3';
+  const expectedState = (to: NextScreen, phase: Phase) => {
+    if (to === 'EM-03') {
+      const states = {
+        v1: {
+          main: [1],
+          summaryChecked: 'Đã kiểm 11/36 thư',
+          summaryCounts:
+            'Chưa kiểm: 12 · Cần kiểm lại: 13 · Mục tiêu: từng trường bắt buộc ≥ 97,0%',
+          reviewTabs: ['Chưa kiểm (12)', 'Đã kiểm (11)', 'Cần kiểm lại (13)'],
+        },
+        beforeDenial: {
+          main: [],
+          summaryChecked: null,
+          summaryCounts: null,
+          reviewTabs: ['Chưa kiểm', 'Đã kiểm', 'Cần kiểm lại'],
+        },
+        empty: {
+          main: [],
+          summaryChecked: null,
+          summaryCounts: null,
+          reviewTabs: ['Chưa kiểm', 'Đã kiểm', 'Cần kiểm lại'],
+        },
+        v3: {
+          main: [3],
+          summaryChecked: 'Đã kiểm 31/96 thư',
+          summaryCounts:
+            'Chưa kiểm: 32 · Cần kiểm lại: 33 · Mục tiêu: từng trường bắt buộc ≥ 97,0%',
+          reviewTabs: ['Chưa kiểm (32)', 'Đã kiểm (31)', 'Cần kiểm lại (33)'],
+        },
+      };
+      return states[phase];
+    }
+    if (to === 'hàng đợi') {
+      const states = {
+        v1: {
+          main: [1],
+          waitingTab: 'Chờ xử lý (11)',
+          handledTab: 'Đã sửa (12)',
+          alerts: [
+            'Đang có 13 thư chờ xử lý (vượt mức 4 thư) và có thư chờ quá 15 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+          ],
+        },
+        beforeDenial: {
+          main: [1],
+          waitingTab: 'Chờ xử lý',
+          handledTab: 'Đã sửa',
+          alerts: [],
+        },
+        empty: {
+          main: [],
+          waitingTab: 'Chờ xử lý',
+          handledTab: 'Đã sửa',
+          alerts: [],
+        },
+        v3: {
+          main: [3],
+          waitingTab: 'Chờ xử lý (31)',
+          handledTab: 'Đã sửa (32)',
+          alerts: [
+            'Đang có 33 thư chờ xử lý (vượt mức 6 thư) và có thư chờ quá 35 phút làm việc. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+          ],
+        },
+      };
+      return states[phase];
+    }
+    const mains: Record<Phase, number[]> = {
+      v1: [1],
+      beforeDenial: NEXT_SCREENS[to].remembers ? [1] : [],
+      empty: [],
+      v3: [3],
+    };
+    return { main: mains[phase] };
+  };
+
   const CASES: { from: keyof typeof SOURCES; status: number; code: string; to: NextScreen }[] = [
     ...(['chi tiết thư', 'danh sách thư', 'EM-03', 'tìm máy'] as const).map((to) => ({
       from: 'EM-02' as const,
@@ -188,7 +294,10 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
         realMailboxRoutes: true,
       });
       await advance();
-      expect([server.sentOf(next.gets), shown()]).toEqual([next.gets.map(() => 1), [1]]);
+      expect([server.sentOf(next.gets), screenState(to)]).toEqual([
+        next.gets.map(() => 1),
+        expectedState(to, 'v1'),
+      ]);
 
       act(() => router().navigate(source.path));
       await advance();
@@ -206,22 +315,34 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
       for (const name of next.gets) server.held.add(name);
       act(() => router().navigate(next.path));
       await advance();
-      expect([server.sentOf(next.gets), shown()]).toEqual([
+      expect([server.sentOf(next.gets), screenState(to)]).toEqual([
         next.gets.map(() => 2),
-        next.remembers ? [1] : [],
+        expectedState(to, 'beforeDenial'),
       ]);
       const sourceSent = server.sentOf(source.gets);
 
       denial.reject(apiError(status, code));
       await advance();
-      expect([server.sentOf(next.gets), shown()]).toEqual([next.gets.map(() => 3), []]);
+      expect([server.sentOf(next.gets), screenState(to)]).toEqual([
+        next.gets.map(() => 3),
+        expectedState(to, 'empty'),
+      ]);
       await server.answer(next.gets, 2);
-      expect([server.sentOf(next.gets), shown()]).toEqual([next.gets.map(() => 3), []]);
+      expect([server.sentOf(next.gets), screenState(to)]).toEqual([
+        next.gets.map(() => 3),
+        expectedState(to, 'empty'),
+      ]);
       await server.answer(next.gets, 3);
-      expect([server.sentOf(next.gets), shown()]).toEqual([next.gets.map(() => 3), [3]]);
+      expect([server.sentOf(next.gets), screenState(to)]).toEqual([
+        next.gets.map(() => 3),
+        expectedState(to, 'v3'),
+      ]);
 
       await advance(2 * REFRESH_MS);
-      expect([server.sentOf(source.gets), shown()]).toEqual([sourceSent, [3]]);
+      expect([server.sentOf(source.gets), screenState(to)]).toEqual([
+        sourceSent,
+        expectedState(to, 'v3'),
+      ]);
       // Hẹn giờ đọc cảnh báo của hàng đợi là việc riêng của màn đó.
       const once = next.gets.filter((name) => name !== '/emails/queue/alert');
       expect(server.sentOf(once)).toEqual(once.map(() => 3));
