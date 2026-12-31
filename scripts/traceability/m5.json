@@ -886,9 +886,573 @@
       }
     ]
   },
-  "FR-M5-04": {"status":"pending","pr":"06c"},
-  "FR-M5-05": {"status":"pending","pr":"06c"},
-  "FR-M5-06": {"status":"pending","pr":"06c"},
+  "FR-M5-04": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M5-04.golden",
+        "text": "Khớp 100% `expected.json` trên đủ 70 thư, cả lõi phân tích và luồng xử lý có CSDL",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "checks all 34 non-metadata fields of every entry in expected.json"
+          },
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "matches expected.json on all checked fields for 70/70 emails"
+          },
+          {
+            "file": "apps/api/test/m5/email-golden.test.ts",
+            "title": "T08-01: every mail matches expected.json"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.template-version",
+        "text": "Sửa mẫu tạo phiên bản mới; thư ghi phiên bản đã dùng; đổi mẫu có hiệu lực không cần sửa mã",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-templates.e2e.test.ts",
+            "title": "T04-04: a column and the senders change, and nothing else"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "the result follows the new template"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.template-audit",
+        "text": "Sửa tên, người gửi, tên cột của mẫu ghi nhật ký `email_template` đúng giá trị cũ, mới",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-templates.e2e.test.ts",
+            "title": "T04-15: the stored content writes nothing; a new name writes the name and the version"
+          },
+          {
+            "file": "apps/api/test/m5/email-templates.e2e.test.ts",
+            "title": "T04-04: a column and the senders change, and nothing else"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.template-audit-create",
+        "text": "Tạo mẫu ghi đủ chín dòng nhật ký `email_template`, người ghi là `SYSTEM`",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-template.service.test.ts",
+            "title": "T01-06: creates a template in OFF mode, version 1, and audits it as SYSTEM"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.template-audit-values",
+        "text": "Nhật ký lúc tạo mẫu, và lúc sửa hai tùy chọn (bắt buộc DMARC, cửa sổ lặp), có đúng giá trị mới và giá trị cũ",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M5-04.template-sender-taken",
+        "text": "Địa chỉ người gửi đã thuộc mẫu khác thì `422 EMAIL_SENDER_TAKEN`, cả khi tạo và khi sửa; không mẫu nào đổi",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-templates.e2e.test.ts",
+            "title": "T04-06: a sender of another template is refused in any case; an own one is not"
+          },
+          {
+            "file": "apps/api/test/m5/email-template.service.test.ts",
+            "title": "T01-07: rejects a sender of another template, whatever the letter case"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.template-stale",
+        "text": "Lưu mẫu từ phiên bản cũ thì `409 STALE_VERSION`, bản trước còn nguyên",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-templates.e2e.test.ts",
+            "title": "T04-08: 404, then an old version, then the rules"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.template-permission",
+        "text": "Đọc và sửa mẫu chỉ người có quyền cấu hình mẫu; thiếu thì `403`, mẫu không đổi",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-templates.e2e.test.ts",
+            "title": "T04-12: only email_template.manage opens the five routes, also without email.handle"
+          },
+          {
+            "file": "apps/api/test/m5/email-templates.e2e.test.ts",
+            "title": "BM2: a reader who loses the right after the guard gets 403 from both read routes"
+          },
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.step-last-line",
+        "text": "Ô `Step` nhiều dòng lấy dòng cuối khác rỗng, giữ nguyên văn các dòng ở `tms_step_raw`",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "extracts multi-line Step from sample-016-vtm-in-progress.eml"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "handles empty Step and empty Contact cells"
+          },
+          {
+            "file": "apps/api/test/m5/email-golden.test.ts",
+            "title": "T08-01: every mail matches expected.json"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.step-values",
+        "text": "Đủ năm giá trị được nhận; giá trị khác cho `BUOC_TMS_LA`",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "matches expected.json on all checked fields for 70/70 emails"
+          },
+          {
+            "file": "packages/email-parser/test/lifecycle.test.ts",
+            "title": "T05-09 %s"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "marks unknown Step Opening as invalid in sample-013-vtm-opening.eml"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.step-not-title",
+        "text": "Đuôi tiêu đề `In Progress` không đổi bước đọc từ ô `Step`",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "matches expected.json on all checked fields for 70/70 emails"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.required-fields",
+        "text": "Thư giao thiếu hoặc sai mã sự cố, `ATM ID`, `Start Date` cho `THIEU_TRUONG_BAT_BUOC`; mỗi trường một lần thử. Thư bước chỉ cần mã sự cố (D58)",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/lifecycle.test.ts",
+            "title": "T05-09 %s"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "returns faultStartTime=null for invalid format, unknown month, impossible date, or out-of-range time"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "validates terminalNo as exactly 8 digits preserving leading zero"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "falls back to regex search inside Reference number cell when first line is not an exact match"
+          },
+          {
+            "file": "packages/email-parser/test/process-batch.test.ts",
+            "title": "gives THIEU_TRUONG_BAT_BUOC to an assignment without a valid Start Date and keeps it out of the repeat check"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.no-table",
+        "text": "Thư có `KPSC` mà không có bảng 9 cột cho `KHONG_KHOP_MAU`",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "returns empty result when 9-column table is missing in sample-006-device-no-table.eml"
+          },
+          {
+            "file": "packages/email-parser/test/lifecycle.test.ts",
+            "title": "T05-09 %s"
+          },
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "matches expected.json on all checked fields for 70/70 emails"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.start-date",
+        "text": "`dd-Mmm-yyyy hh:mm:ss` đọc theo `+07:00` ra đúng giờ UTC; ngày không có thật bị từ chối",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "extracts fields from sample-023-cdm-assigned.eml"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "returns faultStartTime=null for invalid format, unknown month, impossible date, or out-of-range time"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "parses valid leap day and case-insensitive month names"
+          },
+          {
+            "file": "apps/api/test/m5/email-golden.test.ts",
+            "title": "T08-01: every mail matches expected.json"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.problem-verbatim",
+        "text": "Ô `Problem` giữ nguyên văn, kể cả xuống dòng và dấu phẩy (D34)",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "handles missing ATM NAME tokens and preserves raw towerCell and problemLines"
+          },
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "matches expected.json on all checked fields for 70/70 emails"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.intro-fallback",
+        "text": "Câu mở đầu chỉ dùng lấy tên lỗi khi dòng đầu `Problem` trống; dạng (c) đọc được",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/intro.test.ts",
+            "title": "prefers problemFirstLine when non-empty"
+          },
+          {
+            "file": "packages/email-parser/test/intro.test.ts",
+            "title": "falls back to introFaultName when problemFirstLine is empty"
+          },
+          {
+            "file": "packages/email-parser/test/intro.test.ts",
+            "title": "parses form c for VTM, CDM, and CRS machine prefixes"
+          },
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "matches expected.json on all checked fields for 70/70 emails"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.review-rules",
+        "text": "Loại lỗi cần duyệt theo luật `prefix` và `contains`, không phân biệt hoa thường; không có luật thì không loại nào; ở `CHAY_THU` chỉ ghi nhánh dự kiến (D10)",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/review-rules.test.ts",
+            "title": "matches prefix rule case-insensitively and only at start"
+          },
+          {
+            "file": "packages/email-parser/test/review-rules.test.ts",
+            "title": "matches contains rule case-insensitively"
+          },
+          {
+            "file": "packages/email-parser/test/review-rules.test.ts",
+            "title": "returns false when rules list is empty"
+          },
+          {
+            "file": "packages/email-parser/test/trial-state.test.ts",
+            "title": "T05-10 %s -> DA_PHAN_TICH"
+          },
+          {
+            "file": "apps/api/test/m5/email-golden.test.ts",
+            "title": "T08-01: every mail matches expected.json"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-04.review-rules-customer",
+        "text": "Luật loại lỗi cần duyệt lấy theo cấu hình của khách hàng: đổi luật ở cấu hình thì thư xử lý sau theo luật mới",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M5-04.terminal-no",
+        "text": "`terminal_no` giữ đủ 8 chữ số, cả số 0 đầu",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "validates terminalNo as exactly 8 digits preserving leading zero"
+          }
+        ]
+      }
+    ]
+  },
+  "FR-M5-05": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M5-05.match",
+        "text": "Khớp đúng một máy theo Terminal No. thì ghi máy vào thư",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "one device of the customer"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-05.no-match",
+        "text": "Không khớp máy nào thì vào hàng đợi tay, lý do `KHONG_TIM_THAY_THIET_BI`, không gắn máy",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "%s"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-05.many",
+        "text": "Khớp nhiều máy thì vào hàng đợi tay, lý do `NHIEU_THIET_BI`, không gắn máy",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "%s"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-05.other-customer",
+        "text": "Máy của khách hàng khác thì vào hàng đợi tay, lý do `KHAC_KHACH_HANG`, không gắn máy (D60)",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "%s"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-05.not-in-use",
+        "text": "Máy không còn sử dụng (`RETIRED`) vẫn khớp, có cờ dự kiến `MAY_KHONG_CON_SU_DUNG` (D47, D61)",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "(a) the second person has only an office phone"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-05.steps-skip-match",
+        "text": "`Close` không khớp được máy vẫn không vào hàng đợi tay; thư bước được tìm theo mã sự cố",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/trial-state.test.ts",
+            "title": "T05-10 %s -> DA_PHAN_TICH"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "T08-05: %s, processed first"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "T08-07: the device is added later; only the first mail is processed again"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-05.steps-skip-match-others",
+        "text": "`Arrived`, `Pending Arrival` không khớp được máy vẫn không vào hàng đợi tay",
+        "gap": "#376"
+      }
+    ]
+  },
+  "FR-M5-06": {
+    "status": "due",
+    "conditions": [
+      {
+        "id": "FR-M5-06.from-equipment",
+        "text": "Trạm, loại máy, chi nhánh, mức SLA lấy từ danh mục máy (D48)",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "one device of the customer"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.from-equipment-customer",
+        "text": "Khách hàng của máy trong danh mục phải là khách hàng của mẫu thư: trùng thì gắn máy, khác thì không",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "one device of the customer"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "%s"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.from-equipment-conflict",
+        "text": "`ATM NAME` trái với danh mục thì dòng máy vẫn theo danh mục",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M5-06.contact-first-phone",
+        "text": "Lấy dòng đầu có số hợp lệ, bỏ dòng `N/A`; giữ toàn bộ các dòng trong `parsed`",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/contacts.test.ts",
+            "title": "T05-08 picks the first line with a valid phone"
+          },
+          {
+            "file": "packages/email-parser/test/contacts.test.ts",
+            "title": "returns null when no line has a valid phone"
+          },
+          {
+            "file": "packages/email-parser/test/table-fields.test.ts",
+            "title": "T05-07 keeps the phone when the email column is empty"
+          },
+          {
+            "file": "apps/api/test/m5/email-golden.test.ts",
+            "title": "T08-01: every mail matches expected.json"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.phone-rule",
+        "text": "Số hợp lệ theo D59: bỏ dấu cách, dấu chấm, `+84` thành `0`, 9–11 chữ số; các biên bị từ chối",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/contacts.test.ts",
+            "title": "T05-07 (case %#)"
+          },
+          {
+            "file": "packages/email-parser/test/contacts.test.ts",
+            "title": "normalizes phone (case %#)"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.contact-directory",
+        "text": "Thư không có số thì lấy từ danh bạ của máy, xếp theo `contact.id`; không có thì để trống và ghi cờ `THIEU_LIEN_HE`",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "mobile, then office, then home phone of the person with the lowest id"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "(a) the second person has only an office phone"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "(b) the directory is empty"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.contact-last-ticket",
+        "text": "Lấy liên hệ từ ticket gần nhất của máy trước danh bạ",
+        "later": "GĐ3"
+      },
+      {
+        "id": "FR-M5-06.tower-read",
+        "text": "Đọc `LEFT`, `RIGHT` từ đầu tiên khớp, phần còn lại vào `tower_note`",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "parses exact RIGHT value"
+          },
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "parses exact LEFT value case-insensitively"
+          },
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "parses leading LEFT/RIGHT with note as LEADING_WITH_NOTE"
+          },
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "treats %s in Tower cell as MIXED_TEXT and infers via tower_v1"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.tower-inferred",
+        "text": "Ô trống hoặc không khớp thì suy theo `tower_v1` và gắn `tower_inferred`; đủ hai luật và nhánh còn lại",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "applies tower_v1 rule (1) using the last line of problemLines.slice(1)"
+          },
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "infers RIGHT for rule (2) keyword %s on second line of problemLines"
+          },
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "infers RIGHT from Vietnamese cash keywords when towerCell is empty"
+          },
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "defaults to LEFT when towerCell and problemLines are empty"
+          },
+          {
+            "file": "packages/email-parser/test/tower.test.ts",
+            "title": "infers LEFT and preserves mixed text in towerNote when towerCell is non-leading text"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.tower-lines",
+        "text": "Đọc `LEFT`, `RIGHT` áp dụng cho cả VTM, CDM, CRS; suy luận tháp áp dụng cho VTM, CRS",
+        "tests": [
+          {
+            "file": "packages/email-parser/test/golden.test.ts",
+            "title": "matches expected.json on all checked fields for 70/70 emails"
+          },
+          {
+            "file": "apps/api/test/m5/email-golden.test.ts",
+            "title": "T08-01: every mail matches expected.json"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.tower-lines-cdm-inferred",
+        "text": "Suy luận tháp áp dụng cho CDM",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M5-06.warning-flags",
+        "text": "Bốn cờ D61 ghi dự kiến vào `parsed`, không chặn xử lý thư; `THIEU_LIEN_HE` có lần thử riêng",
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "(b) the directory is empty"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "(a) the second person has only an office phone"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "the device moves to another customer between the two reads: none of their contacts"
+          },
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "one device of the customer"
+          }
+        ]
+      },
+      {
+        "id": "FR-M5-06.warning-flags-each",
+        "text": "`MAY_KHONG_CON_SU_DUNG`, `THIEU_MUC_SLA`, `THIEU_CHI_NHANH` mỗi cờ chỉ hiện khi đúng điều kiện của nó",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M5-06.ticket-defaults",
+        "text": "Loại dịch vụ, mức lỗi, trạng thái, nguồn mặc định trên ticket",
+        "later": "GĐ3"
+      }
+    ]
+  },
   "FR-M5-07": {"status":"pending","pr":"06c"},
   "FR-M5-08": {"status":"pending","pr":"06c"},
   "FR-M5-09": {"status":"pending","pr":"06c"},
