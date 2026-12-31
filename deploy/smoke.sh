@@ -774,7 +774,7 @@ $'cleanup() {\n  remove_extra >/dev/null 2>&1\n  rm -rf "$TMP"\n}\ntrap cleanup 
   "$(sed -n '/^TMP=/,/^trap /p' deploy/smoke.sh)"
 same T12-14d 'gán TMP, đặt trap, viết hai hàm dọn đúng một chỗ' \
   $'TMP=$(mktemp -d) || exit 2\nremove_extra() {\ncleanup() {\ntrap cleanup EXIT' \
-  "$(grep -E "(^|[^A-Za-z0-9_'])TMP\+?=|^[[:space:]]*(function )?(remove_extra|cleanup) ?\(\)|(^|[;&|][[:space:]]*|^[[:space:]]+)trap [^/]" deploy/smoke.sh)"
+  "$(grep -E "(^|[^A-Za-z0-9_'^])TMP\+?=|^[[:space:]]*(function )?(remove_extra|cleanup) ?\(\)|(^|[;&|][[:space:]]*|^[[:space:]]+)trap " deploy/smoke.sh)"
 
 check T12-19b 'điền được khối dừng dịch vụ, sao lưu ở bước 3B' \
   fill_block 'Nâng cấp' 4 "$TMP/khoi-sao-luu.sh" BACKUP_DIR='/sao luu'
