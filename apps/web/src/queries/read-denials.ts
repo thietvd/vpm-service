@@ -123,13 +123,28 @@ export function isRefusal(error: unknown): error is ApiRequestError {
   return error instanceof ApiRequestError && (error.status === 403 || error.status === 404);
 }
 
+/** Các lần từ chối đã xử lý của mỗi truy vấn, nhận theo chính đối tượng lỗi: hai GET không bao giờ chung một lỗi. */
+const settledRefusals = new WeakMap<Query, WeakSet<ApiRequestError>>();
+
+/** Ghi nhận lần từ chối này. `false` là đã ghi từ trước. */
+function markSettled(query: Query, error: ApiRequestError): boolean {
+  const settled = settledRefusals.get(query) ?? new WeakSet<ApiRequestError>();
+  if (settled.has(error)) {
+    return false;
+  }
+  settledRefusals.set(query, settled.add(error));
+  return true;
+}
+
 /**
  * Máy chủ vừa từ chối GET của `query`: chặn khóa, dọn những gì đi theo khóa (`onRefused`), hủy và bỏ đúng truy
  * vấn đó, rồi mới báo nơi nghe. Tất cả trong một nhịp và không nhờ React, nên màn đã gỡ, đang đổi khóa hay chưa
  * dựng lại thì vẫn dọn đủ.
  *
  * Khóa còn nơi đọc mà không nơi nào khai `watchDenial` thì để nguyên, lỗi tới màn như lỗi thường: bỏ truy vấn mà
- * không chặn được khóa thì nơi đọc đó tự GET lại mãi.
+ * không chặn được khóa thì nơi đọc đó tự GET lại mãi. Lần đó chưa xử lý gì nên không ghi nhận.
+ *
+ * Tin của lần đã xử lý mà tới lại thì bỏ: người dùng có thể đã bấm thử lại, xử lý nữa là mất yêu cầu mở khóa.
  */
 export function settleRefusal(
   queryClient: QueryClient,
@@ -139,6 +154,10 @@ export function settleRefusal(
 ): void {
   const isWatched = watchedKeys.get(queryClient)?.has(query.queryHash) === true;
   if (!isWatched && query.getObserversCount() > 0) {
+    return;
+  }
+  // Ghi trước khi dọn và phát tin: hai bước đó có thể gây ra chính tin này lần nữa.
+  if (!markSettled(query, error)) {
     return;
   }
   notifyManager.batch(() => {

@@ -6,15 +6,16 @@ import {
   type QueryClient,
 } from '@tanstack/react-query';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import type { ApiRequestError } from '@vpm/api-client';
 import { startTransition, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { apiError, settle } from '../../../test/helpers/customers';
 import { createTestQueryClient, hookWrapper } from '../../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../../test/helpers/session';
 import { emptyQuery } from '../../queries/evict-query';
-import { readDenial } from '../../queries/read-denials';
+import { readDenial, subscribeRefusals } from '../../queries/read-denials';
 import { useScopedQuery } from '../../queries/scoped-query';
 import { useDeniedQuery, useKeepDenial } from './useDeniedQuery';
 
@@ -1121,6 +1122,48 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
       expect(strict.result.current.status).toBe(status);
       expect(denialOf(client)).toBe(status);
       expect(gets.length).toBe(1);
+    },
+  );
+
+  it.each([
+    // Màn chưa dựng lại thì khóa trống, dựng lại rồi thì khóa đã có truy vấn mới.
+    { status: 403, isRendered: false, when: 'trước khi màn dựng lại' },
+    { status: 404, isRendered: false, when: 'trước khi màn dựng lại' },
+    { status: 403, isRendered: true, when: 'sau khi màn dựng lại' },
+    { status: 404, isRendered: true, when: 'sau khi màn dựng lại' },
+  ])(
+    'nhận $status, bấm thử lại $when rồi sự kiện lỗi cũ phát lại: GET thử lại vẫn ra mạng; máy chủ từ chối thật lần nữa thì báo đủ lần hai',
+    async ({ status, isRendered }) => {
+      const { client, wrapper, gets, useRead } = setup();
+      const onDenied = vi.fn();
+      const refusals: { query: Query; error: ApiRequestError }[] = [];
+      onTestFinished(
+        subscribeRefusals(client, (query, error) => {
+          refusals.push({ query, error });
+        }),
+      );
+      const { result } = renderHook(() => useRead(KEY, onDenied), { wrapper });
+      const retryThenReplay = () => {
+        const { query, error } = refusals[0]!;
+        expect(findQuery(client) !== undefined).toBe(isRendered);
+        result.current.retry();
+        client.getQueryCache().notify({ type: 'updated', query, action: { type: 'error', error } });
+        // Đối chứng: yêu cầu mở còn đang chờ, khóa vẫn bị chặn.
+        expect([denialOf(client), gets.length]).toEqual([status, 1]);
+      };
+      await deny(client, gets, isRendered ? undefined : retryThenReplay, status);
+      if (isRendered) {
+        act(retryThenReplay);
+        await settle();
+      }
+      const { error } = refusals[0]!;
+      expect([denialOf(client), gets.length]).toEqual([undefined, 2]);
+      expect([refusals.length, onDenied.mock.calls.length]).toEqual([1, 1]);
+
+      await deny(client, gets, undefined, status);
+      expect([refusals.length, onDenied.mock.calls.length]).toEqual([2, 2]);
+      expect(refusals[1]!.error === error).toBe(false);
+      expect([result.current.status, gets.length]).toEqual([status, 2]);
     },
   );
 

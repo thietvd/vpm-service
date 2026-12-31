@@ -171,6 +171,123 @@ describe('subscribeRefusals', () => {
       .notify({ type: 'updated', query: old, action: { type: 'error', error: denied(403) } });
     expect(heard).toEqual(expected);
   });
+
+  describe('mỗi lần từ chối chỉ xử lý một lần, nhận theo cặp truy vấn và lỗi', () => {
+    type Built = ReturnType<typeof build>;
+    /** TanStack báo lỗi `error` của `query`. */
+    const emit = (client: QueryClient, query: Built, error: ApiRequestError) =>
+      client.getQueryCache().notify({ type: 'updated', query, action: { type: 'error', error } });
+
+    function open() {
+      const client = createTestQueryClient();
+      const place = watch(client);
+      const { heard } = listen(client);
+      const cleaned: number[] = [];
+      const onRefused = ({ status }: ApiRequestError) => cleaned.push(status);
+      /** Số lần chặn khóa, các lần dọn kèm, các lần báo nơi nghe. */
+      const counts = () => [place.calls, cleaned, heard];
+      return { client, place, onRefused, cleaned, counts };
+    }
+
+    it('phát lại đúng sự kiện lỗi, hoặc gọi lại với đúng lỗi đó: không làm gì thêm', () => {
+      const { client, onRefused, counts } = open();
+      const query = build(client);
+      const error = denied(403);
+      settleRefusal(client, query, error, onRefused);
+      expect(counts()).toEqual([1, [403], [['a', 403]]]);
+      emit(client, query, error);
+      emit(client, query, error);
+      settleRefusal(client, query, error, onRefused);
+      expect(counts()).toEqual([1, [403], [['a', 403]]]);
+    });
+
+    it('lỗi cũ phát lại sau khi cùng truy vấn đã có lỗi mới: vẫn không làm gì thêm, giữ lỗi mới', () => {
+      const { client, onRefused, counts } = open();
+      const query = build(client);
+      const [first, second] = [denied(403), denied(404)];
+      settleRefusal(client, query, first, onRefused);
+      settleRefusal(client, query, second, onRefused);
+      emit(client, query, first);
+      expect(counts()).toEqual([
+        2,
+        [403, 404],
+        [
+          ['a', 403],
+          ['a', 404],
+        ],
+      ]);
+      expect(readDenial(client, HASH) === second).toBe(true);
+    });
+
+    it('cùng truy vấn, cùng mã lỗi nhưng là lỗi khác: xử lý đủ lần hai', () => {
+      const { client, onRefused, counts } = open();
+      const query = build(client);
+      settleRefusal(client, query, denied(403), onRefused);
+      settleRefusal(client, query, denied(403), onRefused);
+      expect(counts()).toEqual([
+        2,
+        [403, 403],
+        [
+          ['a', 403],
+          ['a', 403],
+        ],
+      ]);
+    });
+
+    it('cùng một đối tượng lỗi nhưng truy vấn khác: xử lý đủ lần hai', () => {
+      const { client, onRefused, counts } = open();
+      const error = denied(403);
+      const old = build(client);
+      settleRefusal(client, old, error, onRefused);
+      const next = build(client);
+      expect(next === old).toBe(false);
+      settleRefusal(client, next, error, onRefused);
+      expect(counts()).toEqual([
+        2,
+        [403, 403],
+        [
+          ['a', 403],
+          ['a', 403],
+        ],
+      ]);
+    });
+
+    it.each(['dọn kèm', 'nơi nghe'])('%s phát lại chính lỗi đang xử lý: không lặp', (where) => {
+      const { client, onRefused, cleaned, counts } = open();
+      const query = build(client);
+      const error = denied(403);
+      let replays = 0;
+      const replay = () => {
+        replays += 1;
+        if (replays > 5) throw new Error('xử lý lặp mãi');
+        settleRefusal(client, query, error, () => cleaned.push(0));
+      };
+      if (where === 'nơi nghe') onTestFinished(subscribeRefusals(client, replay));
+      settleRefusal(client, query, error, (refusal) => {
+        onRefused(refusal);
+        if (where === 'dọn kèm') replay();
+      });
+      expect([replays, counts()]).toEqual([1, [1, [403], [['a', 403]]]]);
+    });
+
+    it('lần đầu bỏ qua vì chưa nơi nào khai `watchDenial`: có nơi khai rồi phát lại thì vẫn xử lý', () => {
+      const client = createTestQueryClient();
+      const { heard } = listen(client);
+      const query = build(client);
+      const observer = new QueryObserver(client, { queryKey: KEY, enabled: false });
+      onTestFinished(observer.subscribe(() => undefined));
+      const error = denied(403);
+      emit(client, query, error);
+      expect([heard, client.getQueryCache().find({ queryKey: KEY }) === query]).toEqual([[], true]);
+      const place = watch(client);
+      emit(client, query, error);
+      expect([place.calls, heard, readDenial(client, HASH) === error]).toEqual([
+        1,
+        [['a', 403]],
+        true,
+      ]);
+    });
+  });
 });
 
 describe('read-denials', () => {
