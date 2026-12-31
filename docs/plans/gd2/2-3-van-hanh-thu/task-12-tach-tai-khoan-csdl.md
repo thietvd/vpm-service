@@ -166,10 +166,12 @@ Thứ tự, hỏng ở đâu thì dừng và thoát 1 ở đó:
   - "Nâng cấp" bước 2: lệnh `git diff` so thêm `:(top)apps/api/src/db/app-grants.ts` và `:(top)apps/api/src/cli/migrate.ts`. Bản mới chỉ đổi danh sách quyền cũng phải đi bước 3B.
   - "Nâng cấp" bước 2: đọc `deploy/compose.yaml` của bản đang chạy và bản mới, không đọc được thì dừng. Bản mới có dịch vụ `migrate` mà bản đang chạy chưa có thì chỉ dẫn tới mục "Máy đã cài trước khi có `vpm_app`", không dẫn tới 3A hay 3B, dù cấu trúc CSDL không đổi.
   - "Nâng cấp" bước 3B: `run --rm migrate` trước khi chạy `api`.
-  - "Quay lại bản trước" (cấu trúc đã đổi), "Phục hồi vì sự cố" bước 3, "Dựng lại trên máy mới" bước 4: chèn hai đoạn dưới đây. Khối chỉ tin nội dung trong commit. Đoạn đầu đặt ngay sau `git checkout`, trước mọi lệnh `docker`: so từng byte `deploy/compose.yaml` trên đĩa với commit, khác thì dừng, vì Compose chạy theo tệp trên đĩa. Không dùng `git diff`: lệnh đó bỏ qua tệp có cờ `assume-unchanged`, `skip-worktree`. Đường dẫn có `./` để hai vế cùng tính từ thư mục đang đứng. Đoạn sau đặt ngay trước `up … api`: nội dung để xét lấy bằng `git show HEAD:./deploy/compose.yaml`, lỗi thì dừng. Cùng căn cứ với bước 2 của "Nâng cấp" (dòng đúng `  migrate:`), không dựa vào đầu ra của lệnh `docker` nào. Bản trước task này không có dịch vụ `migrate` thì khối tự bỏ qua, `api` bản đó tự migrate như cũ. Chỉ bỏ qua khi tệp có đủ bốn dòng `  postgres:`, `  api:`, `  worker:`, `  web:`; thiếu một dòng thì dừng.
+  - "Quay lại bản trước" (cấu trúc đã đổi), "Phục hồi vì sự cố" bước 3, "Dựng lại trên máy mới" bước 4: chèn hai đoạn dưới đây. Khối chỉ tin nội dung trong commit. Đoạn đầu đặt ngay sau `git checkout`, trước mọi lệnh `docker`: so mã băm của `deploy/compose.yaml` trên đĩa với mã băm trong commit, khác thì dừng, vì Compose chạy theo tệp trên đĩa. Mỗi mã lấy vào một biến riêng để lệnh `git` lỗi là dừng ngay; không so bằng ống lệnh, vì ống lệnh bỏ mất lỗi của vế đầu. `--no-filters` để so đúng từng byte, kể cả ký tự xuống dòng. Không dùng `git diff`: lệnh đó bỏ qua tệp có cờ `assume-unchanged`, `skip-worktree`. Khối dừng ở đây thì README chỉ dẫn hỏi người phụ trách, không có lệnh trả tệp về. Đường dẫn có `./` để hai vế cùng tính từ thư mục đang đứng. Đoạn sau đặt ngay trước `up … api`: nội dung để xét lấy bằng `git show HEAD:./deploy/compose.yaml`, lỗi thì dừng. Cùng căn cứ với bước 2 của "Nâng cấp" (dòng đúng `  migrate:`), không dựa vào đầu ra của lệnh `docker` nào. Bản trước task này không có dịch vụ `migrate` thì khối tự bỏ qua, `api` bản đó tự migrate như cũ. Chỉ bỏ qua khi tệp có đủ bốn dòng `  postgres:`, `  api:`, `  worker:`, `  web:`; thiếu một dòng thì dừng.
 
     ```bash
-    git show HEAD:./deploy/compose.yaml | cmp -s - deploy/compose.yaml &&
+    RUN_ID=$(git rev-parse HEAD:./deploy/compose.yaml) &&
+    DISK_ID=$(git hash-object --no-filters deploy/compose.yaml) &&
+    [ "$DISK_ID" = "$RUN_ID" ] &&
     ```
 
     ```bash
