@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SignatureStage, TicketStatus } from '@vpm/shared';
+import { expectSafeEqual } from '../../../apps/web/test/helpers/safe-expect.js';
 import {
   hasApprovalSign,
   hasFieldSigns,
@@ -236,7 +237,11 @@ describe('invalidateSigns', () => {
       at,
     );
 
-    expect(input).toEqual(snapshot);
+    expectSafeEqual(
+      input,
+      snapshot,
+      'Mảng chữ ký đầu vào không được bị sửa sau APPROVAL -> REJECTED',
+    );
     expect(out).not.toBe(input);
     expect(out.map((s) => [s.id, s.invalidated_at])).toEqual([
       [1, null],
@@ -253,7 +258,11 @@ describe('invalidateSigns', () => {
 
     const out = invalidateSigns(input, { kind: 'TRANSITION', from: 'REJECTED', to: 'ASSIGN' }, at);
 
-    expect(input).toEqual(snapshot);
+    expectSafeEqual(
+      input,
+      snapshot,
+      'Mảng chữ ký đầu vào không được bị sửa sau REJECTED -> ASSIGN',
+    );
     expect(out.map((s) => [s.id, s.invalidated_at])).toEqual([
       [1, at],
       [2, at],
@@ -268,7 +277,7 @@ describe('invalidateSigns', () => {
 
     const out = invalidateSigns(input, { kind: 'NEW_FIELD_SIGN', signer_type: 'CUSTOMER' }, at);
 
-    expect(input).toEqual(snapshot);
+    expectSafeEqual(input, snapshot, 'Mảng chữ ký đầu vào không được bị sửa sau NEW_FIELD_SIGN');
     expect(out.map((s) => [s.id, s.invalidated_at])).toEqual([
       [1, null],
       [2, at],
@@ -282,6 +291,6 @@ describe('invalidateSigns', () => {
     const out = invalidateSigns(input, { kind: 'TRANSITION', from: 'SOLVED', to: 'APPROVAL' }, at);
 
     expect(out).not.toBe(input);
-    expect(out).toEqual(input);
+    expectSafeEqual(out, input, 'Chuyển trạng thái khác phải giữ nguyên toàn bộ chữ ký');
   });
 });
