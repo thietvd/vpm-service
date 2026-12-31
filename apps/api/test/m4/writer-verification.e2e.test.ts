@@ -700,6 +700,30 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       return (Math.imul(c, 2654435761) ^ Math.imul(s, 2246822519)) | 0;
     }
 
+    interface AuditProjection {
+      entity_id: string;
+      field: string | null;
+      old_value: string | null;
+      new_value: string | null;
+      user_id: number | null;
+    }
+
+    function projectAudits(rows: ReadonlyArray<AuditProjection>): AuditProjection[] {
+      return rows
+        .map((r) => ({
+          entity_id: r.entity_id,
+          field: r.field,
+          old_value: r.old_value,
+          new_value: r.new_value,
+          user_id: r.user_id,
+        }))
+        .sort((a, b) =>
+          `${a.entity_id}|${a.field ?? ''}|${a.old_value ?? ''}|${a.new_value ?? ''}|${String(a.user_id ?? '')}`.localeCompare(
+            `${b.entity_id}|${b.field ?? ''}|${b.old_value ?? ''}|${b.new_value ?? ''}|${String(b.user_id ?? '')}`,
+          ),
+        );
+    }
+
     async function waitForTwoWaiters(
       blockerPid: number,
       isEarlyDone: () => boolean,
@@ -710,10 +734,25 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       let observed: number[] = [];
       while (!isEarlyDone() && Date.now() < deadline) {
         const res = await testApp.db.execute<{ pid: number | string }>(sql`
-          SELECT DISTINCT pid
-          FROM pg_locks
-          WHERE NOT granted
-            AND ${blockerPid} = ANY(pg_blocking_pids(pid))
+          WITH RECURSIVE wait_chain(pid) AS (
+            SELECT l.pid
+            FROM pg_locks l
+            JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE NOT l.granted
+              AND a.datname = current_database()
+              AND l.pid <> ${blockerPid}
+              AND ${blockerPid} = ANY(pg_blocking_pids(l.pid))
+            UNION
+            SELECT l.pid
+            FROM pg_locks l
+            JOIN pg_stat_activity a ON a.pid = l.pid
+            JOIN wait_chain w ON w.pid = ANY(pg_blocking_pids(l.pid))
+            WHERE NOT l.granted
+              AND a.datname = current_database()
+              AND l.pid <> ${blockerPid}
+          )
+          SELECT pid
+          FROM wait_chain
           ORDER BY pid ASC
         `);
         observed = extractRows<{ pid: number | string }>(res).map((r) => Number(r.pid));
@@ -845,6 +884,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
           saturday_end: '12:00',
           sunday_start: null,
           sunday_end: null,
+          effective_from: '2026-03-01T00:00:00+07:00',
           holidays: [{ date: '2028-01-01', name: 'Session A Holiday' }],
         };
         const payloadB = {
@@ -856,6 +896,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
           saturday_end: '13:30',
           sunday_start: null,
           sunday_end: null,
+          effective_from: '2026-04-01T00:00:00+07:00',
           holidays: [{ date: '2028-05-01', name: 'Session B Holiday' }],
         };
 
@@ -945,16 +986,152 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
           entity: 'work_calendar',
         });
-        expect(audits.length).toBeGreaterThan(0);
-        expectSafe(
-          audits.every((a) => a.entity_id === String(winnerCalId) && a.user_id === winnerUser.id),
-          'audit_log must record only the winning session calendar create',
-        );
-        const weekdayAudit = audits.find((a) => a.field === 'weekday_start');
-        expectSafe(
-          weekdayAudit?.old_value === null &&
-            weekdayAudit?.new_value === winnerPayload.weekday_start,
-          'audit_log weekday_start must match winner payload',
+        const scopeRows = (entityId: string, userId: number): AuditProjection[] => [
+          ...(scopeCust !== null
+            ? [
+                {
+                  entity_id: entityId,
+                  field: 'customer_id',
+                  old_value: null,
+                  new_value: String(scopeCust),
+                  user_id: userId,
+                },
+              ]
+            : []),
+          ...(scopeStation !== null
+            ? [
+                {
+                  entity_id: entityId,
+                  field: 'station_id',
+                  old_value: null,
+                  new_value: String(scopeStation),
+                  user_id: userId,
+                },
+              ]
+            : []),
+        ];
+        const expectedAuditA: AuditProjection[] = [
+          ...scopeRows(String(winnerCalId), m4Writer.id),
+          {
+            entity_id: String(winnerCalId),
+            field: 'effective_from',
+            old_value: null,
+            new_value: '2026-03-01T00:00:00+07:00',
+            user_id: m4Writer.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'holidays',
+            old_value: null,
+            new_value: '[{"date":"2028-01-01","name":"Session A Holiday"}]',
+            user_id: m4Writer.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'saturday_end',
+            old_value: null,
+            new_value: '12:00',
+            user_id: m4Writer.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'saturday_start',
+            old_value: null,
+            new_value: '08:00',
+            user_id: m4Writer.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'timezone',
+            old_value: null,
+            new_value: '+07:00',
+            user_id: m4Writer.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'version',
+            old_value: null,
+            new_value: '1',
+            user_id: m4Writer.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'weekday_end',
+            old_value: null,
+            new_value: '16:30',
+            user_id: m4Writer.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'weekday_start',
+            old_value: null,
+            new_value: '07:30',
+            user_id: m4Writer.id,
+          },
+        ];
+        const expectedAuditB: AuditProjection[] = [
+          ...scopeRows(String(winnerCalId), m4Writer2.id),
+          {
+            entity_id: String(winnerCalId),
+            field: 'effective_from',
+            old_value: null,
+            new_value: '2026-04-01T00:00:00+07:00',
+            user_id: m4Writer2.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'holidays',
+            old_value: null,
+            new_value: '[{"date":"2028-05-01","name":"Session B Holiday"}]',
+            user_id: m4Writer2.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'saturday_end',
+            old_value: null,
+            new_value: '13:30',
+            user_id: m4Writer2.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'saturday_start',
+            old_value: null,
+            new_value: '09:30',
+            user_id: m4Writer2.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'timezone',
+            old_value: null,
+            new_value: '+07:00',
+            user_id: m4Writer2.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'version',
+            old_value: null,
+            new_value: '1',
+            user_id: m4Writer2.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'weekday_end',
+            old_value: null,
+            new_value: '18:00',
+            user_id: m4Writer2.id,
+          },
+          {
+            entity_id: String(winnerCalId),
+            field: 'weekday_start',
+            old_value: null,
+            new_value: '09:00',
+            user_id: m4Writer2.id,
+          },
+        ];
+        expectSafeEqual(
+          projectAudits(audits),
+          projectAudits(aWon ? expectedAuditA : expectedAuditB),
+          'audit_log must match the exact row set of the winning calendar create',
         );
       },
     );
@@ -1049,10 +1226,112 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'sla_commitment',
       });
-      expect(audits.length).toBeGreaterThan(0);
-      expectSafe(
-        audits.every((a) => a.entity_id === String(saved.id) && a.user_id === winnerUser.id),
-        'audit_log must record only winning commitment initial save',
+      const expectedAuditA: AuditProjection[] = [
+        {
+          entity_id: String(saved.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: null,
+          new_value: '45',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'handling_hours',
+          old_value: null,
+          new_value: '5',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'response_hours',
+          old_value: null,
+          new_value: '2',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'sla_level_id',
+          old_value: null,
+          new_value: String(lvlId),
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'tat_hours',
+          old_value: null,
+          new_value: '9',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'version',
+          old_value: null,
+          new_value: '1',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'with_part',
+          old_value: null,
+          new_value: 'false',
+          user_id: m4Writer.id,
+        },
+      ];
+      const expectedAuditB: AuditProjection[] = [
+        {
+          entity_id: String(saved.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: null,
+          new_value: '90',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'handling_hours',
+          old_value: null,
+          new_value: '8',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'response_hours',
+          old_value: null,
+          new_value: '4',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'sla_level_id',
+          old_value: null,
+          new_value: String(lvlId),
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'tat_hours',
+          old_value: null,
+          new_value: '16',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'version',
+          old_value: null,
+          new_value: '1',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(saved.id),
+          field: 'with_part',
+          old_value: null,
+          new_value: 'false',
+          user_id: m4Writer2.id,
+        },
+      ];
+      expectSafeEqual(
+        projectAudits(audits),
+        projectAudits(aWon ? expectedAuditA : expectedAuditB),
+        'audit_log must match the exact row set of the winning commitment initial save',
       );
     });
 
@@ -1164,10 +1443,84 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'sla_commitment',
       });
-      expect(audits.length).toBeGreaterThan(0);
-      expectSafe(
-        audits.every((a) => a.entity_id === String(v2.id) && a.user_id === winnerUser.id),
-        'audit_log must record only winning commitment update',
+      const expectedAuditA: AuditProjection[] = [
+        {
+          entity_id: String(v2.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: '30',
+          new_value: '60',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'handling_hours',
+          old_value: '2',
+          new_value: '6',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'response_hours',
+          old_value: '1',
+          new_value: '3',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'tat_hours',
+          old_value: '4',
+          new_value: '12',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer.id,
+        },
+      ];
+      const expectedAuditB: AuditProjection[] = [
+        {
+          entity_id: String(v2.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: '30',
+          new_value: '120',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'handling_hours',
+          old_value: '2',
+          new_value: '10',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'response_hours',
+          old_value: '1',
+          new_value: '5',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'tat_hours',
+          old_value: '4',
+          new_value: '20',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer2.id,
+        },
+      ];
+      expectSafeEqual(
+        projectAudits(audits),
+        projectAudits(aWon ? expectedAuditA : expectedAuditB),
+        'audit_log must match the exact row set of the winning commitment update',
       );
     });
 
@@ -1253,10 +1606,84 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         entity: 'sla_config',
         entityId: String(cust.id),
       });
-      expect(audits).toHaveLength(5);
-      expectSafe(
-        audits.every((a) => a.user_id === winnerUser.id),
-        'audit_log must record only winning sla-config initial save',
+      const expectedAuditA: AuditProjection[] = [
+        {
+          entity_id: String(cust.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: null,
+          new_value: '140',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'feedback_threshold_minutes',
+          old_value: null,
+          new_value: '40',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'rule_version',
+          old_value: null,
+          new_value: '1',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'running_hours_per_day',
+          old_value: null,
+          new_value: '11',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'subtract_pause',
+          old_value: null,
+          new_value: 'true',
+          user_id: m4Writer.id,
+        },
+      ];
+      const expectedAuditB: AuditProjection[] = [
+        {
+          entity_id: String(cust.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: null,
+          new_value: '200',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'feedback_threshold_minutes',
+          old_value: null,
+          new_value: '55',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'rule_version',
+          old_value: null,
+          new_value: '1',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'running_hours_per_day',
+          old_value: null,
+          new_value: '15',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'subtract_pause',
+          old_value: null,
+          new_value: 'false',
+          user_id: m4Writer2.id,
+        },
+      ];
+      expectSafeEqual(
+        projectAudits(audits),
+        projectAudits(aWon ? expectedAuditA : expectedAuditB),
+        'audit_log must match the exact row set of the winning sla-config initial save',
       );
     });
 
@@ -1355,10 +1782,84 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         entity: 'sla_config',
         entityId: String(cust.id),
       });
-      expect(audits).toHaveLength(5);
-      expectSafe(
-        audits.every((a) => a.user_id === winnerUser.id),
-        'audit_log must record only winning sla-config update',
+      const expectedAuditA: AuditProjection[] = [
+        {
+          entity_id: String(cust.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: '130',
+          new_value: '160',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'feedback_threshold_minutes',
+          old_value: '35',
+          new_value: '60',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'rule_version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'running_hours_per_day',
+          old_value: '12',
+          new_value: '14',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'subtract_pause',
+          old_value: 'false',
+          new_value: 'true',
+          user_id: m4Writer.id,
+        },
+      ];
+      const expectedAuditB: AuditProjection[] = [
+        {
+          entity_id: String(cust.id),
+          field: 'early_arrival_warn_minutes',
+          old_value: '130',
+          new_value: '220',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'feedback_threshold_minutes',
+          old_value: '35',
+          new_value: '80',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'rule_version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'running_hours_per_day',
+          old_value: '12',
+          new_value: '18',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(cust.id),
+          field: 'subtract_pause',
+          old_value: 'false',
+          new_value: 'true',
+          user_id: m4Writer2.id,
+        },
+      ];
+      expectSafeEqual(
+        projectAudits(audits),
+        projectAudits(aWon ? expectedAuditA : expectedAuditB),
+        'audit_log must match the exact row set of the winning sla-config update',
       );
     });
 
@@ -1381,6 +1882,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
           saturday_end: null,
           sunday_start: null,
           sunday_end: null,
+          effective_from: '2026-01-01T00:00:00+07:00',
           holidays: [],
         });
       expect(v1Res.status).toBe(201);
@@ -1393,6 +1895,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         saturday_end: '12:00',
         sunday_start: null,
         sunday_end: null,
+        effective_from: '2026-06-01T00:00:00+07:00',
         base_version: 1,
       };
       const payloadB = {
@@ -1402,6 +1905,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         saturday_end: '13:30',
         sunday_start: null,
         sunday_end: null,
+        effective_from: '2026-07-01T00:00:00+07:00',
         base_version: 1,
       };
 
@@ -1470,10 +1974,98 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'work_calendar',
       });
-      expect(audits.length).toBeGreaterThan(0);
-      expectSafe(
-        audits.every((a) => a.entity_id === String(v2.id) && a.user_id === winnerUser.id),
-        'audit_log must record only winning calendar PUT',
+      const expectedAuditA: AuditProjection[] = [
+        {
+          entity_id: String(v2.id),
+          field: 'effective_from',
+          old_value: '2026-01-01T00:00:00+07:00',
+          new_value: '2026-06-01T00:00:00+07:00',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'saturday_end',
+          old_value: null,
+          new_value: '12:00',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'saturday_start',
+          old_value: null,
+          new_value: '08:00',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'weekday_end',
+          old_value: '17:00',
+          new_value: '16:30',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'weekday_start',
+          old_value: '08:00',
+          new_value: '07:30',
+          user_id: m4Writer.id,
+        },
+      ];
+      const expectedAuditB: AuditProjection[] = [
+        {
+          entity_id: String(v2.id),
+          field: 'effective_from',
+          old_value: '2026-01-01T00:00:00+07:00',
+          new_value: '2026-07-01T00:00:00+07:00',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'saturday_end',
+          old_value: null,
+          new_value: '13:30',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'saturday_start',
+          old_value: null,
+          new_value: '09:30',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'weekday_end',
+          old_value: '17:00',
+          new_value: '18:30',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'weekday_start',
+          old_value: '08:00',
+          new_value: '09:00',
+          user_id: m4Writer2.id,
+        },
+      ];
+      expectSafeEqual(
+        projectAudits(audits),
+        projectAudits(aWon ? expectedAuditA : expectedAuditB),
+        'audit_log must match the exact row set of the winning calendar PUT',
       );
     });
 
@@ -1496,6 +2088,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
           saturday_end: null,
           sunday_start: null,
           sunday_end: null,
+          effective_from: '2026-01-01T00:00:00+07:00',
           holidays: [{ date: '2028-01-01', name: 'Initial Holiday' }],
         });
       expect(v1Res.status).toBe(201);
@@ -1521,6 +2114,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
             .send({
               calendar_id: v1Id,
               base_version: 1,
+              effective_from: '2026-08-01T00:00:00+07:00',
               holidays: holidaysA,
             }),
         sendSecond: () =>
@@ -1531,6 +2125,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
             .send({
               calendar_id: v1Id,
               base_version: 1,
+              effective_from: '2026-09-01T00:00:00+07:00',
               holidays: holidaysB,
             }),
       });
@@ -1592,10 +2187,56 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
         entity: 'work_calendar',
       });
-      expect(audits.length).toBeGreaterThan(0);
-      expectSafe(
-        audits.every((a) => a.entity_id === String(v2.id) && a.user_id === winnerUser.id),
-        'audit_log must record only winning holiday update',
+      const expectedAuditA: AuditProjection[] = [
+        {
+          entity_id: String(v2.id),
+          field: 'effective_from',
+          old_value: '2026-01-01T00:00:00+07:00',
+          new_value: '2026-08-01T00:00:00+07:00',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'holidays',
+          old_value: '[{"date":"2028-01-01","name":"Initial Holiday"}]',
+          new_value: '[{"date":"2028-04-30","name":"Winner A Holiday"}]',
+          user_id: m4Writer.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer.id,
+        },
+      ];
+      const expectedAuditB: AuditProjection[] = [
+        {
+          entity_id: String(v2.id),
+          field: 'effective_from',
+          old_value: '2026-01-01T00:00:00+07:00',
+          new_value: '2026-09-01T00:00:00+07:00',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'holidays',
+          old_value: '[{"date":"2028-01-01","name":"Initial Holiday"}]',
+          new_value: '[{"date":"2028-09-02","name":"Winner B Holiday"}]',
+          user_id: m4Writer2.id,
+        },
+        {
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: m4Writer2.id,
+        },
+      ];
+      expectSafeEqual(
+        projectAudits(audits),
+        projectAudits(aWon ? expectedAuditA : expectedAuditB),
+        'audit_log must match the exact row set of the winning holiday update',
       );
     });
   });
