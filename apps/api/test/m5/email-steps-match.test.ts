@@ -254,7 +254,9 @@ describe('M5 TMS step matching and late assignment (#376)', { timeout: 30_000 },
     });
     // Wait-chain replay retries only the blocked head assignment (once per subsequent mail in the chain),
     // never the Arrived or Pending Arrival step itself.
-    const stepCallsAfterWait = matchSpy.mock.calls.filter(([, , parsed]) => parsed.step !== 'Assigned');
+    const stepCallsAfterWait = matchSpy.mock.calls.filter(
+      ([, , parsed]) => parsed.step !== 'Assigned',
+    );
     expect(stepCallsAfterWait).toHaveLength(0);
     expect(await resultOf(waitingArrived)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', waitingHead]);
     expect(await resultOf(waitingPending)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', waitingHead]);
@@ -499,12 +501,7 @@ describe('M5 TMS step matching and late assignment (#376)', { timeout: 30_000 },
       step: 'Assigned',
       receivedAt: at('10:00'),
     });
-    expect(await resultOf(lateAssignedA)).toEqual([
-      'DA_PHAN_TICH',
-      null,
-      'TAO_MOI',
-      lateAssignedA,
-    ]);
+    expect(await resultOf(lateAssignedA)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', lateAssignedA]);
     expect(await resultOf(earlyArrived)).toEqual([
       'DA_PHAN_TICH',
       null,
