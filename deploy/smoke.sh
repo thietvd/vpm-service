@@ -556,10 +556,15 @@ call="${VPM_VERSION:--} ${0##*/}$args"
 code=0
 case $call in
   *' git rev-parse --short HEAD') echo the-moi ;;
-  # Được chọn để hỏng thì vẫn in đủ nội dung: khối phải xét mã thoát, không chỉ xét nội dung.
-  *' git '*) "$REAL_GIT" "$@" || code=$? ;;
+  # Được chọn để hỏng thì vẫn in đủ nội dung: khối phải xét mã thoát, không chỉ xét nội dung. In qua tệp, để `cmp` dừng
+  # đọc sớm cũng không làm đổi mã thoát của `git`.
+  *' git '*)
+    "$REAL_GIT" "$@" >"$CALLS.out" || code=$?
+    cat "$CALLS.out" 2>/dev/null
+    ;;
 esac
-[ "$call" != "$FAIL_AT" ] || code=128
+# FAIL_AT không kèm phiên bản thì hỏng ở mọi lần gọi lệnh đó.
+if [ "$call" = "$FAIL_AT" ] || [ "${call#* }" = "$FAIL_AT" ]; then code=$FAIL_CODE; fi
 echo "$code $call" >>"$CALLS"
 exit "$code"
 FAKE_CALL
@@ -607,13 +612,21 @@ make_versions() {
   done
   make_version sua-tai-cho -e '' && edit_version sua-tai-cho &&
     make_version sua-da-add -e '' && edit_version sua-da-add && git -C "$TMP/ban/sua-da-add" add -A &&
-    make_version xoa-tai-cho -e '' && rm "$TMP/ban/xoa-tai-cho/deploy/compose.yaml"
+    make_version xoa-tai-cho -e '' && rm "$TMP/ban/xoa-tai-cho/deploy/compose.yaml" || return 1
+  # Hai cờ này làm Git coi như tệp không bị sửa.
+  for name in assume-unchanged skip-worktree; do
+    make_version "sua-$name" -e '' && git -C "$TMP/ban/sua-$name" update-index "--$name" deploy/compose.yaml &&
+      edit_version "sua-$name" || return 1
+  done
+  # Đứng trong thư mục con có tệp cùng tên, ngoài Git. Nội dung y như commit, nên chỉ đường dẫn mới phân biệt được.
+  make_version trong-thu-muc-con -e '' && mkdir -p "$TMP/ban/trong-thu-muc-con/con/deploy" &&
+    cp "$TMP/ban/trong-thu-muc-con/deploy/compose.yaml" "$TMP/ban/trong-thu-muc-con/con/deploy"
 }
 # versions_differ: mỗi bản đúng là có, thiếu những dòng cần thử.
 versions_differ() {
   local name
   for name in co-migrate chua-migrate ten-gan-giong ten-thut-sau {thieu,gan-giong,them-chu}-{postgres,api,worker,web} \
-    sua-tai-cho sua-da-add; do
+    sua-{tai-cho,da-add,assume-unchanged,skip-worktree} trong-thu-muc-con/con; do
     echo "$name $(grep -oxE '  (postgres|migrate|api|worker|web):' "$TMP/ban/$name/deploy/compose.yaml" | tr -d ' :' | xargs)"
   done
 }
@@ -635,72 +648,178 @@ them-chu-api postgres worker web
 them-chu-worker postgres api web
 them-chu-web postgres api worker
 sua-tai-cho postgres api worker web
-sua-da-add postgres api worker web' "$(versions_differ)"
+sua-da-add postgres api worker web
+sua-assume-unchanged postgres api worker web
+sua-skip-worktree postgres api worker web
+trong-thu-muc-con/con postgres migrate api worker web' "$(versions_differ)"
+flagged() { git -C "$TMP/ban/$1" ls-files -v deploy/compose.yaml; }
+same T12-14c 'hai bản có cờ đúng là đang có cờ' 'h deploy/compose.yaml S deploy/compose.yaml' \
+  "$(flagged sua-assume-unchanged) $(flagged sua-skip-worktree)"
 
-# block_calls <tệp khối> <bản mã> <lời gọi phải hỏng>: in mọi lời gọi kèm mã thoát, rồi mã thoát của khối.
+# block_calls <tệp khối> <bản mã> <lời gọi phải hỏng> [mã thoát của lời gọi đó]: in mọi lời gọi kèm mã thoát, rồi mã
+# thoát của khối.
 block_calls() {
   local code=0
   git -C "$TMP/ban/$2" checkout -q ma-moi >/dev/null 2>&1 || echo 'không mở lại được ma-moi'
   : >"$TMP/calls"
-  (cd "$TMP/ban/$2" && PATH="$TMP/ghi:$PATH" CALLS=$TMP/calls FAIL_AT=$3 VPM_VERSION=${VERSION_BEFORE:-} \
-    "$BASH" "$1") >/dev/null 2>&1 </dev/null || code=khác-0
+  (cd "$TMP/ban/$2" && PATH="$TMP/ghi:$PATH" CALLS=$TMP/calls FAIL_AT=$3 FAIL_CODE=${4:-} \
+    VPM_VERSION=${VERSION_BEFORE:-} "$BASH" "$1") >/dev/null 2>&1 </dev/null || code=khác-0
   cat "$TMP/calls"
   echo "khối thoát $code"
 }
 # block_is <mã ca> <mô tả> <tệp khối> <bản mã> <mọi lời gọi>: chạy hết thì đúng các lời gọi đó, đúng thứ tự. Rồi cho
-# hỏng lần lượt từng lời gọi: khối phải dừng ngay ở đó và thoát khác 0.
+# hỏng lần lượt từng lời gọi, với đúng mã thoát chương trình đó hay dùng: khối phải dừng ngay ở đó và thoát khác 0.
+# Riêng `git show … | cmp` lấy mã thoát của `cmp`, nên có ca riêng ở `after_restore`.
 block_is() {
-  local id=$1 label=$2 file=$3 version=$4 calls=$5 line passed=
+  local id=$1 label=$2 file=$3 version=$4 calls=$5 line code codes passed=
   while IFS= read -r line; do
-    same "$id" "$label: hỏng ở \`${line#* }\` thì dừng ngay" "${passed}128 $line"$'\nkhối thoát khác-0' \
-      "$(block_calls "$file" "$version" "$line")"
+    case ${line#* } in
+      'git '*) codes=128 ;;
+      # `migrate` tự thoát 1 khi hỏng; Docker, Compose lỗi thì ra mã khác.
+      'docker compose run --rm migrate') codes='1 128' ;;
+      *) codes=1 ;;
+    esac
+    [ "$line" != '- git show HEAD:./deploy/compose.yaml' ] || codes=
+    for code in $codes; do
+      same "$id" "$label: hỏng ở \`${line#* }\`, mã $code, thì dừng ngay" "$passed$code $line"$'\nkhối thoát khác-0' \
+        "$(block_calls "$file" "$version" "$line" "$code")"
+    done
     passed+="0 $line"$'\n'
   done <<<"$calls"
   same "$id" "$label: đúng mọi lệnh, đúng thứ tự" "${passed}khối thoát 0" "$(block_calls "$file" "$version" '')"
 }
 
-# Ba khối chạy `api` sau khi phục hồi.
-after_restore() { # <mô tả> <tệp khối> <các lời gọi trước khi xét compose.yaml> <thẻ ảnh>
-  local label=$1 file=$2 before=$3 version
-  local clean="$4 git diff --quiet HEAD -- deploy/compose.yaml" asked="$4 git show HEAD:deploy/compose.yaml"
-  local up="$4 docker compose up -d --no-build --wait api"
+# Ba khối chạy `api` sau khi phục hồi. Khối so `compose.yaml` trên đĩa với commit trước mọi lệnh `docker`.
+after_restore() { # <mô tả> <tệp khối> <các lời gọi giữa lúc so và lúc đọc compose.yaml> <thẻ ảnh>
+  local label=$1 file=$2 between=${3:+$3$'\n'} version calls broken
+  local show='git show HEAD:./deploy/compose.yaml' up="$4 docker compose up -d --no-build --wait api"
+  local checkout='- git checkout ma-cu'
+  local before="$checkout"$'\n'"- $show"$'\n'"$between$4 $show"
   block_is T12-14c "$label, bản có migrate" "$file" co-migrate \
-    "$before"$'\n'"$clean"$'\n'"$asked"$'\n'"$4 docker compose run --rm migrate"$'\n'"$up"
+    "$before"$'\n'"$4 docker compose run --rm migrate"$'\n'"$up"
   for version in chua-migrate ten-gan-giong ten-thut-sau; do
-    block_is T12-14c "$label, bản $version" "$file" "$version" "$before"$'\n'"$clean"$'\n'"$asked"$'\n'"$up"
+    block_is T12-14c "$label, bản $version" "$file" "$version" "$before"$'\n'"$up"
   done
-  before=$(sed 's/^/0 /' <<<"$before")
-  for version in sua-tai-cho sua-da-add xoa-tai-cho; do
-    same T12-14c "$label, compose.yaml $version thì dừng" "$before"$'\n'"1 $clean"$'\nkhối thoát khác-0' \
-      "$(block_calls "$file" "$version" '')"
+  # `git show` hỏng mà vẫn in đủ nội dung thì `cmp` vẫn đạt: lần đọc sau xét mã thoát nên khối dừng ở đó.
+  broken="0 $checkout"$'\n'"128 - $show"$'\n'
+  [ -z "$between" ] || broken+=$(sed 's/^/0 /' <<<"$3")$'\n'
+  same T12-14c "$label, git show hỏng ở cả hai lần mà vẫn in đủ thì dừng" "${broken}128 $4 $show"$'\nkhối thoát khác-0' \
+    "$(block_calls "$file" co-migrate "$show" 128)"
+  for version in sua-{tai-cho,da-add,assume-unchanged,skip-worktree} xoa-tai-cho; do
+    same T12-14c "$label, compose.yaml $version thì dừng trước docker" \
+      "0 $checkout"$'\n'"0 - $show"$'\nkhối thoát khác-0' "$(block_calls "$file" "$version" '')"
   done
-  before+=$'\n'"0 $clean"
-  same T12-14c "$label, thiếu compose.yaml thì dừng" "$before"$'\n'"128 $asked"$'\nkhối thoát khác-0' \
-    "$(block_calls "$file" thieu-tep '')"
+  for version in thieu-tep trong-thu-muc-con/con; do
+    same T12-14c "$label, $version: commit không có tệp đó thì dừng trước docker" \
+      "0 $checkout"$'\n'"128 - $show"$'\nkhối thoát khác-0' "$(block_calls "$file" "$version" '')"
+  done
+  calls=$(sed 's/^/0 /' <<<"$before")
   for version in tep-rong {thieu,gan-giong,them-chu}-{postgres,api,worker,web}; do
-    same T12-14c "$label, compose.yaml $version thì dừng" "$before"$'\n'"0 $asked"$'\nkhối thoát khác-0' \
+    same T12-14c "$label, compose.yaml $version thì dừng" "$calls"$'\nkhối thoát khác-0' \
       "$(block_calls "$file" "$version" '')"
   done
 }
 check T12-14c 'điền được khối ở mục Quay lại bản trước' \
   fill_block 'Quay lại bản trước' 3 "$TMP/khoi-quay-lai.sh" OLD=ma-cu OLD_VERSION=the-cu
-after_restore 'quay lại bản trước' "$TMP/khoi-quay-lai.sh" '- git checkout ma-cu' the-cu
+after_restore 'quay lại bản trước' "$TMP/khoi-quay-lai.sh" '' the-cu
 check T12-14c 'điền được khối ở mục Phục hồi vì sự cố' \
   fill_block 'Phục hồi vì sự cố' 3 "$TMP/khoi-su-co.sh" OLD=ma-cu OLD_VERSION=the-cu
-after_restore 'phục hồi vì sự cố' "$TMP/khoi-su-co.sh" '- git checkout ma-cu' the-cu
+after_restore 'phục hồi vì sự cố' "$TMP/khoi-su-co.sh" '' the-cu
 check T12-14c 'điền được khối ở mục Dựng lại trên máy mới' \
   fill_block 'Dựng lại trên máy mới' 3 "$TMP/khoi-may-moi.sh" RUN_COMMIT=ma-cu
-after_restore 'dựng lại trên máy mới' "$TMP/khoi-may-moi.sh" '- git checkout ma-cu
-- git rev-parse --short HEAD
+after_restore 'dựng lại trên máy mới' "$TMP/khoi-may-moi.sh" '- git rev-parse --short HEAD
 the-moi docker compose build' the-moi
 same_migrate_part() {
   awk '
-    /^ *git diff --quiet HEAD / { on = 1; n++ }
-    on { line = $0; sub(/^ */, "", line); part[n] = part[n] line "\n" }
-    /esac; \} &&$/ { on = 0 }
-    END { exit !(n == 3 && !on && part[1] == part[2] && part[2] == part[3]) }' deploy/README.md
+    /\| cmp / && /&&$/ { compared++; on = 1 }
+    /^ *\{ RUN_COMPOSE=/ { n++; on = 1 }
+    on { line = $0; sub(/^ */, "", line); part[compared] = part[compared] line "\n" }
+    /\| cmp / || /esac; \} &&$/ { on = 0 }
+    END { exit !(compared == 3 && n == 3 && !on && part[1] == part[2] && part[2] == part[3]) }' deploy/README.md
 }
-check T12-14c 'đoạn chạy migrate ở ba khối giống hệt nhau' same_migrate_part
+check T12-14c 'đoạn so compose.yaml và chạy migrate ở ba khối giống hệt nhau' same_migrate_part
+
+# Khối cất rồi trả `compose.yaml` về, chạy với `git` thật. `git add` bản A, trên đĩa là bản B.
+KEEP_HOME=$TMP/nha
+mkdir "$KEEP_HOME" "$TMP/ghi-cp"
+printf '#!/bin/sh\nexit 1\n' >"$TMP/ghi-cp/cp"
+chmod 700 "$TMP/ghi-cp/cp"
+staged_copy() { sed 's/^  migrate:$/  migrate: # bản A/' deploy/compose.yaml; }
+disk_copy() { sed 's/^  migrate:$/  migrate: # bản B/' deploy/compose.yaml; }
+make_dirty() { # <tên> <có|xoa: tệp trên đĩa> [cờ...]
+  local dir=$TMP/ban/$1 file=$TMP/ban/$1/deploy/compose.yaml flag
+  make_version "$1" -e '' && staged_copy >"$file" && git -C "$dir" add -A || return 1
+  for flag in "${@:3}"; do git -C "$dir" update-index "--$flag" deploy/compose.yaml || return 1; done
+  if [ "$2" = xoa ]; then rm "$file"; else disk_copy >"$file"; fi
+}
+# file_state <tên>: cờ, bản trong index, bản trên đĩa.
+file_state() { (cd "$TMP/ban/$1" && git ls-files -sv deploy/compose.yaml && cksum <deploy/compose.yaml) 2>&1; }
+keep_block() { # <tên> <thư mục đứng đầu PATH> [lời gọi phải hỏng]
+  (cd "$TMP/ban/$1" && PATH="$2:$PATH" HOME=${HOME_NOW:-$KEEP_HOME} CALLS=$TMP/calls FAIL_AT=${3:-} FAIL_CODE=128 \
+    "$BASH" "$TMP/khoi-cat.sh") >"$TMP/keep.out" 2>&1 </dev/null
+}
+# kept <tệp> <lệnh in bản mong đợi>: đúng một thư mục đã cất, bản đó y từng byte.
+kept() { "$2" | cmp -s - "$KEEP_HOME"/compose-lech.*/"$1"; }
+kept_files() { ls -A "$KEEP_HOME"/compose-lech.* | xargs; }
+back_to_commit() { # <tên>: đĩa, index đúng bằng commit, hết cờ
+  cmp -s deploy/compose.yaml "$TMP/ban/$1/deploy/compose.yaml" &&
+    git -C "$TMP/ban/$1" diff --cached --quiet && [ "$(flagged "$1")" = 'H deploy/compose.yaml' ]
+}
+check T12-14c 'lấy được khối cất compose.yaml' fill_block 'Quay lại bản trước' 5 "$TMP/khoi-cat.sh"
+for state in 'co' 'co assume-unchanged' 'co skip-worktree' 'co assume-unchanged skip-worktree' \
+  'xoa' 'xoa assume-unchanged' 'xoa skip-worktree'; do
+  read -ra flags <<<"$state"
+  name=cat-${state// /-}
+  rm -rf "$KEEP_HOME"/compose-lech.*
+  check T12-14c "$name: dựng được tệp lệch" make_dirty "$name" "${flags[@]}"
+  same T12-14c "$name: khối phục hồi dừng trước docker" \
+    $'0 - git checkout ma-cu\n0 - git show HEAD:./deploy/compose.yaml\nkhối thoát khác-0' \
+    "$(block_calls "$TMP/khoi-quay-lai.sh" "$name" '')"
+  check T12-14c "$name: khối cất chạy xong" keep_block "$name" "$TMP/ghi"
+  check T12-14c "$name: cất đủ bản trong index" kept index.yaml staged_copy
+  if [ "${flags[0]}" = co ]; then
+    check T12-14c "$name: cất đủ bản trên đĩa" kept dia.yaml disk_copy
+    same T12-14c "$name: chỉ cất hai bản đó" 'dia.yaml index.yaml' "$(kept_files)"
+  else
+    same T12-14c "$name: chỉ cất bản trong index" index.yaml "$(kept_files)"
+  fi
+  same T12-14c "$name: thư mục cất chỉ chủ mở được" 700 "$(stat -c %a "$KEEP_HOME"/compose-lech.*)"
+  check T12-14c "$name: khối nói đã cất ở đâu" grep -qF "$KEEP_HOME/compose-lech." "$TMP/keep.out"
+  check T12-14c "$name: khối không in nội dung tệp" lacks 'bản [AB]' "$TMP/keep.out"
+  check T12-14c "$name: tệp đúng bằng commit, hết cờ" back_to_commit "$name"
+  same T12-14c "$name: chạy lại khối phục hồi thì đi tiếp" '0 - git checkout ma-cu
+0 - git show HEAD:./deploy/compose.yaml
+0 the-cu git show HEAD:./deploy/compose.yaml
+0 the-cu docker compose run --rm migrate
+0 the-cu docker compose up -d --no-build --wait api
+khối thoát 0' "$(block_calls "$TMP/khoi-quay-lai.sh" "$name" '')"
+done
+
+# Cất hỏng ở bất kỳ bước nào thì chưa đụng tới tệp.
+keep_fails() { # <mô tả> <thư mục đứng đầu PATH> [lời gọi phải hỏng]
+  local before
+  before=$(file_state cat-hong)
+  check T12-14c "cất hỏng ở $1 thì khối dừng" not keep_block cat-hong "${@:2}"
+  same T12-14c "cất hỏng ở $1 thì tệp, index, cờ không đổi" "$before" "$(file_state cat-hong)"
+}
+check T12-14c 'cat-hong: dựng được tệp lệch' make_dirty cat-hong co assume-unchanged skip-worktree
+HOME_NOW=$TMP/khong-co keep_fails 'tạo thư mục' "$TMP/ghi"
+keep_fails 'đọc bản trong index' "$TMP/ghi" 'git show :./deploy/compose.yaml'
+keep_fails 'chép bản trên đĩa' "$TMP/ghi-cp"
+
+# Lệnh phân biệt "tệp lệch" với "bản đó thiếu dịch vụ": không in gì khi đúng bản, và không bao giờ in nội dung tệp.
+differs() { (cd "$TMP/ban/$1" && "$BASH" "$TMP/khoi-so.sh") >"$TMP/differs.out" 2>&1; }
+check T12-14c 'lấy được lệnh so compose.yaml' fill_block 'Quay lại bản trước' 4 "$TMP/khoi-so.sh"
+check T12-14c 'lệnh so: đúng bản mà thiếu dịch vụ thì đạt' differs thieu-api
+check T12-14c 'lệnh so: khi đó không in gì' test ! -s "$TMP/differs.out"
+for version in cat-hong xoa-tai-cho; do
+  check T12-14c "lệnh so: $version thì báo khác" not differs "$version"
+  check T12-14c "lệnh so: $version thì có in ra" test -s "$TMP/differs.out"
+  check T12-14c "lệnh so: $version thì không có dòng fatal" lacks '^fatal:' "$TMP/differs.out"
+  check T12-14c "lệnh so: $version thì không in nội dung" lacks 'migrate|bản [AB]' "$TMP/differs.out"
+done
+check T12-14c 'lệnh so: đứng sai thư mục thì báo khác' not differs trong-thu-muc-con/con
+check T12-14c 'lệnh so: khi đó có dòng fatal' grep -q '^fatal:' "$TMP/differs.out"
 
 check T12-19b 'điền được khối dừng dịch vụ, sao lưu ở bước 3B' \
   fill_block 'Nâng cấp' 4 "$TMP/khoi-sao-luu.sh" BACKUP_DIR='/sao luu'
@@ -2376,9 +2495,34 @@ fi
 
 # --- T06-08: thiếu biến bắt buộc --------------------------------------------------------------------
 
-ALL_VARS=$(IFS='|' && echo "${COMPOSE_VARS[*]}")
+# Mọi biến mà `compose.yaml` dùng, kể cả biến tùy chọn, không như COMPOSE_VARS chỉ có biến bắt buộc. Bỏ dòng chú thích.
+used_vars() {
+  sed '/^ *#/d' deploy/compose.yaml | LC_ALL=C grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' | tr -d '${' | LC_ALL=C sort -u
+}
+same T06-08 'rút được mọi biến mà compose.yaml dùng' 'APP_DATABASE_URL
+APP_DB_PASSWORD
+APP_ORIGIN
+COOKIE_SECURE
+DATABASE_URL
+DATA_KEYS
+DATA_KEY_CURRENT
+DB_PASSWORD
+EMAIL_SYSTEM_SENDERS
+HTTPS_PORT
+HTTP_PORT
+LOGIN_RATE_LIMIT_PER_MIN
+POSTGRES_PASSWORD
+S3_ACCESS_KEY_ID
+S3_BUCKET
+S3_ENDPOINT
+S3_FORCE_PATH_STYLE
+S3_REGION
+S3_SECRET_ACCESS_KEY
+SITE_ADDRESS
+VPM_VERSION' "$(used_vars)"
+USED_VARS=$(used_vars | paste -sd '|')
 # Tệp chỉ nêu đúng một tên biến và không kèm giá trị bí mật.
-names_only() { [ "$(grep -owE "$ALL_VARS" "$1" | sort -u)" = "$2" ] && no_secret "$1"; }
+names_only() { [ "$(grep -owE "$USED_VARS" "$1" | sort -u)" = "$2" ] && no_secret "$1"; }
 # compose_names <tệp> <TÊN>: tệp đúng một dòng, cả dòng đúng dạng lỗi của Compose và nêu đúng tên đó:
 #   error while interpolating <đường dẫn>: required variable <TÊN> is missing a value[: <lý do>]
 # Dạng này theo mã compose-go: `${TÊN:?}` không ghi lý do thì không có phần cuối. Đường dẫn là chỗ dùng biến, nên tên ở đó
@@ -2387,7 +2531,7 @@ compose_names() {
   local where='(services\.(postgres|migrate|api|worker|web)|x-server)\.environment\.[A-Z0-9_]+' line named
   no_secret "$1" && [ "$(grep -c '' "$1")" = 1 ] && line=$(cat "$1") || return 1
   [[ $line =~ ^"error while interpolating "$where": required variable $2 is missing a value"(": "(.+))?$ ]] || return 1
-  named=$(grep -owE "$ALL_VARS" <<<"${BASH_REMATCH[4]}" | sort -u)
+  named=$(grep -owE "$USED_VARS" <<<"${BASH_REMATCH[4]}" | sort -u)
   [ -z "$named" ] || [ "$named" = "$2" ]
 }
 
@@ -2408,7 +2552,9 @@ says 'đạt' "$AT x-server.environment.DATABASE_URL$MISSING: điền APP_DATABA
 # Đường dẫn lạ.
 for wrong in config.POSTGRES_PASSWORD services.la.environment.POSTGRES_PASSWORD \
   config.services.api.environment.POSTGRES_PASSWORD services.api.POSTGRES_PASSWORD POSTGRES_PASSWORD \
-  x-server.environment.POSTGRES_PASSWORD.DATABASE_URL; do
+  x-server.environment.POSTGRES_PASSWORD.DATABASE_URL \
+  {services.api,x-server}.environment. servicesXapi.environment.POSTGRES_PASSWORD \
+  {services.api,x-server}Xenvironment.POSTGRES_PASSWORD {services.api,x-server}.environmentXPOSTGRES_PASSWORD; do
   says 'không đạt' "$AT $wrong$MISSING"
 done
 # Đường dẫn đúng, sai phần ngay sau.
@@ -2423,7 +2569,7 @@ says 'không đạt' "$AT x-server.environment.DATABASE_URL$MISSING: "
 says 'không đạt' "$AT x-server.environment.DATABASE_URL: required variable APP_DATABASE_URL"
 # Lý do nêu tên khác, dù tên đó nằm trong một đường dẫn hợp lệ.
 for wrong in POSTGRES_PASSWORD config.POSTGRES_PASSWORD {x-server,services.api}.environment.POSTGRES_PASSWORD \
-  'APP_DATABASE_URL, POSTGRES_PASSWORD'; do
+  'APP_DATABASE_URL, POSTGRES_PASSWORD' 'điền S3_REGION' 'APP_DATABASE_URL, S3_REGION'; do
   says 'không đạt' "$AT services.api.environment.DATABASE_URL$MISSING: $wrong"
 done
 printf '%s\n' "$AT x-server.environment.DATABASE_URL$MISSING: xem README" 'dòng khác' >"$TMP/says.log"
