@@ -277,6 +277,7 @@ lock_db() {
   local db=$1 label=$2 connections
   sql postgres postgres "alter database $db owner to postgres; alter database $db connection limit 0" ||
     fail 'không chặn được kết nối mới'
+  if [ "${FAKE:-}" = held ] && [ "$db" = vpm ]; then sql postgres postgres 'alter database vpm connection limit -1'; fi
   sql postgres postgres "
     select pg_terminate_backend(pid, 10000) from pg_stat_activity where datname = '$db'" >/dev/null ||
     fail 'không ngắt được kết nối đang có'
