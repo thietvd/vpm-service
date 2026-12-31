@@ -361,3 +361,93 @@ jobs:
         with:
           scan-args: |-
             --lockfile=pnpm-lock.yaml
+
+  # Đo độ phủ mã, chỉ để xem. Không chặn: ca hỏng đã có `check-test` và `api-postgres` báo, còn số đo chưa có ngưỡng.
+  # Vì vậy không job nào `needs` job này, và nó hỏng thì `dev` vẫn xanh.
+  do-phu:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [api, web]
+    name: do-phu (${{ matrix.area }})
+    services:
+      # Để tính cả ca chỉ chạy trên PostgreSQL. Phần `web` không dùng.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm build
+      - name: Đo độ phủ
+        id: coverage
+        # Ngắn hơn giới hạn của job: quá giờ thì chỉ bước này hỏng, job không bị hủy.
+        timeout-minutes: 20
+        continue-on-error: true
+        env:
+          AREA: ${{ matrix.area }}
+          TEST_DATABASE_URL: ${{ matrix.area == 'api' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
+        run: |
+          pnpm --filter "@vpm/$AREA" exec vitest run --coverage \
+            --coverage.include='src/**/*.{ts,tsx}' --coverage.exclude='**/*.test.{ts,tsx}' \
+            --coverage.reporter=text --coverage.reporter=json-summary --coverage.reportOnFailure
+      - name: Tóm tắt số đo
+        if: always()
+        env:
+          AREA: ${{ matrix.area }}
+          OUTCOME: ${{ steps.coverage.outcome }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { AREA, OUTCOME } = process.env;
+            const ratio = (count) => `${count.covered}/${count.total}`;
+            const missed = (file) => file.branches.total - file.branches.covered;
+            const report = () => {
+              const { total, ...files } = JSON.parse(
+                fs.readFileSync(`apps/${AREA}/coverage/coverage-summary.json`, "utf8"),
+              );
+              const prefix = AREA === "api" ? "apps/api/src/modules/" : "apps/web/src/";
+              const worst = Object.entries(files)
+                // Khóa là đường dẫn tuyệt đối.
+                .map(([key, file]) => [path.relative(".", key).split(path.sep).join("/"), file])
+                .filter(([name]) => name.startsWith(prefix))
+                .sort(([a, x], [b, y]) => missed(y) - missed(x) || (a < b ? -1 : 1))
+                .slice(0, 20);
+              return [
+                ...(OUTCOME === "success" ? [] : ["Có ca hỏng, số có thể thiếu.", ""]),
+                "| Số đo | Phần trăm | Đã chạy/tổng |",
+                "|---|---|---|",
+                ...["statements", "branches", "functions", "lines"].map(
+                  (name) => `| ${name} | ${total[name].pct}% | ${ratio(total[name])} |`,
+                ),
+                "",
+                "20 tệp có nhiều nhánh chưa chạy qua nhất:",
+                "",
+                "| Tệp | Nhánh chưa chạy qua | Đã chạy/tổng |",
+                "|---|---|---|",
+                ...worst.map(([name, file]) => `| \`${name}\` | ${missed(file)} | ${ratio(file.branches)} |`),
+              ];
+            };
+            let lines;
+            try {
+              lines = report();
+            } catch {
+              lines = ["Không đo được, xem nhật ký."];
+            }
+            console.log([`## Độ phủ mã: ${AREA}`, "", ...lines].join("\n"));
+          ' | tee -a "$GITHUB_STEP_SUMMARY"
