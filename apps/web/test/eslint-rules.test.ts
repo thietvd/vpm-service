@@ -42,9 +42,20 @@ describe('ESLint web custom rules (W4 & Điểm cần soát 3)', { timeout: 30_0
   it('flags a hardcoded notification exactly once in a page, main.tsx, demo-bridge.tsx and the demo screens (#343)', async () => {
     const code = "export const f = (show: (o: object) => void) => show({ message: 'Đã lưu' });\n";
     for (const file of [loginPageFile, mainFile, demoBridgeFile, homeResetFile]) {
-      expect(await lintSnippet(code, file), file).toEqual([
-        'vpm/no-hardcoded-text: Không viết cứng chữ hiển thị; dùng tệp ngôn ngữ i18n (W10).',
-      ]);
+      const results = await eslint.lintText(code, { filePath: file });
+      expect(
+        results.flatMap((result) =>
+          result.messages.map(({ ruleId, messageId, severity, line, column, endColumn }) => [
+            ruleId,
+            messageId,
+            severity,
+            line,
+            column,
+            endColumn,
+          ]),
+        ),
+        file,
+      ).toEqual([['vpm/no-hardcoded-text', 'hardcoded', 2, 1, 65, 73]]);
     }
   });
 

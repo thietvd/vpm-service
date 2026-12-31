@@ -10,9 +10,9 @@ const ROOT = path.join(import.meta.dirname, '..');
 const RULE = 'vpm/no-hardcoded-text';
 const linter = new Linter();
 
-/** Đoạn mã bị báo, theo thứ tự trong tệp. */
-function flagged(code) {
-  const messages = linter.verify(
+/** Mọi thông báo của luật trên đoạn mã, đủ mã luật, mã thông điệp, mức lỗi, tọa độ. */
+function report(code) {
+  return linter.verify(
     code,
     [
       {
@@ -24,11 +24,18 @@ function flagged(code) {
     ],
     { filename: 'a.tsx' },
   );
-  const lines = code.split('\n');
-  return messages.map(({ ruleId, message, line, column, endLine, endColumn }) => {
-    assert.equal(ruleId, RULE, message);
-    assert.equal(line, endLine, 'ca kiểm chỉ dùng chuỗi trên một dòng');
-    return lines[line - 1].slice(column - 1, endColumn - 1);
+}
+
+/** Đoạn mã bị báo, theo thứ tự trong tệp. Mỗi đoạn chỉ có một lần trong mã nên chữ trích ra cũng định vị được nó. */
+function flagged(code) {
+  return report(code).map(({ ruleId, messageId, severity, line, column, endLine, endColumn }) => {
+    assert.deepEqual(
+      { ruleId, messageId, severity, line, endLine },
+      { ruleId: RULE, messageId: 'hardcoded', severity: 2, line: 1, endLine: 1 },
+    );
+    const text = code.slice(column - 1, endColumn - 1);
+    assert.equal(code.split(text).length, 2, `đoạn ${text} phải có đúng một lần trong ca`);
+    return text;
   });
 }
 
@@ -51,7 +58,14 @@ const CONTENT = [
   ['vế phải ??', el("<p>{a ?? 'Yes'}</p>"), ["'Yes'"]],
   ['vế trái là nhánh', el("<p>{(a ? 'Yes' : null) ?? n}</p>"), ["'Yes'"]],
   ['nối chuỗi', el("<p>{'Total ' + n + ' files'}</p>"), ["'Total '", "' files'"]],
-  ['ép kiểu', el("<p>{('Yes' as string)}</p>"), ["'Yes'"]],
+  ['ép kiểu as', el("<p>{('Yes' as string)}</p>"), ["'Yes'"]],
+  ['ép kiểu satisfies', el("<p>{('Yes' satisfies string)}</p>"), ["'Yes'"]],
+  ['ép kiểu !', el("<p>{(a ? 'Yes' : null)!}</p>"), ["'Yes'"]],
+  ['hàm gọi ngay', el("<p>{(() => { if (a) return 'Yes'; return 'No'; })()}</p>"), ["'Yes'", "'No'"]],
+  ['dấu nối của join', el("<p>{a.join('at')}</p>"), ["'at'"]],
+  ['mảng ghép bằng join', el("<p>{['Yes', n].join(', ')}</p>"), ["'Yes'"]],
+  ['ô của cột bảng', "export const a = [{ key: 'x', render: (row) => row.name ?? 'None' }];", ["'None'"]],
+  ['thuộc tính render', el("<Cell render={() => 'None'} />"), ["'None'"]],
   ['chữ có dấu chỉ báo một lần', el("<p>{'Đã lưu'}</p>"), ["'Đã lưu'"]],
 ];
 
@@ -59,6 +73,8 @@ const NAMED = [
   ['thuộc tính JSX', el('<Table emptyMessage="No records" />'), ['"No records"']],
   ['thuộc tính JSX trong {}', el("<Modal submitLabel={'Save'} />"), ["'Save'"]],
   ['thuộc tính có gạch nối', el('<button aria-label="Close" />'), ['"Close"']],
+  ['một từ chữ thường trong thuộc tính', el('<Modal title="reset" />'), ['"reset"']],
+  ['giá trị đầu của ô nhập', el('<TextInput defaultValue="Bank" />'), ['"Bank"']],
   ['nhánh trong thuộc tính', el("<p title={a ? n : 'Close'} />"), ["'Close'"]],
   ['tiêu đề cột', "export const a = [{ key: 'name', header: 'Name' }];", ["'Name'"]],
   ['khóa đặt trong nháy', "export const a = { 'aria-label': 'Close' };", ["'Close'"]],
@@ -85,6 +101,22 @@ const NAMED = [
   ['giá trị mặc định của tham số', "export const F = ({ label = 'Save' }) => label;", ["'Save'"]],
 ];
 
+/** Câu nhiều từ ở nơi không có tên gợi ý gì: mặc định là bị báo. */
+const PROSE = [
+  ['trường tên lạ', "export const a = { zebra: 'Wait time exceeded' };", ["'Wait time exceeded'"]],
+  ['thuộc tính tên lạ', el('<Card zebra="Device identity" />'), ['"Device identity"']],
+  ['đối số của lời gọi', "export const f = () => zebra('Request failed');", ["'Request failed'"]],
+  ['giá trị trả về của hàm thường', "export function f() { return 'No subject'; }", ["'No subject'"]],
+  ['có dấu câu giữa hai từ', "export const a = zebra('Saved, reload');", ["'Saved, reload'"]],
+  ['dấu nối có khoảng trắng', "export const f = (a) => a.join(' at ');", ["' at '"]],
+  ['đoạn đầu của câu ghép', "export const f = (n) => zebra('Total ' + n);", ["'Total '"]],
+  ['đoạn cuối của câu ghép', 'export const f = (n) => zebra(`${n} files`);', ['} files`']],
+  ['khóa trùng tên CSS', "export const a = { ['border thick']: 1 };", ["'border thick'"]],
+  ['lớp không phải lỗi', "export const f = () => new Zebra('Two words');", ["'Two words'"]],
+  ['giá trị mặc định ngoài hàm dựng', "export function f(zebra = 'Two words') { return zebra; }", ["'Two words'"]],
+  ['đối số bọc trong lỗi là lời gọi khác', "export const f = () => new Error(zebra('Two words'));", ["'Two words'"]],
+];
+
 const VIETNAMESE = [
   ['chuỗi có dấu ở bất kỳ đâu', "export const a = notify('Đã lưu');", ["'Đã lưu'"]],
   ['chuỗi mẫu có dấu', 'export const a = (n) => notify(`Đã lưu ${n}`);', ['`Đã lưu ${']],
@@ -102,8 +134,18 @@ const ALLOWED = [
   ['mã nghiệp vụ', "export const a = { error: 'STALE_VERSION' };"],
   ['khóa ngôn ngữ, định danh', "export const a = { title: 'mailbox:list.title', error: 'invalidDate' };"],
   ['CSS', "export const a = { justifyContent: 'center' };"],
+  ['CSS nhiều từ', "export const a = (c) => ({ border: `1px solid ${c}`, transition: c ? 'color ease' : `opacity ease ${c}` });"],
+  ['CSS nhiều từ sau ??', "export const a = (c) => ({ border: c ?? '1px solid' });"],
+  ['CSS nhiều từ có ép kiểu', "export const a = { border: '1px solid' as string };"],
+  ['lớp CSS nhiều từ', el('<p className="card wide" />')],
+  ['lớp CSS nhiều từ trong {}', el("<p className={'card wide'} />")],
+  ['đối số của phương thức trong nơi nhận chữ', "export const a = (d) => ({ label: d.format('HH') });"],
+  ['lỗi cho lập trình viên', "export const f = () => { throw new NotReadyError('Scope changed'); };"],
+  ['phép so với câu', "export const f = (e) => e.message === 'from and to must be given together';"],
+  ['đường nét SVG', 'export const f = (x, y) => zebra(`M ${x} ${y} L ${y}`);'],
+  ['mã của tab đang mở', el('<Tabs defaultValue="Steps"><Tabs.Panel value="Steps" /></Tabs>')],
   ['đối số của lời gọi trong nơi nhận chữ', "export const a = { label: format('DD/MM/YYYY') };"],
-  ['hàm lồng không phải giá trị trả về', "export const a = { label: () => { const f = () => { return 'Not shown'; }; return f.length; } };"],
+  ['hàm lồng không phải giá trị trả về', "export const a = { label: () => { const f = () => { return 'Hidden'; }; return f.length; } };"],
   ['lớp lỗi nội bộ', "export class E extends Error { constructor(message = 'Not ready') { super(message); } }"],
 ];
 
@@ -120,6 +162,25 @@ describe('W10: chữ giao diện viết cứng làm lint đỏ (#343)', () => {
     }
   });
 
+  it('W10-7: câu nhiều từ bị báo ở mọi vị trí, trừ các ngữ cảnh kỹ thuật', () => {
+    for (const [name, code, expected] of PROSE) {
+      assert.deepEqual(flagged(code), expected, name);
+    }
+  });
+
+  it('W10-8: cùng một chuỗi ở hai vị trí thì chỉ báo vị trí hiển thị, đúng tọa độ', () => {
+    const at = (code) =>
+      report(code).map(({ ruleId, messageId, severity, line, column, endLine, endColumn }) => [
+        ruleId, messageId, severity, line, column, endLine, endColumn,
+      ]);
+    assert.deepEqual(at("export const A = (a) => (\n  <p>{a === 'Saved' ? 'Saved' : a}</p>\n);"), [
+      [RULE, 'hardcoded', 2, 2, 23, 2, 30],
+    ]);
+    assert.deepEqual(at("export const a = { className: 'Card', label: 'Card' };"), [
+      [RULE, 'hardcoded', 2, 1, 46, 1, 52],
+    ]);
+  });
+
   it('W10-3: chuỗi có dấu tiếng Việt bị báo ở bất kỳ vị trí nào', () => {
     for (const [name, code, expected] of VIETNAMESE) {
       assert.deepEqual(flagged(code), expected, name);
@@ -134,7 +195,7 @@ describe('W10: chữ giao diện viết cứng làm lint đỏ (#343)', () => {
 
   it('W10-5: mọi tên nơi nhận chữ đang dùng trong mã web đều được nhận ra', () => {
     const names =
-      'label title message placeholder description header heading text caption tooltip help hint summary notice error alt content defaultValue submitLabel cancelLabel closeButtonLabel reloadLabel backLabel actionsHeader emptyMessage nothingFoundMessage ariaLabel aria-label aria-description aria-placeholder aria-valuetext searchPlaceholder errorText';
+      'label title message placeholder description header heading text caption tooltip help hint summary notice error alt content defaultValue submitLabel cancelLabel closeButtonLabel reloadLabel backLabel legend formAlert actionsHeader emptyMessage nothingFoundMessage ariaLabel aria-label aria-description aria-placeholder aria-valuetext searchPlaceholder errorText';
     for (const name of names.split(' ')) {
       assert.deepEqual(flagged(`export const a = { '${name}': 'Save' };`), ["'Save'"], name);
     }
@@ -154,7 +215,7 @@ describe('W10: chữ giao diện viết cứng làm lint đỏ (#343)', () => {
     ]) {
       assert.equal(await levelOf(file), 2, file);
     }
-    for (const file of ['mock/db/names.ts', 'mock/handlers/tickets.ts', 'pages/a.test.tsx']) {
+    for (const file of ['mock/db/names.ts', 'mock/handlers/tickets.ts', 'pages/a.test.tsx', 'session/a.test.ts']) {
       assert.equal(await levelOf(file), undefined, file);
     }
   });

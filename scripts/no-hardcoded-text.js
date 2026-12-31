@@ -1,19 +1,27 @@
 // Luật lint W10 (FR-M1-07): chữ hiển thị trong mã web phải lấy từ tệp ngôn ngữ.
 //
-// Luật tìm các nơi nhận chữ hiển thị (nội dung JSX, thuộc tính, trường, biến, lời gọi đặt thông báo) rồi duyệt
-// mọi giá trị mà biểu thức ở đó có thể trả về. Chữ có dấu tiếng Việt thì chặn ở mọi vị trí.
+// Mặc định là chặn: câu từ hai chữ trở lên bị báo ở mọi vị trí, trừ các ngữ cảnh kỹ thuật ở `isTechnicalPlace`.
+// Chữ có dấu tiếng Việt thì chặn cả một từ, không có ngoại lệ.
+// Một từ không dấu không tự cho biết có hiện ra màn hay không, nên chỉ xét ở nơi nhận chữ hiển thị (nội dung JSX,
+// thuộc tính, trường, biến, lời gọi đặt thông báo): duyệt mọi giá trị mà biểu thức ở đó có thể trả về.
 
 const LETTER = /\p{L}/u;
 const VIETNAMESE =
   /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/iu;
+/** Hai từ liền nhau, hoặc một từ có khoảng trắng ở đầu, cuối (đoạn của câu đang ghép: `' at '`). */
+const PROSE = /\p{L}{2,}[^\p{L}\d\s]*\s+[^\p{L}\d\s]*\p{L}{2,}|^\s+\p{L}{2,}|\p{L}{2,}\s+$/u;
+/** Trường CSS nhận nhiều từ: `1px solid …`, `background-color …`, tên phông. */
+const CSS_NAME =
+  /^(border|outline|transition|animation|transform|font|grid|flex|background|boxShadow|margin|padding|inset|willChange)/;
 /** Tên nơi nhận chữ hiển thị, xét ở cuối tên: `label`, `submitLabel`, `emptyMessage`, `aria-label`. */
 const TEXT_NAME =
-  /(^|[a-z-])(label|title|message|placeholder|description|header|heading|text|caption|tooltip|help|hint|summary|notice|error|alt|content|default-value)$/;
+  /(^|[a-z-])(label|title|message|placeholder|description|header|heading|text|caption|tooltip|help|hint|summary|notice|error|alt|content|legend|alert|default-value)$/;
 /** Lời gọi đặt thông báo: `setErrorMessage('…')`. */
 const TEXT_SETTER = /^(set|show)[A-Z]\w*$/;
 /**
  * Mã màu, mã nghiệp vụ (`STALE_VERSION`), khóa ngôn ngữ và định danh (`mailbox:list.title`, `invalidDate`): một từ
- * liền, mở đầu bằng chữ thường. Chỉ miễn ở nơi nhận theo tên, không miễn trong nội dung JSX.
+ * liền, mở đầu bằng chữ thường. Chỉ miễn ở trường, biến và lời gọi, nơi hay chứa mã. Nội dung và thuộc tính JSX đưa
+ * thẳng ra màn nên không miễn.
  */
 const TECHNICAL = [/^#[0-9a-f]{3,8}$/i, /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/, /^[.:]?[a-z][\w:.-]*$/];
 
@@ -28,6 +36,38 @@ function nameOf(node) {
   return '';
 }
 
+/** Nơi câu nhiều từ không phải chữ hiển thị: lỗi cho lập trình viên, CSS, lớp CSS, phép so. */
+function isTechnicalPlace(node) {
+  let child = node;
+  for (let at = node.parent; at; child = at, at = at.parent) {
+    switch (at.type) {
+      case 'TemplateLiteral':
+      case 'ConditionalExpression':
+      case 'LogicalExpression':
+      case 'JSXExpressionContainer':
+      case 'TSAsExpression':
+        break;
+      case 'BinaryExpression':
+        if (at.operator !== '+') return true;
+        break;
+      case 'NewExpression':
+        return child !== at.callee && /Error$/.test(nameOf(at.callee));
+      case 'Property':
+        return child === at.value && CSS_NAME.test(nameOf(at.key));
+      case 'JSXAttribute':
+        return nameOf(at.name) === 'className';
+      case 'AssignmentPattern':
+        return isConstructorDefault(at);
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
+/** `constructor(message = '…')` của lớp lỗi nội bộ: thông điệp cho lập trình viên, không hiện ra màn. */
+const isConstructorDefault = (node) => node.parent.parent?.kind === 'constructor';
+
 /** Mọi `return` của thân hàm, không vào hàm lồng bên trong. */
 function returnsOf(node) {
   if (node === null || typeof node !== 'object') return [];
@@ -37,7 +77,9 @@ function returnsOf(node) {
   return Object.entries(node).flatMap(([key, child]) => (key === 'parent' ? [] : returnsOf(child)));
 }
 
-/** Các chuỗi viết thẳng mà biểu thức có thể trả về. Đối số của lời gọi và vế so sánh không phải giá trị trả về. */
+/**
+ * Các chuỗi viết thẳng mà biểu thức có thể trả về. Đối số của lời gọi (trừ dấu nối của `join`) và vế so sánh
+ * không phải giá trị trả về. */
 function literalsOf(node) {
   switch (node?.type) {
     case 'Literal':
@@ -55,6 +97,11 @@ function literalsOf(node) {
       return node.operator === '+' ? [node.left, node.right].flatMap(literalsOf) : [];
     case 'ArrayExpression':
       return node.elements.flatMap(literalsOf);
+    case 'CallExpression':
+      if (/Function/.test(node.callee.type)) return literalsOf(node.callee);
+      return node.callee.type === 'MemberExpression' && nameOf(node.callee) === 'join'
+        ? [node.callee.object, ...node.arguments].flatMap(literalsOf)
+        : [];
     case 'JSXExpressionContainer':
     case 'TSAsExpression':
     case 'TSSatisfiesExpression':
@@ -87,13 +134,17 @@ export default {
         .filter(({ text }) => LETTER.test(text))
         .forEach(add);
     const checkNamed = (name, value) => {
+      // `render` của cột bảng trả thẳng nội dung ô.
+      if (name === 'render') checkContent(value);
       if (!isTextName(name)) return;
       literalsOf(value)
         .filter(({ text }) => LETTER.test(text) && !TECHNICAL.some((form) => form.test(text)))
         .forEach(add);
     };
-    const checkVietnamese = (node, text) => {
-      if (VIETNAMESE.test(text.normalize('NFC'))) add({ node });
+    const checkAnywhere = (node, text) => {
+      if (VIETNAMESE.test(text.normalize('NFC')) || (PROSE.test(text) && !isTechnicalPlace(node))) {
+        add({ node });
+      }
     };
 
     return {
@@ -101,22 +152,26 @@ export default {
         if (LETTER.test(node.value)) add({ node });
       },
       ':matches(JSXElement, JSXFragment) > JSXExpressionContainer': checkContent,
-      JSXAttribute: (node) => checkNamed(nameOf(node.name), node.value),
+      JSXAttribute: (node) => {
+        const name = nameOf(node.name);
+        // `Tabs` nhận mã của tab đang mở ở `defaultValue`, không phải chữ.
+        const isTabCode = name === 'defaultValue' && nameOf(node.parent.name) === 'Tabs';
+        if (name === 'render' || (isTextName(name) && !isTabCode)) checkContent(node.value);
+      },
       Property: (node) => checkNamed(nameOf(node.key), node.value),
       VariableDeclarator: (node) => checkNamed(nameOf(node.id), node.init),
       AssignmentExpression: (node) => checkNamed(nameOf(node.left), node.right),
       AssignmentPattern: (node) => {
-        // `constructor(message = '…')` của lớp lỗi nội bộ: thông điệp cho lập trình viên, không hiện ra màn.
-        if (node.parent.parent?.kind !== 'constructor') checkNamed(nameOf(node.left), node.right);
+        if (!isConstructorDefault(node)) checkNamed(nameOf(node.left), node.right);
       },
       CallExpression: (node) => {
         const name = nameOf(node.callee);
         if (TEXT_SETTER.test(name)) node.arguments.forEach((value) => checkNamed(name, value));
       },
       Literal: (node) => {
-        if (typeof node.value === 'string') checkVietnamese(node, node.value);
+        if (typeof node.value === 'string') checkAnywhere(node, node.value);
       },
-      TemplateElement: (node) => checkVietnamese(node, node.value.cooked ?? ''),
+      TemplateElement: (node) => checkAnywhere(node, node.value.cooked ?? ''),
       'Program:exit': () => {
         for (const node of found) context.report({ node, messageId: 'hardcoded' });
       },
