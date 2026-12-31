@@ -564,7 +564,8 @@ same T12-13 'cả bốn dịch vụ đang chạy' 'api postgres web worker' \
   "$("${EMPTY[@]}" ps --services --status running | LC_ALL=C sort | xargs)"
 check T12-13 'API khỏe' wait_until 30 site_up "$BASE_URL/api/v1/health"
 check T12-13 'tiến trình nền khởi động xong' wait_until 60 worker_started "$UP_FROM"
-check_logs_have_no_secret 'sau khi chạy migrate'
+check T12-13 'đọc được nhật ký bốn dịch vụ sau khi chạy migrate' read_logs "$TMP/all.log"
+check T12-13 'nhật ký đó không có giá trị bí mật' no_secret "$TMP/all.log"
 
 # --- T06-07: dựng lại toàn bộ, giữ volume -----------------------------------------------------------
 
