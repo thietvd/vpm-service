@@ -2533,15 +2533,22 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expect(within(screen.getByTestId('team-row-505')).getByText('Trưởng Nhóm A2')).toBeTruthy();
     });
 
+    /** Lỗi như máy chủ trả: mã 404 của API đội là `NOT_FOUND`, không phải `FORBIDDEN`. */
+    const teamsRefusal = (status: 403 | 404) =>
+      new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'denied');
+    /** Chữ của mọi khung báo lỗi trên màn, gồm cả nút thử lại nằm trong khung. */
+    const alertTexts = () =>
+      screen.queryAllByRole('alert').map((element) => element.textContent ?? '');
+    const REFUSED_TEXTS = {
+      403: ['Bạn không có quyền thực hiện thao tác này.Thử lại'],
+      404: ['Không tìm thấy dữ liệu yêu cầu.Thử lại'],
+    };
+
     it.each([403, 404] as const)(
       'A7: HTTP %i independently evicts seeded candidate and team caches and prevents stale display and writes',
       async (status) => {
         const team = makeTeam({ id: 508, name: 'Nhóm A7' });
-        const denial = new ApiRequestError(
-          status,
-          status === 403 ? 'FORBIDDEN' : 'NOT_FOUND',
-          'denied',
-        );
+        const denial = teamsRefusal(status);
         const candidateDenial = createDeferred<TeamCandidateDto[]>();
         let teamDenial = createDeferred<TeamDto[]>();
         let deniedTeamGets = 0;
@@ -2661,6 +2668,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           );
           expect(screen.queryByRole('dialog')).toBeNull();
           expect(screen.queryByTestId('team-row-508')).toBeNull();
+          expect(alertTexts()).toEqual(REFUSED_TEXTS[status]);
         });
 
         await act(async () => {
@@ -2684,9 +2692,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           teamDenial = createDeferred<TeamDto[]>();
           fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
           await waitFor(() => expect(deniedTeamGets).toBe(2));
-          act(() => teamDenial.reject(new ApiRequestError(404, 'NOT_FOUND', 'denied')));
+          act(() => teamDenial.reject(teamsRefusal(404)));
           await waitFor(() => {
-            expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+            expect(alertTexts()).toEqual(REFUSED_TEXTS[404]);
             expectSafe(
               qc.getQueryData(teamsKey) === undefined,
               '404 retry must keep the team cache empty',
@@ -2699,8 +2707,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       },
     );
 
-    it.each([403, 404])(
-      'danh sách đội nhận %i khi hộp sửa đang mở, tùy chọn cũ được áp lại trước lần dựng kế tiếp: 0 GET, bảng trống, hộp đóng; thử lại thì đúng một GET',
+    it.each([403, 404] as const)(
+      'danh sách đội nhận %i khi hộp sửa đang mở, tùy chọn cũ được áp lại trước lần dựng kế tiếp: 0 GET, bảng trống, báo đúng mã, hộp đóng; thử lại thì đúng một GET',
       async (status) => {
         const team = makeTeam();
         const denial = createDeferred<TeamDto[]>();
@@ -2735,7 +2743,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         let atReplay: unknown;
         await act(async () => {
           void qc.refetchQueries({ queryKey: teamsKey, exact: true });
-          denial.reject(new ApiRequestError(status, 'FORBIDDEN', 'denied'));
+          denial.reject(teamsRefusal(status));
           for (let tick = 0; tick < 50 && qc.getQueryData(teamsKey) !== undefined; tick += 1) {
             await Promise.resolve();
           }
@@ -2749,6 +2757,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         expect(teamGets).toBe(2);
         expect(screen.queryByTestId('team-row-501')).toBeNull();
+        expect(alertTexts()).toEqual(REFUSED_TEXTS[status]);
         expectSafe(qc.getQueryData(teamsKey) === undefined, 'Danh sách đội phải rời cache');
 
         fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
@@ -2760,11 +2769,12 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         });
         expect(await screen.findByTestId('team-row-501')).toBeTruthy();
         expect(teamGets).toBe(3);
+        expect(alertTexts()).toEqual([]);
         expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
       },
     );
 
-    it.each([403, 404])(
+    it.each([403, 404] as const)(
       'hộp sửa đang mở: khóa khác nhận %i thì hộp còn nguyên; danh sách đã mở hộp nhận mã đó sau khi đổi lọc thì hộp đóng',
       async (status) => {
         const team = makeTeam();
@@ -2795,7 +2805,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         renderTeamsPage(session, qc);
         fireEvent.click(await screen.findByRole('button', { name: 'Sửa nhóm Nhóm Bảo Trì A1' }));
         await screen.findByRole('dialog');
-        const refusal = new ApiRequestError(status, 'FORBIDDEN', 'denied');
+        const refusal = teamsRefusal(status);
         const heard = vi.fn();
         onTestFinished(subscribeRefusals(qc, heard));
 
