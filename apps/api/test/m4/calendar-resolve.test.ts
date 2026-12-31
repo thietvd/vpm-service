@@ -599,4 +599,180 @@ describe('M4 Calendar Resolve & Q7 Station Climbing', { timeout: 20_000 }, () =>
       expect(rUnknownStation.stationId).toBeNull();
     });
   });
+
+  it('T376-37: uses the selected calendar whole without merging holidays or hours from other calendars (D55)', async () => {
+    const custWhole = await insertTestCustomer(testApp.db, { name: 'D55 Whole Bank A 376' });
+    const custOnly = await insertTestCustomer(testApp.db, { name: 'D55 Whole Bank B 376' });
+    const custNoHol = await insertTestCustomer(testApp.db, { name: 'D55 Whole Bank Empty 376' });
+    const stWhole = await insertTestStation(testApp.db, {
+      name: 'D55 Whole Station 376',
+      type: 'OPT',
+    });
+
+    const eff2035 = new Date('2035-01-01T00:00:00Z');
+    const at2035 = new Date('2035-06-01T00:00:00Z');
+    const now = new Date();
+
+    const insertCal = async (opts: {
+      customer_id: number | null;
+      station_id: number | null;
+      weekday: [string, string];
+      saturday: [string, string] | null;
+      sunday: [string, string] | null;
+      version: number;
+      holidayDates: string[];
+    }): Promise<number> => {
+      const [row] = await testApp.db
+        .insert(workCalendars)
+        .values({
+          customer_id: opts.customer_id,
+          station_id: opts.station_id,
+          weekday_start: opts.weekday[0],
+          weekday_end: opts.weekday[1],
+          saturday_start: opts.saturday ? opts.saturday[0] : null,
+          saturday_end: opts.saturday ? opts.saturday[1] : null,
+          sunday_start: opts.sunday ? opts.sunday[0] : null,
+          sunday_end: opts.sunday ? opts.sunday[1] : null,
+          timezone: '+07:00',
+          version: opts.version,
+          effective_from: eff2035,
+          created_at: now,
+          created_by: null,
+          updated_at: now,
+          updated_by: null,
+        })
+        .returning({ id: workCalendars.id });
+      if (!row) {
+        throw new Error('Failed to insert D55 calendar');
+      }
+      if (opts.holidayDates.length > 0) {
+        await testApp.db.insert(holidays).values(
+          opts.holidayDates.map((d) => ({
+            calendar_id: row.id,
+            date: d,
+            name: `D55 Holiday ${d}`,
+            created_at: now,
+            created_by: null,
+            updated_at: now,
+            updated_by: null,
+          })),
+        );
+      }
+      return row.id;
+    };
+
+    // Version 2 of DEFAULT effective in 2035 so existing 2025-2028 tests are untouched.
+    await insertCal({
+      customer_id: null,
+      station_id: null,
+      weekday: ['08:30', '18:00'],
+      saturday: ['08:30', '12:00'],
+      sunday: null,
+      version: 2,
+      holidayDates: ['2035-01-01'],
+    });
+
+    // STATION calendar at stWhole with distinct hours & holiday
+    await insertCal({
+      customer_id: null,
+      station_id: stWhole.id,
+      weekday: ['08:00', '17:00'],
+      saturday: ['08:00', '12:30'],
+      sunday: null,
+      version: 1,
+      holidayDates: ['2035-04-30'],
+    });
+
+    // CUSTOMER calendar for custWhole with distinct hours & holiday
+    await insertCal({
+      customer_id: custWhole.id,
+      station_id: null,
+      weekday: ['07:30', '16:30'],
+      saturday: ['09:00', '13:00'],
+      sunday: null,
+      version: 1,
+      holidayDates: ['2035-05-01'],
+    });
+
+    // CUSTOMER_STATION calendar for (custWhole, stWhole) with distinct hours & holiday
+    const calCustStation = await insertCal({
+      customer_id: custWhole.id,
+      station_id: stWhole.id,
+      weekday: ['07:00', '15:30'],
+      saturday: ['09:30', '12:30'],
+      sunday: ['10:00', '14:00'],
+      version: 1,
+      holidayDates: ['2035-09-02'],
+    });
+
+    // CUSTOMER calendar for custOnly (no CUSTOMER_STATION) to prove CUSTOMER does not merge STATION/DEFAULT
+    const calCustOnly = await insertCal({
+      customer_id: custOnly.id,
+      station_id: null,
+      weekday: ['07:45', '16:45'],
+      saturday: ['09:15', '13:15'],
+      sunday: null,
+      version: 1,
+      holidayDates: ['2035-03-08'],
+    });
+
+    // CUSTOMER_STATION with empty holidays while CUSTOMER, STATION, and DEFAULT all have holidays
+    await insertCal({
+      customer_id: custNoHol.id,
+      station_id: null,
+      weekday: ['08:15', '17:15'],
+      saturday: null,
+      sunday: null,
+      version: 1,
+      holidayDates: ['2035-07-01'],
+    });
+    const calCustStationEmpty = await insertCal({
+      customer_id: custNoHol.id,
+      station_id: stWhole.id,
+      weekday: ['07:15', '16:15'],
+      saturday: null,
+      sunday: ['11:00', '15:00'],
+      version: 1,
+      holidayDates: [],
+    });
+
+    // 1. CUSTOMER_STATION selected: exact own hours and ONLY its own holiday (not CUSTOMER, STATION, or DEFAULT)
+    const rCustSt = await calendarsService.resolve(custWhole.id, stWhole.id, at2035);
+    expect(rCustSt).toEqual({
+      calendarId: calCustStation,
+      version: 1,
+      scope: 'CUSTOMER_STATION',
+      stationId: stWhole.id,
+      weekday: ['07:00', '15:30'],
+      saturday: ['09:30', '12:30'],
+      sunday: ['10:00', '14:00'],
+      holidays: ['2035-09-02'],
+    });
+
+    // 2. CUSTOMER selected: exact own hours and ONLY its own holiday (not STATION or DEFAULT)
+    const rCust = await calendarsService.resolve(custOnly.id, stWhole.id, at2035);
+    expect(rCust).toEqual({
+      calendarId: calCustOnly,
+      version: 1,
+      scope: 'CUSTOMER',
+      stationId: null,
+      weekday: ['07:45', '16:45'],
+      saturday: ['09:15', '13:15'],
+      sunday: null,
+      holidays: ['2035-03-08'],
+    });
+
+    // 3. Selected calendar with zero holidays keeps [] (never inherits holidays from CUSTOMER, STATION, or DEFAULT)
+    const rEmpty = await calendarsService.resolve(custNoHol.id, stWhole.id, at2035);
+    expect(rEmpty).toEqual({
+      calendarId: calCustStationEmpty,
+      version: 1,
+      scope: 'CUSTOMER_STATION',
+      stationId: stWhole.id,
+      weekday: ['07:15', '16:15'],
+      saturday: null,
+      sunday: ['11:00', '15:00'],
+      holidays: [],
+    });
+  });
 });
