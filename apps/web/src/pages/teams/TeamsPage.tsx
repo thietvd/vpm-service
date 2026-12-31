@@ -23,7 +23,7 @@ import {
 import { ListPreferences } from '../../components/ListPreferences';
 import { orgKeys, useListStations } from '../../queries/org';
 import { useListPreferences } from '../../queries/preferences';
-import { readDenial, subscribeRefusals } from '../../queries/read-denials';
+import { subscribeRefusals } from '../../queries/read-denials';
 import { readSettledQuery } from '../../queries/settled-query';
 import { teamsKeys, useListTeams, useTeamMutations } from '../../queries/teams';
 import { useSession } from '../../session/useSession';
@@ -146,7 +146,6 @@ export function TeamsPage() {
     () => teamsKeys.listTeams(userId, teamsFilterQuery),
     [userId, teamsFilterQuery],
   );
-  const teamsQueryKeyHash = useMemo(() => hashKey(teamsQueryKey), [teamsQueryKey]);
   const { deniedError: deniedTeamsError, retry: retryDeniedTeams } = useDeniedQuery(teamsQueryKey);
   const isTeamsDenied = deniedTeamsError !== null;
 
@@ -161,7 +160,6 @@ export function TeamsPage() {
   );
   const stationsRef = useRef<readonly StationDto[]>(stations);
   const teamsQueryKeyRef = useRef<readonly unknown[]>(teamsQueryKey);
-  const teamsQueryKeyHashRef = useRef<string>(teamsQueryKeyHash);
 
   useInsertionEffect(() => {
     modalSessionRef.current = modalSession;
@@ -170,16 +168,7 @@ export function TeamsPage() {
     deniedCandidateStationsRef.current = deniedCandidateStations;
     stationsRef.current = stations;
     teamsQueryKeyRef.current = teamsQueryKey;
-    teamsQueryKeyHashRef.current = teamsQueryKeyHash;
-  }, [
-    modalSession,
-    isSaving,
-    selectedStationId,
-    deniedCandidateStations,
-    stations,
-    teamsQueryKey,
-    teamsQueryKeyHash,
-  ]);
+  }, [modalSession, isSaving, selectedStationId, deniedCandidateStations, stations, teamsQueryKey]);
 
   const handleTeamsListDenied = useCallback(
     (openSeq: number) => {
@@ -670,12 +659,10 @@ export function TeamsPage() {
             if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
               return;
             }
-            if (readDenial(queryClient, hashKey(currentModal.listQueryKey)) === null) {
-              void queryClient.invalidateQueries({
-                queryKey: currentModal.listQueryKey,
-                exact: true,
-              });
-            }
+            void queryClient.invalidateQueries({
+              queryKey: currentModal.listQueryKey,
+              exact: true,
+            });
             if (modalSessionRef.current?.openSeq === payload.openSeq) {
               commitModalSession({
                 ...modalSessionRef.current,
@@ -756,9 +743,7 @@ export function TeamsPage() {
             if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
               return;
             }
-            if (readDenial(queryClient, hashKey(listKey)) === null) {
-              void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
-            }
+            void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
             if (modalSessionRef.current?.openSeq === payload.openSeq) {
               commitModalSession({
                 ...modalSessionRef.current,
@@ -823,13 +808,6 @@ export function TeamsPage() {
           const willResetFilter =
             selectedStationIdRef.current !== null &&
             selectedStationIdRef.current !== result.data.team.station_id;
-          const targetListHash = willResetFilter
-            ? hashKey(teamsKeys.listTeams(userId, undefined))
-            : teamsQueryKeyHashRef.current;
-          if (readDenial(queryClient, targetListHash) !== null) {
-            handleTeamsListDenied(payload.openSeq);
-            return;
-          }
           if (willResetFilter) {
             setSelectedStationId(null);
           }

@@ -1212,6 +1212,27 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
     );
   });
 
+  it.each([403, 404])(
+    'hai khóa cùng khai, một khóa nhận %i: chỉ nơi của khóa đó được báo, nơi kia còn nguyên',
+    async (status) => {
+      const { wrapper, gets, useRead } = setup();
+      const onDenied = [vi.fn(), vi.fn()] as const;
+      const { result } = renderHook(
+        () => [useRead(KEY, onDenied[0]), useRead(['denied', 'khóa khác'], onDenied[1])],
+        { wrapper },
+      );
+      gets[0]!.reply.resolve('bản của khóa này');
+      gets[1]!.reply.reject(apiError(status, 'FORBIDDEN'));
+      await settle();
+      expect(result.current).toMatchObject([
+        { status: undefined, data: 'bản của khóa này' },
+        { status, data: undefined },
+      ]);
+      expect(onDenied.map(({ mock }) => mock.calls.length)).toEqual([0, 1]);
+      expect(gets.length).toBe(2);
+    },
+  );
+
   it.each(['useDeniedQuery', 'useKeepDenial'])(
     '%s chỉ nghe đúng khóa của mình: khóa khác bị từ chối thì không dọn gì',
     async (kind) => {

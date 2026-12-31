@@ -1840,6 +1840,27 @@ describe('GET bị từ chối: lõi tự chặn khóa và dọn, không nhờ m
       return { ...context, next, extra: () => gets.slice(2) };
     }
 
+    it('Q0 rời cache mà nơi xem còn gắn vào nó: không gửi GET', async () => {
+      const { client, gets, answer, query, result } = open({ isWatched: true });
+      await answer('bản cũ');
+      const old = query()!;
+      const stop = client.getQueryCache().subscribe((event) => {
+        if (event.type === 'updated' && event.action.type === 'fetch' && event.query === old) {
+          client.getQueryCache().remove(old);
+        }
+      });
+      onTestFinished(stop);
+      act(() => {
+        void old.observers[0]!.refetch();
+        // Kiểm trước khi React dựng lại: nơi xem còn gắn vào truy vấn đã rời cache, và truy vấn đó không gửi gì.
+        expect([query(), old.getObserversCount(), gets.length]).toEqual([undefined, 2, 1]);
+      });
+      await settle();
+      expect(gets.length).toBe(2);
+      await answer('bản mới');
+      expect([gets.length, result.current[0]!.data]).toEqual([2, 'bản mới']);
+    });
+
     it('chỉ GET của Q1 ra mạng, không hủy lượt của Q1, Q1 nhận bản mới', async () => {
       const { gets, next, result } = await replaceAtFetch();
       await settle();

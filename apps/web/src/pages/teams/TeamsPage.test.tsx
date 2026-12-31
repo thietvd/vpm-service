@@ -5,7 +5,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import type { MeDto, StationDto, TeamCandidateDto, TeamDto, UserPreferenceDto } from '@vpm/shared';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
@@ -21,6 +21,7 @@ import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { orgKeys } from '../../queries/org';
 import { clearScopedWriteState } from '../../queries/scoped-write';
+import { subscribeRefusals } from '../../queries/read-denials';
 import * as teamMutationsModule from '../../queries/teams';
 import { teamsKeys } from '../../queries/teams';
 import teamsRoutes from '../../routes/management/teams';
@@ -2760,6 +2761,69 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         expect(await screen.findByTestId('team-row-501')).toBeTruthy();
         expect(teamGets).toBe(3);
         expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+      },
+    );
+
+    it.each([403, 404])(
+      'hộp sửa đang mở: khóa khác nhận %i thì hộp còn nguyên; danh sách đã mở hộp nhận mã đó sau khi đổi lọc thì hộp đóng',
+      async (status) => {
+        const team = makeTeam();
+        const denial = createDeferred<TeamDto[]>();
+        let isHeld = false;
+        const teamGets: unknown[] = [];
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+          if (method === 'GET' && reqPath === '/me/preferences') {
+            return Promise.resolve(DEFAULT_PREF);
+          }
+          if (method === 'GET' && reqPath === '/stations') {
+            return Promise.resolve([STATION_A, STATION_B]);
+          }
+          if (method === 'GET' && reqPath === '/teams/candidates') {
+            return Promise.resolve(CANDIDATES_A);
+          }
+          if (method === 'GET' && reqPath === '/teams') {
+            const stationId = opts?.query?.['station_id'];
+            teamGets.push(stationId);
+            return isHeld && stationId === undefined ? denial.promise : Promise.resolve([team]);
+          }
+          return Promise.reject(new Error('Unexpected team request'));
+        });
+        const session = createFakeSession({
+          me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+        fireEvent.click(await screen.findByRole('button', { name: 'Sửa nhóm Nhóm Bảo Trì A1' }));
+        await screen.findByRole('dialog');
+        const refusal = new ApiRequestError(status, 'FORBIDDEN', 'denied');
+        const heard = vi.fn();
+        onTestFinished(subscribeRefusals(qc, heard));
+
+        await act(async () => {
+          await qc
+            .fetchQuery({ queryKey: ['khóa khác'], queryFn: () => Promise.reject(refusal) })
+            .catch(() => undefined);
+        });
+        expect(heard).toHaveBeenCalledTimes(1);
+        expect(screen.queryAllByRole('dialog').length).toBe(1);
+
+        isHeld = true;
+        act(() => {
+          void qc.refetchQueries({ queryKey: teamsKeys.listTeams(3), exact: true });
+        });
+        selectMantineOption(
+          screen.getByRole('combobox', { name: /Lọc theo trạm/, hidden: true }),
+          'Trạm Con A',
+        );
+        await waitFor(() => expect(teamGets).toEqual([undefined, undefined, STATION_A.id]));
+        expect(screen.queryAllByRole('dialog').length).toBe(1);
+        await act(async () => {
+          denial.reject(refusal);
+          await Promise.resolve();
+        });
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(heard).toHaveBeenCalledTimes(2);
+        expect(teamGets).toEqual([undefined, undefined, STATION_A.id]);
       },
     );
 
