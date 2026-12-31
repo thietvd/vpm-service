@@ -280,6 +280,54 @@ describe('EquipmentDetailPage: liên hệ và quyền', () => {
     );
   });
 
+  it('T376-113: khối liên hệ hiện công việc phụ trách và điện thoại văn phòng đúng cột, đúng người', async () => {
+    await openPage({
+      details: [
+        makeEquipmentDetail({
+          contacts: [
+            makeContact({
+              id: 71,
+              name: 'Liên Hệ Bảy Mốt',
+              title: 'Chức danh 71',
+              duty: 'Phụ trách 71',
+              mobile_phone: '0900000711',
+              office_phone: '0900000712',
+              home_phone: '0900000713',
+              email: 'lien.he.71@example.com',
+            }),
+            makeContact({
+              id: 72,
+              name: 'Liên Hệ Bảy Hai',
+              title: 'Chức danh 72',
+              duty: 'Phụ trách 72',
+              mobile_phone: '0900000721',
+              office_phone: '0900000722',
+              home_phone: '0900000723',
+              email: 'lien.he.72@example.com',
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const headers = headersOf('contacts').split('|');
+    const rowOf = (id: number) =>
+      Array.from(
+        screen.getByTestId(`equipment-contact-${id}`).querySelectorAll('td'),
+        (item, index) => `${headers[index]}=${item.textContent}`,
+      ).join('|');
+    expectSafe(
+      rowOf(71) ===
+        'Tên liên hệ=Liên Hệ Bảy Mốt|Chức danh=Chức danh 71|Công việc phụ trách=Phụ trách 71|Di động=0900000711|Điện thoại văn phòng=0900000712|Email=lien.he.71@example.com',
+      'Dòng của người thứ nhất phải đúng từng cột',
+    );
+    expectSafe(
+      rowOf(72) ===
+        'Tên liên hệ=Liên Hệ Bảy Hai|Chức danh=Chức danh 72|Công việc phụ trách=Phụ trách 72|Di động=0900000721|Điện thoại văn phòng=0900000722|Email=lien.he.72@example.com',
+      'Dòng của người thứ hai phải đúng từng cột',
+    );
+  });
+
   it('13-6: tùy chọn cột của hai bảng không lẫn nhau, lưu bảng này giữ bảng kia', async () => {
     const { requests } = await openPage({
       details: [makeEquipmentDetail({ contacts: [contact] })],

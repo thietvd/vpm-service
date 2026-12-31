@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { PGlite } from '@electric-sql/pglite';
 import type { LoggerService } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { createAdminUser } from '../../src/cli/create-admin.js';
@@ -10,6 +10,7 @@ import type { Db } from '../../src/db/client.js';
 import * as schema from '../../src/db/schema.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { equipmentModules } from '../../src/modules/m3-equipment/schema.js';
 import {
   createEmailSeeder,
   type EmailSeeder,
@@ -46,6 +47,7 @@ type IpcExcelResponse =
 type IpcRequest =
   | IpcExcelRequest
   | ({ id: number; type: 'seedEmails' } & SeedEmailsInput)
+  | { id: number; type: 'setModuleParents'; modules: { id: number; parent_id: number }[] }
   | {
       id: number;
       type: 'reset';
@@ -263,11 +265,35 @@ async function handleMessage(msg: IpcRequest): Promise<void> {
       }
       try {
         currentSeeder ??= await createEmailSeeder(currentApp);
-        const { files, equipment } = msg;
-        const seeded = await currentSeeder.seed({ files, equipment });
+        const { files, equipment, received_at, template } = msg;
+        const seeded = await currentSeeder.seed({ files, equipment, received_at, template });
         sendIpc({ id: msg.id, type: 'seededEmails', ...seeded });
       } catch {
         sendIpc({ id: msg.id, type: 'error', message: 'seedEmails failed' });
+      }
+      return;
+    }
+
+    // Chưa API nào tạo được module con: nhập Excel chỉ tạo một tầng.
+    case 'setModuleParents': {
+      if (!currentApp) {
+        sendIpc({ id: msg.id, type: 'error', message: 'No active TestApp instance' });
+        return;
+      }
+      try {
+        for (const { id, parent_id } of msg.modules) {
+          const updated = await currentApp.db
+            .update(equipmentModules)
+            .set({ parent_id })
+            .where(eq(equipmentModules.id, id))
+            .returning({ id: equipmentModules.id });
+          if (updated.length !== 1) {
+            throw new Error('MODULE_NOT_FOUND');
+          }
+        }
+        sendIpc({ id: msg.id, type: 'ok' });
+      } catch {
+        sendIpc({ id: msg.id, type: 'error', message: 'setModuleParents failed' });
       }
       return;
     }

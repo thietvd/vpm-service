@@ -22,17 +22,25 @@ import {
   saveAndClose,
 } from './customers.fixture';
 import {
+  createEquipmentWith,
+  expectFacts,
   getEquipmentViaApi,
+  getModulesViaApi,
+  importModuleFieldsViaApi,
   importPricesViaExcel,
+  type ModuleFields,
   openEquipmentDetail,
   putBodyOfEquipment,
   putContactsViaApi,
   putEquipmentViaApi,
+  readPanelFacts,
+  readRowFacts,
 } from './equipment-detail.fixture';
 import {
   afterEquipmentList,
   createEquipmentViaApi,
   createReadyUser,
+  importModulesViaApi,
   listParams,
   openEquipmentPage,
   readEquipmentRowIds,
@@ -93,6 +101,10 @@ const button = (scope: PwPage | PwLocator, name: string) =>
 const row = (page: PwPage, id: number) => page.getByTestId(`equipment-row-${id}`);
 const idsOf = (items: readonly { id: number }[]) => items.map(({ id }) => id);
 const heading = (page: PwPage) => page.getByRole('heading', { level: 1 });
+
+/** Cách màn hiện ngày và giờ. API trả giờ `+07:00`, nên không phải đổi múi giờ. */
+const vnDate = (ymd: string) => ymd.split('-').reverse().join('/');
+const vnDateTime = (iso: string) => `${vnDate(iso.slice(0, 10))} ${iso.slice(11, 16)}`;
 
 /** Hàm gốc đưa mã khách vào câu lỗi, nên bọc lại như `createCustomer`. */
 const createContact = (
@@ -1466,6 +1478,387 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     });
     await pageA.close();
     await pageB.close();
+  });
+
+  test('T376-111: khối cơ bản hiện đúng từng ô của bản ghi API, mỗi ô một giá trị khác nhau', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const branch = await createBranch(apiCall, adminSession, customer.id, `Nhánh ${suffix}`);
+    const slaName = `Mức SLA ${suffix}`;
+    const slaId = await createSlaLevel(apiCall, adminSession, slaName);
+    const sent = {
+      serial_no: `SN-A-${suffix}`,
+      terminal_no: `TM-A-${suffix}`,
+      equipment_type: 'I60XL',
+      customer_id: customer.id,
+      branch_id: branch.id,
+      station_id: tree.level2.id,
+      equipment_status: 'SUSPENDED_SERVICE',
+      service_status: 'IN_SERVICE',
+      sla_level_id: slaId,
+      contract_no: `HD-A-${suffix}`,
+      model: 'Model máy A',
+      manufacturer: 'Hãng sản xuất A',
+      distributor: 'Nhà phân phối A',
+      software_version: 'PM 1.1',
+      firmware_version: 'FW 2.2',
+      os: 'WIN_10',
+      os_version: 'Bản 22H2',
+      note: 'Ghi chú máy A',
+    };
+    const main = await createEquipmentWith(apiCall, adminSession, sent);
+    // Máy thứ hai khác ở mọi ô, để hiện nhầm máy thì ca đỏ.
+    const otherCustomer = await createCustomer(apiCall, adminSession, `Khách khác ${suffix}`);
+    const other = await createEquipmentWith(apiCall, adminSession, {
+      serial_no: `SN-B-${suffix}`,
+      terminal_no: `TM-B-${suffix}`,
+      equipment_type: 'CM200',
+      customer_id: otherCustomer.id,
+      station_id: tree.otherRoot.id,
+      equipment_status: 'IN_USE',
+      service_status: 'OUT_OF_SERVICE',
+      sla_level_id: (await readSlaLevels(apiCall, adminSession))[0].id,
+      contract_no: `HD-B-${suffix}`,
+      model: 'Model máy B',
+      manufacturer: 'Hãng sản xuất B',
+      distributor: 'Nhà phân phối B',
+      software_version: 'PM 3.3',
+      firmware_version: 'FW 4.4',
+      os: 'WIN_7',
+      os_version: 'Bản SP1',
+      note: 'Ghi chú máy B',
+    });
+    await importModulesViaApi(apiCall, adminSession, [
+      main.serial_no,
+      other.serial_no,
+      main.serial_no,
+      main.serial_no,
+    ]);
+
+    const dto = await getEquipmentViaApi(apiCall, adminSession, main.id);
+    expectSafe(
+      Object.entries(sent).every(([field, value]) => dto[field as keyof typeof sent] === value),
+      'API phải trả đúng từng giá trị đã gửi',
+    );
+    expectSafe(
+      dto.equipment_line === 'VTM' &&
+        dto.customer.name === customer.name &&
+        dto.branch?.name === branch.name &&
+        dto.station.name === tree.level2.name &&
+        dto.sla_level?.name === slaName &&
+        dto.module_count === 3 &&
+        !dto.has_bios_password,
+      'API phải trả đúng tên khách, chi nhánh, trạm, mức SLA, dòng máy và số module',
+    );
+
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openEquipmentDetail(page, main.id));
+    await expectFacts(
+      () => readPanelFacts(page.getByTestId('equipment-basic')),
+      [
+        ['Số S/N', dto.serial_no],
+        ['Terminal No.', `TM-A-${suffix}`],
+        ['Loại máy', 'I60XL'],
+        ['Dòng máy', 'VTM'],
+        ['Model', 'Model máy A'],
+        ['Hãng sản xuất', 'Hãng sản xuất A'],
+        ['Nhà phân phối', 'Nhà phân phối A'],
+        ['Khách hàng', customer.name],
+        ['Chi nhánh', branch.name],
+        ['Trạm', tree.level2.name],
+        ['Trạng thái thiết bị', 'Tạm ngừng dịch vụ'],
+        ['Trạng thái dịch vụ', 'Đang phục vụ'],
+        ['Mức SLA', slaName],
+        ['Số hợp đồng', `HD-A-${suffix}`],
+        ['Phiên bản phần mềm', 'PM 1.1'],
+        ['Phiên bản firmware', 'FW 2.2'],
+        ['Hệ điều hành', 'Windows 10'],
+        ['Phiên bản hệ điều hành', 'Bản 22H2'],
+        ['Số module', '3'],
+        ['Ghi chú', 'Ghi chú máy A'],
+        ['Cập nhật lúc', vnDateTime(dto.updated_at)],
+        ['Mật khẩu BIOS', 'Chưa đặt'],
+      ],
+      'Khối cơ bản',
+    );
+    await page.close();
+  });
+
+  test('T376-112: khối lắp đặt hiện đúng năm ngày khác nhau và thời hạn bảo hành của bản ghi API', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const seed = { customer_id: customer.id, station_id: tree.level1.id, equipment_type: 'CM200' };
+    // Ngày nào cũng quá 12, để đảo ngày với tháng thì ca đỏ.
+    const sent = {
+      manufacture_date: '2025-01-21',
+      ship_date: '2025-02-22',
+      install_date: '2025-03-23',
+      service_date: '2025-04-24',
+      relocation_date: '2025-05-25',
+      warranty_start: '2025-06-26',
+      warranty_end: '2027-07-27',
+    };
+    const main = await createEquipmentWith(apiCall, adminSession, {
+      ...seed,
+      ...sent,
+      serial_no: `SN-A-${suffix}`,
+    });
+    await createEquipmentWith(apiCall, adminSession, {
+      ...seed,
+      serial_no: `SN-B-${suffix}`,
+      manufacture_date: '2024-01-13',
+      ship_date: '2024-02-14',
+      install_date: '2024-03-15',
+      service_date: '2024-04-16',
+      relocation_date: '2024-05-17',
+      warranty_start: '2024-06-18',
+      warranty_end: '2026-07-19',
+    });
+    const dto = await getEquipmentViaApi(apiCall, adminSession, main.id);
+    expectSafe(
+      Object.entries(sent).every(([field, value]) => dto[field as keyof typeof sent] === value),
+      'API phải trả đúng từng ngày đã gửi',
+    );
+
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openEquipmentDetail(page, main.id));
+    await expectFacts(
+      () => readPanelFacts(page.getByTestId('equipment-install')),
+      [
+        ['Ngày lắp đặt', '23/03/2025'],
+        ['Ngày bắt đầu dịch vụ', '24/04/2025'],
+        ['Ngày di dời', '25/05/2025'],
+        ['Ngày sản xuất', '21/01/2025'],
+        ['Ngày xuất hàng', '22/02/2025'],
+        ['Bảo hành', '26/06/2025 – 27/07/2027'],
+      ],
+      'Khối lắp đặt',
+    );
+    await page.close();
+  });
+
+  test('T376-114: khối liên hệ hiện đúng năm cột của từng người theo bản ghi API', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const inputs = [1, 2, 3].map((number) => ({
+      name: `Liên hệ ${number} ${suffix}`,
+      gender: 'MALE',
+      title: `Chức danh ${number}`,
+      duty: `Phụ trách ${number}`,
+      mobile_phone: `09000007${number}1`,
+      office_phone: `09000007${number}2`,
+      home_phone: `09000007${number}3`,
+      email: `lien.he.${number}@example.com`,
+    }));
+    const contacts: ContactDto[] = [];
+    for (const data of inputs) {
+      const res = await apiCall(adminSession, 'POST', `/customers/${customer.id}/contacts`, {
+        data,
+      });
+      expect(res.status(), 'POST /customers/:id/contacts phải trả 201').toBe(201);
+      contacts.push(await readJson<ContactDto>(res, 'POST /customers/:id/contacts'));
+    }
+    const [first, second, unlinked] = contacts as [ContactDto, ContactDto, ContactDto];
+    const { id } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      station_id: tree.level1.id,
+    });
+    await putContactsViaApi(apiCall, adminSession, id, {
+      contact_ids: [first.id, second.id],
+      base_contact_ids: [],
+    });
+    const linked = (await getEquipmentViaApi(apiCall, adminSession, id)).contacts;
+    expectExactIdSet(idsOf(linked), [first.id, second.id], 'Liên hệ của máy ở API');
+    expectSafe(
+      [first, second].every(({ id: contactId }, index) => {
+        const saved = linked.find((item) => item.id === contactId);
+        const input = inputs[index]!;
+        return Object.entries(input).every(
+          ([field, value]) => saved?.[field as keyof typeof input] === value,
+        );
+      }),
+      'API phải trả đúng từng trường của hai liên hệ',
+    );
+
+    const page = await adminSession.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withLiveServers(() => openEquipmentDetail(page, id));
+    const panel = page.getByTestId('equipment-contacts');
+    await expectCount(panel.locator('[data-testid^="equipment-contact-"]'), 2, 'Dòng liên hệ');
+    await expectCount(
+      panel.getByTestId(`equipment-contact-${unlinked.id}`),
+      0,
+      'Liên hệ chưa gắn vào máy',
+    );
+    for (const [contact, number] of [
+      [first, 1],
+      [second, 2],
+    ] as const) {
+      await expectFacts(
+        () => readRowFacts(panel, `equipment-contact-${contact.id}`),
+        [
+          ['Tên liên hệ', `Liên hệ ${number} ${suffix}`],
+          ['Chức danh', `Chức danh ${number}`],
+          ['Công việc phụ trách', `Phụ trách ${number}`],
+          ['Di động', `09000007${number}1`],
+          ['Điện thoại văn phòng', `09000007${number}2`],
+          ['Email', `lien.he.${number}@example.com`],
+        ],
+        `Dòng liên hệ ${number}`,
+      );
+    }
+    await page.close();
+  });
+
+  test('T376-115: cây module thật ba tầng hai nhánh hiện đúng cha con và từng trường của từng nút', async ({
+    adminSession,
+    apiCall,
+    setModuleParents,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const seed = { customer_id: customer.id, station_id: tree.level1.id };
+    const main = await createEquipmentViaApi(apiCall, adminSession, {
+      ...seed,
+      serial_no: `SN-A-${suffix}`,
+    });
+    const other = await createEquipmentViaApi(apiCall, adminSession, {
+      ...seed,
+      serial_no: `SN-B-${suffix}`,
+    });
+    const fieldsOf = (code: string, number: number): ModuleFields => ({
+      sparepart_code: code,
+      description: `Mô tả ${number}`,
+      brand: `Hãng ${number}`,
+      model_type: `Kiểu ${number}`,
+      serial_no: `SN-MD-${number}`,
+      factory_serial_no: `NM-MD-${number}`,
+      hardware_version: `PC ${number}.1`,
+      software_version: `PM ${number}.2`,
+      made_date: `2025-0${number}-21`,
+      warranty_start: `2025-0${number}-22`,
+      warranty_end: `2027-0${number}-23`,
+    });
+    // Thứ tự dòng không theo tầng, để dựng cây theo thứ tự dòng thì ca đỏ.
+    const codes = ['CON-1-1', 'NHANH-2', 'GOC-1', 'GOC-2', 'CON-2-1', 'NHANH-1'];
+    const fieldsByCode = new Map(codes.map((code, index) => [code, fieldsOf(code, index + 1)]));
+    await importModuleFieldsViaApi(apiCall, adminSession, [
+      ...[...fieldsByCode.values()].map((fields) => ({
+        equipment_serial_no: main.serial_no,
+        fields,
+      })),
+      { equipment_serial_no: other.serial_no, fields: fieldsOf('MAY-KHAC', 7) },
+    ]);
+    const flat = await getModulesViaApi(apiCall, adminSession, main.id);
+    const idOf = (code: string): number => {
+      const found = flat.find(({ sparepart_code }) => sparepart_code === code);
+      expectSafe(found !== undefined, 'Module vừa nhập phải có ở API');
+      return found!.id;
+    };
+    await setModuleParents(
+      [
+        ['NHANH-1', 'GOC-1'],
+        ['NHANH-2', 'GOC-1'],
+        ['CON-1-1', 'NHANH-1'],
+        ['CON-2-1', 'NHANH-2'],
+      ].map(([child, parent]) => ({ id: idOf(child!), parent_id: idOf(parent!) })),
+    );
+
+    const roots = await getModulesViaApi(apiCall, adminSession, main.id);
+    type Shape = [code: string, children: Shape[]];
+    const shapeOf = (nodes: readonly EquipmentModuleNodeDto[]): Shape[] =>
+      nodes.map(({ sparepart_code, children }) => [sparepart_code, shapeOf(children)]);
+    const expectedShape: Shape[] = [
+      [
+        'GOC-1',
+        [
+          ['NHANH-2', [['CON-2-1', []]]],
+          ['NHANH-1', [['CON-1-1', []]]],
+        ],
+      ],
+      ['GOC-2', []],
+    ];
+    expectSafe(
+      JSON.stringify(shapeOf(roots)) === JSON.stringify(expectedShape),
+      'API phải trả đúng cây ba tầng hai nhánh',
+    );
+    const nodes: { node: EquipmentModuleNodeDto; parent: number | null }[] = [];
+    const collect = (items: readonly EquipmentModuleNodeDto[], parent: number | null): void => {
+      for (const node of items) {
+        nodes.push({ node, parent });
+        collect(node.children, node.id);
+      }
+    };
+    collect(roots, null);
+    expectSafe(
+      nodes.every(
+        ({ node, parent }) =>
+          node.parent_id === parent &&
+          Object.entries(fieldsByCode.get(node.sparepart_code) ?? { sparepart_code: '' }).every(
+            ([field, value]) => node[field as keyof ModuleFields] === value,
+          ),
+      ),
+      'API phải trả đúng cha và từng trường của từng module',
+    );
+
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openEquipmentDetail(page, main.id));
+    const panel = page.getByTestId('equipment-modules');
+    const wanted = JSON.stringify(nodes.map(({ node, parent }) => [node.id, parent]));
+    await expectEventually(async () => {
+      const shown = await panel.locator('[data-module-id]').evaluateAll((items) =>
+        items.map((item) => {
+          const parent = item.parentElement?.closest('[data-module-id]');
+          return [
+            Number(item.getAttribute('data-module-id')),
+            parent ? Number(parent.getAttribute('data-module-id')) : null,
+          ];
+        }),
+      );
+      return JSON.stringify(shown) === wanted;
+    }, 'Cây module trên màn phải đúng cha con và thứ tự của API');
+    for (const { node } of nodes) {
+      const fields = fieldsByCode.get(node.sparepart_code)!;
+      await expectFacts(
+        () => readPanelFacts(panel.locator(`[data-module-id="${node.id}"]`)),
+        [
+          ['Mã linh kiện', fields.sparepart_code],
+          ['Mô tả', fields.description],
+          ['Hãng', fields.brand],
+          ['Kiểu', fields.model_type],
+          ['Số S/N', fields.serial_no],
+          ['S/N nhà máy', fields.factory_serial_no],
+          ['Phiên bản phần cứng', fields.hardware_version],
+          ['Phiên bản phần mềm', fields.software_version],
+          ['Ngày sản xuất', vnDate(fields.made_date)],
+          ['Bảo hành', `${vnDate(fields.warranty_start)} – ${vnDate(fields.warranty_end)}`],
+        ],
+        `Module ${node.sparepart_code}`,
+      );
+    }
+    await page.close();
   });
 
   test('13-E12 [Bố cục]: trang, hai hộp và hộp BIOS ở bốn khổ, vi và en, cây module năm tầng', async ({

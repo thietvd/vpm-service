@@ -577,6 +577,13 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       const afterInsertPid = Promise.withResolvers<number>();
       const triggerRollback = Promise.withResolvers<void>();
 
+      const actorVersion = await versionOf(testApp.db, 'user', actor.id);
+      let revokeDone = false;
+      let writePromise: Promise<request.Response> | null = null;
+      let revokePromise: Promise<request.Response> | null = null;
+      let revokerWaiterPromise: Promise<{ pid: number; observedAt: number } | null> | null = null;
+
+      // Nothing may fail between this and `try`, whose `finally` puts the real method back.
       const spy = vi.spyOn(auditService, 'write').mockImplementationOnce(async (tx) => {
         try {
           const pid = await getBackendPid(tx);
@@ -588,12 +595,6 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         }
         throw new Error('Simulated post-insert rollback failure');
       });
-
-      const actorVersion = await versionOf(testApp.db, 'user', actor.id);
-      let revokeDone = false;
-      let writePromise: Promise<request.Response> | null = null;
-      let revokePromise: Promise<request.Response> | null = null;
-      let revokerWaiterPromise: Promise<{ pid: number; observedAt: number } | null> | null = null;
 
       try {
         writePromise = Promise.resolve()

@@ -385,6 +385,118 @@ test.describe('Real API E2E — EM-03 Kiểm tra đọc thư', () => {
     }
   });
 
+  test('T376-116: cả hai thư sai tháp, một thư sai thêm máy — máy chủ lưu đúng từng trường, tổng hợp trên màn khớp API', async ({
+    browser,
+    adminSession,
+    apiCall,
+    loginSession,
+    seedEmails,
+    withLiveServers,
+  }) => {
+    const { ids, period, sessions } = await setupCrsReviews({
+      browser,
+      adminSession,
+      apiCall,
+      loginSession,
+      seedEmails,
+    });
+    const session = sessions[0]!;
+    try {
+      const page = await session.context.newPage();
+      await page.setViewportSize(DESKTOP);
+      await withLiveServers(() => openReviewsForPeriod(page, period));
+      await expectCount(page.locator('[data-testid^="review-card-"]'), 2, 'Hai thư CRS chưa kiểm');
+
+      const [bothWrongId, towerWrongId] = ids as [number, number];
+      const reviewMail = async (id: number, wrongFields: readonly ReviewField[], left: number) => {
+        const card = page.getByTestId(`review-card-${id}`);
+        await clickSafely(
+          card.getByRole('button', { name: 'Đánh dấu đúng hết' }),
+          'Đánh dấu đúng hết',
+        );
+        for (const field of wrongFields) {
+          await clickSafely(
+            page.getByTestId(`review-field-${id}-${field}`).getByRole('radio', { name: 'Sai' }),
+            `Chọn Sai cho trường ${field}`,
+          );
+        }
+        await clickSafely(card.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
+        await waitForTabSettled(page, 'TODO', left);
+      };
+      await reviewMail(bothWrongId, ['equipment', 'tower'], 1);
+      await reviewMail(towerWrongId, ['tower'], 0);
+
+      // Read back every answer: one swapped or forced field must not hide behind the totals.
+      const done = await listReviewsViaApi(apiCall, session, period, 'DONE', 1);
+      expectExactIdSet(
+        done.items.map(({ email }) => email.id),
+        ids,
+        'Tập thư đã kiểm',
+      );
+      const sameAnswers = (id: number, expected: Record<ReviewField, boolean>): boolean => {
+        const saved = done.items.find(({ email }) => email.id === id)?.review?.correct;
+        return (
+          saved !== undefined &&
+          Object.keys(saved).length === 7 &&
+          EXPECTED_SUMMARY_FIELDS.every(({ field }) => saved[field] === expected[field])
+        );
+      };
+      expectSafe(
+        sameAnswers(bothWrongId, {
+          reference_no: true,
+          equipment: false,
+          fault_start_time: true,
+          fault_description: true,
+          tower: false,
+          contact: true,
+          lifecycle: true,
+        }),
+        'Thư sai máy và tháp phải được lưu đúng cả bảy trường',
+      );
+      expectSafe(
+        sameAnswers(towerWrongId, {
+          reference_no: true,
+          equipment: true,
+          fault_start_time: true,
+          fault_description: true,
+          tower: false,
+          contact: true,
+          lifecycle: true,
+        }),
+        'Thư chỉ sai tháp phải được lưu đúng cả bảy trường',
+      );
+
+      const summary = await summaryViaApi(apiCall, session, period);
+      const shown: readonly [ReviewField, number, number, string, string][] = [
+        ['reference_no', 2, 0, '100,0%', '2/2 đúng'],
+        ['equipment', 1, 1, '50,0%', '1/2 đúng'],
+        ['fault_start_time', 2, 0, '100,0%', '2/2 đúng'],
+        ['fault_description', 2, 0, '100,0%', '2/2 đúng'],
+        ['tower', 0, 2, '0,0%', '0/2 đúng'],
+        ['contact', 2, 0, '100,0%', '2/2 đúng'],
+        ['lifecycle', 2, 0, '100,0%', '2/2 đúng'],
+      ];
+      expect(
+        summary.fields.map(({ field, correct, wrong }) => [field, correct, wrong]),
+        'Tổng hợp của API theo từng trường',
+      ).toEqual(shown.map(([field, correct, wrong]) => [field, correct, wrong]));
+      for (const [field, , , rate, count] of shown) {
+        await expectText(
+          page.getByTestId(`review-summary-rate-${field}`),
+          rate,
+          `Tỷ lệ hiển thị của trường ${field}`,
+        );
+        await expectText(
+          page.getByTestId(`review-summary-count-${field}`),
+          count,
+          `Số đếm của trường ${field}`,
+        );
+      }
+    } finally {
+      await closeSafely(session.context);
+    }
+  });
+
   test('T05-11: hai phiên cùng kiểm một thư — người sau thấy cảnh báo, lựa chọn còn', async ({
     browser,
     adminSession,

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { EmailDetailDto, EmailSourceDto } from '@vpm/shared';
+import type { EmailDetailDto, EmailHealthDto, EmailSourceDto } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -94,5 +94,71 @@ describe('createEmailSeeder', { timeout: 60_000 }, () => {
       }
     });
     expectSafe(message === 'SAMPLE_MAIL_NOT_FOUND', 'not the fixed message');
+  });
+});
+
+/** The mails and numbers of `T376-117` in `email-health.spec.ts`. */
+describe('createEmailSeeder: time of receipt and template', { timeout: 60_000 }, () => {
+  let testApp: TestApp;
+  let seeder: EmailSeeder;
+  let admin: LoggedInTestUser;
+
+  beforeAll(async () => {
+    testApp = await createTestApp();
+    seeder = await createEmailSeeder(testApp);
+    admin = await createAndLoginUser(testApp.db, testApp.app.getHttpServer(), {
+      username: 'seed.admin',
+      roleCodes: ['ADMIN'],
+      all_stations: true,
+    });
+  }, 30_000);
+
+  afterAll(async () => {
+    await seeder?.close();
+    await testApp?.close();
+  });
+
+  it('counts each mail for the template that was named, and only the recent ones in the last day', async () => {
+    const received_at = new Date(Date.now() - 90 * 60_000).toISOString();
+    const other = 'tpbank-tms-2';
+    await seeder.seed({
+      files: [
+        'sample-001-vtm-arrived.eml',
+        'sample-012-vtm-arrived.eml',
+        'sample-014-vtm-arrived.eml',
+        'sample-006-device-no-table.eml',
+      ],
+      equipment: [],
+      received_at,
+    });
+    await seeder.seed({ files: ['sample-003-vtm-assigned.eml'], equipment: [] });
+    await seeder.seed({
+      files: [
+        'sample-017-vtm-pending-arrival.eml',
+        'sample-019-vtm-pending-arrival.eml',
+        'sample-024-cdm-arrived.eml',
+        'sample-002-vtm-assigned.eml',
+        'sample-052-device-no-table.eml',
+      ],
+      equipment: [],
+      received_at,
+      template: other,
+    });
+    await seeder.seed({ files: ['sample-004-vtm-assigned.eml'], equipment: [], template: other });
+    // No name is the first template again.
+    await seeder.seed({ files: [], equipment: [] });
+    await seeder.seed({ files: ['sample-007-vtm-assigned.eml'], equipment: [], received_at });
+
+    const res = await awaitSensitiveRequest(
+      'GET the health of the mailbox',
+      request(testApp.app.getHttpServer()).get('/api/v1/emails/health').set('Cookie', admin.cookie),
+    );
+    expect(res.status).toBe(200);
+    const { queue, last_24h, templates } = res.body as EmailHealthDto;
+    expect(templates.map((row) => [row.processed_24h, row.queued_24h])).toEqual([
+      [5, 2],
+      [5, 2],
+    ]);
+    expect([last_24h.received, last_24h.skipped, queue.waiting]).toEqual([10, 0, 6]);
   });
 });

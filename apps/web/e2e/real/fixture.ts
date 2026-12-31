@@ -86,11 +86,18 @@ export type ExcelCell = string | number | boolean | Date | null;
 export interface SeedEmailsInput {
   files: string[];
   equipment: { terminal_no: string; station_id: number }[];
+  /** Giờ nhận (ISO) thay cho giờ trong tệp, để có thư trong 24 giờ gần nhất. */
+  received_at?: string;
+  /** Mã mẫu đọc các thư này, lần đầu dùng thì tạo. Bỏ trống là `tpbank-tms`. */
+  template?: string;
 }
 export interface SeedEmailsResult {
   customer_id: number;
   emails: { file: string; id: number }[];
 }
+
+/** Đặt cha cho module đã có của cùng một máy. */
+export type ModuleParent = { id: number; parent_id: number };
 
 type ServerIpcMessage =
   | { type: 'booted' }
@@ -114,6 +121,7 @@ interface RealApiController {
   makeWorkbook(rows: ExcelCell[][]): Promise<Buffer>;
   readWorkbook(file: Buffer): Promise<ExcelCell[][]>;
   seedEmails(input: SeedEmailsInput): Promise<SeedEmailsResult>;
+  setModuleParents(modules: ModuleParent[]): Promise<void>;
   shutdown(): Promise<void>;
   isExited(): boolean;
   onUnexpectedExit(cb: () => void): void;
@@ -160,6 +168,8 @@ interface RealTestFixtures {
   readWorkbook: (file: Buffer) => Promise<ExcelCell[][]>;
   /** Đưa thư mẫu qua bộ đọc thư thật. Gửi lại tệp đã có thì trả `id` cũ. */
   seedEmails: (input: SeedEmailsInput) => Promise<SeedEmailsResult>;
+  /** Ghi thẳng vào CSDL, vì chưa API nào tạo được module con. */
+  setModuleParents: (modules: ModuleParent[]) => Promise<void>;
 }
 
 function buildCleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
@@ -396,12 +406,29 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
       }
       return reply.rows;
     },
-    async seedEmails({ files, equipment }: SeedEmailsInput): Promise<SeedEmailsResult> {
-      const reply = await sendRequest({ type: 'seedEmails', files, equipment });
+    async seedEmails({
+      files,
+      equipment,
+      received_at,
+      template,
+    }: SeedEmailsInput): Promise<SeedEmailsResult> {
+      const reply = await sendRequest({
+        type: 'seedEmails',
+        files,
+        equipment,
+        received_at,
+        template,
+      });
       if (reply.type !== 'seededEmails') {
         throw new Error(`Unexpected web-server reply to seedEmails: ${reply.type}`);
       }
       return { customer_id: reply.customer_id, emails: reply.emails };
+    },
+    async setModuleParents(modules: ModuleParent[]): Promise<void> {
+      const reply = await sendRequest({ type: 'setModuleParents', modules });
+      if (reply.type !== 'ok') {
+        throw new Error(`Unexpected web-server reply to setModuleParents: ${reply.type}`);
+      }
     },
     async shutdown(): Promise<void> {
       if (child.connected && child.exitCode === null) {
@@ -1003,6 +1030,13 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
     await provide((input) => {
       _realServers.assertAlive();
       return _realServers.api.seedEmails(input);
+    });
+  },
+
+  setModuleParents: async ({ _realServers }, provide) => {
+    await provide((modules) => {
+      _realServers.assertAlive();
+      return _realServers.api.setModuleParents(modules);
     });
   },
 });

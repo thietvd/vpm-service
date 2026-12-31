@@ -2175,7 +2175,16 @@
       {
         "id": "FR-M5-09.manual-save-each-field",
         "text": "Lưu và đọc lại trực tiếp ở API từng trường riêng lẻ (đặc biệt `reference_no`, `fault_start_time`, `fault_description` và `tower` ở giá trị `false`, và tách riêng `equipment` với `lifecycle`) cùng tổng hợp `tower` trên giao diện (`T05-10`, Playwright chưa chạy cục bộ) để phát hiện lỗi ép `true` hoặc tráo trường",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-review-fields.e2e.test.ts",
+            "title": "T376-116: only %s is wrong: the row, the answer, the list and the summary keep every field"
+          },
+          {
+            "file": "apps/web/e2e/real/email-reviews.spec.ts",
+            "title": "T376-116: cả hai thư sai tháp, một thư sai thêm máy — máy chủ lưu đúng từng trường, tổng hợp trên màn khớp API"
+          }
+        ]
       },
       {
         "id": "FR-M5-09.manual-rate",
@@ -2967,7 +2976,12 @@
       {
         "id": "FR-M5-12.screen-e2e-distinct-queued",
         "text": "Ca E2E thật `EM-05` đặt `queued_24h` khác nhau giữa các mẫu và có thư trong 24 giờ ở phản hồi máy chủ thật",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/email-health.spec.ts",
+            "title": "T376-117: hai mẫu có thư trong 24 giờ, số vào hàng đợi khác nhau, màn hiện đúng số của máy chủ"
+          }
+        ]
       }
     ]
   },
