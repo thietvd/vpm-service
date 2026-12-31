@@ -6,7 +6,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { startTransition, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { apiError, settle } from '../../../test/helpers/customers';
@@ -283,7 +283,7 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
   });
 
   describe.each([403, 404])('nhận %i, thử lại và đổi khóa trong một nhịp', (status) => {
-    it.each(['trong sự kiện bấm', 'ngoài sự kiện'])(
+    it.each(['trong sự kiện bấm', 'ngoài sự kiện', 'trong startTransition'])(
       '%s: một GET cho khóa mới, 0 GET cho khóa cũ, quay lại khóa cũ thì đúng một GET',
       async (how) => {
         const { client, gets, names, useRead, wrapper } = setup();
@@ -316,6 +316,8 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
 
         if (how === 'trong sự kiện bấm') {
           fireEvent.click(screen.getByRole('button'));
+        } else if (how === 'trong startTransition') {
+          act(() => startTransition(() => go(KEY_B)));
         } else {
           await act(async () => {
             // Hết sự kiện bấm: React xếp cập nhật vào làn mặc định.

@@ -32,8 +32,8 @@ const cleanedDenials = new WeakSet<ApiRequestError>();
 export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): DeniedQueryHandle {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
-  // Không dùng useSyncExternalStore: nó dựng ngay ở làn đồng bộ, nên `retry()` rồi đổi khóa ngoài sự
-  // kiện bấm sẽ dựng xen giữa với khóa cũ đang bật và gửi thừa một GET.
+  // Không dùng useSyncExternalStore: nó luôn dựng ở làn đồng bộ, nên `retry()` rồi đổi khóa trong một
+  // transition sẽ dựng xen giữa với khóa cũ đang bật và gửi thừa một GET.
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const deniedError = readDenial(queryClient, keyHash);
   const rendered = useRef({ queryKey, deniedError });

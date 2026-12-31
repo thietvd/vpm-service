@@ -2,6 +2,7 @@ import { onlineManager, QueryClient, QueryObserver } from '@tanstack/react-query
 import { ApiRequestError } from '@vpm/api-client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { settle } from '../../test/helpers/customers';
+import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { allowReads, denyReads, readDenial, watchDenial } from './read-denials';
 
@@ -215,10 +216,14 @@ describe('read-denials', () => {
     });
 
     it('nơi cuối cùng rời đi khi khóa không bị từ chối: lượt đọc đang chạy không bị hủy', async () => {
-      const { client, options, finish } = open();
-      const reading = client.fetchQuery(options);
+      const { client, finish } = open();
+      const reply = createDeferred<string>();
+      const reading = client.fetchQuery({ queryKey: KEY, queryFn: () => reply.promise });
+      reading.catch(() => undefined);
       await finish('leave');
-      expect(await reading).toBe('bản 1');
+      expect(client.getQueryState(KEY)?.fetchStatus).toBe('fetching');
+      reply.resolve('bản mới');
+      expect(await reading).toBe('bản mới');
     });
   });
 });
