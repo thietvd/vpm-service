@@ -254,7 +254,10 @@ describe('canTransition and allowedTransitions properties (spec 5.5.1)', () => {
           }
           // Whole list: a missing, extra, unknown or repeated status all fail.
           const actual = [...allowed].sort();
-          if (actual.join() !== expected.sort().join()) expect(actual).toEqual(expected);
+          expected.sort();
+          const isSame =
+            actual.length === expected.length && actual.every((to, i) => to === expected[i]);
+          if (!isSame) expect(actual).toEqual(expected);
         }
       }),
       { seed: SEED, numRuns: NUM_RUNS },
