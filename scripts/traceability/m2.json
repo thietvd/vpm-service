@@ -4,7 +4,7 @@
     "conditions": [
       {
         "id": "FR-M2-01.create",
-        "text": "Tạo khách hàng đủ tên, tên khác, địa chỉ đăng ký, email, mức; đọc lại đúng từng trường, có nhật ký",
+        "text": "Tạo khách hàng: phản hồi POST đúng đủ tên, tên khác, địa chỉ đăng ký, email, mức; đọc lại GET đúng tên, tên khác, địa chỉ đăng ký, email; có nhật ký tên lúc tạo",
         "tests": [
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
@@ -15,6 +15,11 @@
             "title": "10-4: tạo có khoảng trắng và dấu nháy đơn đầu, sửa riêng mức giữ các ô khác, ngừng dùng rồi lọc thấy"
           }
         ]
+      },
+      {
+        "id": "FR-M2-01.create-level-audit-all",
+        "text": "Mức gửi lúc tạo khách hàng đọc lại đúng qua GET; nhật ký tạo có đủ dòng cho tên khác, địa chỉ đăng ký, email, mức",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-01.required",
@@ -33,21 +38,22 @@
       },
       {
         "id": "FR-M2-01.level",
-        "text": "Mức khách hàng lưu và đọc lại đúng VIP và Medium (kèm nhật ký đổi VIP → MEDIUM)",
+        "text": "Sửa mức sang VIP rồi đọc lại GET đúng VIP; sửa VIP sang MEDIUM thì phản hồi PUT là MEDIUM và nhật ký ghi VIP → MEDIUM",
         "tests": [
           {
-            "file": "apps/api/test/m2/customers.e2e.test.ts",
-            "title": "normalizes leading quotes/spaces on create, writes audit_log, and validates strict schema"
+            "file": "apps/web/e2e/real/customers.spec.ts",
+            "title": "10-4: tạo có khoảng trắng và dấu nháy đơn đầu, sửa riêng mức giữ các ô khác, ngừng dùng rồi lọc thấy"
           },
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
             "title": "updates customer and writes diff audit_log"
-          },
-          {
-            "file": "apps/web/e2e/real/customers.spec.ts",
-            "title": "10-4: tạo có khoảng trắng và dấu nháy đơn đầu, sửa riêng mức giữ các ô khác, ngừng dùng rồi lọc thấy"
           }
         ]
+      },
+      {
+        "id": "FR-M2-01.level-medium-readback",
+        "text": "Mức MEDIUM lưu xong đọc lại đúng qua GET",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-01.level-normal-invalid",
@@ -56,17 +62,26 @@
       },
       {
         "id": "FR-M2-01.edit",
-        "text": "Sửa một trường giữ nguyên trường khác, có nhật ký giá trị cũ, mới",
+        "text": "Sửa riêng mức giữ nguyên tên, tên khác, địa chỉ, email khi đọc lại; nhật ký ghi giá trị cũ và mới của mức; sửa riêng tên chỉ ghi đúng một dòng nhật ký, ở trường tên",
         "tests": [
+          {
+            "file": "apps/web/e2e/real/customers.spec.ts",
+            "title": "10-4: tạo có khoảng trắng và dấu nháy đơn đầu, sửa riêng mức giữ các ô khác, ngừng dùng rồi lọc thấy"
+          },
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
             "title": "updates customer and writes diff audit_log"
           },
           {
-            "file": "apps/web/e2e/real/customers.spec.ts",
-            "title": "10-4: tạo có khoảng trắng và dấu nháy đơn đầu, sửa riêng mức giữ các ô khác, ngừng dùng rồi lọc thấy"
+            "file": "apps/api/test/m2/record-version.e2e.test.ts",
+            "title": "V-A9: creating and editing $name never audits version"
           }
         ]
+      },
+      {
+        "id": "FR-M2-01.edit-other-fields",
+        "text": "Sửa riêng tên khác, địa chỉ đăng ký, email của khách hàng (mỗi trường một lần), đọc lại GET đúng giá trị mới và có nhật ký giá trị cũ, mới của trường đó",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-01.deactivate",
@@ -103,7 +118,7 @@
       },
       {
         "id": "FR-M2-01.permission",
-        "text": "Đọc cần customer.view, ghi cần customer.manage; thiếu quyền thì 403, dữ liệu không đổi. COORD chỉ xem, ENG không xem",
+        "text": "Đọc cần customer.view, ghi cần customer.manage; thiếu quyền thì 403, dữ liệu khách hàng không đổi. COORD chỉ xem, ENG không xem",
         "tests": [
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
@@ -111,11 +126,11 @@
           },
           {
             "file": "apps/api/test/contracts/route-policy.test.ts",
-            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+            "title": "the default roles have exactly their permissions, and with them their routes"
           },
           {
             "file": "apps/api/test/contracts/route-policy.test.ts",
-            "title": "the default roles have exactly their permissions, and with them their routes"
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
           },
           {
             "file": "apps/web/e2e/real/customers.spec.ts",
@@ -148,7 +163,7 @@
     "conditions": [
       {
         "id": "FR-M2-02.create-edit",
-        "text": "Tạo liên hệ đủ tám trường, đọc lại đúng cả tám trường, sửa tên giữ nguyên bảy trường kia; sửa SĐT/email có nhật ký tên, ba SĐT và email",
+        "text": "Tạo liên hệ đủ tám trường, đọc lại đúng cả tám; sửa tên giữ nguyên bảy trường kia; nhật ký có tên khi tạo và giá trị cũ, mới của ba số điện thoại và email khi sửa",
         "tests": [
           {
             "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
@@ -166,7 +181,7 @@
       },
       {
         "id": "FR-M2-02.edit-all-fields-audit",
-        "text": "Sửa riêng từng trường còn lại của liên hệ (giới tính, chức danh, công việc phụ trách, SĐT văn phòng/nhà, email), đọc lại đủ cả tám trường sau PUT và khẳng định nhật ký cũ/mới của từng trường",
+        "text": "Sửa riêng từng trường của liên hệ (tên, giới tính, chức danh, công việc phụ trách, số văn phòng, số nhà, email), đọc lại đủ tám trường sau PUT; nhật ký có đúng một dòng giá trị cũ, mới của trường đó",
         "gap": "#376"
       },
       {
@@ -186,23 +201,23 @@
       },
       {
         "id": "FR-M2-02.permission",
-        "text": "Đọc danh bạ cần customer.view, ghi cần contact.manage; CUSTOMER_SIGNER không đọc, không ghi được",
+        "text": "Đọc danh bạ cần customer.view, ghi cần contact.manage, thiếu thì 403; vai trò CUSTOMER_SIGNER không có hai quyền này và gọi đọc danh bạ bị 403",
         "tests": [
-          {
-            "file": "apps/api/test/m2/contacts.e2e.test.ts",
-            "title": "rejects missing mobile_phone and allows COORD to create/update contacts with audit_log"
-          },
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
             "title": "enforces customer permissions: COORD can read, COORD cannot create/update, ENG gets 403"
           },
           {
-            "file": "apps/api/test/contracts/route-policy.test.ts",
-            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+            "file": "apps/api/test/m2/contacts.e2e.test.ts",
+            "title": "rejects missing mobile_phone and allows COORD to create/update contacts with audit_log"
           },
           {
             "file": "apps/api/test/contracts/route-policy.test.ts",
             "title": "the default roles have exactly their permissions, and with them their routes"
+          },
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
           }
         ]
       },
@@ -302,6 +317,10 @@
         "tests": [
           {
             "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "every route is declared as the policy says, and none is missing"
+          },
+          {
+            "file": "apps/api/test/contracts/route-policy.test.ts",
             "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
           }
         ]
@@ -322,6 +341,14 @@
           {
             "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
             "title": "Fix 7: applies station scope inside SELECT ... FOR UPDATE on PUT /equipment/{id} and PUT /equipment/{id}/contacts"
+          },
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "13-E2 [Hồi quy]: người của trạm A có đủ quyền thì máy của trạm B trả 404 ở màn và mọi API"
+          },
+          {
+            "file": "apps/api/test/m3/record-version.e2e.test.ts",
+            "title": "13V-4: unknown and out-of-scope machines are 404 without current_version"
           }
         ]
       },
@@ -422,15 +449,11 @@
       },
       {
         "id": "FR-M2-05.branch",
-        "text": "Tên chi nhánh có khoảng trắng đầu cuối và dấu ' thừa ở đầu thì bản lưu đã sạch khi tạo",
+        "text": "Tên chi nhánh có khoảng trắng đầu cuối và dấu ' thừa ở đầu thì phản hồi khi tạo đã sạch",
         "tests": [
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
             "title": "validates and manages branches under a customer, including coordinates, type, and service helpers"
-          },
-          {
-            "file": "apps/api/test/m3/import-writer-verification.e2e.test.ts",
-            "title": "T284-07: quote-only name cells are treated as empty across equipment and contact imports (dry_run and real write)"
           }
         ]
       },
@@ -441,21 +464,22 @@
       },
       {
         "id": "FR-M2-05.contact",
-        "text": "Tên liên hệ có khoảng trắng đầu cuối và dấu ' thừa ở đầu thì bản lưu đã sạch khi tạo",
+        "text": "Tên liên hệ có khoảng trắng đầu cuối và dấu ' thừa ở đầu thì phản hồi khi tạo đã sạch",
         "tests": [
           {
             "file": "apps/api/test/m2/contacts.e2e.test.ts",
             "title": "rejects missing mobile_phone and allows COORD to create/update contacts with audit_log"
-          },
-          {
-            "file": "apps/api/test/m3/import-writer-verification.e2e.test.ts",
-            "title": "T284-07: quote-only name cells are treated as empty across equipment and contact imports (dry_run and real write)"
           }
         ]
       },
       {
         "id": "FR-M2-05.contact-edit",
         "text": "Tên liên hệ có khoảng trắng đầu cuối và dấu ' thừa ở đầu được làm sạch khi sửa (PUT /customers/:id/contacts/:contactId)",
+        "gap": "#376"
+      },
+      {
+        "id": "FR-M2-05.branch-contact-readback",
+        "text": "Tên chi nhánh, tên liên hệ có khoảng trắng và dấu ' thừa khi tạo thì đọc lại GET cũng đã sạch",
         "gap": "#376"
       }
     ]
@@ -469,29 +493,26 @@
     "conditions": [
       {
         "id": "FR-M2-07.create-edit",
-        "text": "Tạo chi nhánh đủ sáu trường (gồm địa chỉ, công ty CIT, loại, hai tọa độ) đọc lại đúng cả sáu trường; sửa tên giữ năm trường kia, sửa loại và tọa độ có nhật ký",
+        "text": "Tạo chi nhánh đủ sáu trường (tên, địa chỉ, công ty CIT, loại, hai tọa độ), đọc lại đúng cả sáu; sửa tên giữ năm trường kia; sửa loại thì đọc lại đúng, xóa loại ghi một dòng nhật ký ONSITE → trống",
         "tests": [
           {
             "file": "apps/api/test/m1/m1-evidence-audit.e2e.test.ts",
             "title": "EV-06: a deactivated $group code is refused for a new record but kept by an old $record"
           },
           {
-            "file": "apps/api/test/m2/customers.e2e.test.ts",
-            "title": "validates and manages branches under a customer, including coordinates, type, and service helpers"
+            "file": "apps/web/e2e/real/customers.spec.ts",
+            "title": "10-5: chi nhánh không loại, chọn loại, xóa loại, tọa độ 0, 0 và lỗi biên tại ô"
           },
           {
             "file": "apps/api/test/m2/customers.e2e.test.ts",
             "title": "D54: allows null/omitted branch.type on POST and PUT, rejects invalid type preserving old value"
-          },
-          {
-            "file": "apps/api/test/m2/record-version.e2e.test.ts",
-            "title": "V-A2: coordinates that round to the stored value leave the branch unchanged"
-          },
-          {
-            "file": "apps/web/e2e/real/customers.spec.ts",
-            "title": "10-5: chi nhánh không loại, chọn loại, xóa loại, tọa độ 0, 0 và lỗi biên tại ô"
           }
         ]
+      },
+      {
+        "id": "FR-M2-07.edit-coordinates-audit",
+        "text": "Sửa vĩ độ, kinh độ của chi nhánh qua PUT, đọc lại GET đúng giá trị mới và có nhật ký giá trị cũ, mới của từng tọa độ",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-07.edit-address-cit-audit",
@@ -505,23 +526,27 @@
       },
       {
         "id": "FR-M2-07.permission",
-        "text": "Đọc cần customer.view, tạo và sửa cần customer.manage; COORD chỉ xem",
+        "text": "Đọc cần customer.view, tạo và sửa cần customer.manage, thiếu thì 403; COORD chỉ xem, bị từ chối thì chi nhánh giữ nguyên; mất customer.manage giữa lúc tạo thì 403, không thêm chi nhánh, không ghi nhật ký",
         "tests": [
           {
-            "file": "apps/api/test/contracts/route-policy.test.ts",
-            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
+            "file": "apps/api/test/m2/customers.e2e.test.ts",
+            "title": "validates and manages branches under a customer, including coordinates, type, and service helpers"
           },
           {
             "file": "apps/api/test/contracts/route-policy.test.ts",
             "title": "the default roles have exactly their permissions, and with them their routes"
           },
           {
-            "file": "apps/api/test/m2/customers.e2e.test.ts",
-            "title": "validates and manages branches under a customer, including coordinates, type, and service helpers"
+            "file": "apps/api/test/contracts/route-policy.test.ts",
+            "title": "the guard refuses every permission but the needed ones, and takes each of them alone"
           },
           {
             "file": "apps/web/e2e/real/customers.spec.ts",
             "title": "10-1, 10-1b, 10-2 [Hồi quy]: COORD chỉ xem, 0 GET cấu hình, gọi thẳng API ghi thì 403; thiếu customer.view thì 0 GET"
+          },
+          {
+            "file": "apps/api/test/m2/writer-verification.e2e.test.ts",
+            "title": "revoke-first (role permission removed): POST /customers/:id/branches blocks on role lock, then rejects 403"
           }
         ]
       },
@@ -561,19 +586,15 @@
       },
       {
         "id": "FR-M2-07.coordinates",
-        "text": "Tọa độ 0 lưu được; vĩ độ vượt quá 90 bị từ chối",
+        "text": "Tọa độ 0 lưu được và đọc lại đúng 0; vĩ độ vượt quá 90 bị từ chối",
         "tests": [
-          {
-            "file": "apps/api/test/m2/customers.e2e.test.ts",
-            "title": "validates and manages branches under a customer, including coordinates, type, and service helpers"
-          },
-          {
-            "file": "apps/api/test/m2/record-version.e2e.test.ts",
-            "title": "V-A2: coordinates that round to the stored value leave the branch unchanged"
-          },
           {
             "file": "apps/web/e2e/real/customers.spec.ts",
             "title": "10-5: chi nhánh không loại, chọn loại, xóa loại, tọa độ 0, 0 và lỗi biên tại ô"
+          },
+          {
+            "file": "apps/api/test/m2/customers.e2e.test.ts",
+            "title": "validates and manages branches under a customer, including coordinates, type, and service helpers"
           }
         ]
       },
@@ -584,11 +605,15 @@
       },
       {
         "id": "FR-M2-07.equipment-fk",
-        "text": "Máy để trống chi nhánh được; chi nhánh của khách hàng khác bị từ chối",
+        "text": "Máy để trống chi nhánh được; chi nhánh của khách hàng khác bị từ chối khi tạo và khi sửa máy",
         "tests": [
           {
             "file": "apps/api/test/m3/equipment.e2e.test.ts",
             "title": "validates required fields, strict schema, references, catalog codes, and text normalization on POST"
+          },
+          {
+            "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+            "title": "handles nullable fields, blank branch_name on create/update, update preservation, single-pass normalize, and bios/price limits"
           },
           {
             "file": "apps/web/e2e/real/equipment-detail.spec.ts",
@@ -656,7 +681,7 @@
       },
       {
         "id": "FR-M2-08.events",
-        "text": "Khởi tạo đủ bảy cờ sự kiện đều tắt; bật được NEW, ASSIGN, ARRIVED, SOLVING, SOLVED, APPROVAL và tắt lại ASSIGN, đọc lại đúng qua GET",
+        "text": "Khởi tạo đủ bảy cờ sự kiện đều tắt; lưu rồi đọc lại GET đúng NEW, ARRIVED, SOLVING, SOLVED, APPROVAL đang bật và ASSIGN đã bật ở lần lưu trước thì tắt lại",
         "tests": [
           {
             "file": "apps/api/test/m2/customer-config.e2e.test.ts",
@@ -675,7 +700,7 @@
       },
       {
         "id": "FR-M2-08.review-rules",
-        "text": "Khởi tạo đúng hai quy tắc của D10; sửa được quy tắc qua API và đọc lại đúng; hàm đọc tx giữ nguyên danh sách rỗng khi bản ghi CSDL lưu []",
+        "text": "Khởi tạo đúng hai quy tắc của D10; sửa quy tắc qua API rồi đọc lại GET đúng; hàm đọc cấu hình trong giao dịch giữ nguyên danh sách rỗng khi CSDL lưu []",
         "tests": [
           {
             "file": "apps/api/test/m2/customer-config.e2e.test.ts",
@@ -735,17 +760,22 @@
       },
       {
         "id": "FR-M2-08.audit",
-        "text": "Lưu cấu hình tạo đủ dòng nhật ký cho bank_notify_config và d10_review_rules; người thiếu customer.manage thấy *** (vế cũ null giữ null); ADMIN thấy giá trị thật có chứa địa chỉ email đã lưu",
+        "text": "Sau lần lưu đầu và một lần sửa, nhật ký cấu hình có tổng bốn dòng, thuộc đúng hai trường bank_notify_config và d10_review_rules, đúng hai dòng có vế cũ trống; người thiếu customer.manage thấy *** (vế cũ trống vẫn trống); ADMIN thấy địa chỉ email cũ và mới của lần sửa; gửi lại y như cũ thì không ghi",
         "tests": [
-          {
-            "file": "apps/api/test/m2/customer-config.e2e.test.ts",
-            "title": "returns default config without signature_stage, enforces ADMIN-only access, validates strict schema, and masks audit for COORD"
-          },
           {
             "file": "apps/web/e2e/real/customer-contacts.spec.ts",
             "title": "10-7, 10-8: ADMIN lưu bộ mặc định, sửa cấu hình, tải lại đúng; nhật ký che theo quyền"
+          },
+          {
+            "file": "apps/api/test/m2/customer-config.e2e.test.ts",
+            "title": "returns default config without signature_stage, enforces ADMIN-only access, validates strict schema, and masks audit for COORD"
           }
         ]
+      },
+      {
+        "id": "FR-M2-08.audit-per-save",
+        "text": "Mỗi lần lưu cấu hình làm đổi cả hai trường thì ghi đúng hai dòng nhật ký, bank_notify_config một dòng và d10_review_rules một dòng, xét riêng lần tạo và riêng lần sửa",
+        "gap": "#376"
       },
       {
         "id": "FR-M2-08.audit-full-diff",
