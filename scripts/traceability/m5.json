@@ -1466,12 +1466,22 @@
       {
         "id": "FR-M5-05.steps-skip-match-others",
         "text": "`Arrived` (kể cả nhánh `GAN_CHO` và đứng độc lập `TMS_KHONG_KHOP`) và `Pending Arrival` không khớp được máy vẫn không vào hàng đợi tay; cả ba bước `Arrived`, `Pending Arrival`, `Close` không gọi bước khớp máy (`matchDevice`); và thư bước tra đúng chuỗi theo mã sự cố khi mã máy của thiết bị trong danh mục đã đổi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-steps-match.test.ts",
+            "title": "T376-91 Arrived, Pending Arrival and Close skip matchDevice, never queue on missing device, and follow reference_no after terminal rename"
+          }
+        ]
       },
       {
         "id": "FR-M5-05.steps-lookup-key",
         "text": "Thư bước (`Arrived`, `Pending Arrival`, `Close`) tra chuỗi theo đúng cặp `(customer_id, reference_no)`: cùng mã sự cố ở hai khách hàng không gắn nhầm chuỗi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-steps-match.test.ts",
+            "title": "T376-92 Arrived, Pending Arrival and Close look up chains by (customer_id, reference_no) across two customers with the same incident code"
+          }
+        ]
       }
     ]
   },
@@ -1491,7 +1501,12 @@
       {
         "id": "FR-M5-06.from-equipment-distinct-ids",
         "text": "Kiểm `parsed.enrich` khi `equipment_id`, `station_id`, `branch_id`, `sla_level_id` có giá trị khác nhau để phát hiện lỗi tráo nguồn ID",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-enrich-fields.test.ts",
+            "title": "T376-93 parsed.enrich keeps four pairwise distinct ids from equipment and distinct from the mail id"
+          }
+        ]
       },
       {
         "id": "FR-M5-06.from-equipment-customer",
@@ -1510,7 +1525,12 @@
       {
         "id": "FR-M5-06.from-equipment-conflict",
         "text": "`ATM NAME` trái với danh mục thì dòng máy vẫn theo danh mục",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-enrich-fields.test.ts",
+            "title": "T376-94 when ATM NAME conflicts with the catalogue, station, equipment_type and equipment_line follow the catalogue"
+          }
+        ]
       },
       {
         "id": "FR-M5-06.contact-first-phone",
@@ -1573,7 +1593,12 @@
       {
         "id": "FR-M5-06.contact-directory-mobile-first",
         "text": "Khi cùng một người trong danh bạ có cả số di động và số cơ quan (hoặc nhà riêng) hợp lệ thì ưu tiên lấy số di động trước",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-enrich-fields.test.ts",
+            "title": "T376-95 directory fallback picks mobile_phone before office_phone and home_phone for the same contact"
+          }
+        ]
       },
       {
         "id": "FR-M5-06.contact-last-ticket",
@@ -1645,7 +1670,12 @@
       {
         "id": "FR-M5-06.tower-lines-cdm-inferred",
         "text": "Suy luận tháp áp dụng cho CDM",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "packages/email-parser/test/tower-cdm.test.ts",
+            "title": "T376-96 infers tower via tower_v1 for CDM mails when Tower cell is empty or mixed text"
+          }
+        ]
       },
       {
         "id": "FR-M5-06.warning-flags",
@@ -1672,7 +1702,12 @@
       {
         "id": "FR-M5-06.warning-flags-each",
         "text": "`MAY_KHONG_CON_SU_DUNG`, `THIEU_MUC_SLA`, `THIEU_CHI_NHANH` mỗi cờ chỉ hiện khi đúng điều kiện của nó",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-enrich-fields.test.ts",
+            "title": "T376-97 MAY_KHONG_CON_SU_DUNG, THIEU_MUC_SLA and THIEU_CHI_NHANH each appear only when its own condition holds"
+          }
+        ]
       },
       {
         "id": "FR-M5-06.ticket-defaults",
@@ -1796,7 +1831,12 @@
       {
         "id": "FR-M5-07.late-assign-steps",
         "text": "Thư giao đến sau thư `Arrived` hoặc `Pending Arrival` thì các thư bước đó được gắn lại vào thư giao đầu",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-steps-match.test.ts",
+            "title": "T376-99 late assignment re-links earlier Arrived and Pending Arrival steps without touching steps of another incident"
+          }
+        ]
       },
       {
         "id": "FR-M5-07.order-independent",
@@ -1961,7 +2001,12 @@
       {
         "id": "FR-M5-08.off-then-on-api",
         "text": "Gọi API `POST /emails/templates/:id/reprocess` sau khi bật mẫu từ `OFF` sang `CHAY_THU` trên thư ở trạng thái `MOI`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-rerun-range.e2e.test.ts",
+            "title": "T376-100 turning a template from OFF to CHAY_THU via API then calling POST /emails/templates/:id/reprocess queues its MOI mails without touching another template"
+          }
+        ]
       },
       {
         "id": "FR-M5-08.rerun-off",
@@ -1994,7 +2039,12 @@
       {
         "id": "FR-M5-08.rerun-range-366",
         "text": "Biên khoảng ngày chạy lại theo mẫu: đúng 366 ngày được chấp nhận",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-rerun-range.e2e.test.ts",
+            "title": "T376-101 template reprocess accepts an exact 366-day range and rejects 367 days without changing any mail"
+          }
+        ]
       },
       {
         "id": "FR-M5-08.rerun-audit",
@@ -2148,7 +2198,12 @@
       {
         "id": "FR-M5-09.manual-rate-denominator",
         "text": "Tập trộn `DONE`, `TODO`, `STALE` trong cùng kỳ kiểm chứng mẫu số chỉ gồm `DONE`, phân biệt tỷ lệ riêng giữa `contact` với `lifecycle`, và khẳng định `rate = null` khi chỉ có bản kiểm `STALE`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-reviews-summary.e2e.test.ts",
+            "title": "T376-102 summary denominator counts only DONE, distinguishes contact from lifecycle, and returns null rate when only STALE exists"
+          }
+        ]
       },
       {
         "id": "FR-M5-09.manual-pass",
@@ -2167,7 +2222,12 @@
       {
         "id": "FR-M5-09.manual-pass-near-threshold",
         "text": "Mức sát dưới ngưỡng 97% (như 96,9%, không bị làm tròn lên thành đạt) ở API tổng hợp phải trả `meets_target: false`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-reviews-summary.e2e.test.ts",
+            "title": "T376-103 rate just below 97% (32/33 = 96.969%) returns meets_target=false while exact 97/100 returns meets_target=true"
+          }
+        ]
       },
       {
         "id": "FR-M5-09.manual-optional",
@@ -2208,7 +2268,12 @@
       {
         "id": "FR-M5-09.manual-exclude-steps",
         "text": "Loại `Arrived` khỏi số chưa kiểm (`unreviewed`); và loại `Close`, `Pending Arrival` khỏi danh sách cần kiểm, số chưa kiểm (`unreviewed`), `unmatched` và `unknown_line`",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-reviews-summary.e2e.test.ts",
+            "title": "T376-104 Arrived, Close and Pending Arrival are excluded from review list, unreviewed, unmatched and unknown_line"
+          }
+        ]
       },
       {
         "id": "FR-M5-09.manual-stale",
@@ -2227,7 +2292,12 @@
       {
         "id": "FR-M5-09.manual-stale-same-unchanged",
         "text": "Chạy lại ra kết quả y hệt thì đọc lại đủ `correct`, `note`, `version`, `reviewed_by`, `reviewed_at` của bản kiểm xác nhận không đổi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-reviews-summary.e2e.test.ts",
+            "title": "T376-105 reprocessing a mail with identical output leaves correct, note, version, reviewed_by and reviewed_at unchanged"
+          }
+        ]
       },
       {
         "id": "FR-M5-09.manual-conflict",
@@ -2303,7 +2373,12 @@
       {
         "id": "FR-M5-10.list-filters",
         "text": "Lọc hàng đợi `GET /emails/queue` theo từ khóa `q` độc lập với thứ tự chạy ca (gồm thư `HANG_DOI_TAY` không khớp trong cùng fixture, thử tiêu đề, người gửi, mã sự cố, mã máy)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-queue-guard.e2e.test.ts",
+            "title": "T376-106 GET /emails/queue filters q across subject, sender, reference_no and terminal_no while excluding non-queue mails"
+          }
+        ]
       },
       {
         "id": "FR-M5-10.edit",
@@ -2426,7 +2501,12 @@
       {
         "id": "FR-M5-10.state-not-allowed-others",
         "text": "Các trạng thái GĐ2 còn lại không được phép — sửa thư `MOI`, `LOI`, `BO_QUA` (có khách hàng); bỏ qua thư `MOI`, `LOI`; chạy lại thư `LOI`: trả `422 EMAIL_STATE_NOT_ALLOWED`, thư không đổi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-queue-guard.e2e.test.ts",
+            "title": "T376-107 disallowed GĐ2 action×state pairs return 422 EMAIL_STATE_NOT_ALLOWED with mail rows and audit log unchanged"
+          }
+        ]
       },
       {
         "id": "FR-M5-10.state-not-allowed-gd3",
@@ -2504,7 +2584,12 @@
       {
         "id": "FR-M5-10.stale-concurrent-snapshot",
         "text": "Khi hai người tranh chấp cùng phiên bản trên PostgreSQL thật, đọc lại đủ mọi cột dòng thư (gồm `manual_edit`, `ignored_note`, `version`) và nhật ký sau khi người thua nhận `409 STALE_VERSION` xác nhận giữ nguyên bản của người thắng",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-queue-guard.e2e.test.ts",
+            "title": "T376-108 two users racing with the same base_version produce one 200 and one 409 STALE_VERSION, keeping exact winner row columns and audit rows"
+          }
+        ]
       },
       {
         "id": "FR-M5-10.left-scope",
@@ -2579,12 +2664,22 @@
       {
         "id": "FR-M5-11.repeat-24h-negative-over",
         "text": "Biên âm vượt cửa sổ lặp (`-24 giờ - 1 giây`, thư sau có giờ lỗi sớm hơn thư trước quá 24 giờ) không được bật cờ lặp",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-resend-repeat.test.ts",
+            "title": "T376-109 repeat_24h includes exact -24h and excludes -24h - 1s"
+          }
+        ]
       },
       {
         "id": "FR-M5-11.repeat-24h-unmatched",
         "text": "Thư `TMS_KHONG_KHOP` không tính vào cảnh báo lặp",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-resend-repeat.test.ts",
+            "title": "T376-110 TMS_KHONG_KHOP mails do not trigger repeat_24h, while a matched assignment does"
+          }
+        ]
       },
       {
         "id": "FR-M5-11.repeat-config",
@@ -2803,7 +2898,7 @@
       {
         "id": "FR-M5-12.connection-token",
         "text": "Lỗi làm mới token của hộp thư thật hiện ngay; hồi phục thì hết (chờ #279)",
-        "gap": "#376"
+        "gap": "#279"
       },
       {
         "id": "FR-M5-12.connection-stale",
