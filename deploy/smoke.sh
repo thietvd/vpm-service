@@ -622,10 +622,10 @@ make_versions() {
     sed 's/$/\r/' deploy/compose.yaml >"$TMP/ban/sua-crlf/deploy/compose.yaml" &&
     make_version lam-rong -e '' && : >"$TMP/ban/lam-rong/deploy/compose.yaml" || return 1
   # Đứng trong thư mục con có tệp cùng tên, ngoài Git. Nội dung y như commit, nên chỉ đường dẫn mới phân biệt được.
-  # `con-rong`: tệp rỗng, y như đầu ra của một lệnh Git hỏng.
-  make_version trong-thu-muc-con -e '' && mkdir -p "$TMP/ban/trong-thu-muc-con"/{con,con-rong}/deploy &&
-    cp "$TMP/ban/trong-thu-muc-con/deploy/compose.yaml" "$TMP/ban/trong-thu-muc-con/con/deploy" &&
-    : >"$TMP/ban/trong-thu-muc-con/con-rong/deploy/compose.yaml" || return 1
+  # `co-tep-rong`: tệp rỗng, y như đầu ra của một lệnh Git hỏng.
+  make_version trong-thu-muc-con -e '' && mkdir -p "$TMP/ban/trong-thu-muc-con"/{y-het,co-tep-rong}/deploy &&
+    cp "$TMP/ban/trong-thu-muc-con/deploy/compose.yaml" "$TMP/ban/trong-thu-muc-con/y-het/deploy" &&
+    : >"$TMP/ban/trong-thu-muc-con/co-tep-rong/deploy/compose.yaml" || return 1
   # Ngoài mọi kho Git.
   mkdir -p "$TMP"/ban/ngoai-git-{co-tep-rong,khong-tep}/deploy && : >"$TMP/ban/ngoai-git-co-tep-rong/deploy/compose.yaml"
 }
@@ -633,7 +633,7 @@ make_versions() {
 versions_differ() {
   local name
   for name in co-migrate chua-migrate ten-gan-giong ten-thut-sau {thieu,gan-giong,them-chu}-{postgres,api,worker,web} \
-    sua-{tai-cho,da-add,assume-unchanged,skip-worktree} trong-thu-muc-con/con; do
+    sua-{tai-cho,da-add,assume-unchanged,skip-worktree} trong-thu-muc-con/y-het; do
     echo "$name $(grep -oxE '  (postgres|migrate|api|worker|web):' "$TMP/ban/$name/deploy/compose.yaml" | tr -d ' :' | xargs)"
   done
 }
@@ -658,7 +658,7 @@ sua-tai-cho postgres api worker web
 sua-da-add postgres api worker web
 sua-assume-unchanged postgres api worker web
 sua-skip-worktree postgres api worker web
-trong-thu-muc-con/con postgres migrate api worker web' "$(versions_differ)"
+trong-thu-muc-con/y-het postgres migrate api worker web' "$(versions_differ)"
 flagged() { git -C "$TMP/ban/$1" ls-files -v deploy/compose.yaml; }
 same T12-14c 'hai bản có cờ đúng là đang có cờ' 'h deploy/compose.yaml S deploy/compose.yaml' \
   "$(flagged sua-assume-unchanged) $(flagged sua-skip-worktree)"
@@ -725,7 +725,7 @@ after_restore() { # <mô tả> <tệp khối> <các lời gọi giữa lúc so v
   done
   same T12-14c "$label, compose.yaml xoa-tai-cho thì dừng trước docker" \
     "0 $checkout"$'\n'"0 $in_commit"$'\n'"128 $on_disk"$'\nkhối thoát khác-0' "$(block_calls "$file" xoa-tai-cho '')"
-  for version in thieu-tep trong-thu-muc-con/{con,con-rong}; do
+  for version in thieu-tep trong-thu-muc-con/{y-het,co-tep-rong}; do
     same T12-14c "$label, $version: commit không có tệp đó thì dừng trước docker" \
       "0 $checkout"$'\n'"128 $in_commit"$'\nkhối thoát khác-0' "$(block_calls "$file" "$version" '')"
   done
