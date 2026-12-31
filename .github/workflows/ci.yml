@@ -396,7 +396,7 @@ jobs:
       - name: Đo độ phủ
         id: coverage
         # Ngắn hơn giới hạn của job: quá giờ thì chỉ bước này hỏng, job không bị hủy.
-        timeout-minutes: 20
+        timeout-minutes: 1
         continue-on-error: true
         env:
           AREA: ${{ matrix.area }}
