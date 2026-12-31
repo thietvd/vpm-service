@@ -283,7 +283,7 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
      export VPM_VERSION="$OLD_VERSION" &&
      { RUN_COMPOSE=$'\n'$(git show HEAD:./deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  migrate:\n'*) true ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
@@ -388,7 +388,7 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
      export VPM_VERSION="$OLD_VERSION" &&
      { RUN_COMPOSE=$'\n'$(git show HEAD:./deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  migrate:\n'*) true ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
@@ -594,7 +594,7 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      docker compose build &&
      { RUN_COMPOSE=$'\n'$(git show HEAD:./deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
+         *$'\n  migrate:\n'*) true ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
