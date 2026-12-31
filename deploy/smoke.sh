@@ -741,21 +741,25 @@ check T12-14c 'đoạn so compose.yaml và chạy migrate ở ba khối giống 
 
 # Khối cất rồi trả `compose.yaml` về, chạy với `git` thật. `git add` bản A, trên đĩa là bản B.
 KEEP_HOME=$TMP/nha
-mkdir "$KEEP_HOME" "$TMP/ghi-cp"
+mkdir "$KEEP_HOME" "$TMP/ghi-cp" "$TMP/ghi-mktemp"
 printf '#!/bin/sh\nexit 1\n' >"$TMP/ghi-cp/cp"
-chmod 700 "$TMP/ghi-cp/cp"
+# Hỏng mà vẫn tạo và in ra thư mục: khối phải xét mã thoát.
+printf '#!/bin/sh\n/usr/bin/mktemp "$@"\nexit 1\n' >"$TMP/ghi-mktemp/mktemp"
+chmod 700 "$TMP/ghi-cp/cp" "$TMP/ghi-mktemp/mktemp"
+commit_copy() { cat deploy/compose.yaml; }
 staged_copy() { sed 's/^  migrate:$/  migrate: # bản A/' deploy/compose.yaml; }
 disk_copy() { sed 's/^  migrate:$/  migrate: # bản B/' deploy/compose.yaml; }
-make_dirty() { # <tên> <có|xoa: tệp trên đĩa> [cờ...]
+make_dirty() { # <tên> <add: đã `git add` A, chua-add: chưa, xoa: đã `git add` A rồi xóa tệp> [cờ...]
   local dir=$TMP/ban/$1 file=$TMP/ban/$1/deploy/compose.yaml flag
-  make_version "$1" -e '' && staged_copy >"$file" && git -C "$dir" add -A || return 1
+  make_version "$1" -e '' || return 1
+  [ "$2" = chua-add ] || { staged_copy >"$file" && git -C "$dir" add -A; } || return 1
   for flag in "${@:3}"; do git -C "$dir" update-index "--$flag" deploy/compose.yaml || return 1; done
   if [ "$2" = xoa ]; then rm "$file"; else disk_copy >"$file"; fi
 }
 # file_state <tên>: cờ, bản trong index, bản trên đĩa.
 file_state() { (cd "$TMP/ban/$1" && git ls-files -sv deploy/compose.yaml && cksum <deploy/compose.yaml) 2>&1; }
 keep_block() { # <tên> <thư mục đứng đầu PATH> [lời gọi phải hỏng]
-  (cd "$TMP/ban/$1" && PATH="$2:$PATH" HOME=${HOME_NOW:-$KEEP_HOME} CALLS=$TMP/calls FAIL_AT=${3:-} FAIL_CODE=128 \
+  (cd "$TMP/ban/$1" && PATH="$2:$PATH" HOME=$KEEP_HOME CALLS=$TMP/calls FAIL_AT=${3:-} FAIL_CODE=128 \
     "$BASH" "$TMP/khoi-cat.sh") >"$TMP/keep.out" 2>&1 </dev/null
 }
 # kept <tệp> <lệnh in bản mong đợi>: đúng một thư mục đã cất, bản đó y từng byte.
@@ -766,8 +770,10 @@ back_to_commit() { # <tên>: đĩa, index đúng bằng commit, hết cờ
     git -C "$TMP/ban/$1" diff --cached --quiet && [ "$(flagged "$1")" = 'H deploy/compose.yaml' ]
 }
 check T12-14c 'lấy được khối cất compose.yaml' fill_block 'Quay lại bản trước' 5 "$TMP/khoi-cat.sh"
-for state in 'co' 'co assume-unchanged' 'co skip-worktree' 'co assume-unchanged skip-worktree' \
-  'xoa' 'xoa assume-unchanged' 'xoa skip-worktree'; do
+# `chua-add` là bản duy nhất thấy được việc bỏ cờ: index khác commit thì `git restore --staged` tự xóa cờ.
+for state in add 'add assume-unchanged' 'add skip-worktree' \
+  'chua-add assume-unchanged' 'chua-add skip-worktree' 'chua-add assume-unchanged skip-worktree' \
+  xoa 'xoa assume-unchanged' 'xoa skip-worktree'; do
   read -ra flags <<<"$state"
   name=cat-${state// /-}
   rm -rf "$KEEP_HOME"/compose-lech.*
@@ -776,8 +782,9 @@ for state in 'co' 'co assume-unchanged' 'co skip-worktree' 'co assume-unchanged 
     $'0 - git checkout ma-cu\n0 - git show HEAD:./deploy/compose.yaml\nkhối thoát khác-0' \
     "$(block_calls "$TMP/khoi-quay-lai.sh" "$name" '')"
   check T12-14c "$name: khối cất chạy xong" keep_block "$name" "$TMP/ghi"
-  check T12-14c "$name: cất đủ bản trong index" kept index.yaml staged_copy
-  if [ "${flags[0]}" = co ]; then
+  if [ "${flags[0]}" = chua-add ]; then staged=commit_copy; else staged=staged_copy; fi
+  check T12-14c "$name: cất đủ bản trong index" kept index.yaml "$staged"
+  if [ "${flags[0]}" != xoa ]; then
     check T12-14c "$name: cất đủ bản trên đĩa" kept dia.yaml disk_copy
     same T12-14c "$name: chỉ cất hai bản đó" 'dia.yaml index.yaml' "$(kept_files)"
   else
@@ -802,8 +809,8 @@ keep_fails() { # <mô tả> <thư mục đứng đầu PATH> [lời gọi phải
   check T12-14c "cất hỏng ở $1 thì khối dừng" not keep_block cat-hong "${@:2}"
   same T12-14c "cất hỏng ở $1 thì tệp, index, cờ không đổi" "$before" "$(file_state cat-hong)"
 }
-check T12-14c 'cat-hong: dựng được tệp lệch' make_dirty cat-hong co assume-unchanged skip-worktree
-HOME_NOW=$TMP/khong-co keep_fails 'tạo thư mục' "$TMP/ghi"
+check T12-14c 'cat-hong: dựng được tệp lệch' make_dirty cat-hong add assume-unchanged skip-worktree
+keep_fails 'tạo thư mục' "$TMP/ghi-mktemp"
 keep_fails 'đọc bản trong index' "$TMP/ghi" 'git show :./deploy/compose.yaml'
 keep_fails 'chép bản trên đĩa' "$TMP/ghi-cp"
 
