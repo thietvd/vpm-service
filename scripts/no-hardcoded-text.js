@@ -17,7 +17,7 @@ const CSS_NAME =
   /^(border|outline|transition|animation|transform|font|grid|flex|background|boxShadow|margin|padding|inset|willChange)/;
 /** Tên nơi nhận chữ hiển thị, xét ở cuối tên: `label`, `submitLabel`, `emptyMessage`, `aria-label`. */
 const TEXT_NAME =
-  /(?<![_$\d])(label|title|message|placeholder|description|header|heading|text|caption|tooltip|help|hint|summary|notice|error|alt|content|legend|alert|default-?value)$/;
+  /(^|[a-z-])(label|title|message|placeholder|description|header|heading|text|caption|tooltip|help|hint|summary|notice|error|alt|content|legend|alert|default-?value)$/;
 /** Lời gọi đặt thông báo: `setErrorMessage('…')`. */
 const TEXT_SETTER = /^(set|show)[A-Z]/;
 /**

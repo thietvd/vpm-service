@@ -157,6 +157,7 @@ const EDGES = [
   ['tên bắt đầu bằng tên nơi nhận chữ', "export const a = { labelKey: 'Save' };", []],
   ['tên hằng có gạch dưới', "export const HTTP_HEADER = 'Content-Type';", []],
   ['tên có số đứng trước', "export const a = { h1title: 'Save', $title: 'Save' };", []],
+  ['tên có dấu chấm', "export const a = { 'http.header': 'Content-Type' };", []],
   ['tên nhiều chữ hoa', "export const a = { submitLabel: 'Save' };", ["'Save'"]],
   ['tên có gạch nối', "export const a = { 'default-value': 'Save' };", ["'Save'"]],
   ['lời gọi có set ở đầu từ khác', "export const f = () => settingsMessage('Failed');", []],
