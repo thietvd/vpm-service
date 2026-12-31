@@ -377,7 +377,7 @@ jobs:
     services:
       # Để tính cả ca chỉ chạy trên PostgreSQL. Phần `web` không dùng.
       postgres:
-        image: postgres:17
+        image: postgres:khong-co-ban-nay
         env:
           POSTGRES_PASSWORD: postgres
         ports:
