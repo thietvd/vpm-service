@@ -100,7 +100,7 @@ export function useEmailMessage(
     isReadyNow,
     queryFn: (signal) => {
       if (id === null) {
-        throw new Error('Invalid email id');
+        throw new Error('INVALID_EMAIL_ID');
       }
       return getEmailMessage(http, id, signal);
     },
@@ -121,7 +121,7 @@ export function useEmailSource(
     isReadyNow: () => isReadyNow() && isAllowedNow(),
     queryFn: (signal) => {
       if (id === null) {
-        throw new Error('Invalid email id');
+        throw new Error('INVALID_EMAIL_ID');
       }
       return getEmailSource(http, id, signal);
     },

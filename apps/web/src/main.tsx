@@ -12,7 +12,7 @@ async function bootstrap(): Promise<void> {
 
   const rootEl = document.getElementById('root');
   if (!rootEl) {
-    throw new Error('Root element #root not found');
+    throw new Error('ROOT_ELEMENT_NOT_FOUND');
   }
 
   createRoot(rootEl).render(

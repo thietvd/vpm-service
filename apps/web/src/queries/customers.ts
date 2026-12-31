@@ -109,7 +109,7 @@ export function useGetCustomer(
     isReadyNow,
     queryFn: (signal) => {
       if (id === null) {
-        throw new Error('Invalid customer id');
+        throw new Error('INVALID_CUSTOMER_ID');
       }
       return getCustomer(http, id, signal);
     },
@@ -135,7 +135,7 @@ export function useListBranches(
     queryKey: customersKeys.listBranches(userId, customerId ?? null),
     queryFn: ({ signal }) => {
       if (validCustomerId === null) {
-        throw new Error('Invalid customerId');
+        throw new Error('INVALID_CUSTOMER_ID');
       }
       return listBranches(http, validCustomerId, signal);
     },
@@ -155,7 +155,7 @@ export function useListContacts(
     isReadyNow,
     queryFn: (signal) => {
       if (customerId === null) {
-        throw new Error('Invalid customer id');
+        throw new Error('INVALID_CUSTOMER_ID');
       }
       return listContacts(http, customerId, query, signal);
     },
@@ -175,7 +175,7 @@ export function useGetCustomerConfig(
     isReadyNow,
     queryFn: (signal) => {
       if (customerId === null) {
-        throw new Error('Invalid customer id');
+        throw new Error('INVALID_CUSTOMER_ID');
       }
       return getCustomerConfig(http, customerId, signal);
     },

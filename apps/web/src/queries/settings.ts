@@ -49,7 +49,7 @@ function mapScopedResultToSettingsWriteResult<T>(
   if (result.status === 'error') {
     throw result.error;
   }
-  throw new Error('scoped-write: unexpected status');
+  throw new Error('UNEXPECTED_STATUS');
 }
 
 export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsResponse, Error> {

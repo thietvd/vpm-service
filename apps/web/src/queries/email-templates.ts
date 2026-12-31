@@ -58,7 +58,7 @@ export function useEmailTemplate(
     isReadyNow,
     queryFn: (signal) => {
       if (id === null) {
-        throw new Error('Invalid email template id');
+        throw new Error('INVALID_EMAIL_TEMPLATE_ID');
       }
       return getEmailTemplate(http, id, signal);
     },

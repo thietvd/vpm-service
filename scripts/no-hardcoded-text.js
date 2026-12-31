@@ -52,7 +52,10 @@ function isCssValue(node) {
   return CSS_VALUE.test(text);
 }
 
-/** Nơi câu nhiều từ không phải chữ hiển thị: lỗi được ném ngay, CSS, danh sách mã, phép so. */
+/**
+ * Nơi câu nhiều từ không phải chữ hiển thị: CSS, danh sách mã, phép so. Thông điệp lỗi không được miễn, vì nơi bắt
+ * lỗi có thể đưa `message` ra màn: lỗi nội bộ dùng mã một từ như `INVALID_EMAIL_ID`.
+ */
 function isTechnicalPlace(node) {
   if (isCssValue(node)) return true;
   let child = node;
@@ -69,25 +72,18 @@ function isTechnicalPlace(node) {
       case 'BinaryExpression':
         if (at.operator !== '+') return true;
         break;
-      case 'NewExpression':
-        return at.parent.type === 'ThrowStatement' && /Error$/.test(nameOf(at.callee));
       case 'Property':
         return (
           child === at.value && (CSS_NAME.test(nameOf(at.key)) || CODE_LIST.test(nameOf(at.key)))
         );
       case 'JSXAttribute':
         return CODE_LIST.test(nameOf(at.name));
-      case 'AssignmentPattern':
-        return isConstructorDefault(at);
       default:
         return false;
     }
   }
   return false;
 }
-
-/** `constructor(message = '…')` của lớp lỗi nội bộ: thông điệp cho lập trình viên, không hiện ra màn. */
-const isConstructorDefault = (node) => node.parent.parent?.kind === 'constructor';
 
 /** Mọi `return` của thân hàm, không vào hàm lồng bên trong. */
 function returnsOf(node) {
@@ -182,9 +178,7 @@ export default {
       Property: (node) => checkNamed(nameOf(node.key), node.value),
       VariableDeclarator: (node) => checkNamed(nameOf(node.id), node.init),
       AssignmentExpression: (node) => checkNamed(nameOf(node.left), node.right),
-      AssignmentPattern: (node) => {
-        if (!isConstructorDefault(node)) checkNamed(nameOf(node.left), node.right);
-      },
+      AssignmentPattern: (node) => checkNamed(nameOf(node.left), node.right),
       CallExpression: (node) => {
         const name = nameOf(node.callee);
         if (TEXT_SETTER.test(name)) node.arguments.forEach((value) => checkNamed(name, value));

@@ -377,7 +377,7 @@ export function CalendarsPage() {
     }
     const latestList = readSettledQuery<WorkCalendarDto[]>(queryClient, listKey);
     if (latestList === undefined) {
-      throw new Error('Reload failed');
+      throw new Error('RELOAD_FAILED');
     }
     return findEditable(latestList, calendarKey) ?? null;
   };

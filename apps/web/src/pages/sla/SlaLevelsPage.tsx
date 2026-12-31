@@ -281,18 +281,18 @@ export function SlaLevelsPage() {
     const expectedScope = scopeGenAtRender;
     // Màn chưa dựng lại theo phạm vi mới: không đánh dấu cache và không phát GET.
     if (mutations.deps.getScopeGeneration() !== expectedScope) {
-      throw new Error('Scope changed');
+      throw new Error('SCOPE_CHANGED');
     }
     // Không chờ giữa hai lệnh: GET mới phải chụp trạng thái đã đánh dấu cũ để khi bị hủy
     // thì cache trở về trạng thái đó, không về bản trước 409.
     void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
     await levelsQuery.refetch();
     if (mutations.deps.getScopeGeneration() !== expectedScope) {
-      throw new Error('Scope changed');
+      throw new Error('SCOPE_CHANGED');
     }
     const settled = readSettledQuery<SlaLevelDto[]>(queryClient, listKey);
     if (settled === undefined) {
-      throw new Error('Reload failed');
+      throw new Error('RELOAD_FAILED');
     }
     return settled.find((item) => item.id === levelId) ?? null;
   };

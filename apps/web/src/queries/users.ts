@@ -77,7 +77,7 @@ export function useGetUser(id: number | null, enabled = true): UseQueryResult<Us
     isReadyNow,
     queryFn: (signal) => {
       if (id === null) {
-        throw new Error('Invalid user id');
+        throw new Error('INVALID_USER_ID');
       }
       return getUser(http, id, signal);
     },

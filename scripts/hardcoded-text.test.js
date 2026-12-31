@@ -113,7 +113,19 @@ const PROSE = [
   ['đoạn đầu của câu ghép', "export const f = (n) => zebra('Total ' + n);", ["'Total '"]],
   ['đoạn cuối của câu ghép', 'export const f = (n) => zebra(`${n} files`);', ['} files`']],
   ['khóa trùng tên CSS', "export const a = { ['border thick']: 1 };", ["'border thick'"]],
-  ['lớp không phải lỗi', "export const f = () => { throw new Zebra('Two words'); };", ["'Two words'"]],
+  ['lỗi được ném', "export const f = () => { throw new Error('No subject'); };", ["'No subject'"]],
+  [
+    'lỗi ném rồi bắt lại để hiện thông điệp',
+    "export const a = { render: (r) => { try { if (!r.subject) throw new Error('No subject'); return r.subject; } catch (err) { return err.message; } } };",
+    ["'No subject'"],
+  ],
+  [
+    'thông điệp mặc định của lớp lỗi',
+    "export class E extends Error { constructor(message = 'Not ready') { super(message); } }",
+    ["'Not ready'"],
+  ],
+  ['tham số tên lạ của hàm dựng', "export class E extends Error { constructor(zebra = 'Not ready') { super(zebra); } }", ["'Not ready'"]],
+  ['thông điệp cố định của lớp lỗi', "export class E extends Error { constructor() { super('Not ready'); } }", ["'Not ready'"]],
   ['lỗi không ném mà lấy thông điệp', "export const f = (a) => a || new Error('No subject').message;", ["'No subject'"]],
   ['từ sau có gạch nối', "export const f = (a) => zebra(a ?? 'No e-mail');", ["'No e-mail'"]],
   ['từ đứng sau số', "export const a = zebra('10 files');", ["'10 files'"]],
@@ -160,13 +172,13 @@ const ALLOWED = [
   ['danh sách id truyền qua props', el("<input {...{ 'aria-describedby': 'hint error' }} />")],
   ['phép tính CSS có biến môi trường', 'export const f = (h) => ({ bottom: `calc(${h} + env(safe-area-inset-bottom))` });'],
   ['danh sách id trợ năng', el('<input aria-describedby="hint error" aria-labelledby={a ? \'name unit\' : n} />')],
-  ['lỗi cho lập trình viên', "export const f = () => { throw new NotReadyError('Scope changed'); };"],
+  ['mã của lỗi nội bộ', "export const f = () => { throw new NotReadyError('SCOPE_CHANGED'); };"],
   ['phép so với câu', "export const f = (e) => e.message === 'from and to must be given together';"],
   ['đường nét SVG', 'export const f = (x, y) => zebra(`M ${x} ${y} L ${y}`);'],
   ['mã của tab đang mở', el('<Tabs defaultValue="Steps"><Tabs.Panel value="Steps" /></Tabs>')],
   ['đối số của lời gọi trong nơi nhận chữ', "export const a = { label: format('DD/MM/YYYY') };"],
   ['hàm lồng không phải giá trị trả về', "export const a = { label: () => { const f = () => { return 'Hidden'; }; return f.length; } };"],
-  ['lớp lỗi nội bộ', "export class E extends Error { constructor(message = 'Not ready') { super(message); } }"],
+  ['lớp lỗi nội bộ', "export class E extends Error { constructor(message = 'NOT_READY') { super(message); } }"],
 ];
 
 describe('W10: chữ giao diện viết cứng làm lint đỏ (#343)', () => {

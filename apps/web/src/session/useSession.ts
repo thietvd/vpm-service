@@ -4,7 +4,7 @@ import { SessionContext, type SessionContextValue } from './SessionProvider';
 export function useSession(): SessionContextValue {
   const ctx = useContext(SessionContext);
   if (!ctx) {
-    throw new Error('useSession must be used inside SessionProvider');
+    throw new Error('SESSION_PROVIDER_MISSING');
   }
   return ctx;
 }

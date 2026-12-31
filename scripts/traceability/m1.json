@@ -805,7 +805,7 @@
       },
       {
         "id": "FR-M1-07.no-hardcode",
-"text": "Thêm chữ hiển thị viết cứng vào nội dung JSX, thuộc tính, trường, biến hay lời gọi nhận chữ hiển thị của mã web thì lint đỏ; câu từ hai từ trở lên (trừ lỗi cho lập trình viên, CSS, phép so) và chuỗi có dấu tiếng Việt thì đỏ ở mọi vị trí",
+"text": "Thêm chữ hiển thị viết cứng vào nội dung JSX, thuộc tính, trường, biến hay lời gọi nhận chữ hiển thị của mã web thì lint đỏ; câu từ hai từ trở lên (trừ CSS, danh sách mã, phép so) và chuỗi có dấu tiếng Việt thì đỏ ở mọi vị trí",
 "tests": [{ "file": "scripts/hardcoded-text.test.js", "title": "W10-1: mọi giá trị mà nội dung JSX có thể trả về đều bị xét, báo đúng chỗ và đúng một lần" },
 { "file": "scripts/hardcoded-text.test.js", "title": "W10-2: thuộc tính, trường, biến và lời gọi nhận chữ hiển thị đều bị xét" },
 { "file": "scripts/hardcoded-text.test.js", "title": "W10-3: chuỗi có dấu tiếng Việt bị báo ở bất kỳ vị trí nào" },
