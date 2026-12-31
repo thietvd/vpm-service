@@ -569,7 +569,7 @@ Chỉ dành cho máy có CSDL tạo từ trước khi `compose.yaml` có dịch 
 **Bước 3.** Dựng lại container `postgres` để nó nhận biến mới. Dữ liệu nằm ở volume nên không mất:
 
 ```bash
-docker compose ps postgres
+docker compose up -d --no-build --wait postgres
 ```
 
 **Bước 4.** Tạo vai trò. Thấy `CREATE ROLE` là xong. Thấy `role "vpm_app" already exists` là đã có từ trước, vai trò đó giữ nguyên, kể cả mật khẩu:
