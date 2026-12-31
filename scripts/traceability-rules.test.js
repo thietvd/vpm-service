@@ -1455,11 +1455,16 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
     }
   });
 
-  it('readTestCodes: bỏ qua chú thích, import, tiêu đề mọi hậu tố, ca/describe tắt và chuỗi không khớp', () => {
+  it('readTestCodes: bỏ qua chú thích, mọi dạng import, tiêu đề mọi hậu tố, ca/describe tắt, nhánh chết và chuỗi không khớp', () => {
     const src = [
-      '// CODE_LINE_COMMENT',
-      '/* CODE_BLOCK_COMMENT */',
+      "// expect(a).toBe('CODE_LINE_COMMENT_QUOTED'); CODE_LINE_COMMENT_PLAIN",
+      "/* expect(a).toBe('CODE_BLOCK_COMMENT_QUOTED'); CODE_BLOCK_COMMENT_PLAIN */",
       "import x from 'CODE_IMPORT';",
+      "import 'CODE_SIDE_EFFECT_IMPORT';",
+      "export { y } from 'CODE_REEXPORT';",
+      "type T1 = typeof import('CODE_IMPORT_TYPE');",
+      "type T2 = import('CODE_IMPORT_TYPE_QUAL').Foo;",
+      "import reqMod = require('CODE_REQUIRE_IMPORT');",
       "it('CODE_IT_TITLE', () => {});",
       "test('CODE_TEST_TITLE', () => {});",
       "describe('CODE_DESCRIBE_TITLE', () => { it('ok', () => {}); });",
@@ -1467,22 +1472,31 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
       "it.each([1])('CODE_EACH_TITLE', () => {});",
       'it.each`\n  n\n  ${1}\n`("CODE_EACH_TAG_TITLE", () => {});',
       "it.for([1])('CODE_FOR_TITLE', () => {});",
-      "it.skipIf(cond)('CODE_SKIPIF_TITLE', () => {});",
-      "it.runIf(cond)('CODE_RUNIF_TITLE', () => {});",
+      "it.skipIf(!HAS_POSTGRES)('CODE_SKIPIF_TITLE', () => {});",
+      "it.runIf(HAS_POSTGRES)('CODE_RUNIF_TITLE', () => {});",
       "it.concurrent('CODE_CONCURRENT_TITLE', () => {});",
-      "it.only('CODE_ONLY_TITLE', () => {});",
-      "describe.skipIf(cond)('CODE_DESC_SKIPIF_TITLE', () => { it('ok', () => {}); });",
+      "describe.skipIf(!HAS_POSTGRES)('CODE_DESC_SKIPIF_TITLE', () => { it('ok', () => {}); });",
       "it.skip('s1', () => { expect(a).toBe('CODE_IT_SKIP'); });",
-      "it.todo('CODE_IT_TODO');",
+      "it.todo('t', () => { expect(a).toBe('CODE_IT_TODO_BODY'); });",
+      "it.todo('CODE_IT_TODO_TITLE');",
       "it.fails('s2', () => { expect(a).toBe('CODE_IT_FAILS'); });",
       "test.fixme('s3', () => { expect(a).toBe('CODE_TEST_FIXME'); });",
       "it.skip.each(['CODE_SKIP_EACH'])('s4', () => {});",
       "it.each([])('s5', () => { expect(a).toBe('CODE_EMPTY_EACH'); });",
+      "it.runIf(false)('s6', () => { expect(a).toBe('CODE_RUNIF_FALSE'); });",
+      "it.runIf(false).each(['CODE_RUNIF_FALSE_EACH'])('s7', () => {});",
+      "describe.skipIf(true)('ds_true', () => { const c = 'CODE_DESC_SKIPIF_TRUE_VAR'; it('inner', () => { expect(a).toBe('CODE_DESC_SKIPIF_TRUE'); }); });",
+      "if (false) { const dead = 'CODE_IF_FALSE_VAR'; it('dead', () => { expect(a).toBe('CODE_IF_FALSE_IT'); }); }",
+      "test('body skip', () => { test.skip(); expect(a).toBe('CODE_BODY_SKIP'); });",
+      "test('body skip true', () => { test.skip(true); expect(a).toBe('CODE_BODY_SKIP_TRUE'); });",
       "describe.skip('ds', () => { it('inner', () => { expect(a).toBe('CODE_DESC_SKIP'); }); });",
       "describe.todo('dt', () => { it('inner', () => { expect(a).toBe('CODE_DESC_TODO'); }); });",
       "describe.fails('df', () => { it('inner', () => { expect(a).toBe('CODE_DESC_FAILS'); }); });",
       "test.describe.fixme('dx', () => { test('inner', () => { expect(a).toBe('CODE_DESC_FIXME'); }); });",
-      "it('nonmatch', () => {",
+      "it('dynamic import and nonmatch', async () => {",
+      "  await import('CODE_DYNAMIC_IMPORT');",
+      "  if (false) { expect(a).toBe('CODE_INNER_IF_FALSE'); }",
+      "  if (true) {} else { expect(a).toBe('CODE_INNER_IF_TRUE_ELSE'); }",
       "  expect(a).toBe('giữa câu CODE_MID_SENTENCE đây');",
       "  expect(b).toBe('4222 CODE_FOUR_DIGITS');",
       "  expect(c).toBe('CODE_PREFIX_LONGER');",
@@ -1493,9 +1507,17 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
 
     const got = readTestCodes(src, 'ignored.test.ts');
     for (const forbidden of [
-      'CODE_LINE_COMMENT',
-      'CODE_BLOCK_COMMENT',
+      'CODE_LINE_COMMENT_QUOTED',
+      'CODE_LINE_COMMENT_PLAIN',
+      'CODE_BLOCK_COMMENT_QUOTED',
+      'CODE_BLOCK_COMMENT_PLAIN',
       'CODE_IMPORT',
+      'CODE_SIDE_EFFECT_IMPORT',
+      'CODE_REEXPORT',
+      'CODE_IMPORT_TYPE',
+      'CODE_IMPORT_TYPE_QUAL',
+      'CODE_REQUIRE_IMPORT',
+      'CODE_DYNAMIC_IMPORT',
       'CODE_IT_TITLE',
       'CODE_TEST_TITLE',
       'CODE_DESCRIBE_TITLE',
@@ -1506,14 +1528,24 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
       'CODE_SKIPIF_TITLE',
       'CODE_RUNIF_TITLE',
       'CODE_CONCURRENT_TITLE',
-      'CODE_ONLY_TITLE',
       'CODE_DESC_SKIPIF_TITLE',
       'CODE_IT_SKIP',
-      'CODE_IT_TODO',
+      'CODE_IT_TODO_BODY',
+      'CODE_IT_TODO_TITLE',
       'CODE_IT_FAILS',
       'CODE_TEST_FIXME',
       'CODE_SKIP_EACH',
       'CODE_EMPTY_EACH',
+      'CODE_RUNIF_FALSE',
+      'CODE_RUNIF_FALSE_EACH',
+      'CODE_DESC_SKIPIF_TRUE_VAR',
+      'CODE_DESC_SKIPIF_TRUE',
+      'CODE_IF_FALSE_VAR',
+      'CODE_IF_FALSE_IT',
+      'CODE_INNER_IF_FALSE',
+      'CODE_INNER_IF_TRUE_ELSE',
+      'CODE_BODY_SKIP',
+      'CODE_BODY_SKIP_TRUE',
       'CODE_DESC_SKIP',
       'CODE_DESC_TODO',
       'CODE_DESC_FAILS',
@@ -1526,6 +1558,16 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
     ]) {
       assert.equal(got.has(forbidden), false, `Không được nhận mã ${forbidden}`);
     }
+
+    // Riêng .only đặt trong tệp tách biệt để không làm tắt các ca còn lại trong src ở trên.
+    const onlySrc = [
+      "it.only('CODE_ONLY_TITLE', () => { expect(a).toBe('CODE_ONLY_ACTIVE'); });",
+      "it('other', () => { expect(a).toBe('CODE_ONLY_SIBLING'); });",
+    ].join('\n');
+    const onlyGot = readTestCodes(onlySrc, 'only.test.ts');
+    assert.equal(onlyGot.has('CODE_ONLY_ACTIVE'), true);
+    assert.equal(onlyGot.has('CODE_ONLY_TITLE'), false);
+    assert.equal(onlyGot.has('CODE_ONLY_SIBLING'), false);
   });
 });
 
@@ -1585,30 +1627,40 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       );
     }
 
-    // Thứ tự lỗi theo thứ tự khai trong api.ts; mã đã miễn hợp lệ thì xanh.
-    const orderedErrors = checkTraceability({
+    // Thứ tự lỗi theo thứ tự khai trong api.ts (ngược bảng chữ cái, hai mã thiếu trong cùng mảng); mã đã miễn hợp lệ (#1) thì xanh.
+    const declarationOrderErrors = checkTraceability({
       ...baseReq,
       errorCodes: [
-        { name: 'FIRST_CODES', codes: ['MISS_1', 'EXEMPT_OK'] },
-        { name: 'SECOND_WARNING_CODES', codes: ['MISS_2'] },
+        { name: 'ZETA_WARNING_CODES', codes: ['Z_MISS_B', 'EXEMPT_OK', 'A_MISS_A'] },
+        { name: 'ALPHA_CODES', codes: ['B_MISS_C'] },
       ],
       testCodes: new Set(),
-      exempt: { errorCodes: { EXEMPT_OK: 'chờ bổ sung ca (#390)' }, queueCases: {} },
+      exempt: { errorCodes: { EXEMPT_OK: 'chờ bổ sung ca (#1)' }, queueCases: {} },
     });
-    assert.deepEqual(ruleIds(orderedErrors), [
-      { rule: 'error-code', id: 'MISS_1' },
-      { rule: 'error-code', id: 'MISS_2' },
+    assert.deepEqual(ruleIds(declarationOrderErrors), [
+      { rule: 'error-code', id: 'Z_MISS_B' },
+      { rule: 'error-code', id: 'A_MISS_A' },
+      { rule: 'error-code', id: 'B_MISS_C' },
     ]);
-    assert.equal(orderedErrors[0].message.includes('FIRST_CODES'), true);
-    assert.equal(orderedErrors[1].message.includes('SECOND_WARNING_CODES'), true);
+    assert.equal(declarationOrderErrors[0].message.includes('ZETA_WARNING_CODES'), true);
+    assert.equal(declarationOrderErrors[1].message.includes('ZETA_WARNING_CODES'), true);
+    assert.equal(declarationOrderErrors[2].message.includes('ALPHA_CODES'), true);
   });
 
   it('T06c-12a: mã chỉ xuất hiện ở các vị trí bị bỏ qua -> mỗi vị trí đều còn đúng một lỗi error-code', () => {
     const errorCodes = [{ name: 'SAMPLE_ERROR_CODES', codes: ['FAKE_ERR'] }];
     const cases = [
-      ['chú thích dòng', '// FAKE_ERR'],
-      ['chú thích khối', '/* FAKE_ERR */'],
-      ['đường dẫn import', "import x from 'FAKE_ERR';"],
+      ['chú thích dòng (chữ trần)', '// ghi chú: FAKE_ERR'],
+      ['chú thích dòng (chuỗi nháy)', "// expect(x).toBe('FAKE_ERR');"],
+      ['chú thích khối (chữ trần)', '/* ghi chú: FAKE_ERR */'],
+      ['chú thích khối (chuỗi nháy)', "/* expect(x).toBe('FAKE_ERR'); */"],
+      ['đường dẫn import tĩnh', "import x from 'FAKE_ERR';"],
+      ['đường dẫn import hiệu ứng phụ', "import 'FAKE_ERR';"],
+      ['đường dẫn re-export', "export { x } from 'FAKE_ERR';"],
+      ['đường dẫn import động', "it('t', async () => { await import('FAKE_ERR'); });"],
+      ['đường dẫn typeof import(...)', "type X = typeof import('FAKE_ERR');"],
+      ['đường dẫn import(...).Foo', "type X = import('FAKE_ERR').Foo;"],
+      ['đường dẫn import = require(...)', "import x = require('FAKE_ERR');"],
       ['tiêu đề it', "it('FAKE_ERR', () => {});"],
       ['tiêu đề test', "test('FAKE_ERR', () => {});"],
       ['tiêu đề describe', "describe('FAKE_ERR', () => { it('ok', () => {}); });"],
@@ -1616,18 +1668,63 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       ['tiêu đề it.each(...)', "it.each([1])('FAKE_ERR', () => {});"],
       ['tiêu đề it.each`...`', 'it.each`\n  n\n  ${1}\n`("FAKE_ERR", () => {});'],
       ['tiêu đề it.for(...)', "it.for([1])('FAKE_ERR', () => {});"],
-      ['tiêu đề it.skipIf(...)', "it.skipIf(cond)('FAKE_ERR', () => {});"],
-      ['tiêu đề it.runIf(...)', "it.runIf(cond)('FAKE_ERR', () => {});"],
+      ['tiêu đề it.skipIf(!HAS_POSTGRES)', "it.skipIf(!HAS_POSTGRES)('FAKE_ERR', () => {});"],
+      ['tiêu đề it.runIf(HAS_POSTGRES)', "it.runIf(HAS_POSTGRES)('FAKE_ERR', () => {});"],
       ['tiêu đề it.concurrent', "it.concurrent('FAKE_ERR', () => {});"],
       [
-        'tiêu đề describe.skipIf(...)',
-        "describe.skipIf(cond)('FAKE_ERR', () => { it('ok', () => {}); });",
+        'tiêu đề describe.skipIf(!HAS_POSTGRES)',
+        "describe.skipIf(!HAS_POSTGRES)('FAKE_ERR', () => { it('ok', () => {}); });",
       ],
       ['thân it.skip', "it.skip('t', () => { expect(x).toBe('FAKE_ERR'); });"],
-      ['đối số it.todo', "it.todo('FAKE_ERR');"],
+      ['thân it.todo', "it.todo('t', () => { expect(x).toBe('FAKE_ERR'); });"],
       ['thân it.fails', "it.fails('t', () => { expect(x).toBe('FAKE_ERR'); });"],
       ['thân test.fixme', "test.fixme('t', () => { expect(x).toBe('FAKE_ERR'); });"],
       ['bảng it.skip.each', "it.skip.each(['FAKE_ERR'])('t', () => {});"],
+      [
+        'ca ngoài phạm vi it.only',
+        "it.only('focused', () => {});\nit('other', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'describe khác ngoài phạm vi describe.only',
+        "describe.only('focused', () => { it('a', () => {}); });\ndescribe('other', () => { const c = 'FAKE_ERR'; it('b', () => { expect(x).toBe(c); }); });",
+      ],
+      ['ca it.runIf(false)', "it.runIf(false)('disabled', () => { expect(x).toBe('FAKE_ERR'); });"],
+      [
+        'bảng it.runIf(false).each',
+        "it.runIf(false).each(['FAKE_ERR'])('disabled %s', () => {});",
+      ],
+      [
+        'ca trong describe.skipIf(true)',
+        "describe.skipIf(true)('disabled', () => { it('inner', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'biến trong describe.skipIf(true)',
+        "describe.skipIf(true)('disabled', () => { const c = 'FAKE_ERR'; it('inner', () => { expect(x).toBe(c); }); });",
+      ],
+      [
+        'nhánh đăng ký if (false)',
+        "if (false) { it('dead', () => { expect(x).toBe('FAKE_ERR'); }); }",
+      ],
+      [
+        'nhánh if (false) trong thân ca',
+        "it('live', () => { if (false) { expect(x).toBe('FAKE_ERR'); } });",
+      ],
+      [
+        'nhánh else của if (true)',
+        "if (true) { it('live', () => {}); } else { it('dead', () => { expect(x).toBe('FAKE_ERR'); }); }",
+      ],
+      [
+        'nhánh else chết của if (true) trong thân ca',
+        "it('live', () => { if (true) {} else { expect(x).toBe('FAKE_ERR'); } });",
+      ],
+      [
+        'test.skip() vô điều kiện trong thân',
+        "test('t', () => { test.skip(); expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'test.skip(true) trong thân',
+        "test('t', () => { test.skip(true); expect(x).toBe('FAKE_ERR'); });",
+      ],
       [
         'ca thường trong describe.skip',
         "describe.skip('S', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
@@ -1671,7 +1768,7 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
     }
   });
 
-  it('T06c-12b: mã xuất hiện ở các vị trí hợp lệ -> mỗi dạng đều hết lỗi', () => {
+  it('T06c-12b: mã xuất hiện ở các vị trí hợp lệ và ca xanh sát cạnh khi bật lại -> mỗi dạng đều hết lỗi', () => {
     const errorCodes = [{ name: 'SAMPLE_ERROR_CODES', codes: ['FAKE_ERR'] }];
     const cases = [
       ['thân ca dạng MÃ', "it('t', () => { expect(x).toBe('FAKE_ERR'); });"],
@@ -1689,6 +1786,66 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       ['bảng each template', "it.each`\n  code\n  ${'FAKE_ERR'}\n`('case $code', () => {});"],
       ['bảng for', "it.for(['FAKE_ERR'])('case %s', () => {});"],
       ['hàm trợ giúp', "function helper() { return 'FAKE_ERR'; }"],
+      [
+        'trong thân it.only đang chạy',
+        "it.only('focused', () => { expect(x).toBe('FAKE_ERR'); });\nit('other', () => {});",
+      ],
+      [
+        'trong describe.only đang chạy',
+        "describe.only('focused', () => { it('a', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'hàm/biến dùng chung trong describe cha chứa it.only',
+        "describe('parent', () => { const c = 'FAKE_ERR'; it.only('a', () => { expect(x).toBe(c); }); it('b', () => {}); });",
+      ],
+      [
+        'ca it.runIf(HAS_POSTGRES) được phép',
+        "it.runIf(HAS_POSTGRES)('pg', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'ca it.runIf(true) luôn chạy',
+        "it.runIf(true)('always', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'ca trong describe.skipIf(!HAS_POSTGRES) được phép',
+        "describe.skipIf(!HAS_POSTGRES)('pg', () => { it('inner', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'ca trong describe.skipIf(false) luôn chạy',
+        "describe.skipIf(false)('always', () => { it('inner', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'nhánh đăng ký if (true)',
+        "if (true) { it('live', () => { expect(x).toBe('FAKE_ERR'); }); }",
+      ],
+      [
+        'nhánh đăng ký if (HAS_POSTGRES)',
+        "if (HAS_POSTGRES) { it('pg', () => { expect(x).toBe('FAKE_ERR'); }); }",
+      ],
+      [
+        'nhánh else của if (false)',
+        "if (false) { it('dead', () => {}); } else { it('live', () => { expect(x).toBe('FAKE_ERR'); }); }",
+      ],
+      [
+        'nhánh if (true) trong thân ca',
+        "it('live', () => { if (true) { expect(x).toBe('FAKE_ERR'); } });",
+      ],
+      [
+        'ca có test.skip theo điều kiện win32 được phép',
+        "test('t', () => { test.skip(process.platform === 'win32'); expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'ca có test.skip(false) luôn chạy',
+        "test('t', () => { test.skip(false); expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'ca bật lại từ it.todo thành it',
+        "it('t', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
+      [
+        'cùng chuỗi với đường dẫn import nhưng nằm trong thân ca đang chạy',
+        "import x from 'OTHER_MOD';\nit('t', () => { expect(x).toBe('FAKE_ERR'); });",
+      ],
     ];
 
     for (const [label, testSrc] of cases) {
@@ -1864,19 +2021,34 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       assert.deepEqual(ruleIds(errors), expected, `Sai lỗi exempt-stale cho ca: ${label}`);
     }
 
-    // Bản miễn hợp lệ phải xanh.
-    assert.deepEqual(
-      checkTraceability({
-        ...baseReq,
-        errorCodes,
-        testCodes,
-        queues,
-        exempt: { errorCodes: { CODE_UNCOVERED: 'chờ bổ sung ca (#390)' }, queueCases: validQueueCases },
-      }),
-      [],
-    );
+    // Bản miễn hợp lệ phải xanh (kiểm cả số issue nhiều chữ số #390 và 1 chữ số #1).
+    for (const validReason of ['chờ bổ sung ca (#390)', 'chờ #1']) {
+      assert.deepEqual(
+        checkTraceability({
+          ...baseReq,
+          errorCodes,
+          testCodes,
+          queues,
+          exempt: { errorCodes: { CODE_UNCOVERED: validReason }, queueCases: validQueueCases },
+        }),
+        [],
+        `Lý do hợp lệ "${validReason}" phải xanh`,
+      );
+    }
 
-    // Tệp miễn sai nhiều chỗ cấu trúc -> đúng một lỗi shape, bỏ qua các luật dùng exempt nhưng vẫn kiểm m1.
+    // Nhiều trường lạ ở gốc -> đúng một lỗi shape, chỉ nêu khóa lạ đầu tiên (extraA), không liệt kê extraB.
+    const multiExtra = checkTraceability({
+      ...baseReq,
+      errorCodes,
+      testCodes,
+      queues,
+      exempt: { errorCodes: {}, queueCases: validQueueCases, extraA: 1, extraB: 2 },
+    });
+    assert.deepEqual(ruleIds(multiExtra), [{ rule: 'shape', id: 'exempt' }]);
+    assert.equal(multiExtra[0].message.includes('extraA'), true);
+    assert.equal(multiExtra[0].message.includes('extraB'), false);
+
+    // Tệp miễn sai nhiều chỗ cấu trúc -> đúng một lỗi shape nêu chỗ đầu tiên, bỏ qua luật dùng exempt nhưng vẫn kiểm m1.
     const multiShape = checkTraceability({
       requirements: ['FR-M1-01'],
       groups: { m1: {} },
@@ -1887,13 +2059,50 @@ describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exe
       exempt: {
         errorCodes: { CODE_UNCOVERED: 123 },
         queueCases: { 'email.process': { file: '/bad', title: '' } },
-        extra: true,
+        extraA: true,
+        extraB: false,
       },
     });
-    assert.deepEqual(ruleIds(multiShape), [
-      { rule: 'shape', id: 'exempt' },
-      { rule: 'missing', id: 'FR-M1-01' },
-    ]);
+    assert.equal(multiShape.length, 2);
+    assert.deepEqual(
+      multiShape.map(({ rule, id }) => ({ rule, id })),
+      [
+        { rule: 'shape', id: 'exempt' },
+        { rule: 'missing', id: 'FR-M1-01' },
+      ],
+    );
+    assert.equal(multiShape[0].message.includes('extraA'), true);
+    assert.equal(multiShape[0].message.includes('extraB'), false);
+    assert.equal(multiShape[0].message.includes('CODE_UNCOVERED'), false);
+    assert.equal(multiShape[0].message.includes('email.process'), false);
+
+    // Nhiều lỗi cấu trúc độc lập không có khóa lạ -> chỉ nêu vị trí đầu tiên (errorCodes), không nêu queueCases.
+    const multiFieldShape = checkTraceability({
+      ...baseReq,
+      errorCodes,
+      testCodes,
+      queues,
+      exempt: { errorCodes: [], queueCases: null },
+    });
+    assert.deepEqual(ruleIds(multiFieldShape), [{ rule: 'shape', id: 'exempt' }]);
+    assert.equal(multiFieldShape[0].message.includes('errorCodes'), true);
+    assert.equal(multiFieldShape[0].message.includes('queueCases'), false);
+
+    // Nhiều lỗi trong errorCodes và queueCases -> chỉ nêu mã đầu tiên (CODE_A), không nêu CODE_B hay q.a.
+    const multiEntryShape = checkTraceability({
+      ...baseReq,
+      errorCodes,
+      testCodes,
+      queues,
+      exempt: {
+        errorCodes: { CODE_A: 123, CODE_B: 456 },
+        queueCases: { 'q.a': { file: '', title: '' } },
+      },
+    });
+    assert.deepEqual(ruleIds(multiEntryShape), [{ rule: 'shape', id: 'exempt' }]);
+    assert.equal(multiEntryShape[0].message.includes('CODE_A'), true);
+    assert.equal(multiEntryShape[0].message.includes('CODE_B'), false);
+    assert.equal(multiEntryShape[0].message.includes('q.a'), false);
 
     // Từng vế sai của checkExemptShape (gồm null ở gốc và file là mảng để không crash TypeError).
     const badExempts = [
@@ -2347,22 +2556,38 @@ describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc
           const { specFile, dataDir } = createMinimalCliRepo(workDir);
           mutate(workDir);
 
-          const [normal, report] = await Promise.all([
-            runCliAsync(['--spec', specFile, '--dir', dataDir], workDir),
-            runCliAsync(['--report', '--spec', specFile, '--dir', dataDir], workDir),
-          ]);
+          // Mỗi worker chạy tuần tự cặp thường/--report -> 4 worker, tối đa 4 tiến trình CLI cùng lúc.
+          const normal = await runCliAsync(['--spec', specFile, '--dir', dataDir], workDir);
+          const report = await runCliAsync(
+            ['--report', '--spec', specFile, '--dir', dataDir],
+            workDir,
+          );
+          const normalText = normal.stderr.replace(/\r\n/g, '\n').trim();
+          const reportText = report.stderr.replace(/\r\n/g, '\n').trim();
+          const normalLines = normalText ? normalText.split('\n') : [];
+
           assert.equal(normal.status, 1, `Chế độ thường phải thoát 1 cho ca: ${label}`);
-          assert.deepEqual(
-            stderrRuleIds(normal.stderr),
-            [expectedLine],
-            `Chế độ thường sai lỗi cho ca: ${label}, stderr: ${normal.stderr}`,
+          assert.equal(
+            normalLines.length,
+            1,
+            `Chế độ thường phải in đúng một dòng cho ca: ${label}, stderr: ${normal.stderr}`,
+          );
+          assert.equal(
+            normalLines[0].startsWith(`${expectedLine} `),
+            true,
+            `Chế độ thường sai id/rule cho ca: ${label}, stderr: ${normal.stderr}`,
+          );
+          assert.equal(
+            normalLines[0].slice(expectedLine.length + 1).trim().length > 0,
+            true,
+            `Chế độ thường thiếu câu báo cho ca: ${label}, stderr: ${normal.stderr}`,
           );
 
           assert.equal(report.status, 0, `--report phải thoát 0 cho ca: ${label}`);
-          assert.deepEqual(
-            stderrRuleIds(report.stderr),
-            [expectedLine],
-            `--report sai lỗi cho ca: ${label}, stderr: ${report.stderr}`,
+          assert.equal(
+            reportText,
+            normalText,
+            `--report phải in nguyên vẹn cùng stderr cho ca: ${label}`,
           );
         } finally {
           rmSync(workDir, { recursive: true, force: true });
@@ -2476,12 +2701,53 @@ describe('T06c-15 CLI — bốn nguồn mới, tệp miễn và hai lỗi độc
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-trace-06c-report-'));
     try {
       const { specFile, dataDir } = createMinimalCliRepo(workDir);
+      writeFileSync(
+        specFile,
+        ['| FR-M1-01 | Yêu cầu M1 | P1 |', '| FR-M2-01 | Yêu cầu M2 | P1 |'].join('\n') + '\n',
+      );
+      writeFileSync(
+        path.join(dataDir, 'm1.json'),
+        JSON.stringify(
+          {
+            'FR-M1-01': {
+              status: 'due',
+              conditions: [
+                {
+                  id: 'FR-M1-01.ok',
+                  text: 'Ca thật',
+                  tests: [{ file: 'real.test.ts', title: 'real test' }],
+                },
+                { id: 'FR-M1-01.gap', text: 'Chưa có ca', gap: '#390' },
+                { id: 'FR-M1-01.later', text: 'Để sau', later: 'GĐ3' },
+              ],
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      writeFileSync(
+        path.join(dataDir, 'm2.json'),
+        JSON.stringify({ 'FR-M2-01': { status: 'later', phase: 'GĐ3' } }, null, 2),
+      );
       const report = runCli(['--report', '--spec', specFile, '--dir', dataDir], workDir);
       assert.equal(report.status, 0);
       assert.equal(report.stderr.trim(), '');
-      const headerLine = report.stdout.split(/\r?\n/)[0];
-      assert.equal(headerLine, 'Nhóm   | Đạt | Thiếu | Sau');
-      assert.equal(report.stdout.includes('Chờ'), false);
+      assert.equal(
+        report.stdout.replace(/\r\n/g, '\n'),
+        [
+          'Nhóm   | Đạt | Thiếu | Sau',
+          '-------|-----|-------|----',
+          'm1     |   1 |     1 |   1',
+          'm2     |   0 |     0 |   1',
+          '-------|-----|-------|----',
+          'Tổng   |   1 |     1 |   2',
+          '',
+          'Danh sách gap (1):',
+          '- FR-M1-01.gap (#390): Chưa có ca',
+          '',
+        ].join('\n'),
+      );
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

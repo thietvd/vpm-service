@@ -145,6 +145,19 @@ function unwrapExpr(node) {
   return cur;
 }
 
+function constantBoolExpr(node) {
+  if (!node) return null;
+  const inner = unwrapExpr(node);
+  if (!inner) return null;
+  if (inner.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (inner.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isPrefixUnaryExpression(inner) && inner.operator === ts.SyntaxKind.ExclamationToken) {
+    const sub = constantBoolExpr(inner.operand);
+    return sub === null ? null : !sub;
+  }
+  return null;
+}
+
 function isLiteralEmptyArray(node) {
   const inner = unwrapExpr(node);
   return Boolean(inner && ts.isArrayLiteralExpression(inner) && inner.elements.length === 0);
@@ -205,6 +218,7 @@ function parseTestOrDescribeCall(callExpr, sf, sourceText) {
   let off = false;
   let only = false;
   const conditions = [];
+  const paramNodes = [];
 
   for (let i = startIndex; i < steps.length; i++) {
     const step = steps[i];
@@ -219,23 +233,33 @@ function parseTestOrDescribeCall(callExpr, sf, sourceText) {
     } else if (step.type === 'callMod') {
       if (CONDITIONAL_MODIFIERS.has(step.name)) {
         if (step.args.length === 0) return null;
-        const expr = compactExpr(step.args[0], sf, sourceText);
-        conditions.push(step.name === 'skipIf' ? notExpr(expr) : expr);
+        const constant = constantBoolExpr(step.args[0]);
+        if (
+          !(
+            (step.name === 'runIf' && constant === true) ||
+            (step.name === 'skipIf' && constant === false)
+          )
+        ) {
+          const expr = compactExpr(step.args[0], sf, sourceText);
+          conditions.push(step.name === 'skipIf' ? notExpr(expr) : expr);
+        }
       } else if (PARAM_MODIFIERS.has(step.name)) {
         if (step.args.length === 0) return null;
         if (isLiteralEmptyArray(step.args[0])) off = true;
+        for (const arg of step.args) paramNodes.push(arg);
       } else {
         return null;
       }
     } else if (step.type === 'tagMod') {
       if (!PARAM_MODIFIERS.has(step.name)) return null;
+      paramNodes.push(step.template);
     } else {
       return null;
     }
   }
 
   const line = sf.getLineAndCharacterOfPosition(root.node.getStart(sf)).line + 1;
-  return { kind, line, callArgs: callExpr.arguments, off, only, conditions };
+  return { kind, line, callArgs: callExpr.arguments, off, only, conditions, paramNodes };
 }
 
 function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
@@ -260,7 +284,9 @@ function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
       if (ts.isIdentifier(recv) && recv.text === 'test') {
         if (BODY_SKIP_METHODS.has(method)) {
           const first = unwrapExpr(node.arguments[0]);
-          const isAlways = !first || first.kind === ts.SyntaxKind.TrueKeyword;
+          const firstConst = constantBoolExpr(first);
+          if (first && firstConst === false) return;
+          const isAlways = !first || firstConst === true;
           const skipParts = [
             ...branches,
             ...(isAlways ? [] : [compactExpr(node.arguments[0], sf, sourceText)]),
@@ -278,6 +304,15 @@ function inspectBodyRuntimeModifiers(bodyNode, sf, sourceText) {
     }
 
     if (ts.isIfStatement(node)) {
+      const constant = constantBoolExpr(node.expression);
+      if (constant === true) {
+        walk(node.thenStatement, branches);
+        return;
+      }
+      if (constant === false) {
+        if (node.elseStatement) walk(node.elseStatement, branches);
+        return;
+      }
       const condText = compactExpr(node.expression, sf, sourceText);
       walk(node.thenStatement, [...branches, condText]);
       if (node.elseStatement) walk(node.elseStatement, [...branches, notExpr(condText)]);
@@ -298,20 +333,37 @@ function scriptKindOf(fileName) {
   return ts.ScriptKind.TS;
 }
 
-/**
- * condition: điều kiện để ca **được chạy**, gộp mọi lớp bao ngoài, `if` lúc đăng ký và test.skip/fixme/fail trong thân. Chỉ có khi state là 'conditional'.
- * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
- */
-export function readCases(sourceText, fileName = 'test.ts') {
+function resolveEntryState(isOff, isOnly, hasOnlyDescendant, conditions, fileHasOnly) {
+  if (isOff || (fileHasOnly && !isOnly && !hasOnlyDescendant)) {
+    return { state: 'off' };
+  }
+  if (conditions.length > 0) {
+    return { state: 'conditional', condition: andExpr(conditions) };
+  }
+  return { state: 'run' };
+}
+
+function isRunnableEntry(entry) {
+  return (
+    entry.state === 'run' ||
+    (entry.state === 'conditional' && isAllowedCondition(entry.condition ?? ''))
+  );
+}
+
+/** Phân tích trạng thái đăng ký ca và phạm vi describe dùng chung cho readCases và readTestCodes. */
+function analyzeTestFile(sourceText, fileName = 'test.ts') {
   const normalized = sourceText.replace(/\r\n/g, '\n');
   const sf = ts.createSourceFile(
     fileName,
     normalized,
     ts.ScriptTarget.Latest,
-    true,
+    false,
     scriptKindOf(fileName),
   );
   const rawCases = [];
+  const rawDescribes = [];
+  const activeDescribes = [];
+  const deadNodes = new Set();
   let fileHasOnly = false;
 
   function visitStatement(stmt, scopes) {
@@ -321,8 +373,8 @@ export function readCases(sourceText, fileName = 'test.ts') {
       return;
     }
     if (ts.isIfStatement(stmt)) {
-      const expr = compactExpr(stmt.expression, sf, normalized);
-      const constant = expr === 'true' ? true : expr === 'false' ? false : null;
+      const constant = constantBoolExpr(stmt.expression);
+      const expr = constant === null ? compactExpr(stmt.expression, sf, normalized) : null;
       const branch = (isThen) =>
         constant === isThen
           ? scopes
@@ -370,20 +422,37 @@ export function readCases(sourceText, fileName = 'test.ts') {
 
     const call = parseTestOrDescribeCall(inner, sf, normalized);
     if (call) {
-      if (call.only) fileHasOnly = true;
+      if (call.only) {
+        fileHasOnly = true;
+        for (const ancestor of activeDescribes) ancestor.hasOnlyDescendant = true;
+      }
 
       if (call.kind === 'describe') {
+        const isOff = call.off || scopes.some((s) => s.off);
+        const isOnly = call.only || scopes.some((s) => s.only);
+        const conditions = [...scopes.flatMap((s) => s.conditions), ...call.conditions];
+        const descRecord = {
+          node: inner,
+          paramNodes: call.paramNodes,
+          isOff,
+          isOnly,
+          hasOnlyDescendant: false,
+          conditions,
+        };
+        rawDescribes.push(descRecord);
         const nextScopes = [
           ...scopes,
           { off: call.off, only: call.only, conditions: call.conditions },
         ];
         const callback = findCallbackArg(call.callArgs);
         if (callback) {
+          activeDescribes.push(descRecord);
           if (ts.isBlock(callback.body)) {
             visitStatement(callback.body, nextScopes);
           } else {
             visitExpression(callback.body, nextScopes);
           }
+          activeDescribes.pop();
         }
         return;
       }
@@ -402,6 +471,8 @@ export function readCases(sourceText, fileName = 'test.ts') {
       ];
 
       rawCases.push({
+        node: inner,
+        paramNodes: call.paramNodes,
         title: decodeTitleNode(call.callArgs[0], sf, normalized),
         line: call.line,
         isOff,
@@ -420,6 +491,7 @@ export function readCases(sourceText, fileName = 'test.ts') {
       const cb = unwrapExpr(inner.arguments[0]);
       if (cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
         const emptyRecv = isLiteralEmptyArray(inner.expression.expression);
+        if (emptyRecv) deadNodes.add(inner);
         const nextScopes = emptyRecv
           ? [...scopes, { off: true, only: false, conditions: [] }]
           : scopes;
@@ -436,15 +508,35 @@ export function readCases(sourceText, fileName = 'test.ts') {
     visitStatement(stmt, []);
   }
 
-  return rawCases.map(({ title, line, isOff, isOnly, conditions }) => {
-    if (isOff || (fileHasOnly && !isOnly)) {
-      return { title, line, state: 'off' };
-    }
-    if (conditions.length > 0) {
-      return { title, line, state: 'conditional', condition: andExpr(conditions) };
-    }
-    return { title, line, state: 'run' };
+  const caseByNode = new Map();
+  const cases = rawCases.map(({ node, paramNodes, title, line, isOff, isOnly, conditions }) => {
+    const resolved = resolveEntryState(isOff, isOnly, false, conditions, fileHasOnly);
+    const entry = { title, line, ...resolved };
+    caseByNode.set(node, { ...entry, paramNodes });
+    return entry;
   });
+
+  const describeByNode = new Map();
+  for (const { node, paramNodes, isOff, isOnly, hasOnlyDescendant, conditions } of rawDescribes) {
+    const resolved = resolveEntryState(
+      isOff,
+      isOnly,
+      hasOnlyDescendant,
+      conditions,
+      fileHasOnly,
+    );
+    describeByNode.set(node, { ...resolved, paramNodes });
+  }
+
+  return { sf, cases, caseByNode, describeByNode, deadNodes };
+}
+
+/**
+ * condition: điều kiện để ca **được chạy**, gộp mọi lớp bao ngoài, `if` lúc đăng ký và test.skip/fixme/fail trong thân. Chỉ có khi state là 'conditional'.
+ * @returns {{ title: string|null, line: number, state: 'run'|'conditional'|'off', condition?: string }[]}
+ */
+export function readCases(sourceText, fileName = 'test.ts') {
+  return analyzeTestFile(sourceText, fileName).cases;
 }
 
 function isExportedConst(stmt) {
@@ -523,24 +615,55 @@ export function readQueues(sourceText) {
   return queues;
 }
 
+function visitWithoutChild(node, skippedChild, visit) {
+  ts.forEachChild(node, (child) => {
+    if (child !== skippedChild) visit(child);
+  });
+}
+
 /** Mã lỗi mà tệp kiểm thử nhắc tới trong phần có chạy. @returns {Set<string>} */
 export function readTestCodes(sourceText, fileName = 'test.ts') {
-  const sf = ts.createSourceFile(
-    fileName,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    false,
-    scriptKindOf(fileName),
-  );
+  const { sf, caseByNode, describeByNode, deadNodes } = analyzeTestFile(sourceText, fileName);
   const codes = new Set();
 
   function visit(node) {
-    if (ts.isImportDeclaration(node)) return;
+    if (!node || deadNodes.has(node)) return;
+    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
+      visitWithoutChild(node, node.moduleSpecifier, visit);
+      return;
+    }
+    if (ts.isImportTypeNode(node)) {
+      visitWithoutChild(node, node.argument, visit);
+      return;
+    }
+    if (ts.isExternalModuleReference(node)) {
+      visitWithoutChild(node, node.expression, visit);
+      return;
+    }
+    if (ts.isIfStatement(node)) {
+      const constant = constantBoolExpr(node.expression);
+      if (constant === true) {
+        visit(node.thenStatement);
+        return;
+      }
+      if (constant === false) {
+        if (node.elseStatement) visit(node.elseStatement);
+        return;
+      }
+    }
     if (ts.isCallExpression(node)) {
-      const call = parseTestOrDescribeCall(node, sf, sourceText);
-      if (call) {
-        if (call.off) return;
-        visit(node.expression);
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        for (let i = 1; i < node.arguments.length; i++) {
+          visit(node.arguments[i]);
+        }
+        return;
+      }
+      const entry = caseByNode.get(node) ?? describeByNode.get(node);
+      if (entry) {
+        if (!isRunnableEntry(entry)) return;
+        for (const paramNode of entry.paramNodes) {
+          visit(paramNode);
+        }
         for (let i = 1; i < node.arguments.length; i++) {
           visit(node.arguments[i]);
         }
@@ -719,12 +842,12 @@ export function checkExemptShape(exempt) {
       message: 'Tệp miễn phải là đối tượng JSON gồm hai khóa errorCodes và queueCases.',
     };
   }
-  const extraKeys = Object.keys(exempt).filter((k) => k !== 'errorCodes' && k !== 'queueCases');
-  if (extraKeys.length > 0) {
+  const extraKey = Object.keys(exempt).find((k) => k !== 'errorCodes' && k !== 'queueCases');
+  if (extraKey !== undefined) {
     return {
       rule: 'shape',
       id: 'exempt',
-      message: `Tệp miễn có trường lạ: ${extraKeys.join(', ')}; chỉ cho phép errorCodes và queueCases.`,
+      message: `Tệp miễn có trường lạ "${extraKey}"; chỉ cho phép errorCodes và queueCases.`,
     };
   }
   if (!isPlainObject(exempt.errorCodes)) {
