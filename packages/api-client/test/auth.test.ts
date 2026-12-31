@@ -1,5 +1,6 @@
 import type { MeDto, UpdateMeInput } from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
+import { expectSafeRejects } from '../../../apps/web/test/helpers/safe-expect.js';
 import {
   ApiRequestError,
   changePassword,
@@ -62,12 +63,14 @@ describe('auth and me endpoints', () => {
     const onUnauth = vi.fn();
     http.onUnauthorized(onUnauth);
 
-    await expect(
+    await expectSafeRejects(
       login(http, { username: 'admin', password: 'sample-wrong-password' }),
-    ).rejects.toMatchObject({
-      status: 401,
-      code: 'INVALID_CREDENTIALS',
-    });
+      {
+        status: 401,
+        code: 'INVALID_CREDENTIALS',
+      },
+      'POST /auth/login sai mật khẩu phải ném lỗi 401 INVALID_CREDENTIALS',
+    );
 
     expect(onUnauth).not.toHaveBeenCalled();
     expect(calls.length).toBe(1);
@@ -167,21 +170,27 @@ describe('auth and me endpoints', () => {
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
     http.setCsrfToken('csrf-token');
 
-    await expect(
+    await expectSafeRejects(
       changePassword(http, { current_password: 'p1', new_password: 'p2' }),
-    ).rejects.toMatchObject({ status: 422, code: 'CURRENT_PASSWORD_INVALID' });
+      { status: 422, code: 'CURRENT_PASSWORD_INVALID' },
+      'Đổi mật khẩu sai mật khẩu hiện tại phải ném lỗi 422 CURRENT_PASSWORD_INVALID',
+    );
 
-    await expect(
+    await expectSafeRejects(
       changePassword(http, { current_password: 'p1', new_password: 'p2' }),
-    ).rejects.toMatchObject({
-      status: 422,
-      code: 'PASSWORD_POLICY',
-      details: { reason: 'TOO_SHORT' },
-    });
+      {
+        status: 422,
+        code: 'PASSWORD_POLICY',
+        details: { reason: 'TOO_SHORT' },
+      },
+      'Đổi mật khẩu vi phạm chính sách phải ném lỗi 422 PASSWORD_POLICY TOO_SHORT',
+    );
 
-    await expect(
+    await expectSafeRejects(
       changePassword(http, { current_password: 'p1', new_password: 'p2' }),
-    ).rejects.toMatchObject({ status: 422, code: 'PASSWORD_REUSED' });
+      { status: 422, code: 'PASSWORD_REUSED' },
+      'Đổi mật khẩu trùng cũ phải ném lỗi 422 PASSWORD_REUSED',
+    );
   });
 
   it('updateMe puts only UpdateMeInput fields to /me with CSRF token and returns MeDto', async () => {
