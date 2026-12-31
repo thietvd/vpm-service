@@ -351,7 +351,9 @@ export class EmailActionService {
     // The mail, the station of its device and the scope may all have changed during the wait.
     const scope = await this.scopeService.forUser(caller.userId, tx);
     const mail = await this.emailQuery.requireVisible(id, scope, tx);
-    void baseVersion;
+    if (baseVersion !== undefined) {
+      assertBaseVersion('Email', baseVersion, mail.version);
+    }
     // The lock is of the wrong customer. Only a mail without a file (`LOI`) can move to another one,
     // and at the first read such a mail allowed no action anyway.
     if (mail.customer_id !== found.customer_id) {
