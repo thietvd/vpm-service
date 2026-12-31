@@ -222,6 +222,73 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
     });
   });
 
+  test('T376-117: hai mẫu có thư trong 24 giờ, số vào hàng đợi khác nhau, màn hiện đúng số của máy chủ', async ({
+    loginWithPermissions,
+    apiCall,
+    seedEmails,
+    withLiveServers,
+  }) => {
+    const second = 'tpbank-tms-2';
+    const received_at = new Date(Date.now() - 90 * 60_000).toISOString();
+    await seedEmails({
+      files: [
+        'sample-001-vtm-arrived.eml',
+        'sample-012-vtm-arrived.eml',
+        'sample-014-vtm-arrived.eml',
+        'sample-006-device-no-table.eml',
+      ],
+      equipment: [],
+      received_at,
+    });
+    await seedEmails({
+      files: [
+        'sample-017-vtm-pending-arrival.eml',
+        'sample-019-vtm-pending-arrival.eml',
+        'sample-024-cdm-arrived.eml',
+        'sample-002-vtm-assigned.eml',
+        'sample-052-device-no-table.eml',
+      ],
+      equipment: [],
+      received_at,
+      template: second,
+    });
+    // Mỗi mẫu thêm một thư chờ xử lý tay nhưng cũ hơn 24 giờ: không được tính vào hai cột 24 giờ.
+    await seedEmails({ files: ['sample-003-vtm-assigned.eml'], equipment: [] });
+    await seedEmails({
+      files: ['sample-004-vtm-assigned.eml'],
+      equipment: [],
+      template: second,
+    });
+
+    const session = await loginWithPermissions({
+      permissions: ['email_template.manage', 'email.handle'],
+    });
+    const real = await readHealth(apiCall, session);
+    expect(
+      real.templates.map(({ processed_24h, queued_24h }) => [processed_24h, queued_24h]),
+      'Số trong 24 giờ của từng mẫu ở API',
+    ).toEqual([
+      [4, 1],
+      [5, 2],
+    ]);
+    expect([real.last_24h.received, real.queue.waiting], 'Thư nhận và thư chờ ở API').toEqual([
+      9, 5,
+    ]);
+    // Thư nhận 90 phút trước, nên độ trễ luôn hiện theo phút và giây.
+    const p99 = real.last_24h.delay_ms.p99 ?? 0;
+    expectSafe(p99 >= 90 * 60_000, 'Độ trễ phải tính từ giờ nhận đã gieo');
+    const seconds = Math.floor(p99 / 1000);
+    const p99Text = `${Math.floor(seconds / 60)} phút ${seconds % 60} giây`;
+
+    // Không chặn mạng: mọi số trên màn là số máy chủ trả.
+    const page = await session.context.newPage();
+    await withLiveServers(() => openHealth(page));
+    for (const viewport of VIEWPORTS) {
+      await setViewportAndWaitLayout(page, viewport.width, viewport.height);
+      await expectNumbers(page, real, p99Text, viewport);
+    }
+  });
+
   test('T08-09: [Bố cục] bản tiếng Anh ở 360×740 không tràn ngang, vùng bấm đủ 48px', async ({
     loginWithPermissions,
     apiCall,
