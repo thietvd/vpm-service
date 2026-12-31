@@ -1526,6 +1526,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       () => http.request('GET', '/__sentinel'),
     );
     expect(meCalls).toBe(2);
+    await lateMe; // GET /me gộp phải thành công, settleLate thì bỏ qua lỗi
   });
 
   it('enforces must_change_password before layout and business routes, and renders AppLayout (never KtvLayout) in real mode', async () => {
@@ -1957,6 +1958,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     );
     expect(writeCalls).toBe(1);
     expect(meCalls).toBe(2);
+    await secondMe; // GET /me này phải thành công, settleLate thì bỏ qua lỗi
 
     // 2. Both callers receive the final DTO, even when the older transport ignores abort
     let stalePromise: Promise<MeDto | null> = Promise.resolve(null);

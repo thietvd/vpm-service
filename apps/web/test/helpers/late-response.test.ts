@@ -3,6 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from './deferred';
 import { lateCall, settleLate } from './late-response';
 
+/**
+ * Cho mọi việc đang chờ chạy hết qua nhiều vòng của vòng lặp sự kiện, không theo đồng hồ.
+ * `act` tự chèn vài vòng trước khi xong, nên chờ vài vi tác vụ thì chưa thấy được hàm đã xong sớm.
+ */
+async function drainTasks(): Promise<void> {
+  for (let round = 0; round < 20; round += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
 describe('late-response helpers', () => {
   it('lateCall returns the first matching promise and throws when no call matches', () => {
     const http = createHttp({
@@ -28,7 +38,7 @@ describe('late-response helpers', () => {
     expect(lateCall(spy, 'GET', '/me')).not.toBe(second);
   });
 
-  it('settleLate does not resolve before sentinel finishes', async () => {
+  it('settleLate waits for late, then sentinel, before resolving', async () => {
     const late = createDeferred<void>();
     const sentinel = createDeferred<void>();
     let released = false;
@@ -38,7 +48,6 @@ describe('late-response helpers', () => {
     const pending = settleLate(
       () => {
         released = true;
-        late.resolve();
       },
       late.promise,
       () => {
@@ -49,11 +58,13 @@ describe('late-response helpers', () => {
       settled = true;
     });
 
-    await late.promise;
-    await Promise.resolve();
-    await Promise.resolve();
-
+    await drainTasks();
     expect(released).toBe(true);
+    expect(sentinelCalled).toBe(false);
+    expect(settled).toBe(false);
+
+    late.resolve();
+    await drainTasks();
     expect(sentinelCalled).toBe(true);
     expect(settled).toBe(false);
 
@@ -77,9 +88,7 @@ describe('late-response helpers', () => {
       settled = true;
     });
 
-    await late.promise.catch(() => undefined);
-    await Promise.resolve();
-    await Promise.resolve();
+    await drainTasks();
     expect(settled).toBe(false);
 
     sentinel.resolve();
