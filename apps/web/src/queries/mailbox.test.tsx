@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { ApiRequestError } from '@vpm/api-client';
 import type { EmailActionResultDto, Permission } from '@vpm/shared';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { apiError, makeEmail, ME_ID, settle } from '../../test/helpers/mailbox';
@@ -28,6 +28,7 @@ import {
   useListEmailQueue,
   type EmailActionsHandle,
 } from './mailbox';
+import { watchDenial } from './read-denials';
 import * as scopedWrites from './scoped-write';
 import { clearScopedWriteState } from './scoped-write';
 
@@ -114,7 +115,7 @@ describe('purgeMails, refreshMails', () => {
   ])('keepId %i thì chỉ chừa chi tiết và thư gốc của thư đó', (keepId, kept) => {
     const { requestSpy, queryClient, keys } = open();
     act(() => {
-      purgeMails(queryClient, ME_ID, keepId);
+      purgeMails(queryClient, ME_ID, { keepId });
       expect(keys()).toEqual(sorted([...UNTOUCHED, ...kept]));
     });
     expect(requestSpy.mock.calls.length).toBe(0);
@@ -134,7 +135,7 @@ describe('purgeMails, refreshMails', () => {
       queryClient.setQueryData(key, 'có sẵn');
     }
 
-    purgeMails(queryClient, ME_ID, keepId);
+    purgeMails(queryClient, ME_ID, { keepId });
 
     expect(queryClient.getQueryData(queueKey)).toBeUndefined();
     expect(queryClient.getQueryData(alertKey)).toBeUndefined();
@@ -673,6 +674,46 @@ describe('useListEmailQueue (EM-02)', () => {
     ).toBe(true);
   });
 
+  it.each([
+    ['danh sách nhận 403 ở lượt hiện tại: dọn, mở lượt mới', 'queue', 403, false, true],
+    ['danh sách nhận 403 của lượt đã qua: không dọn', 'queue', 403, true, false],
+    ['danh sách nhận 404: không dọn', 'queue', 404, false, false],
+    ['cảnh báo nhận 403 ở lượt hiện tại: dọn, mở lượt mới', 'alert', 403, false, true],
+    ['cảnh báo nhận 403 của lượt đã qua: không dọn', 'alert', 403, true, false],
+    ['cảnh báo nhận 404: không dọn', 'alert', 404, false, false],
+  ] as const)('dọn kèm: %s', async (_label, kind, status, isPast, isCleaned) => {
+    const epoch = startQueueEpoch();
+    const view = nextQueueView();
+    const held = createDeferred<never>();
+    vi.spyOn(http, 'request').mockReturnValue(held.promise);
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions: ['email.handle'] }) });
+    const key =
+      kind === 'queue'
+        ? mailboxKeys.queue(ME_ID, query, epoch)
+        : mailboxKeys.queueAlert(ME_ID, view);
+    onTestFinished(watchDenial(queryClient, key, () => undefined));
+    renderHook(
+      () => {
+        useListEmailQueue(query, epoch, kind === 'queue');
+        useEmailQueueAlert(view, epoch, kind === 'alert');
+      },
+      { wrapper: session.createWrapper(queryClient) },
+    );
+    const detailKey = mailboxKeys.detail(ME_ID, 999);
+    queryClient.setQueryData(detailKey, { id: 999 });
+    if (isPast) startQueueEpoch();
+    const before = currentQueueEpoch();
+    // Mã lượt và mã lần xem chung một bộ đếm: lượt mới mang đúng số kế tiếp nghĩa là chỉ mở một lượt.
+    const seq = nextQueueView();
+    held.reject(new ApiRequestError(status, status === 404 ? 'NOT_FOUND' : 'FORBIDDEN', 'x'));
+    await settle();
+    expect([
+      currentQueueEpoch(),
+      queryClient.getQueryCache().find({ queryKey: detailKey }) === undefined,
+    ]).toEqual([isCleaned ? seq + 1 : before, isCleaned]);
+  });
+
   it('T03-23e (mức hook, danh sách): forbidMails rồi observer.setOptions với options cũ -> 0 GET thêm, không có dữ liệu; dựng lại với mã mới thì gửi được', async () => {
     const epoch = startQueueEpoch();
     const held = createDeferred<{ items: unknown[]; total: number }>();
@@ -696,7 +737,7 @@ describe('useListEmailQueue (EM-02)', () => {
     expect(staleOptions.enabled).toBe(true);
 
     const order: string[] = [];
-    const nextEpoch = forbidMails(queryClient, ME_ID, oldQuery);
+    const nextEpoch = forbidMails(queryClient, ME_ID);
     order.push('forbidMails:done');
     observer.setOptions(staleOptions);
     order.push('stale:setOptions');
@@ -857,7 +898,7 @@ describe('useEmailHealth', () => {
     };
     queryClient.setQueryData(alertKey, alertData);
     queryClient.setQueryData(otherAlertKey, alertData);
-    purgeMails(queryClient, 5, view);
+    purgeMails(queryClient, 5, { keepId: view });
     expect(queryClient.getQueryData(alertKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherAlertKey)).toEqual(alertData);
   });
@@ -865,10 +906,9 @@ describe('useEmailHealth', () => {
   it('nextQueueView, startQueueEpoch và forbidMails tăng mã lượt, tắt observer và gỡ sạch khóa queue/queueAlert', async () => {
     const v1 = nextQueueView();
     const v2 = nextQueueView();
-    expect(v2).toBeGreaterThan(v1);
-    const e1 = currentQueueEpoch();
+    expect(v2).toBe(v1 + 1);
     const e2 = startQueueEpoch();
-    expect(e2).toBeGreaterThan(e1);
+    expect(e2).toBe(v2 + 1);
     expect(currentQueueEpoch()).toBe(e2);
 
     const request = vi.spyOn(http, 'request').mockResolvedValue({
@@ -896,15 +936,12 @@ describe('useEmailHealth', () => {
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(request).toHaveBeenCalledTimes(1);
 
-    // Giả lập useDeniedQuery đã gỡ trước triggerQuery khỏi cache.
-    const alertQuery = queryClient
-      .getQueryCache()
-      .find({ queryKey: mailboxKeys.queueAlert(5, view) })!;
-    expect(alertQuery).toBeDefined();
-    queryClient.getQueryCache().remove(alertQuery);
+    expect(
+      queryClient.getQueryCache().find({ queryKey: mailboxKeys.queueAlert(5, view) }),
+    ).toBeDefined();
 
-    const nextEpoch = forbidMails(queryClient, 5, alertQuery);
-    expect(nextEpoch).toBeGreaterThan(e2);
+    const nextEpoch = forbidMails(queryClient, 5);
+    expect(nextEpoch).toBe(view + 1);
     expect(currentQueueEpoch()).toBe(nextEpoch);
     expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queue', 5] })).toEqual([]);
     expect(queryClient.getQueryCache().findAll({ queryKey: ['mailbox', 'queueAlert', 5] })).toEqual(
@@ -966,7 +1003,7 @@ describe('useEmailHealth', () => {
     expect(staleOptions.enabled).toBe(true);
 
     const order: string[] = [];
-    const nextEpoch = forbidMails(queryClient, 5, oldQuery);
+    const nextEpoch = forbidMails(queryClient, 5);
     order.push('forbidMails:done');
     observer.setOptions(staleOptions);
     order.push('stale:setOptions');

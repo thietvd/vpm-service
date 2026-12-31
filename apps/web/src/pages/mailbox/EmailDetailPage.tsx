@@ -27,6 +27,7 @@ import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import {
   getRevocations,
+  isMailHiddenSince,
   subscribeMailHidden,
   useMailMarks,
   useRevocations,
@@ -38,7 +39,6 @@ import {
   isOutdatedMailError,
   mailboxKeys,
   purgeMails,
-  refreshMails,
   useEmailActions,
   useEmailMessage,
 } from '../../queries/mailbox';
@@ -118,7 +118,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
 
   const actions = useEmailActions(emailId);
   const { syncState, scopeGenAtRender, deps } = actions;
-  const { hidden, dismissHidden, isOutdated, clearOutdated } = useMailMarks(
+  const { hidden, openSeq, dismissHidden, isOutdated, clearOutdated } = useMailMarks(
     userId,
     scopeGenAtRender,
     emailId,
@@ -127,6 +127,10 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const [seenMailsRevoked, setSeenMailsRevoked] = useState(() => revocations.mails);
   const [seenDeniedRevoked, setSeenDeniedRevoked] = useState(() => revocations.denied);
   const isMailAllowedNow = () => getRevocations(userId).mails === seenMailsRevoked;
+  /** Màn chỉ tắt truy vấn ở lần dựng sau, nên lượt đọc phải tự xem dấu ngay trước khi gửi. */
+  const isMailShownNow = () => !isMailHiddenSince(userId, scopeGenAtRender, emailId, openSeq);
+  /** Chi tiết có thể vừa bị dọn vì một thư khác, nên thư gốc phải chờ chi tiết mới. */
+  const hasDetailNow = () => queryClient.getQueryData(detailKey) !== undefined;
 
   const [isSourceOpen, setIsSourceOpen] = useState(false);
   const [modal, setModal] = useState<EmailModal | null>(null);
@@ -137,6 +141,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
   /** Tăng mỗi lần thư bị từ chối hoặc ẩn. Bấm thử lại xóa `isDenied` nhưng không giảm số này. */
   const deniedSeqRef = useRef(0);
 
+  // Cache do `useEmailMessage` tự dọn, kể cả khi trang đã gỡ. Ở đây chỉ còn việc của trang.
   const onDetailDenied = useCallback(() => {
     deniedSeqRef.current += 1;
     isModalOpenRef.current = false;
@@ -147,7 +152,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
 
   const denied = useDeniedQuery(detailKey, onDetailDenied);
   const isDenied = denied.deniedError !== null || hidden !== null;
-  const emailQuery = useEmailMessage(emailId, !isDenied);
+  const emailQuery = useEmailMessage(emailId, !isDenied, isMailShownNow);
   const source = toSourceState(emailQuery, denied);
   const email = isDenied ? undefined : source.data;
   const latest = useLatestRecord<EmailDetailDto, EmailDetailDto>({
@@ -229,19 +234,10 @@ function EmailDetail({ emailId }: { emailId: number }) {
       email.manual?.equipment_hidden === true ||
       (before !== undefined && hidesMore(before, email))
     ) {
-      purgeMails(queryClient, userId, emailId);
+      purgeMails(queryClient, userId, { keepId: emailId });
       dropEquipmentSearches(queryClient, userId);
     }
   }, [email, queryClient, userId, emailId]);
-  // Lệnh ghi bị từ chối thì đã tự dọn cache. Ở đây là GET của trang bị từ chối.
-  const isReadDenied = denied.deniedError !== null;
-  useEffect(() => {
-    if (isReadDenied) {
-      purgeMails(queryClient, userId);
-      dropEquipmentSearches(queryClient, userId);
-      refreshMails(queryClient);
-    }
-  }, [isReadDenied, queryClient, userId]);
 
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
@@ -597,7 +593,10 @@ function EmailDetail({ emailId }: { emailId: number }) {
         }
       >
         {email.has_source && isSourceOpen ? (
-          <EmailSourcePanel emailId={emailId} isAllowedNow={isMailAllowedNow} />
+          <EmailSourcePanel
+            emailId={emailId}
+            isAllowedNow={() => isMailAllowedNow() && isMailShownNow() && hasDetailNow()}
+          />
         ) : (
           <Text size="sm" c={tokens.colors.muted}>
             {t(`mailbox:detail.source.${sourceNote}`)}
@@ -610,7 +609,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
           key={modal.openSeq}
           base={modal.base}
           error={modal.error}
-          isMailAllowedNow={isMailAllowedNow}
+          // Chi tiết vừa bị từ chối thì hộp chưa kịp đóng, tìm máy cũng không được tự đọc lại.
+          isMailAllowedNow={() => isMailAllowedNow() && hasDetailNow()}
           {...modalProps}
           onSubmit={saveManual}
         />

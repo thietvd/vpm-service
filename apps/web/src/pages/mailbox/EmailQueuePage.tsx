@@ -13,8 +13,8 @@ import {
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconListDetails, IconSearch } from '@tabler/icons-react';
-import { hashKey, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { ApiRequestError } from '@vpm/api-client';
+import { useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import type { ApiRequestError } from '@vpm/api-client';
 import {
   MANUAL_QUEUE_REASONS,
   type EmailListItemDto,
@@ -23,7 +23,7 @@ import {
   type ManualQueueReason,
   type Page,
 } from '@vpm/shared';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router';
 import { AdminAlert } from '../../components/admin/AdminAlert';
@@ -36,13 +36,14 @@ import {
 import { ListPreferences } from '../../components/ListPreferences';
 import {
   currentQueueEpoch,
-  forbidMails,
+  isUserQueueQuery,
   mailboxKeys,
   nextQueueView,
   useEmailQueueAlert,
   useListEmailQueue,
 } from '../../queries/mailbox';
 import { useListPreferences, useListView } from '../../queries/preferences';
+import { subscribeRefusals } from '../../queries/read-denials';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
 import { toSourceState, useDeniedQuery, type DeniedQueryHandle } from '../users/useDeniedQuery';
@@ -166,32 +167,29 @@ export function EmailQueuePage() {
     isQueryable && !isForbidden && alertDenied.deniedError === null,
   );
 
-  const listKeyHash = hashKey(listKey);
-  const otherTabKeyHash = hashKey(otherTabKey);
-  const alertKeyHash = hashKey(alertKey);
-
-  // Ba truy vấn cùng cần `email.handle`: bỏ qua sự kiện mang mã khác mã hiện tại; đúng mã thì dọn
-  // dứt điểm một lần, chuyển sang mã lượt mới và khóa cả màn trong cùng nhịp.
-  useEffect(() => {
-    const watched = new Set([listKeyHash, otherTabKeyHash, alertKeyHash]);
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (
-        event.type !== 'updated' ||
-        event.action.type !== 'error' ||
-        !watched.has(event.query.queryHash) ||
-        currentQueueEpoch() !== epoch
-      ) {
-        return;
-      }
-      const error: unknown = event.action.error;
-      if (error instanceof ApiRequestError && error.status === 403) {
-        const nextEpoch = forbidMails(queryClient, userId, event.query);
+  // Ba truy vấn cùng cần `email.handle`: một truy vấn nhận 403 là khóa cả màn. Lõi đã dọn cache và mở lượt mới trước
+  // khi tin tới đây (`useQueueRefused`). Nhận tin của mọi khóa hàng đợi của người này, không chỉ khóa đang xem: GET
+  // của thẻ hay trang vừa rời cũng mở lượt mới, và từ lúc đó màn không đọc được gì ở lượt cũ.
+  // Lượt đã xử lý phải ghi ngay khi nhận tin: tin kế tiếp có thể tới trước khi React dựng lại.
+  const handledEpoch = useRef(epoch);
+  useEffect(
+    () =>
+      subscribeRefusals(queryClient, (query, error) => {
+        const nextEpoch = currentQueueEpoch();
+        if (
+          error.status !== 403 ||
+          !isUserQueueQuery(query, userId) ||
+          nextEpoch === handledEpoch.current
+        ) {
+          return;
+        }
+        handledEpoch.current = nextEpoch;
         setEpoch(nextEpoch);
         setAlertView(nextQueueView());
         setForbidden({ userId, error });
-      }
-    });
-  }, [alertKeyHash, epoch, listKeyHash, otherTabKeyHash, queryClient, userId]);
+      }),
+    [queryClient, userId],
+  );
 
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
   const data = isQueryable && !isForbidden ? source.data : undefined;

@@ -37,6 +37,7 @@ export type FocusTarget = { kind: 'card'; id: number } | { kind: 'tab'; status: 
 
 export interface ReviewEntry {
   seq: number;
+  /** Bản mà nháp dựa vào: chỉ dùng `review` và vân tay. Muốn hiện nội dung thì qua `confirmedItem`. */
   item: EmailReviewItemDto;
   draft: ReviewDraft;
   problem: ReviewProblem;
@@ -46,6 +47,7 @@ export interface ReviewEntry {
 
 export interface SavedMark {
   version: number;
+  /** Bản lệnh lưu trả về: chỉ dùng `review` và vân tay. Muốn hiện nội dung thì qua `confirmedItem`. */
   item: EmailReviewItemDto | null;
 }
 
@@ -61,8 +63,13 @@ export interface ReviewState {
   denied: ApiRequestError | null;
   applied: AppliedView;
   dateDraft: { from: string; to: string };
-  /** Bản đọc của từng thư ở lần tải thành công gần nhất của trang đang xem. null: trang này chưa tải xong lần nào. */
-  known: Record<number, { reading_hash: string; version: number }> | null;
+  /**
+   * Nguyên bản máy chủ ở lần tải thành công gần nhất của trang đang xem, nguồn nội dung duy nhất của các
+   * thẻ được giữ. null: trang này chưa tải xong lần nào.
+   */
+  known: Record<number, EmailReviewItemDto> | null;
+  /** Vừa mất quyền xem thư, chưa có danh sách mới: không bản nào còn được xác nhận. */
+  isRevoked: boolean;
   entries: Record<number, ReviewEntry>;
   saving: Record<number, number>;
   /** Lượt lưu đang gửi nhưng thư vừa nhận `mailGone`; dùng để xử lý khi `saveFinished` về. */
@@ -130,6 +137,8 @@ export type ReviewEvent =
   | { type: 'sessionNotReady' }
   | { type: 'denied'; error: ApiRequestError }
   | { type: 'mailGone'; id: number; seq: number }
+  /** Mất quyền xem thư nói chung: giữ nháp, che mọi nội dung tới khi danh sách mới xác nhận lại. */
+  | { type: 'readingRevoked' }
   | { type: 'deniedRetry'; view: number };
 
 export function createInitialReviewState(ownerKey: string, view: number, now?: Date): ReviewState {
@@ -148,6 +157,7 @@ export function createInitialReviewState(ownerKey: string, view: number, now?: D
     },
     dateDraft: { from: period.from, to: period.to },
     known: null,
+    isRevoked: false,
     entries: {},
     saving: {},
     cut: {},
@@ -274,6 +284,7 @@ function resetScreenState(
     applied: state.applied,
     dateDraft: { from: state.applied.from, to: state.applied.to },
     known: null,
+    isRevoked: false,
     entries: {},
     saving: {},
     cut: {},
@@ -328,6 +339,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         ...state,
         view: event.view,
         known: null,
+        isRevoked: false,
         denied: null,
       };
 
@@ -346,6 +358,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
           : state.cut;
       return {
         ...state,
+        known: state.known && omitKey(state.known, id),
         hidden: { ...state.hidden, [id]: seq },
         goneGen: { ...state.goneGen, [id]: (state.goneGen[id] ?? 0) + 1 },
         cut: nextCut,
@@ -356,6 +369,9 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       };
     }
 
+    case 'readingRevoked':
+      return { ...state, known: {}, isRevoked: true };
+
     case 'listLoaded': {
       if (event.ownerKey !== state.ownerKey || event.view !== state.view) {
         return state;
@@ -363,7 +379,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
 
       let nextHidden = state.hidden;
       const incomingById = new Map<number, EmailReviewItemDto>();
-      const nextKnown: Record<number, { reading_hash: string; version: number }> = {};
+      const nextKnown: Record<number, EmailReviewItemDto> = {};
       for (const item of event.items) {
         const id = item.email.id;
         const hiddenSeq = nextHidden[id];
@@ -375,10 +391,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
           }
         }
         incomingById.set(id, item);
-        nextKnown[id] = {
-          reading_hash: item.reading_hash,
-          version: item.review?.version ?? 0,
-        };
+        nextKnown[id] = item;
       }
 
       let nextSaved = state.saved;
@@ -437,6 +450,7 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
       return {
         ...state,
         known: nextKnown,
+        isRevoked: false,
         hidden: nextHidden,
         saved: nextSaved,
         entries: nextEntries,
@@ -472,13 +486,11 @@ function reduceEvent(state: ReviewState, event: ReviewEvent): ReviewState {
         if (savedMark !== undefined && itemVersion < savedMark.version) {
           return state;
         }
+        if (confirmedItem(state, event.item) === null) {
+          return state;
+        }
         if (state.known !== null) {
-          const knownItem = state.known[id];
-          if (knownItem === undefined) {
-            return state;
-          }
-          const matchesKnown =
-            knownItem.reading_hash === event.item.reading_hash && knownItem.version === itemVersion;
+          const matchesKnown = (state.known[id]?.review?.version ?? 0) === itemVersion;
           const matchesSaved =
             savedMark !== undefined &&
             savedMark.item !== null &&
@@ -782,15 +794,30 @@ export function reviewReducer(state: ReviewState, event: ReviewEvent): ReviewSta
   return finalize(reduceEvent(state, event));
 }
 
-export function isReadingWithheld(state: ReviewState, id: number): boolean {
+/**
+ * Nội dung được phép hiện của một thẻ. `reading_hash` không gồm trạm, tiêu đề hay giờ nhận, nên cùng vân
+ * tay vẫn có thể khác nội dung: chỉ bản máy chủ mới nhất được hiện, `review` theo bản truyền vào.
+ * null: bản máy chủ mới nhất chưa xác nhận nội dung này.
+ */
+export function confirmedItem(
+  state: ReviewState,
+  item: EmailReviewItemDto,
+): EmailReviewItemDto | null {
+  if (state.isRevoked) {
+    return null;
+  }
   if (state.known === null) {
-    return false;
+    return item;
   }
+  const known = state.known[item.email.id];
+  return known !== undefined && known.reading_hash === item.reading_hash
+    ? { ...known, review: item.review }
+    : null;
+}
+
+export function isReadingWithheld(state: ReviewState, id: number): boolean {
   const entry = state.entries[id];
-  if (entry === undefined) {
-    return false;
-  }
-  return state.known[id]?.reading_hash !== entry.item.reading_hash;
+  return entry !== undefined && confirmedItem(state, entry.item) === null;
 }
 
 export function visibleReviewCards(
@@ -799,6 +826,8 @@ export function visibleReviewCards(
 ): EmailReviewItemDto[] {
   const cards: EmailReviewItemDto[] = [];
   const seen = new Set<number>();
+  // Chưa được xác nhận thì vẫn đưa thẻ ra để giữ nháp, thẻ tự che theo `isReadingWithheld`.
+  const draftCard = ({ item }: ReviewEntry) => confirmedItem(state, item) ?? item;
 
   for (const serverItem of items) {
     const id = serverItem.email.id;
@@ -806,18 +835,18 @@ export function visibleReviewCards(
       continue;
     }
 
-    let effective: EmailReviewItemDto | null = serverItem;
-    const saved = state.saved[id];
-    if (saved !== undefined && (serverItem.review?.version ?? 0) < saved.version) {
-      effective = saved.item;
-    }
-    if (effective === null) {
-      continue;
-    }
-
     const entry = state.entries[id];
-    cards.push(entry !== undefined ? entry.item : effective);
-    seen.add(id);
+    const saved = state.saved[id];
+    let card: EmailReviewItemDto | null = serverItem;
+    if (entry !== undefined) {
+      card = draftCard(entry);
+    } else if (saved !== undefined && (serverItem.review?.version ?? 0) < saved.version) {
+      card = saved.item === null ? null : confirmedItem(state, saved.item);
+    }
+    if (card !== null) {
+      cards.push(card);
+      seen.add(id);
+    }
   }
 
   for (const entry of Object.values(state.entries)) {
@@ -826,7 +855,7 @@ export function visibleReviewCards(
       continue;
     }
     if (state.saving[id] !== undefined || entry.problem === 'STALE_VERSION') {
-      cards.push(entry.item);
+      cards.push(draftCard(entry));
       seen.add(id);
     }
   }

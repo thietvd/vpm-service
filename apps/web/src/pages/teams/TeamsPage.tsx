@@ -1,7 +1,6 @@
 import { ActionIcon, Badge, Button, Card, Group, Select, Stack, Text, Title } from '@mantine/core';
 import { IconPencil, IconPlus, IconX } from '@tabler/icons-react';
 import { hashKey, useQueryClient } from '@tanstack/react-query';
-import { ApiRequestError } from '@vpm/api-client';
 import type { StationDto, TeamCandidateDto, TeamDto } from '@vpm/shared';
 import {
   useCallback,
@@ -24,11 +23,13 @@ import {
 import { ListPreferences } from '../../components/ListPreferences';
 import { orgKeys, useListStations } from '../../queries/org';
 import { useListPreferences } from '../../queries/preferences';
+import { subscribeRefusals } from '../../queries/read-denials';
 import { readSettledQuery } from '../../queries/settled-query';
 import { teamsKeys, useListTeams, useTeamMutations } from '../../queries/teams';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
+import { useDeniedQuery } from '../users/useDeniedQuery';
 import { useLatestRecord, type LatestRecord } from '../users/useLatestRecord';
 import {
   ALL_STATIONS_FILTER_VALUE,
@@ -104,11 +105,6 @@ export function TeamsPage() {
   const [savedTeamName, setSavedTeamName] = useState<string | null>(null);
   const isSaving = syncState.phase === 'writing' || syncState.phase === 'refreshing_session';
   const [isRetryingSession, setIsRetryingSession] = useState(false);
-  const [deniedTeamsError, setDeniedTeamsError] = useState<{
-    userId: number | null;
-    keyHash: string;
-    error: ApiRequestError;
-  } | null>(null);
   const [deniedCandidateState, setDeniedCandidateState] = useState<{
     userId: number | null;
     stations: ReadonlySet<number>;
@@ -121,11 +117,6 @@ export function TeamsPage() {
   const modalSessionRef = useRef<TeamModalSession | null>(null);
   const isSavingLocalRef = useRef(false);
   const handlingWriteRef = useRef(false);
-  const deniedTeamsErrorRef = useRef<{
-    userId: number | null;
-    keyHash: string;
-    error: ApiRequestError;
-  } | null>(null);
   const selectedStationIdRef = useRef<number | null>(null);
   const activeStationSelectionRef = useRef<{
     openSeq: number;
@@ -155,11 +146,8 @@ export function TeamsPage() {
     () => teamsKeys.listTeams(userId, teamsFilterQuery),
     [userId, teamsFilterQuery],
   );
-  const teamsQueryKeyHash = useMemo(() => hashKey(teamsQueryKey), [teamsQueryKey]);
-  const isTeamsDenied =
-    deniedTeamsError !== null &&
-    deniedTeamsError.userId === userId &&
-    deniedTeamsError.keyHash === teamsQueryKeyHash;
+  const { deniedError: deniedTeamsError, retry: retryDeniedTeams } = useDeniedQuery(teamsQueryKey);
+  const isTeamsDenied = deniedTeamsError !== null;
 
   const teamsQuery = useListTeams(
     teamsFilterQuery,
@@ -172,27 +160,15 @@ export function TeamsPage() {
   );
   const stationsRef = useRef<readonly StationDto[]>(stations);
   const teamsQueryKeyRef = useRef<readonly unknown[]>(teamsQueryKey);
-  const teamsQueryKeyHashRef = useRef<string>(teamsQueryKeyHash);
 
   useInsertionEffect(() => {
     modalSessionRef.current = modalSession;
     isSavingLocalRef.current = isSaving;
-    deniedTeamsErrorRef.current = deniedTeamsError;
     selectedStationIdRef.current = selectedStationId;
     deniedCandidateStationsRef.current = deniedCandidateStations;
     stationsRef.current = stations;
     teamsQueryKeyRef.current = teamsQueryKey;
-    teamsQueryKeyHashRef.current = teamsQueryKeyHash;
-  }, [
-    modalSession,
-    isSaving,
-    deniedTeamsError,
-    selectedStationId,
-    deniedCandidateStations,
-    stations,
-    teamsQueryKey,
-    teamsQueryKeyHash,
-  ]);
+  }, [modalSession, isSaving, selectedStationId, deniedCandidateStations, stations, teamsQueryKey]);
 
   const handleTeamsListDenied = useCallback(
     (openSeq: number) => {
@@ -214,36 +190,21 @@ export function TeamsPage() {
     modalTarget?.kind === 'edit' ? modalTarget.listQueryKey : teamsQueryKey;
   const trackedTeamListHash = useMemo(() => hashKey(trackedTeamListKey), [trackedTeamListKey]);
 
-  // Subscribe to QueryCache errors so 403/404 evicts cached rows and closes any active modal session immediately,
-  // regardless of mode or conflict phase.
+  // A refused list closes the modal that was opened from it, regardless of mode or conflict phase. The cached
+  // rows are already gone by then; `useDeniedQuery` above keeps the list on screen locked until a retry.
   useEffect(() => {
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== 'updated' || event.action.type !== 'error') {
-        return;
-      }
-      const matchesCurrentList = event.query.queryHash === teamsQueryKeyHash;
+    return subscribeRefusals(queryClient, ({ queryHash }) => {
       const active = modalSessionRef.current;
-      const activeListKey =
-        active?.target.kind === 'edit' ? active.target.listQueryKey : teamsQueryKey;
-      const matchesActiveModalList =
-        active !== null && event.query.queryHash === hashKey(activeListKey);
-      if (!matchesCurrentList && !matchesActiveModalList) {
+      if (active === null) {
         return;
       }
-      const err: unknown = event.action.error;
-      if (err instanceof ApiRequestError && (err.status === 403 || err.status === 404)) {
-        const deniedEntry = { userId, keyHash: event.query.queryHash, error: err };
-        deniedTeamsErrorRef.current = deniedEntry;
-        setDeniedTeamsError(deniedEntry);
-        const keyToEvict = matchesCurrentList ? teamsQueryKey : activeListKey;
-        void queryClient.cancelQueries({ queryKey: keyToEvict, exact: true });
-        queryClient.removeQueries({ queryKey: keyToEvict, exact: true });
-        if (active !== null && matchesActiveModalList) {
-          handleTeamsListDenied(active.openSeq);
-        }
+      const activeListKey =
+        active.target.kind === 'edit' ? active.target.listQueryKey : teamsQueryKey;
+      if (queryHash === hashKey(activeListKey)) {
+        handleTeamsListDenied(active.openSeq);
       }
     });
-  }, [queryClient, teamsQueryKey, teamsQueryKeyHash, userId, handleTeamsListDenied]);
+  }, [queryClient, teamsQueryKey, handleTeamsListDenied]);
   const teamsCacheSnapshot = useSyncExternalStore(
     (onStoreChange) =>
       queryClient.getQueryCache().subscribe((event) => {
@@ -513,13 +474,12 @@ export function TeamsPage() {
   );
 
   const handleRetryTeamsList = useCallback(() => {
-    if (deniedTeamsError?.userId === userId && deniedTeamsError.keyHash === teamsQueryKeyHash) {
-      deniedTeamsErrorRef.current = null;
-      setDeniedTeamsError(null);
+    if (isTeamsDenied) {
+      retryDeniedTeams();
       return;
     }
     void teamsQuery.refetch();
-  }, [deniedTeamsError, teamsQueryKeyHash, teamsQuery, userId]);
+  }, [isTeamsDenied, retryDeniedTeams, teamsQuery]);
 
   const rowActions = useMemo<ResponsiveRecordAction<TeamDto>[]>(() => {
     if (!canManageTeams) {
@@ -699,17 +659,10 @@ export function TeamsPage() {
             if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
               return;
             }
-            const listKeyHash = hashKey(currentModal.listQueryKey);
-            const isKeyDenied =
-              deniedTeamsErrorRef.current !== null &&
-              deniedTeamsErrorRef.current.userId === userId &&
-              deniedTeamsErrorRef.current.keyHash === listKeyHash;
-            if (!isKeyDenied) {
-              void queryClient.invalidateQueries({
-                queryKey: currentModal.listQueryKey,
-                exact: true,
-              });
-            }
+            void queryClient.invalidateQueries({
+              queryKey: currentModal.listQueryKey,
+              exact: true,
+            });
             if (modalSessionRef.current?.openSeq === payload.openSeq) {
               commitModalSession({
                 ...modalSessionRef.current,
@@ -790,14 +743,7 @@ export function TeamsPage() {
             if (!mountedRef.current || mutations.deps.getScopeGeneration() !== capturedScope) {
               return;
             }
-            const listKeyHash = hashKey(listKey);
-            const isKeyDenied =
-              deniedTeamsErrorRef.current !== null &&
-              deniedTeamsErrorRef.current.userId === userId &&
-              deniedTeamsErrorRef.current.keyHash === listKeyHash;
-            if (!isKeyDenied) {
-              void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
-            }
+            void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
             if (modalSessionRef.current?.openSeq === payload.openSeq) {
               commitModalSession({
                 ...modalSessionRef.current,
@@ -862,17 +808,6 @@ export function TeamsPage() {
           const willResetFilter =
             selectedStationIdRef.current !== null &&
             selectedStationIdRef.current !== result.data.team.station_id;
-          const targetListHash = willResetFilter
-            ? hashKey(teamsKeys.listTeams(userId, undefined))
-            : teamsQueryKeyHashRef.current;
-          const targetAlreadyDenied =
-            deniedTeamsErrorRef.current !== null &&
-            deniedTeamsErrorRef.current.userId === userId &&
-            deniedTeamsErrorRef.current.keyHash === targetListHash;
-          if (targetAlreadyDenied) {
-            handleTeamsListDenied(payload.openSeq);
-            return;
-          }
           if (willResetFilter) {
             setSelectedStationId(null);
           }
@@ -925,11 +860,7 @@ export function TeamsPage() {
     syncState.phase === 'refreshing_session' ||
     syncState.phase === 'session_refresh_failed' ||
     (syncState.phase === 'writing' && modalTarget === null);
-  const listError = isTeamsDenied
-    ? deniedTeamsError.error
-    : teamsQuery.isError
-      ? teamsQuery.error
-      : null;
+  const listError = isTeamsDenied ? deniedTeamsError : teamsQuery.isError ? teamsQuery.error : null;
 
   return (
     <Stack gap="lg">

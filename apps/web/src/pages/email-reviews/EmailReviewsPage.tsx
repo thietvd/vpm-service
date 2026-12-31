@@ -49,9 +49,7 @@ import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import {
-  denyReviews,
   emailReviewKeys,
-  forgetReviewedMail,
   nextReviewView,
   refreshReviewsAfterCancel,
   subscribeReviewAccess,
@@ -61,9 +59,12 @@ import {
   type ReviewListPage,
 } from '../../queries/email-reviews';
 import { currentMarkSeq, subscribeMailHidden } from '../../queries/mail-marks';
+import { mailboxKeys } from '../../queries/mailbox';
+import { subscribeReviewsEvicted } from '../../queries/review-cache';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
+import { useKeepDenial } from '../users/useDeniedQuery';
 import { useSettledQuery } from '../users/useSettledQuery';
 import {
   reviewDraftFrom,
@@ -91,17 +92,6 @@ const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize 
 const is403 = (error: unknown): error is ApiRequestError =>
   error instanceof ApiRequestError && error.status === 403;
 
-function isSourceQueryOf(queryKey: unknown, userId: number | null): boolean {
-  return (
-    Array.isArray(queryKey) &&
-    queryKey.length === 4 &&
-    queryKey[0] === 'mailbox' &&
-    queryKey[1] === 'source' &&
-    queryKey[2] === userId &&
-    typeof queryKey[3] === 'number'
-  );
-}
-
 const isLine = (value: unknown): value is ReviewLine => REVIEW_LINES.some((code) => code === value);
 
 const isStatus = (value: unknown): value is ReviewStatus =>
@@ -121,7 +111,6 @@ function dateErrorText(
 
 export function EmailReviewsPage() {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
-  const queryClient = useQueryClient();
   const {
     ready: sessionReady,
     userId,
@@ -192,9 +181,16 @@ export function EmailReviewsPage() {
         return;
       }
       dispatch({ type: 'mailGone', id: event.emailId, seq: event.seq });
-      forgetReviewedMail(queryClient, userId, event.emailId);
     });
-  }, [queryClient, userId, dispatch]);
+  }, [userId, dispatch]);
+
+  useLayoutEffect(() => {
+    return subscribeReviewsEvicted((evictedUserId) => {
+      if (evictedUserId === userId) {
+        dispatch({ type: 'readingRevoked' });
+      }
+    });
+  }, [userId, dispatch]);
 
   useEffect(() => {
     if (!sessionReady && state.intent !== null) {
@@ -291,6 +287,15 @@ interface EmailReviewsBodyProps {
   dispatch: Dispatch<ReviewEvent>;
 }
 
+/**
+ * Nhớ thư gốc đang mở từng bị từ chối, chừng nào người dùng chưa đóng nó. Nằm ngoài `ListStates` vì thẻ
+ * bị che, bị gỡ hoặc bị dựng lại khi danh sách lỗi hay trống.
+ */
+function SourceDenialKeeper({ userId, emailId }: { userId: number | null; emailId: number }) {
+  useKeepDenial(mailboxKeys.source(userId, emailId));
+  return null;
+}
+
 /** Mounted only when not denied, so unmounting detaches both queries cleanly (gcTime: 0). */
 function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBodyProps) {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
@@ -324,12 +329,7 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
     () => emailReviewKeys.list(userId, view, listQueryParams),
     [userId, view, listQueryParams],
   );
-  const summaryKey = useMemo(
-    () => emailReviewKeys.summary(userId, view, summaryQueryParams),
-    [userId, view, summaryQueryParams],
-  );
   const listKeyHash = hashKey(listKey);
-  const summaryKeyHash = hashKey(summaryKey);
 
   const listQuery = useListEmailReviews(view, listQueryParams, true);
   const summaryQuery = useEmailReviewSummary(view, summaryQueryParams, true);
@@ -348,9 +348,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
     };
   }, []);
 
-  // Listen to QueryCache directly:
-  // - `success` for current list key (non-orphan) -> `listLoaded` (fires even when data reference is shared).
-  // - `error` 403 for current list, summary, or any source query of `userId` -> `denyReviews`.
+  // Listen to QueryCache directly: `success` for the current list key (non-orphan) -> `listLoaded`,
+  // which fires even when the data reference is shared. A 403 is handled where it arrives, by
+  // `useReviewForbidden`, so it still revokes after this screen is gone.
   useLayoutEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated') {
@@ -371,20 +371,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
             startedSeq: data.startedSeq,
           });
         }
-        return;
-      }
-      if (event.action.type !== 'error' || !is403(event.action.error)) {
-        return;
-      }
-      if (
-        queryHash === listKeyHash ||
-        queryHash === summaryKeyHash ||
-        isSourceQueryOf(event.query.queryKey, userId)
-      ) {
-        denyReviews(queryClient, userId, event.action.error);
       }
     });
-  }, [queryClient, listKeyHash, summaryKeyHash, userId, ownerKey, view, dispatch]);
+  }, [queryClient, listKeyHash, ownerKey, view, dispatch]);
 
   const listData = listQuery.data;
   const summaryData: EmailReviewSummaryDto | undefined = summaryQuery.data;
@@ -691,6 +680,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
 
   return (
     <Stack gap="lg">
+      {Object.keys(state.openSource).map((id) => (
+        <SourceDenialKeeper key={id} userId={userId} emailId={Number(id)} />
+      ))}
       <Stack gap={4} style={{ minWidth: 0 }}>
         <Title order={1}>{t('mailbox:reviews.title')}</Title>
         <Text size="sm" c={tokens.colors.muted}>
@@ -819,6 +811,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
                     missingFields={missingFields}
                     isSourceOpen={state.openSource[id] === true}
                     isReadingWithheld={isReadingWithheld(state, id)}
+                    isKnownNow={() =>
+                      stateRef.current.known === null || stateRef.current.known[id] !== undefined
+                    }
                     cardRef={(el) => {
                       if (el === null) {
                         cardRefs.current.delete(id);

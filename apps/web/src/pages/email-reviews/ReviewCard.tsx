@@ -22,6 +22,7 @@ import { translateApiError } from '../../i18n/api-error';
 import {
   isReviewViewCurrent,
   useEmailReviewWrite,
+  useReviewForbidden,
   type EmailReviewHandle,
 } from '../../queries/email-reviews';
 import { currentMarkSeq, isMailHiddenSince } from '../../queries/mail-marks';
@@ -57,6 +58,8 @@ export interface ReviewCardProps {
     focusMissing: (field: ReviewField) => void,
   ) => void;
   onLoadLatest: (emailId: number) => void;
+  /** Danh sách mới nhất còn thư này. Đọc ngay trước khi gửi, vì `isReadingWithheld` chỉ đổi ở lần dựng sau. */
+  isKnownNow?: () => boolean;
 }
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
@@ -118,6 +121,7 @@ export function ReviewCard({
   onMarkAllCorrect,
   onSave,
   onLoadLatest,
+  isKnownNow = () => true,
 }: ReviewCardProps) {
   const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const { me } = useSession();
@@ -128,6 +132,7 @@ export function ReviewCard({
     isWithheldRef.current = isReadingWithheld;
   }, [isReadingWithheld]);
   const write = useEmailReviewWrite(item.email.id, view, openSeq);
+  const onForbidden = useReviewForbidden(userId);
   const radioRefs = useRef<
     Partial<Record<ReviewField, { yes: HTMLButtonElement | null; no: HTMLButtonElement | null }>>
   >({});
@@ -244,9 +249,11 @@ export function ReviewCard({
             }}
           >
             <EmailSourcePanel
+              onForbidden={onForbidden}
               emailId={item.email.id}
               isAllowedNow={() =>
                 !isWithheldRef.current &&
+                isKnownNow() &&
                 isReviewViewCurrent(userId, view) &&
                 !isMailHiddenSince(userId, write.scopeGenAtRender, item.email.id, openSeq)
               }

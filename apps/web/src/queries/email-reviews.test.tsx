@@ -51,7 +51,6 @@ import {
   denyReviews,
   dropReviewedMail,
   emailReviewKeys,
-  forgetReviewedMail,
   nextReviewView,
   reviewLockId,
   subscribeReviewAccess,
@@ -59,8 +58,8 @@ import {
   useEmailReviewWrite,
   useListEmailReviews,
   type ReviewAccessEvent,
-  type ReviewListPage,
 } from './email-reviews';
+import { forgetReviewedMail, type ReviewListPage } from './review-cache';
 
 const INPUT: SaveEmailReviewInput = {
   base_version: 0,
@@ -524,7 +523,7 @@ describe('email review query and write hooks', () => {
     );
   });
 
-  it('dropReviewedMail marks hidden, bumps mails (not denied), removes inactive other mail detail, drops equipment searches; forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating', async () => {
+  it('dropReviewedMail marks hidden, bumps mails (not denied), removes inactive other mail detail, drops equipment searches, scrubs review cache by itself and replaces the in-flight GET', async () => {
     const firstGet = createDeferred<Page<EmailReviewItemDto>>();
     const secondGet = createDeferred<Page<EmailReviewItemDto>>();
     let listCalls = 0;
@@ -634,21 +633,10 @@ describe('email review query and write hooks', () => {
       queryClient.getQueryCache().findAll({ queryKey: ['equipment'] }).length === 0,
       'dropReviewedMail phải gọi dropEquipmentSearches',
     );
-    // dropReviewedMail no longer scrubs or refreshes review cache by itself; forgetReviewedMail does.
-    expectSafe(
-      queryClient.getQueryCache().find({ queryKey: summaryKey }) !== undefined,
-      'dropReviewedMail không tự dọn cache tổng hợp khi màn EM-03 chưa gọi forgetReviewedMail',
-    );
-    expect(listCalls).toBe(1);
-
-    // Now forgetReviewedMail scrubs review cache and cancels in-flight GET before invalidating.
-    act(() => {
-      forgetReviewedMail(queryClient, ME_ID, 501);
-    });
-    await settle();
+    // dropReviewedMail scrubs the review cache by itself: no EM-03 screen listens in this case.
     expectSafe(
       queryClient.getQueryCache().find({ queryKey: summaryKey }) === undefined,
-      'forgetReviewedMail phải gỡ tổng hợp không có người theo dõi',
+      'dropReviewedMail phải tự gỡ tổng hợp không có người theo dõi',
     );
     expect(listCalls).toBe(2);
 
@@ -660,13 +648,14 @@ describe('email review query and write hooks', () => {
       'GET đầu đã hủy về muộn không được dựng lại thư',
     );
 
-    // Resolving the second GET (started after cancel) populates the fresh page with startedSeq >= seq of mark.
+    // The second GET starts inside dropReviewedMail, right after the hidden mark (+1) and before
+    // markMailsReloaded (+2), as on a mounted EM-03 screen: its startedSeq is not older than the mark.
     secondGet.resolve({ total: 1, items: [itemB] });
     await settle();
     expectSafe(
       result.current.list.data?.items.length === 1 &&
         result.current.list.data.items[0]?.email.id === 502 &&
-        result.current.list.data.startedSeq === seqBeforeDrop + 2,
+        result.current.list.data.startedSeq === seqBeforeDrop + 1,
       'GET mới sau khi hủy phải cập nhật đúng và mang startedSeq đọc trước khi gửi',
     );
   });
@@ -1143,7 +1132,7 @@ describe('email review query and write hooks', () => {
     }
   });
 
-  it('M23 & M27 (useDeniedQuery): orphan Query rejecting 404 in gap before replaceObservedQuery does not kill new Query; when real Query rejects 404, BOTH useDeniedQuery hooks on the same key receive deniedError', async () => {
+  it('M23 & M27 (useDeniedQuery): a 404 already settled but not yet received when its Query is replaced does not kill new Query; when real Query rejects 404, BOTH useDeniedQuery hooks on the same key receive deniedError', async () => {
     const firstGet = createDeferred<EmailDetailDto>();
     const secondGet = createDeferred<EmailDetailDto>();
     let detailGets = 0;
@@ -1178,25 +1167,21 @@ describe('email review query and write hooks', () => {
     const oldQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true })!;
     expectSafe(oldQuery !== undefined, 'Phải có Query cũ trong cache');
 
-    let statusBeforeDrop: unknown = 'UNSET';
+    let stateBeforeDrop: unknown = 'UNSET';
+    let isFirstReceived = false;
     await act(async () => {
       firstGet.reject(apiError(404, 'NOT_FOUND'));
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      statusBeforeDrop = oldQuery.state.status;
+      stateBeforeDrop = oldQuery.state.fetchStatus;
       dropReviewedMail(queryClient, ME_ID, 501, 0, apiError(404, 'NOT_FOUND'));
+      await firstGet.promise.catch(() => {
+        isFirstReceived = true;
+      });
     });
     await settle();
 
     expectSafe(
-      statusBeforeDrop === 'pending',
-      'Phải phát dấu trước khi nhánh catch của Query cũ chạy dispatch error',
-    );
-    expectSafe(
-      oldQuery.state.status === 'error',
-      'Đối chứng rằng retryer của Query cũ đã rejected nên catch vẫn chạy trên Query mồ côi',
+      stateBeforeDrop === 'fetching' && isFirstReceived,
+      'Đối chứng: Query bị thay khi GET cũ đã xong ở mạng mà chưa ai nhận 404',
     );
     const newQuery = queryClient.getQueryCache().find({ queryKey: detailKey, exact: true });
     expectSafe(

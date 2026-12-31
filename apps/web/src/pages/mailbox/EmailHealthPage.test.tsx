@@ -528,6 +528,9 @@ describe('EmailHealthPage (EM-05)', () => {
     state.answer = makeHealth({ queue: { waiting: 8 } });
     fireEvent.click(button('Thử lại')!);
     await advance();
+    // Nhịp trên mở khóa và gửi GET, nhịp này nhận phản hồi.
+    expectReads(requests, 3);
+    await advance();
     expect(textOf('email-health-waiting-value')).toBe('8');
     expectReads(requests, 3);
     await advance(REFRESH_MS);
@@ -545,6 +548,9 @@ describe('EmailHealthPage (EM-05)', () => {
     expectReads(requests, 2);
     state.answer = makeHealth();
     fireEvent.click(button('Thử lại')!);
+    await advance();
+    // Nhịp trên mở khóa và gửi GET, nhịp này nhận phản hồi.
+    expectReads(requests, 3);
     await advance();
     expect(button('Tải lại')?.disabled).toBe(false);
   });

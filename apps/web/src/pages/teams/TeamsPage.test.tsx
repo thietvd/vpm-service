@@ -5,7 +5,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import type { MeDto, StationDto, TeamCandidateDto, TeamDto, UserPreferenceDto } from '@vpm/shared';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
@@ -22,6 +22,7 @@ import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { orgKeys } from '../../queries/org';
 import { clearScopedWriteState } from '../../queries/scoped-write';
+import { subscribeRefusals } from '../../queries/read-denials';
 import * as teamMutationsModule from '../../queries/teams';
 import { teamsKeys } from '../../queries/teams';
 import teamsRoutes from '../../routes/management/teams';
@@ -2621,15 +2622,22 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expect(within(screen.getByTestId('team-row-505')).getByText('Trưởng Nhóm A2')).toBeTruthy();
     });
 
+    /** Lỗi như máy chủ trả: mã 404 của API đội là `NOT_FOUND`, không phải `FORBIDDEN`. */
+    const teamsRefusal = (status: 403 | 404) =>
+      new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'denied');
+    /** Chữ của mọi khung báo lỗi trên màn, gồm cả nút thử lại nằm trong khung. */
+    const alertTexts = () =>
+      screen.queryAllByRole('alert').map((element) => element.textContent ?? '');
+    const REFUSED_TEXTS = {
+      403: ['Bạn không có quyền thực hiện thao tác này.Thử lại'],
+      404: ['Không tìm thấy dữ liệu yêu cầu.Thử lại'],
+    };
+
     it.each([403, 404] as const)(
       'A7: HTTP %i independently evicts seeded candidate and team caches and prevents stale display and writes',
       async (status) => {
         const team = makeTeam({ id: 508, name: 'Nhóm A7' });
-        const denial = new ApiRequestError(
-          status,
-          status === 403 ? 'FORBIDDEN' : 'NOT_FOUND',
-          'denied',
-        );
+        const denial = teamsRefusal(status);
         const candidateDenial = createDeferred<TeamCandidateDto[]>();
         let teamDenial = createDeferred<TeamDto[]>();
         let deniedTeamGets = 0;
@@ -2749,6 +2757,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           );
           expect(screen.queryByRole('dialog')).toBeNull();
           expect(screen.queryByTestId('team-row-508')).toBeNull();
+          expect(alertTexts()).toEqual(REFUSED_TEXTS[status]);
         });
 
         await act(async () => {
@@ -2772,9 +2781,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           teamDenial = createDeferred<TeamDto[]>();
           fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
           await waitFor(() => expect(deniedTeamGets).toBe(2));
-          act(() => teamDenial.reject(new ApiRequestError(404, 'NOT_FOUND', 'denied')));
+          act(() => teamDenial.reject(teamsRefusal(404)));
           await waitFor(() => {
-            expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+            expect(alertTexts()).toEqual(REFUSED_TEXTS[404]);
             expectSafe(
               qc.getQueryData(teamsKey) === undefined,
               '404 retry must keep the team cache empty',
@@ -2784,6 +2793,136 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         }
         expect(postCalls).toBe(0);
         expect(putCalls).toBe(0);
+      },
+    );
+
+    it.each([403, 404] as const)(
+      'danh sách đội nhận %i khi hộp sửa đang mở, tùy chọn cũ được áp lại trước lần dựng kế tiếp: 0 GET, bảng trống, báo đúng mã, hộp đóng; thử lại thì đúng một GET',
+      async (status) => {
+        const team = makeTeam();
+        const denial = createDeferred<TeamDto[]>();
+        const fresh = createDeferred<TeamDto[]>();
+        let teamGets = 0;
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+          if (method === 'GET' && reqPath === '/me/preferences') {
+            return Promise.resolve(DEFAULT_PREF);
+          }
+          if (method === 'GET' && reqPath === '/stations') return Promise.resolve([STATION_A]);
+          if (method === 'GET' && reqPath === '/teams/candidates') {
+            return Promise.resolve(CANDIDATES_A);
+          }
+          if (method === 'GET' && reqPath === '/teams') {
+            teamGets += 1;
+            return [Promise.resolve([team]), denial.promise, fresh.promise][teamGets - 1]!;
+          }
+          return Promise.reject(new Error('Unexpected team request'));
+        });
+        const session = createFakeSession({
+          me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+        fireEvent.click(await screen.findByRole('button', { name: 'Sửa nhóm Nhóm Bảo Trì A1' }));
+        await screen.findByRole('dialog');
+        const teamsKey = teamsKeys.listTeams(3);
+        const query = qc.getQueryCache().find({ queryKey: teamsKey, exact: true })!;
+        expect(query.observers.length).toBe(1);
+        const observer = query.observers[0]!;
+
+        let atReplay: unknown;
+        await act(async () => {
+          void qc.refetchQueries({ queryKey: teamsKey, exact: true });
+          denial.reject(teamsRefusal(status));
+          for (let tick = 0; tick < 50 && qc.getQueryData(teamsKey) !== undefined; tick += 1) {
+            await Promise.resolve();
+          }
+          // Đối chứng: danh sách vừa bị dọn, React chưa tắt truy vấn.
+          const { options } = observer;
+          atReplay = [qc.getQueryData(teamsKey) === undefined, options.enabled];
+          observer.setOptions(options);
+          await Promise.resolve();
+        });
+        expect(atReplay).toEqual([true, true]);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(teamGets).toBe(2);
+        expect(screen.queryByTestId('team-row-501')).toBeNull();
+        expect(alertTexts()).toEqual(REFUSED_TEXTS[status]);
+        expectSafe(qc.getQueryData(teamsKey) === undefined, 'Danh sách đội phải rời cache');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        await waitFor(() => expect(teamGets).toBe(3));
+        expect(screen.queryByTestId('team-row-501')).toBeNull();
+        await act(async () => {
+          fresh.resolve([team]);
+          await fresh.promise;
+        });
+        expect(await screen.findByTestId('team-row-501')).toBeTruthy();
+        expect(teamGets).toBe(3);
+        expect(alertTexts()).toEqual([]);
+        expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+      },
+    );
+
+    it.each([403, 404] as const)(
+      'hộp sửa đang mở: khóa khác nhận %i thì hộp còn nguyên; danh sách đã mở hộp nhận mã đó sau khi đổi lọc thì hộp đóng',
+      async (status) => {
+        const team = makeTeam();
+        const denial = createDeferred<TeamDto[]>();
+        let isHeld = false;
+        const teamGets: unknown[] = [];
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
+          if (method === 'GET' && reqPath === '/me/preferences') {
+            return Promise.resolve(DEFAULT_PREF);
+          }
+          if (method === 'GET' && reqPath === '/stations') {
+            return Promise.resolve([STATION_A, STATION_B]);
+          }
+          if (method === 'GET' && reqPath === '/teams/candidates') {
+            return Promise.resolve(CANDIDATES_A);
+          }
+          if (method === 'GET' && reqPath === '/teams') {
+            const stationId = opts?.query?.['station_id'];
+            teamGets.push(stationId);
+            return isHeld && stationId === undefined ? denial.promise : Promise.resolve([team]);
+          }
+          return Promise.reject(new Error('Unexpected team request'));
+        });
+        const session = createFakeSession({
+          me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+        fireEvent.click(await screen.findByRole('button', { name: 'Sửa nhóm Nhóm Bảo Trì A1' }));
+        await screen.findByRole('dialog');
+        const refusal = teamsRefusal(status);
+        const heard = vi.fn();
+        onTestFinished(subscribeRefusals(qc, heard));
+
+        await act(async () => {
+          await qc
+            .fetchQuery({ queryKey: ['khóa khác'], queryFn: () => Promise.reject(refusal) })
+            .catch(() => undefined);
+        });
+        expect(heard).toHaveBeenCalledTimes(1);
+        expect(screen.queryAllByRole('dialog').length).toBe(1);
+
+        isHeld = true;
+        act(() => {
+          void qc.refetchQueries({ queryKey: teamsKeys.listTeams(3), exact: true });
+        });
+        selectMantineOption(
+          screen.getByRole('combobox', { name: /Lọc theo trạm/, hidden: true }),
+          'Trạm Con A',
+        );
+        await waitFor(() => expect(teamGets).toEqual([undefined, undefined, STATION_A.id]));
+        expect(screen.queryAllByRole('dialog').length).toBe(1);
+        await act(async () => {
+          denial.reject(refusal);
+          await Promise.resolve();
+        });
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(heard).toHaveBeenCalledTimes(2);
+        expect(teamGets).toEqual([undefined, undefined, STATION_A.id]);
       },
     );
 

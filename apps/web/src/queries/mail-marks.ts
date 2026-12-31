@@ -145,6 +145,8 @@ export function clearMailMarks(): void {
 export interface MailMarksHandle {
   /** Chỉ có khi dấu đến sau lúc màn được dựng: mở lại từ đầu thì được đọc lại như thường. */
   hidden: { error: ApiRequestError | null } | null;
+  /** Mốc của lần mở hoặc lần thử lại hiện tại, để hỏi `isMailHiddenSince` ngay trước khi gửi GET. */
+  openSeq: number;
   /** Người dùng bấm thử lại. */
   dismissHidden: () => void;
   isOutdated: boolean;
@@ -166,6 +168,7 @@ export function useMailMarks(userId: number | null, scope: number, id: number): 
   }, [outdated, key]);
   return {
     hidden: hidden !== null && hidden.seq > seenSeq ? hidden : null,
+    openSeq: seenSeq,
     dismissHidden: () => setSeenSeq((seq) => hidden?.seq ?? seq),
     isOutdated: outdated !== null,
     clearOutdated,
