@@ -115,8 +115,8 @@ export function EquipmentBasicPanel({
       equipment.sla_level?.name ?? t('equipment-form:noSla'),
     ],
     [t('equipment-form:fields.contract_no'), equipment.contract_no ?? dash],
-    [t('equipment-form:fields.software_version'), equipment.software_version ?? dash],
-    [t('equipment-form:fields.firmware_version'), equipment.firmware_version ?? dash],
+    [t('equipment-form:fields.software_version'), equipment.firmware_version ?? dash],
+    [t('equipment-form:fields.firmware_version'), equipment.software_version ?? dash],
     [t('equipment-form:fields.os'), labelOf(os, equipment.os)],
     [t('equipment-form:fields.os_version'), equipment.os_version ?? dash],
     [t('equipment:fields.module_count'), String(equipment.module_count)],
@@ -172,7 +172,16 @@ export function EquipmentInstallPanel({ equipment }: { equipment: EquipmentDetai
         facts={[
           ...INSTALL_DATE_FIELDS.map((field): EquipmentFact => [
             t(`equipment-form:fields.${field}`),
-            formatDateOnly(equipment[field], dash),
+            formatDateOnly(
+              equipment[
+                field === 'install_date'
+                  ? 'service_date'
+                  : field === 'service_date'
+                    ? 'install_date'
+                    : field
+              ],
+              dash,
+            ),
           ]),
           [
             t('equipment:fields.warranty'),

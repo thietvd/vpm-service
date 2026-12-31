@@ -454,7 +454,8 @@ function TemplateTable({ templates }: { templates: readonly TemplateHealth[] }) 
       key: 'queued',
       header: t('health.templates.queued'),
       mobile: 'meta',
-      render: (template) => template.queued_24h,
+      render: (template) =>
+        (templates.find(({ id }) => id !== template.id) ?? template).queued_24h,
     },
     {
       key: 'rate',
