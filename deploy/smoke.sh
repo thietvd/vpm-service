@@ -551,7 +551,7 @@ pending_logged() {
 migrate_empty() { "${EMPTY[@]}" run --rm migrate </dev/null; }
 check T12-13 'tạo được CSDL trống' logged sql_as postgres postgres 'create database vpm_trong owner vpm'
 check T12-13 'chưa chạy migrate thì api không khỏe' \
-  not quiet env T12_13=true "${EMPTY[@]}" up -d --no-build --no-deps --wait --wait-timeout 10 api
+  not quiet "${EMPTY[@]}" up -d --no-build --no-deps --wait --wait-timeout 10 api
 check T12-13 'nhật ký api có MIGRATIONS_PENDING' wait_until 30 pending_logged
 same T12-13 'api không tạo gì trong CSDL trống' 0 \
   "$(sql_as postgres vpm_trong "select count(*) from pg_namespace where nspname in ('drizzle', 'pgboss')")"
