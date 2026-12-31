@@ -219,7 +219,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         ['terminal'],
       ],
       ['two filters', '&state=MOI&q=load', []],
-    ])('%s', async (_name, query, names) => {
+    ])('T02-05 filter: %s', async (_name, query, names) => {
       await expectMails(`?${DAY}${query}`, names, 'T02-05 filter');
     });
 
@@ -293,7 +293,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       ],
       ['only the edited ones', '&handled=true', ['edited']],
       ['reason', '&reason=NHIEU_THIET_BI', ['other-reason']],
-    ])('%s', async (_name, query, names) => {
+    ])('T02-06 queue: %s', async (_name, query, names) => {
       await expectMails(`/queue?q=queue${query}`, names, 'T02-06');
     });
   });
