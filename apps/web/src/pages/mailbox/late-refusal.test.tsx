@@ -57,8 +57,9 @@ const BODIES: Record<string, (version: number) => unknown> = {
       unreviewed: version * 10 + 2,
       stale: version * 10 + 3,
       total: version * 30 + 6,
-      unmatched: version * 10 + 7,
-      unknown_line: version * 10 + 8,
+      // Hai cảnh báo không bao giờ cùng hiện: bản 1 chỉ có cảnh báo đầu, bản 3 chỉ có cảnh báo sau.
+      unmatched: version === 3 ? 0 : version * 10 + 7,
+      unknown_line: version === 1 ? 0 : version * 10 + 8,
       fields: makeSummary([]).fields.map((field, index) => ({
         ...field,
         correct: version * 100 + index,
@@ -226,7 +227,6 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
             'Liên hệ94,5%105/111 đúngTham khảo',
             'Nhánh xử lý93,8%106/113 đúngTham khảo',
             '17 thư giao chưa khớp được máy, không nằm trong tỷ lệ.Mở hàng đợi thư',
-            '18 thư của máy chưa gán dòng CRS, VTM, CDM, không nằm trong tỷ lệ.',
           ].join(''),
           reviewTabs: ['Chưa kiểm (12)', 'Đã kiểm (11)', 'Cần kiểm lại (13)'],
         },
@@ -259,7 +259,6 @@ describe('màn cũ bị từ chối khi màn kế tiếp đã gửi GET: màn k�
             'Tháp *98,3%304/309 đúngBắt buộc',
             'Liên hệ98,0%305/311 đúngTham khảo',
             'Nhánh xử lý97,7%306/313 đúngTham khảo',
-            '37 thư giao chưa khớp được máy, không nằm trong tỷ lệ.Mở hàng đợi thư',
             '38 thư của máy chưa gán dòng CRS, VTM, CDM, không nằm trong tỷ lệ.',
           ].join(''),
           reviewTabs: ['Chưa kiểm (32)', 'Đã kiểm (31)', 'Cần kiểm lại (33)'],
