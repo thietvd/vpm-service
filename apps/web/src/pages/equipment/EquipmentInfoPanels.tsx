@@ -114,7 +114,6 @@ export function EquipmentBasicPanel({
       t('equipment-form:fields.sla_level_id'),
       equipment.sla_level?.name ?? t('equipment-form:noSla'),
     ],
-    [t('equipment-form:fields.contract_no'), equipment.contract_no ?? dash],
     [t('equipment-form:fields.software_version'), equipment.software_version ?? dash],
     [t('equipment-form:fields.firmware_version'), equipment.firmware_version ?? dash],
     [t('equipment-form:fields.os'), labelOf(os, equipment.os)],
