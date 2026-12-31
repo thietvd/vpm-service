@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kiểm gói triển khai sau khi dựng (Task 06, 09a đợt 2.3). In từng dòng `T06-xx PASS/FAIL`, chạy hết các
+# Kiểm gói triển khai sau khi dựng (Task 06, 09a, 12 đợt 2.3). In từng dòng `T06-xx PASS/FAIL`, chạy hết các
 # ca rồi mới thoát mã 1 nếu có ca hỏng. Chạy thế nào thì xem job `docker` ở .github/workflows/ci.yml.
 #
 #   bash deploy/smoke.sh <tệp biến môi trường>
@@ -24,7 +24,7 @@ HTTPS_PORT=$(env_value HTTPS_PORT)
 BASE_URL=$(env_value APP_ORIGIN)
 SERVER_VARS=(DATABASE_URL APP_ORIGIN DATA_KEYS DATA_KEY_CURRENT
   S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY)
-COMPOSE_VARS=("${SERVER_VARS[@]}" POSTGRES_PASSWORD DB_PASSWORD SITE_ADDRESS)
+COMPOSE_VARS=("${SERVER_VARS[@]}" POSTGRES_PASSWORD DB_PASSWORD APP_DB_PASSWORD APP_DATABASE_URL SITE_ADDRESS)
 # Địa chỉ dành cho tài liệu (RFC 5737), không phải địa chỉ của ai.
 FAKE_IP=203.0.113.77
 
@@ -194,6 +194,43 @@ sql_private() {
     psql -U postgres -d vpm -v ON_ERROR_STOP=1 -Atq -c 'set role vpm' -c "$1" 2>>"$TMP/sql.err"
 }
 
+# app_login <câu lệnh>: nối bằng `vpm_app`, phải đúng mật khẩu. Đi qua mạng của compose, vì ảnh postgres không
+# hỏi mật khẩu khi nối qua socket hay 127.0.0.1. Mật khẩu lấy từ biến của chính container.
+app_login() {
+  # shellcheck disable=SC2016 # để nguyên cho sh trong container
+  "${COMPOSE[@]}" exec -T postgres sh -c \
+    'PGPASSWORD=$APP_DB_PASSWORD psql -h postgres -U vpm_app -d vpm -v ON_ERROR_STOP=1 -Atqc "$0"' "$1"
+}
+# app_rights <tệp>: mọi quyền cấp thẳng cho `vpm_app` ở CSDL `vpm`, theo tên để so được sau khi phục hồi.
+app_rights() {
+  sql_admin "
+    select concat_ws('|', o.kind, o.name, g.privilege_type, g.is_grantable)
+    from (
+      select 'database' as kind, datname::text as name, datacl as acl from pg_database where datname = 'vpm'
+      union all select 'schema', nspname::text, nspacl from pg_namespace
+      union all select 'relation', oid::regclass::text, relacl from pg_class
+      union all select 'column', attrelid::regclass::text || '.' || attname::text, attacl from pg_attribute
+      union all select 'routine', oid::regprocedure::text, proacl from pg_proc
+      union all select 'default', defaclnamespace::text || '.' || defaclobjtype::text, defaclacl from pg_default_acl
+    ) o cross join lateral aclexplode(o.acl) g
+    where g.grantee = 'vpm_app'::regrole
+    order by 1" >"$1"
+}
+
+# Biến đặt như ở deploy/README.md.
+DB_ENV=(env COMPOSE_PROJECT_NAME=vpm-smoke COMPOSE_FILE=deploy/compose.yaml COMPOSE_ENV_FILES="$ENV_FILE")
+backup() { "${DB_ENV[@]}" bash deploy/db-backup.sh "$1"; }
+# readme_section_block <tiêu đề mục> <n>: đúng nguyên văn khối bash thứ n của mục đó trong README.
+readme_section_block() {
+  awk -v title="## $1" -v want="$2" '
+    /^## / { inside = ($0 == title) }
+    /^ *```bash$/ { on = inside; n += on; next }
+    /^ *```$/ { on = 0; next }
+    on && n == want { print; found = 1 }
+    END { exit !found }' deploy/README.md
+}
+run_block() { "${DB_ENV[@]}" bash "$1" </dev/null; }
+
 # read_logs <tệp kết quả> [tham số của `compose logs`...]
 read_logs() {
   local out=$1
@@ -212,11 +249,11 @@ check_logs_have_no_secret() {
   check T06-08 "nhật ký dịch vụ không có giá trị bí mật ($1)" no_secret "$TMP/all.log"
 }
 
-for name in POSTGRES_PASSWORD DB_PASSWORD S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY; do
+for name in POSTGRES_PASSWORD DB_PASSWORD APP_DB_PASSWORD S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY; do
   env_value "$name"
 done >"$TMP/secrets"
 env_value DATA_KEYS | sed 's/^[0-9]*://' >>"$TMP/secrets"
-if [ "$(grep -c . "$TMP/secrets")" != 5 ]; then
+if [ "$(grep -c . "$TMP/secrets")" != 6 ]; then
   echo 'Tệp biến môi trường thiếu giá trị bí mật nên không kiểm được việc lộ bí mật.' >&2
   exit 2
 fi
@@ -362,7 +399,7 @@ same T06-03 'thân hơn 12 MB một byte bị Caddy từ chối' 413 "$(send_zer
 check_headers body-big '413 của Caddy'
 check T06-03 'dọn được container web riêng' logged remove_extra
 
-# --- T06-05, T06-09, T06-11, T06-12: từng container ------------------------------------------------
+# --- T06-05, T06-09, T06-11, T12-11, T12-12: từng container ----------------------------------------
 
 check T06-05 'nhật ký tiến trình nền có "VPM worker started"' \
   wait_until 60 worker_started 1970-01-01T00:00:00Z
@@ -396,11 +433,44 @@ default_ports() {
 }
 same T06-11 'không đặt biến cổng thì chỉ web mở 80 và 443' 'web 443:443 web 80:80' "$(default_ports)"
 
-# API vừa trả lời thì còn giữ kết nối. Lệnh psql ở đây đi qua socket nên không có client_addr.
+# T12-11 (trước là T06-12): lọc theo địa chỉ của từng container, để phép kiểm sức khỏe của `postgres`, nối bằng
+# `vpm` từ 127.0.0.1, không lẫn vào. API vừa trả lời thì còn giữ kết nối.
+address_of() {
+  docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${COMPOSE[@]}" ps -q "$1")"
+}
 fetch health "$BASE_URL/api/v1/health" >/dev/null
-same T06-12 'API và tiến trình nền nối CSDL bằng vai trò không có quyền quản trị' \
-  'vpm super=f createdb=f createrole=f replication=f bypassrls=f' \
-  "$(sql_admin "select distinct format('%s super=%s createdb=%s createrole=%s replication=%s bypassrls=%s', r.rolname, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls) from pg_stat_activity a join pg_roles r on r.oid = a.usesysid where a.client_addr is not null")"
+for service in api worker; do
+  same T12-11 "$service: mọi kết nối là vpm_app, không có quyền quản trị, không là chủ bảng nào" \
+    'vpm_app super=f createdb=f createrole=f replication=f bypassrls=f owns=0' \
+    "$(sql_admin "select distinct format('%s super=%s createdb=%s createrole=%s replication=%s bypassrls=%s owns=%s', r.rolname, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, (select count(*) from pg_class c where c.relowner = r.oid)) from pg_stat_activity a join pg_roles r on r.oid = a.usesysid where a.client_addr = '$(address_of "$service")'")"
+done
+
+# T12-12: biến môi trường thật của từng container.
+service_env() { "${COMPOSE[@]}" exec -T "$1" env | private_file "$TMP/$1.vars"; }
+migrate_env() { "${COMPOSE[@]}" run --rm --no-deps migrate env </dev/null 2>/dev/null | private_file "$TMP/migrate.vars"; }
+image_env() { docker run --rm --network none "$SERVER_IMAGE" env >"$TMP/image.vars"; }
+var_names() { cut -d= -f1 "$1" | LC_ALL=C sort -u; }
+# has_none <tệp> <biến...>: tệp có nội dung, và không có giá trị của biến nào trong số này.
+has_none() {
+  local file=$1 name
+  shift
+  for name in "$@"; do env_value "$name" | sed 's/^[0-9]*://'; done | private_file "$TMP/values"
+  [ -s "$file" ] && [ "$(grep -c . "$TMP/values")" = $# ] || return 1
+  grep -qFf "$TMP/values" "$file"
+  [ $? -eq 1 ]
+}
+for service in api worker; do
+  check T12-12 "$service: đọc được biến môi trường" service_env "$service"
+  check T12-12 "$service: DATABASE_URL là của vpm_app" grep -q '^DATABASE_URL=postgres://vpm_app:' "$TMP/$service.vars"
+  check T12-12 "$service: không có mật khẩu của vpm" has_none "$TMP/$service.vars" DB_PASSWORD
+  check T12-12 "$service: không có mật khẩu của postgres" has_none "$TMP/$service.vars" POSTGRES_PASSWORD
+done
+check T12-12 'đọc được biến môi trường của migrate' migrate_env
+check T12-12 'đọc được biến môi trường có sẵn trong ảnh' image_env
+same T12-12 'migrate chỉ nhận đúng một biến' DATABASE_URL \
+  "$(LC_ALL=C comm -13 <(var_names "$TMP/image.vars") <(var_names "$TMP/migrate.vars") | xargs)"
+check T12-12 'migrate không có khóa dữ liệu' has_none "$TMP/migrate.vars" DATA_KEYS
+check T12-12 'migrate không có khóa kho tệp' has_none "$TMP/migrate.vars" S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
 
 # --- T06-10, T06-14: trình duyệt, địa chỉ người dùng ------------------------------------------------
 
@@ -431,6 +501,65 @@ check T06-06 'nhật ký có "pg-boss stopped"' grep -qF 'pg-boss stopped' "$TMP
 check T06-06 'không chạm chốt chặn 40 giây' lacks WORKER_SHUTDOWN_HARD_LIMIT "$TMP/stop.log"
 check_logs_have_no_secret 'trước khi dựng lại'
 
+# --- T12-19: máy đã cài trước khi có `vpm_app` ------------------------------------------------------
+# Các bước lấy đúng nguyên văn từ README, trừ bước 1 (tệp biến môi trường đã đủ) và phần dựng ảnh ở bước 2.
+
+old_machine() {
+  sed '/^ *APP_DB_PASSWORD:/d' deploy/compose.yaml >"$TMP/may-cu.yaml" &&
+    "${COMPOSE[@]}" stop web worker api &&
+    sql_admin 'drop owned by vpm_app' && sql_admin 'drop role vpm_app' &&
+    docker compose -p vpm-smoke --project-directory deploy --env-file "$ENV_FILE" -f "$TMP/may-cu.yaml" \
+      up -d --no-build --wait postgres
+}
+check T12-19 'giả được máy cũ' logged old_machine
+same T12-19 'container postgres chưa có biến mới, CSDL chưa có vai trò' '0 0' \
+  "$("${COMPOSE[@]}" exec -T postgres env | grep -c '^APP_DB_PASSWORD=') $(sql_admin "select count(*) from pg_roles where rolname = 'vpm_app'")"
+# shellcheck disable=SC2016 # tên mục có dấu `
+OLD_MACHINE='Máy đã cài trước khi có `vpm_app`'
+check T12-19 'tìm được khối của bước 3' eval 'readme_section_block "$OLD_MACHINE" 1 >"$TMP/buoc-3.sh"'
+check T12-19 'tìm được khối của bước 4' eval 'readme_section_block "$OLD_MACHINE" 2 >"$TMP/buoc-4.sh"'
+check T12-19 'tìm được khối có lệnh migrate ở bước 3B' eval 'readme_section_block "Nâng cấp" 5 >"$TMP/buoc-5.sh"'
+check T12-19 'bước 2: sao lưu được' logged backup "$TMP/bk-may-cu"
+check T12-19 'bước 3: dựng lại được postgres' logged run_block "$TMP/buoc-3.sh"
+check T12-19 'bước 4: tạo được vai trò' exits 0 'CREATE ROLE' run_block "$TMP/buoc-4.sh"
+check T12-19 'chạy lại bước 4 thì báo đã có' exits 3 'role "vpm_app" already exists' run_block "$TMP/buoc-4.sh"
+check T12-19 'câu báo đó không có bí mật' no_secret "$TMP/exits.log"
+check T12-19 'đọc được nhật ký postgres' read_logs "$TMP/postgres.log" postgres
+check T12-19 'nhật ký postgres có lần tạo hỏng đó' grep -qF 'role "vpm_app" already exists' "$TMP/postgres.log"
+check T12-19 'nhật ký postgres không có mật khẩu' no_secret "$TMP/postgres.log"
+check T12-19 'bước 5: chạy được migrate rồi api' exits 0 'Database ready' run_block "$TMP/buoc-5.sh"
+same T12-19 'vpm_app đăng nhập được bằng mật khẩu mới' vpm_app "$(app_login 'select current_user' 2>>"$TMP/sql.err")"
+# shellcheck disable=SC2016
+check T12-19 'tìm được lệnh doctor trong README' \
+  eval 'readme_section_block "Mã lỗi của lệnh \`migrate\`" 2 >"$TMP/doctor.sh"'
+check T12-19 'lệnh doctor trong README chạy được, không thấy lệch' logged run_block "$TMP/doctor.sh"
+
+# --- T12-13: CSDL trống, chưa chạy `migrate` --------------------------------------------------------
+# Bốn dịch vụ của cùng bản cài, trỏ sang một CSDL trống riêng.
+
+sed -E '/^(APP_)?DATABASE_URL=/s|/vpm$|/vpm_trong|' "$ENV_FILE" | private_file "$TMP/trong.env"
+EMPTY=(docker compose -p vpm-smoke --env-file "$TMP/trong.env" -f deploy/compose.yaml)
+pending_logged() {
+  "${EMPTY[@]}" logs --no-color api >"$TMP/pending.log" 2>&1 && grep -qF MIGRATIONS_PENDING "$TMP/pending.log"
+}
+migrate_empty() { "${EMPTY[@]}" run --rm migrate </dev/null; }
+check T12-13 'tạo được CSDL trống' logged sql_as postgres postgres 'create database vpm_trong owner vpm'
+check T12-13 'chưa chạy migrate thì api không khỏe' \
+  not quiet "${EMPTY[@]}" up -d --no-build --no-deps --wait --wait-timeout 10 api
+check T12-13 'nhật ký api có MIGRATIONS_PENDING' wait_until 30 pending_logged
+same T12-13 'api không tạo gì trong CSDL trống' 0 \
+  "$(sql_as postgres vpm_trong "select count(*) from pg_namespace where nspname in ('drizzle', 'pgboss')")"
+same T12-13 'migrate chạy với hệ thống tệp chỉ đọc' true \
+  "$("${EMPTY[@]}" --profile migrate config --format json | jq -r .services.migrate.read_only)"
+check T12-13 'chạy được migrate' exits 0 'Database ready' migrate_empty
+UP_FROM=$(now)
+check T12-13 'chạy migrate rồi thì up được' logged "${EMPTY[@]}" up -d --no-build --wait --wait-timeout 180
+same T12-13 'cả bốn dịch vụ đang chạy' 'api postgres web worker' \
+  "$("${EMPTY[@]}" ps --services --status running | LC_ALL=C sort | xargs)"
+check T12-13 'API khỏe' wait_until 30 site_up "$BASE_URL/api/v1/health"
+check T12-13 'tiến trình nền khởi động xong' wait_until 60 worker_started "$UP_FROM"
+check_logs_have_no_secret 'sau khi chạy migrate'
+
 # --- T06-07: dựng lại toàn bộ, giữ volume -----------------------------------------------------------
 
 # `xmin` đổi khi dòng bị ghi lại. CSDL tạo mới có thể trùng cả `xmin`, nên kèm mã riêng của cụm.
@@ -458,6 +587,7 @@ check T06-07 'tiến trình nền chạy lại được' wait_until 60 worker_st
 same T06-07 'dữ liệu còn sau khi dựng lại' "$MARK" "$(sql 'select value from smoke.mark' 2>/dev/null)"
 same T06-07 'không chạy lại migration' "$BEFORE" "$(sql_admin "$MIGRATIONS")"
 same T06-07 'API khỏe sau khi dựng lại' 200 "$(fetch health "$BASE_URL/api/v1/health")"
+check T12-13 'dọn CSDL trống' logged sql_as postgres postgres 'drop database vpm_trong'
 
 # --- T09: sao lưu, phục hồi CSDL --------------------------------------------------------------------
 # Giữ nguyên lề bên trong nhánh else để tránh dịch cả nghìn dòng và giữ mốc kết thúc heredoc ở cột 0.
@@ -465,9 +595,7 @@ if [ "${SMOKE_SKIP_RESTORE:-false}" = true ]; then
   echo 'Bỏ khối T09 (sao lưu, phục hồi CSDL) vì SMOKE_SKIP_RESTORE=true (PR không đụng phần liên quan).'
 else
 
-# Biến đặt như ở deploy/README.md. Mỗi phần của một ca có mã con riêng.
-DB_ENV=(env COMPOSE_PROJECT_NAME=vpm-smoke COMPOSE_FILE=deploy/compose.yaml COMPOSE_ENV_FILES="$ENV_FILE")
-backup() { "${DB_ENV[@]}" bash deploy/db-backup.sh "$1"; }
+# Mỗi phần của một ca có mã con riêng.
 restore() { "${DB_ENV[@]}" bash deploy/db-restore.sh "$1"; }
 INTACT='CSDL đang dùng vẫn nguyên'
 RESTORED_MESSAGE='Đã phục hồi. Mọi phiên đăng nhập đã bị thu hồi.'
@@ -575,13 +703,13 @@ cat >"$TMP/gia/docker" <<'FAKE_DOCKER'
 state=$(dirname "$0")/$FAKE
 [ ! -e "$state.down" ] || exit 1
 psql_as() { "$REAL_DOCKER" compose exec -T postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3" </dev/null; }
-# Mở sẵn một kết nối của vai trò `vpm` vào CSDL đã chọn, chờ tới khi thấy nó.
+# hold_db <CSDL> [vai trò] [đuôi tệp dấu]: mở sẵn một kết nối của vai trò đó (mặc định `vpm`), chờ tới khi thấy nó.
 hold_db() {
-  local db=$1 i
-  "$REAL_DOCKER" compose exec -d postgres psql -U vpm -d "$db" -c 'select pg_sleep(120)'
+  local db=$1 role=${2:-vpm} mark=${3:-held} i
+  "$REAL_DOCKER" compose exec -d postgres psql -U "$role" -d "$db" -c 'select pg_sleep(120)'
   for i in {1..20}; do
-    [ "$(psql_as postgres postgres "select count(*) from pg_stat_activity where datname = '$db' and usename = 'vpm'")" = 1 ] &&
-      touch "$state.held" && return
+    [ "$(psql_as postgres postgres "select count(*) from pg_stat_activity where datname = '$db' and usename = '$role'")" = 1 ] &&
+      touch "$state.$mark" && return
     sleep 0.5
   done
 }
@@ -597,6 +725,9 @@ case "$FAKE:$*" in
   ps-short-id:'compose ps -aq --no-trunc '*)
     "$REAL_DOCKER" "$@" | sed '1s/\(.\{12\}\).*/\1/' && exit ;;
   no-container:'compose ps '*) exit ;;
+  # Bản mã trước khi có dịch vụ `migrate`.
+  no-migrate:'compose --profile migrate config --services') printf '%s\n' postgres api worker web && exit ;;
+  no-migrate:'compose run '*) exit 1 ;;
   # Có người mở dịch vụ trong lúc phục hồi: lần hỏi thứ hai mới thấy.
   started-late:'inspect '*)
     if [ -e "$state.asked" ]; then
@@ -651,9 +782,15 @@ case "$FAKE:$*" in
     exit 1 ;;
   late-rename:*'alter database vpm owner to vpm; alter database vpm connection limit '*)
     sleep 6 ;;
-  # Có kết nối mở từ trước lúc chặn. `held*-alive`: lệnh ngắt báo xong mà kết nối đó vẫn còn.
-  held:*'alter database vpm '*'connection limit 0'* | held-alive:*'alter database vpm '*'connection limit 0'*)
-    hold_db vpm ;;
+  # Có kết nối mở từ trước lúc chặn. `held*-alive`: lệnh ngắt báo xong mà kết nối đó vẫn còn. `held` thì có cả
+  # kết nối của `vpm_app`, và ngay trước lúc đổi tên `vpm_app` thử nối lần nữa.
+  held:*'alter database vpm '*'connection limit 0'*)
+    hold_db vpm
+    hold_db vpm vpm_app app-held ;;
+  held:*' reset all'*)
+    psql_as postgres postgres "select count(*) from pg_stat_activity where usename = 'vpm_app'" >"$state.app-left"
+    psql_as vpm_app vpm 'select 1' >"$state.app-again" 2>&1 ;;
+  held-alive:*'alter database vpm '*'connection limit 0'*) hold_db vpm ;;
   held-alive:*pg_terminate_backend*"datname = 'vpm'"*) exit 0 ;;
   held-temp:*'alter database vpm_phuc_hoi_'*'connection limit 0'* | held-temp-alive:*'alter database vpm_phuc_hoi_'*'connection limit 0'*)
     [[ $* =~ vpm_phuc_hoi_[0-9a-f_]+ ]] && hold_db "${BASH_REMATCH[0]}" ;;
@@ -1006,6 +1143,7 @@ tag_api() {
 check T09-10h 'dừng dịch vụ, đặt thẻ riêng cho ảnh của api' logged tag_api
 check T09-06u 'đọc được mọi tài khoản lúc sao lưu' accounts "$TMP/accounts.before"
 check T09-06u 'đọc được tên tài khoản' names "$TMP/names"
+check T12-14a 'đọc được quyền của vpm_app trước lúc sao lưu' app_rights "$TMP/rights.want"
 AUDIT_LAST=$(sql 'select max(id) from audit_log')
 BACKUP_FROM=$SECONDS
 check T09-01b 'sao lưu được' exits 0 "$BK/chinh/vpm-" env VPM_VERSION=ban-khac "${DB_ENV[@]}" \
@@ -1121,6 +1259,15 @@ unchanged T09-09i 'dịch vụ được mở giữa chừng thì không đổi C
 unchanged T09-09j 'từ chối khi không khởi động lại được postgres' \
   1 'không khởi động lại được postgres. Chưa làm gì.' with_fake restart-fails restore "$DUMP"
 check T09-09j 'nói rõ là chưa kiểm được việc chặn kết nối' grep -qF "$UNCHECKED" "$TMP/exits.log"
+
+# T12-15: máy chưa có vai trò `vpm_app`.
+check T12-15 'giả được máy chưa có vai trò' logged sql_admin 'alter role vpm_app rename to vpm_app_tam'
+unchanged T12-15 'thiếu vai trò thì từ chối, nêu tên và mục cần đọc' \
+  1 'postgres chưa có vai trò vpm_app, tạo theo mục "Máy đã cài trước khi có vpm_app" ở deploy/README.md. Chưa làm gì.' \
+  restore "$DUMP"
+check T12-15 'chưa vào pha nạp' lacks '^CSDL tạm:' "$TMP/exits.log"
+check T12-15 'README có mục đó' grep -qxF "## $OLD_MACHINE" deploy/README.md
+check T12-15 'trả lại vai trò' logged sql_admin 'alter role vpm_app_tam rename to vpm_app'
 
 # T09-02: hỏng thì CSDL và mọi bản sao lưu đã có giữ nguyên từng byte. Lần hỏng để lại tệp `loi-*`.
 check T09-02b 'chụp được trạng thái trước' snapshot "$TMP/before"
@@ -1314,6 +1461,12 @@ check T09-13i 'có kết nối từ trước thì ngắt rồi phục hồi đư
   exits 0 "$RESTORED_MESSAGE" with_fake held restore "$DUMP"
 check T09-13i 'đúng là đã có kết nối đó' test -e "$TMP/gia/held.held"
 same T09-13i 'dữ liệu về lúc sao lưu' "$RESTORED" "$(db_state)"
+# T12-18 xem cùng lần phục hồi đó từ phía `vpm_app`.
+check T12-18a 'vpm_app đúng là đang có kết nối mở lúc bắt đầu chặn' test -e "$TMP/gia/held.app-held"
+same T12-18a 'kết nối đó bị ngắt' 0 "$(cat "$TMP/gia/held.app-left")"
+check T12-18b 'vpm_app không nối được trong lúc phục hồi' \
+  grep -qF 'too many connections for database "vpm"' "$TMP/gia/held.app-again"
+check T12-18c 'phục hồi xong thì vpm_app nối lại được' logged app_login 'select 1'
 next_round T09-13i
 unchanged T09-13p 'không ngắt được kết nối có sẵn vào CSDL tạm thì không đổi tên' \
   1 "còn kết nối tới CSDL tạm. $INTACT" with_fake held-temp-alive restore "$DUMP"
@@ -1648,6 +1801,10 @@ next_round T09-14b
 
 check T09-07h 'quản trị duy nhất bị khóa tạm từ trước lúc sao lưu' logged sql_private \
   "update \"user\" set locked_until = now() + interval '1 day' where username = 'smoke.quantri'"
+# T12-14b dùng chung lần sao lưu, phục hồi này: bản sao lưu không có quyền nào của `vpm_app`.
+no_rights() { app_rights "$TMP/rights.now" && [ ! -s "$TMP/rights.now" ]; }
+check T12-14b 'bỏ hết quyền của vpm_app trước lúc sao lưu' logged sql_admin 'drop owned by vpm_app'
+check T12-14b 'đúng là không còn quyền nào' no_rights
 TEMP_LOCK_STATE=$(db_state)
 same T09-07h 'trạng thái trước lúc sao lưu đúng' "$CHANGED" "$TEMP_LOCK_STATE"
 check T09-07h 'sao lưu được' logged backup "$BK/khoa-tam"
@@ -1655,6 +1812,25 @@ TEMP_LOCK_DUMP=$(dump_path "$BK/khoa-tam" cmd)
 check T09-07h 'báo mọi quản trị đang bị khóa tạm' \
   exits 0 'mọi quản trị chưa khóa đều đang bị khóa tạm' restore "$TEMP_LOCK_DUMP"
 same T09-07h 'CSDL mới chủ vpm và giới hạn đúng' "$TEMP_LOCK_STATE vpm_truoc:postgres" "$(db_state)"
+check T12-14b 'phục hồi xong vpm_app cũng không có quyền nào' no_rights
+check T12-14b 'vpm_app không đọc được bảng migration' \
+  exits 1 'permission denied' app_login 'select count(*) from drizzle.__drizzle_migrations'
+# Đoạn chạy `migrate` trước `api` nằm ở ba khối của README, phải giống hệt nhau.
+migrate_if_any() {
+  local text
+  text=$(grep -A 1 -F '{ SERVICES=' deploy/README.md | grep -vx -e -- | sed 's/^ *//')
+  [ "$(wc -l <<<"$text")" -eq 6 ] && [ "$(sort -u <<<"$text" | wc -l)" -eq 2 ] || return 1
+  { head -n 2 <<<"$text" && echo 'echo HET-KHOI'; } >"$TMP/chay-migrate.sh"
+}
+check T12-14b 'tìm được đoạn chạy migrate ở ba khối của README' migrate_if_any
+check T12-14b 'bản mã chưa có dịch vụ migrate thì đoạn đó bỏ qua' \
+  exits 0 HET-KHOI with_fake no-migrate run_block "$TMP/chay-migrate.sh"
+check T12-14b 'bỏ qua thì đúng là chưa cấp gì' no_rights
+check T12-14b 'bản mã có dịch vụ migrate thì đoạn đó chạy xong' exits 0 HET-KHOI run_block "$TMP/chay-migrate.sh"
+check T12-14b 'đọc được quyền của vpm_app sau khi migrate' app_rights "$TMP/rights.now"
+same_hidden T12-14b 'quyền đúng như trước' "$TMP/rights.want" "$TMP/rights.now"
+check T12-14b 'vpm_app đọc được bảng migration' \
+  logged app_login 'select count(*) from drizzle.__drizzle_migrations'
 check T09-07h 'bỏ khóa tạm' \
   logged sql_private "update \"user\" set locked_until = null where username = 'smoke.quantri'"
 next_round T09-07h
@@ -1687,6 +1863,12 @@ check_temp_oid_line() {
 check T09-11f 'dòng CSDL tạm đúng dạng, đúng OID thật và có HET' check_temp_oid_line
 only_files T09-01c 'xong thì thư mục chỉ còn bản sao lưu, không có tệp lỗi' "$BK/chinh" "${DUMP##*/}"
 same T09-01i 'mọi phiên trong CSDL đã bị thu hồi' 0 "$(sql "$OPEN_SESSIONS")"
+check T12-14a 'đọc được quyền của vpm_app sau khi phục hồi' app_rights "$TMP/rights.now"
+same_hidden T12-14a 'quyền đúng như trước lúc sao lưu' "$TMP/rights.want" "$TMP/rights.now"
+check T12-14a 'vpm_app đăng nhập và ghi nhật ký được' logged app_login \
+  "begin; insert into audit_log (entity, entity_id, field, at, source) values ('user', '0', 't12', now(), 'SYSTEM'); rollback"
+check T12-14a 'vpm_app không sửa được nhật ký' \
+  exits 1 'permission denied for table audit_log' app_login 'update audit_log set field = field where false'
 
 # So nguyên đoạn script in ra, từ câu mở đầu danh sách tới hết. Sai thì chỉ in mã ca và số dòng lệch.
 LIST_TITLE='Tài khoản khác với CSDL cũ, bị khóa trong bản phục hồi:'
@@ -1894,7 +2076,11 @@ for name in "${COMPOSE_VARS[@]}"; do
   docker compose -p vpm-smoke --env-file "$TMP/missing.env" -f deploy/compose.yaml config -q \
     >"$TMP/missing.log" 2>&1
   check T06-08 "compose dừng khi thiếu $name" test $? -ne 0
-  check T06-08 "compose nêu đúng tên $name, không lộ giá trị" names_only "$TMP/missing.log" "$name"
+  # Compose nêu cả chỗ dùng, ví dụ `services.api.environment.DATABASE_URL`, mà tên ở đó có thể khác tên biến
+  # đang thiếu. Bỏ các đường dẫn này đi: phần còn lại phải tự nêu đúng tên.
+  sed -E 's/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+//g' "$TMP/missing.log" >"$TMP/missing.names"
+  check T06-08 "compose nêu đúng tên $name" names_only "$TMP/missing.names" "$name"
+  check T06-08 "compose không lộ giá trị khi thiếu $name" no_secret "$TMP/missing.log"
 done
 run_without() { # <tệp chạy> <biến bỏ đi>
   local base=$TMP/$1.$2
