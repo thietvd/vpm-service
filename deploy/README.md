@@ -577,6 +577,7 @@ docker compose up -d --no-build --wait postgres
 ```bash
 docker compose exec -T postgres psql -U postgres -d postgres --no-psqlrc -v ON_ERROR_STOP=1 <<'SQL'
 \getenv app_db_password APP_DB_PASSWORD
+set log_min_error_statement = panic;
 create role vpm_app login nosuperuser nocreatedb nocreaterole noreplication password :'app_db_password';
 SQL
 ```

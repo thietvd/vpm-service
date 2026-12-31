@@ -213,6 +213,12 @@ if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
 fi
 open=1
 
+# Bản sao lưu có quyền cấp cho vai trò này: thiếu vai trò thì nạp giữa chừng mới hỏng.
+app_role=$(value vpm postgres "select exists (select from pg_roles where rolname = 'vpm_app')") ||
+  fail 'không đọc được danh sách vai trò của postgres'
+[ "$app_role" = true ] ||
+  fail 'postgres chưa có vai trò vpm_app, tạo theo mục "Máy đã cài trước khi có vpm_app" ở deploy/README.md'
+
 [ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
 # Người khác ghi được vào thư mục thì thay được tệp giữa lúc kiểm và lúc nạp.
 file=$(realpath -e "$1") || fail "không có tệp $1"
