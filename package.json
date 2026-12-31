@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "lint": "eslint . && prettier --check . && node scripts/check-test-safety.js && node --test scripts/traceability-rules.test.js && node scripts/check-traceability.js",
+    "lint": "eslint . && prettier --check . && node scripts/check-test-safety.js && node --test scripts/traceability-rules.test.js scripts/hardcoded-text.test.js && node scripts/check-traceability.js",
     "check:test-safety": "node scripts/check-test-safety.js",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",

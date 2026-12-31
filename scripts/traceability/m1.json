@@ -805,8 +805,13 @@
       },
       {
         "id": "FR-M1-07.no-hardcode",
-        "text": "Không có chữ giao diện viết cứng trong mã web",
-        "gap": "#343"
+        "text": "Thêm chữ hiển thị viết cứng vào mã web thì lint đỏ: chữ trong JSX và thuộc tính hiển thị, chuỗi có dấu tiếng Việt ở mọi tệp, thuộc tính đối tượng chứa chữ hiển thị",
+        "tests": [
+          { "file": "scripts/hardcoded-text.test.js", "title": "W10-1: mọi dạng chữ trong JSX đều bị báo đúng một lỗi, ở cả trang, main, demo-bridge và mã giả lập" },
+          { "file": "scripts/hardcoded-text.test.js", "title": "W10-2: chuỗi có dấu và thuộc tính đối tượng bị báo đúng một lỗi, ở cả tệp .ts" },
+          { "file": "scripts/hardcoded-text.test.js", "title": "W10-3: chữ từ tệp ngôn ngữ, ký hiệu, mã nghiệp vụ và thuộc tính kỹ thuật không bị báo" },
+          { "file": "scripts/hardcoded-text.test.js", "title": "W10-4: từng tên thuộc tính JSX và thuộc tính đối tượng chứa chữ hiển thị đều bị xét" }
+        ]
       }
     ]
   },
