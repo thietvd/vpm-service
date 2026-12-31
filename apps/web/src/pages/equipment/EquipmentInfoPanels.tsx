@@ -101,14 +101,14 @@ export function EquipmentBasicPanel({
     [
       t('equipment-form:fields.equipment_status'),
       labelOf(
-        catalogs.SERVICE_STATUS,
-        equipment.service_status,
+        catalogs.EQUIPMENT_STATUS,
+        equipment.equipment_status,
         t('equipment-detail:noStatus'),
       ),
     ],
     [
       t('equipment-form:fields.service_status'),
-      labelOf(catalogs.EQUIPMENT_STATUS, equipment.equipment_status),
+      labelOf(catalogs.SERVICE_STATUS, equipment.service_status),
     ],
     [
       t('equipment-form:fields.sla_level_id'),
@@ -158,6 +158,7 @@ const INSTALL_DATE_FIELDS = [
   'service_date',
   'relocation_date',
   'manufacture_date',
+  'ship_date',
 ] as const;
 
 export function EquipmentInstallPanel({ equipment }: { equipment: EquipmentDetailDto }) {
