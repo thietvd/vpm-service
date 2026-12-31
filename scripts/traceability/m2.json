@@ -19,7 +19,12 @@
       {
         "id": "FR-M2-01.create-level-audit-all",
         "text": "Mức gửi lúc tạo khách hàng đọc lại đúng qua GET; nhật ký tạo có đủ dòng cho tên khác, địa chỉ đăng ký, email, mức",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-01: POST stores level read back via GET and audits alias, register_address, email, and level"
+          }
+        ]
       },
       {
         "id": "FR-M2-01.required",
@@ -34,7 +39,12 @@
       {
         "id": "FR-M2-01.required-name",
         "text": "Thiếu tên khách hàng bị từ chối và cả hai trường hợp thiếu tên hoặc thiếu địa chỉ đăng ký đều không ghi bản ghi nào",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-02: rejects missing name or register_address with 400 VALIDATION_FAILED and inserts no row"
+          }
+        ]
       },
       {
         "id": "FR-M2-01.level",
@@ -53,12 +63,22 @@
       {
         "id": "FR-M2-01.level-medium-readback",
         "text": "Mức MEDIUM lưu xong đọc lại đúng qua GET",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-03: saves MEDIUM level and reads back MEDIUM via GET on create and update"
+          }
+        ]
       },
       {
         "id": "FR-M2-01.level-normal-invalid",
         "text": "Mức khách hàng nhận Normal hoặc trống (null) khi lưu qua API và từ chối giá trị ngoài danh mục",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-04: accepts NORMAL and null levels on POST and PUT and rejects unknown level values"
+          }
+        ]
       },
       {
         "id": "FR-M2-01.edit",
@@ -81,12 +101,22 @@
       {
         "id": "FR-M2-01.edit-level-audit",
         "text": "Sửa riêng mức khách hàng, không đổi trường nào khác: nhật ký có đúng một dòng, ở trường mức, ghi giá trị cũ và mới",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-05: editing only customer level writes exactly one audit row for level with old and new values"
+          }
+        ]
       },
       {
         "id": "FR-M2-01.edit-other-fields",
         "text": "Sửa riêng tên khác, địa chỉ đăng ký, email của khách hàng (mỗi trường một lần), đọc lại GET đúng giá trị mới và có nhật ký giá trị cũ, mới của trường đó",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-06: editing alias, register_address, and email separately persists on GET and audits old and new values"
+          }
+        ]
       },
       {
         "id": "FR-M2-01.deactivate",
@@ -119,7 +149,12 @@
       {
         "id": "FR-M2-01.no-bank-account-put-response",
         "text": "Không nhận trường tài khoản ngân hàng khi sửa khách hàng (PUT) và phản hồi đọc/ghi không chứa trường này (D25)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-07: rejects bank_account on PUT and omits bank_account from POST, GET, and PUT responses"
+          }
+        ]
       },
       {
         "id": "FR-M2-01.permission",
@@ -187,7 +222,12 @@
       {
         "id": "FR-M2-02.edit-all-fields-audit",
         "text": "Sửa riêng từng trường của liên hệ (tên, giới tính, chức danh, công việc phụ trách, số văn phòng, số nhà, email), đọc lại đủ tám trường sau PUT; nhật ký có đúng một dòng giá trị cũ, mới của trường đó",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/contacts-fields.e2e.test.ts",
+            "title": "T376-08: editing each of seven contact fields one by one persists all eight fields on GET and writes one audit row"
+          }
+        ]
       },
       {
         "id": "FR-M2-02.required",
@@ -202,7 +242,12 @@
       {
         "id": "FR-M2-02.required-name-gender",
         "text": "Thiếu tên, thiếu giới tính hoặc giới tính ngoài danh mục khi tạo/sửa liên hệ bị từ chối, mỗi trường một lần thử",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/contacts-fields.e2e.test.ts",
+            "title": "T376-09: rejects missing name, missing gender, and invalid gender on both POST and PUT without writing"
+          }
+        ]
       },
       {
         "id": "FR-M2-02.permission",
@@ -243,7 +288,12 @@
       {
         "id": "FR-M2-02.other-customer-unchanged",
         "text": "Sửa liên hệ qua đường dẫn của khách hàng khác với dữ liệu mới không làm đổi bản ghi liên hệ và không ghi nhật ký",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/contacts-fields.e2e.test.ts",
+            "title": "T376-10: updating a contact through another customer path returns 404 and leaves the row and audit log unchanged"
+          }
+        ]
       },
       {
         "id": "FR-M2-02.stale",
@@ -333,7 +383,12 @@
       {
         "id": "FR-M2-03.permission-unchanged",
         "text": "Gọi PUT /equipment/:id/contacts khi thiếu contact.manage trả 403 và giữ nguyên liên kết hiện có của máy",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-contacts-guard.e2e.test.ts",
+            "title": "T376-11: PUT /equipment/:id/contacts without contact.manage returns 403 and keeps existing links unchanged"
+          }
+        ]
       },
       {
         "id": "FR-M2-03.scope",
@@ -360,7 +415,12 @@
       {
         "id": "FR-M2-03.scope-unchanged",
         "text": "Gọi PUT /equipment/:id/contacts cho máy ngoài phạm vi trạm trả 404 và giữ nguyên liên kết hiện có của máy",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-contacts-guard.e2e.test.ts",
+            "title": "T376-12: PUT /equipment/:id/contacts for out-of-scope equipment returns 404 and keeps existing links unchanged"
+          }
+        ]
       },
       {
         "id": "FR-M2-03.stale",
@@ -383,7 +443,12 @@
       {
         "id": "FR-M2-03.stale-concurrent-code-version",
         "text": "Trong lượt hai phiên độc lập cùng lưu PUT /equipment/:id/contacts: khẳng định phản hồi 409 trả đúng mã STALE_VERSION và phiên bản máy (equipment.version) không đổi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m3/writer-verification.e2e.test.ts",
+            "title": "T376-13: concurrent PUT /equipment/:id/contacts from two sessions returns 409 STALE_VERSION and keeps equipment.version unchanged"
+          }
+        ]
       }
     ]
   },
@@ -450,7 +515,12 @@
       {
         "id": "FR-M2-05.customer-edit",
         "text": "Tên khách hàng có khoảng trắng đầu cuối và dấu ' thừa ở đầu được làm sạch khi sửa (PUT /customers/:id)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customers-fields.e2e.test.ts",
+            "title": "T376-14: trims outer spaces and strips leading single quotes while keeping interior apostrophe on customer PUT"
+          }
+        ]
       },
       {
         "id": "FR-M2-05.branch",
@@ -465,7 +535,12 @@
       {
         "id": "FR-M2-05.branch-edit",
         "text": "Tên chi nhánh có khoảng trắng đầu cuối và dấu ' thừa ở đầu được làm sạch khi sửa (PUT /customers/:id/branches/:branchId)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/branches-fields.e2e.test.ts",
+            "title": "T376-15: trims outer spaces and strips leading single quotes while keeping interior apostrophe on branch PUT"
+          }
+        ]
       },
       {
         "id": "FR-M2-05.contact",
@@ -480,12 +555,22 @@
       {
         "id": "FR-M2-05.contact-edit",
         "text": "Tên liên hệ có khoảng trắng đầu cuối và dấu ' thừa ở đầu được làm sạch khi sửa (PUT /customers/:id/contacts/:contactId)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/contacts-fields.e2e.test.ts",
+            "title": "T376-16: trims outer spaces and strips leading single quotes while keeping interior apostrophe on contact PUT"
+          }
+        ]
       },
       {
         "id": "FR-M2-05.branch-contact-readback",
         "text": "Tên chi nhánh, tên liên hệ có khoảng trắng và dấu ' thừa khi tạo thì đọc lại GET cũng đã sạch",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/branches-fields.e2e.test.ts",
+            "title": "T376-17: reads back normalized branch and contact names via GET after POST"
+          }
+        ]
       }
     ]
   },
@@ -517,17 +602,32 @@
       {
         "id": "FR-M2-07.edit-coordinates-audit",
         "text": "Sửa vĩ độ, kinh độ của chi nhánh qua PUT, đọc lại GET đúng giá trị mới và có nhật ký giá trị cũ, mới của từng tọa độ",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/branches-fields.e2e.test.ts",
+            "title": "T376-18: editing branch latitude and longitude separately persists on GET and writes old/new audit rows"
+          }
+        ]
       },
       {
         "id": "FR-M2-07.edit-address-cit-audit",
         "text": "Sửa riêng địa chỉ (address) và công ty CIT (cit_company) của chi nhánh qua PUT, đọc lại đúng giá trị mới và có nhật ký cũ/mới hai trường đó",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/branches-fields.e2e.test.ts",
+            "title": "T376-19: editing branch address and cit_company separately persists on GET and writes old/new audit rows"
+          }
+        ]
       },
       {
         "id": "FR-M2-07.required",
         "text": "Thiếu tên chi nhánh thì từ chối khi tạo và khi sửa, không ghi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/branches-fields.e2e.test.ts",
+            "title": "T376-20: rejects missing branch name on POST and PUT without writing"
+          }
+        ]
       },
       {
         "id": "FR-M2-07.permission",
@@ -606,7 +706,12 @@
       {
         "id": "FR-M2-07.coordinates-bounds",
         "text": "Vĩ độ nhỏ hơn -90 và kinh độ ngoài khoảng ±180 bị từ chối, không ghi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/branches-fields.e2e.test.ts",
+            "title": "T376-21: accepts exact -90, -180, 180 boundaries and rejects latitude < -90 and longitude outside ±180 without writing"
+          }
+        ]
       },
       {
         "id": "FR-M2-07.equipment-fk",
@@ -682,7 +787,12 @@
       {
         "id": "FR-M2-08.recipients-invalid",
         "text": "API PUT /customers/:id/config từ chối địa chỉ email sai định dạng trong danh sách To hoặc Cc và không ghi",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customer-config-fields.e2e.test.ts",
+            "title": "T376-22: rejects malformed email addresses in To or Cc on PUT /customers/:id/config without writing"
+          }
+        ]
       },
       {
         "id": "FR-M2-08.events",
@@ -701,7 +811,12 @@
       {
         "id": "FR-M2-08.events-toggle-all-seven",
         "text": "Bật rồi tắt riêng từng cờ cho đủ cả bảy sự kiện (kể cả PAUSE chưa từng bật ở API/E2E và tắt lại NEW, ARRIVED, SOLVING, SOLVED, APPROVAL) rồi đọc lại đúng từng cờ",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customer-config-fields.e2e.test.ts",
+            "title": "T376-23: toggles each of the seven notify events on then off individually and reads back every flag via GET"
+          }
+        ]
       },
       {
         "id": "FR-M2-08.review-rules",
@@ -720,7 +835,12 @@
       {
         "id": "FR-M2-08.review-rules-empty-api",
         "text": "Lưu danh sách d10_review_rules rỗng ([]) qua PUT /customers/:id/config rồi đọc lại qua GET vẫn là [] (không rơi về hai quy tắc mặc định)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customer-config-fields.e2e.test.ts",
+            "title": "T376-24: saving empty d10_review_rules [] via PUT persists [] and reads back [] via GET"
+          }
+        ]
       },
       {
         "id": "FR-M2-08.review-rules-used",
@@ -743,7 +863,12 @@
       {
         "id": "FR-M2-08.review-rules-used-pipeline",
         "text": "Luồng xử lý thư (EmailProcessService) dùng đúng d10_review_rules đã lưu trong customer_config của khách hàng (kể cả quy tắc tự cấu hình hoặc danh sách rỗng)",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m5/email-process.service.test.ts",
+            "title": "T376-25: EmailProcessService uses saved customer_config d10_review_rules including custom rules and empty list"
+          }
+        ]
       },
       {
         "id": "FR-M2-08.permission",
@@ -780,12 +905,22 @@
       {
         "id": "FR-M2-08.audit-per-save",
         "text": "Mỗi lần lưu cấu hình làm đổi cả hai trường thì ghi đúng hai dòng nhật ký, bank_notify_config một dòng và d10_review_rules một dòng, xét riêng lần tạo và riêng lần sửa",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customer-config-fields.e2e.test.ts",
+            "title": "T376-26: saving config writes exactly two audit rows (bank_notify_config and d10_review_rules) on create and on update"
+          }
+        ]
       },
       {
         "id": "FR-M2-08.audit-full-diff",
         "text": "Đối chiếu trọn vẹn JSON cũ và mới (toàn bộ trường trong bank_notify_config và d10_review_rules) trên dòng nhật ký của ADMIN khi tạo và sửa cấu hình",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/api/test/m2/customer-config-fields.e2e.test.ts",
+            "title": "T376-27: ADMIN audit rows contain complete old and new JSON for bank_notify_config and d10_review_rules on create and update"
+          }
+        ]
       },
       {
         "id": "FR-M2-08.stale",
