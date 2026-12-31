@@ -13,14 +13,18 @@ x-common: &common
       max-size: 10m
       max-file: '5'
 
-# API và tiến trình nền dùng chung bộ đọc cấu hình nên cần đủ biến như nhau.
+# API và tiến trình nền dùng chung bộ đọc cấu hình nên cần đủ biến như nhau. Sửa biến ngay ở đây: khai
+# `environment` riêng ở một dịch vụ là thay cả khối này, mất các biến chung.
 # Không thêm `init: true`: tiến trình nền phải là PID 1 thì `compose stop` mới ra mã thoát 0.
 x-server: &server
   <<: *common
   image: vpm-server:${VPM_VERSION:-local}
   tmpfs: [/tmp]
   environment:
-    DATABASE_URL: ${DATABASE_URL:?}
+    # Vai trò `vpm_app`: đọc, ghi dữ liệu, không đổi được cấu trúc. Tài khoản chủ chỉ có ở `migrate`.
+    DATABASE_URL: ${APP_DATABASE_URL:?}
+    # Chỉ kiểm: thiếu migration thì dừng, không tự chạy.
+    MIGRATE_ON_START: 'false'
     APP_ORIGIN: ${APP_ORIGIN:?}
     DATA_KEYS: ${DATA_KEYS:?}
     DATA_KEY_CURRENT: ${DATA_KEY_CURRENT:?}
@@ -47,10 +51,11 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     tmpfs: [/tmp, /var/run/postgresql]
     environment:
-      # Tài khoản quản trị CSDL. API và tiến trình nền dùng vai trò `vpm`, tạo ở postgres-init.sh.
+      # Tài khoản quản trị CSDL. Hai vai trò `vpm` (chủ CSDL), `vpm_app` tạo ở postgres-init.sh.
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       DB_PASSWORD: ${DB_PASSWORD:?}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-vpm.sh:ro
@@ -62,6 +67,22 @@ services:
       retries: 5
       start_period: 60s
       start_interval: 1s
+
+  # Đổi cấu trúc CSDL rồi cấp quyền cho `vpm_app`. `up` không chạy dịch vụ này, phải gọi rõ:
+  # `docker compose run --rm migrate`. Không kế thừa `x-server` để không nhận khóa dữ liệu, khóa kho tệp.
+  migrate:
+    <<: *common
+    image: vpm-server:${VPM_VERSION:-local}
+    pull_policy: never
+    profiles: [migrate]
+    restart: 'no'
+    tmpfs: [/tmp]
+    command: [node, apps/api/dist/cli/migrate.js]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   api:
     <<: *server
@@ -88,7 +109,7 @@ services:
     # Dùng ảnh vừa dựng cho `api`, không tìm trên mạng.
     pull_policy: never
     command: [node, apps/api/dist/worker.js]
-    # API khỏe nghĩa là đã migrate xong.
+    # API khỏe nghĩa là CSDL đã đủ migration.
     depends_on:
       api:
         condition: service_healthy

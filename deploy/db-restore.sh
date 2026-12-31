@@ -213,6 +213,12 @@ if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
 fi
 open=1
 
+# Bản sao lưu có quyền cấp cho vai trò này: thiếu vai trò thì nạp giữa chừng mới hỏng.
+app_role=$(value vpm postgres "select exists (select from pg_roles where rolname = 'vpm_app')") ||
+  fail 'không đọc được danh sách vai trò của postgres'
+[ "$app_role" = true ] ||
+  fail 'postgres chưa có vai trò vpm_app, tạo theo mục "Máy đã cài trước khi có vpm_app" ở deploy/README.md'
+
 [ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
 # Người khác ghi được vào thư mục thì thay được tệp giữa lúc kiểm và lúc nạp.
 file=$(realpath -e "$1") || fail "không có tệp $1"
@@ -482,15 +488,16 @@ else
     [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
   fi
   compared=1
-  # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
+  # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi (lệnh `migrate`, hoặc `api` của bản chưa có
+  # lệnh đó) có thể cấp lại quyền đã thu cho một vai trò của ứng dụng. Không liên quan quyền ở CSDL của `vpm_app`.
   if ! done_old=$(value_in vpm "$MIGRATIONS") || ! done_new=$(value_in "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
-    warning='không đọc được số migration, nên không biết API có chạy thêm migration không.'
+    warning='không đọc được số migration, nên không biết còn migration nào phải chạy không.'
   elif [ "$done_new" -lt "$done_old" ]; then
     warning='bản sao lưu thiếu migration mà CSDL cũ đã chạy.'
   fi
   if [ -n "$warning" ]; then
-    warning+=' API bản mới sẽ chạy migration, có thể cấp lại quyền đã thu: phải xem lại quyền của từng vai trò sau khi api chạy xong.'
+    warning+=' Migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu: phải xem lại quyền của từng vai trò sau khi api chạy xong.'
   fi
 fi
 # Sau lần ghi cuối vào CSDL tạm, trước khi báo đã khóa ai.
