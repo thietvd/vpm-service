@@ -2536,7 +2536,9 @@ check T06-08 'tự kiểm: thừa một dòng trắng ở cuối thì không đ�
 # Giá trị giả viết đúng dạng một tên biến, nằm ở chỗ mẫu cho phép mọi tên, nên chỉ `no_secret` loại được dòng này.
 echo "$AT services.api.environment.BI_MAT_GIA_T0608$MISSING" >"$TMP/says.log"
 check T06-08 'tự kiểm: giá trị giả chưa là bí mật thì đạt' compose_names "$TMP/says.log" APP_DATABASE_URL
+check T06-08 'tự kiểm: giá trị giả chưa là bí mật thì names_only đạt' names_only "$TMP/says.log" APP_DATABASE_URL
 keep_secret BI_MAT_GIA_T0608
+check T06-08 'tự kiểm: có giá trị bí mật thì names_only không đạt' not names_only "$TMP/says.log" APP_DATABASE_URL
 check T06-08 'tự kiểm: có giá trị bí mật thì không đạt' not compose_names "$TMP/says.log" APP_DATABASE_URL
 
 for name in "${COMPOSE_VARS[@]}"; do
