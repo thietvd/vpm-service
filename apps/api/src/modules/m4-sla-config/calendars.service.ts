@@ -500,6 +500,7 @@ export class CalendarsService {
         toCalendarAuditSnapshot(created, createdHolidays),
       );
       await this.auditService.write(tx, caller.actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toWorkCalendarDto(created, createdHolidays, access === 'edit');
     });
@@ -660,6 +661,7 @@ export class CalendarsService {
         toCalendarAuditSnapshot(created, createdHolidays),
       );
       await this.auditService.write(tx, caller.actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toWorkCalendarDto(created, createdHolidays, access === 'edit');
     });
@@ -776,8 +778,8 @@ export class CalendarsService {
       const diff = auditDiff(
         'work_calendar',
         created.id,
-        toCalendarAuditSnapshot(latest, latestHolidays),
         toCalendarAuditSnapshot(created, createdHolidays),
+        toCalendarAuditSnapshot(latest, latestHolidays),
       );
       await this.auditService.write(tx, caller.actor, diff);
 

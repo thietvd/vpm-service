@@ -163,6 +163,7 @@ export class SlaConfigService {
         toSlaConfigAudit(created),
       );
       await this.auditService.write(tx, caller.actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toSlaConfigDto(created);
     });

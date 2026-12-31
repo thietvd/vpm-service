@@ -352,6 +352,7 @@ export class SlaLevelsService {
             toCommitmentAudit(inserted),
           );
           await this.auditService.write(tx, caller.actor, diff);
+          await this.auditService.write(tx, caller.actor, diff);
         }
       }
 
