@@ -19,6 +19,8 @@ Công nghệ theo quyết định **D35** (không đổi khi chưa được duy�
 
 Triển khai bằng Docker (mỗi thành phần một container: `caddy`, `api`, `worker`, `postgres`, lưu tệp S3). `api` và `worker` dùng chung một ảnh, khác lệnh khởi động. Nơi đặt máy chủ còn mở (đặc tả 16.1 dòng 21).
 
+CSDL có hai tài khoản. `vpm` là chủ mọi bảng: lệnh `migrate` dùng để đổi cấu trúc CSDL và cấp quyền, hai script sao lưu, phục hồi cũng dùng. `vpm_app` là tài khoản của `api` và `worker`: đọc, ghi dữ liệu, không đổi được cấu trúc; với `audit_log` chỉ đọc và thêm dòng. `migrate` là lệnh riêng, chạy trước `api`; khi triển khai, `api` không tự đổi cấu trúc CSDL mà dừng nếu còn thiếu migration. Danh sách quyền ở `apps/api/src/db/app-grants.ts`, cách chạy ở `deploy/README.md`.
+
 ### 1.1 Ngữ cảnh (C4 mức 1)
 
 Ai dùng hệ thống và hệ thống nối với bên ngoài nào. Giai đoạn ghi theo đặc tả mục 2.4.

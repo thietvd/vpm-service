@@ -213,6 +213,12 @@ if [ -n "$was_blocked" ] || [ "$db_owner" != vpm ]; then
 fi
 open=1
 
+# Bản sao lưu có quyền cấp cho vai trò này: thiếu vai trò thì nạp giữa chừng mới hỏng.
+app_role=$(value vpm postgres "select exists (select from pg_roles where rolname = 'vpm_app')") ||
+  fail 'không đọc được danh sách vai trò của postgres'
+[ "$app_role" = true ] ||
+  fail 'postgres chưa có vai trò vpm_app, tạo theo mục "Máy đã cài trước khi có vpm_app" ở deploy/README.md'
+
 [ $# -eq 1 ] || fail 'cách dùng: db-restore.sh <tệp .dump>'
 # Người khác ghi được vào thư mục thì thay được tệp giữa lúc kiểm và lúc nạp.
 file=$(realpath -e "$1") || fail "không có tệp $1"
@@ -246,7 +252,13 @@ for name in "${leftover_list[@]}"; do
   sql postgres postgres "drop database if exists $name with (force)" ||
     fail 'không xóa được CSDL tạm còn sót'
 done
-sql postgres postgres "create database $temp owner vpm template template0" || fail 'không tạo được CSDL tạm'
+# Vai trò `vpm_app` nối bằng quyền của `PUBLIC`: thu quyền đó để không ai ghi vào CSDL tạm giữa lúc nạp xong và lúc
+# chặn hẳn. `vpm` là chủ nên vẫn nạp được. Tạo với giới hạn 0 để không ai kịp nối trước khi thu.
+sql postgres postgres "create database $temp owner vpm template template0 connection limit 0" ||
+  fail 'không tạo được CSDL tạm'
+sql postgres postgres "
+  revoke connect on database $temp from public;
+  alter database $temp connection limit -1" || fail 'không chặn được vai trò khác nối vào CSDL tạm'
 oid=$(value vpm postgres "select oid from pg_database where datname = '$temp'") ||
   fail 'không đọc được OID của CSDL tạm'
 [[ $oid =~ ^[0-9]+$ ]] || fail 'không đọc được OID của CSDL tạm'
@@ -482,15 +494,16 @@ else
     [ "$unlocked" = 0 ] || fail 'không khóa được tài khoản lệch'
   fi
   compared=1
-  # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu.
+  # Hai bên giống nhau vẫn chưa đủ: migration chạy sau lúc phục hồi (lệnh `migrate`, hoặc `api` của bản chưa có
+  # lệnh đó) có thể cấp lại quyền đã thu cho một vai trò của ứng dụng. Không liên quan quyền ở CSDL của `vpm_app`.
   if ! done_old=$(value_in vpm "$MIGRATIONS") || ! done_new=$(value_in "$temp" "$MIGRATIONS") ||
     ! [[ "$done_old $done_new" =~ ^[0-9]+\ [0-9]+$ ]]; then
-    warning='không đọc được số migration, nên không biết API có chạy thêm migration không.'
+    warning='không đọc được số migration, nên không biết còn migration nào phải chạy không.'
   elif [ "$done_new" -lt "$done_old" ]; then
     warning='bản sao lưu thiếu migration mà CSDL cũ đã chạy.'
   fi
   if [ -n "$warning" ]; then
-    warning+=' API bản mới sẽ chạy migration, có thể cấp lại quyền đã thu: phải xem lại quyền của từng vai trò sau khi api chạy xong.'
+    warning+=' Migration chạy sau lúc phục hồi có thể cấp lại quyền đã thu: phải xem lại quyền của từng vai trò sau khi api chạy xong.'
   fi
 fi
 # Sau lần ghi cuối vào CSDL tạm, trước khi báo đã khóa ai.
@@ -553,6 +566,7 @@ sql postgres postgres "
       raise exception 'new database is not owned by postgres';
     end if;
   end \$\$;
+  grant connect on database vpm to public;
   alter database vpm owner to vpm;
   alter database vpm connection limit $limit" || fail 'không đổi được tên CSDL'
 phase=XONG
