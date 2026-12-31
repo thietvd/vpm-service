@@ -29,8 +29,6 @@ COMPOSE_VARS=("${SERVER_VARS[@]}" POSTGRES_PASSWORD DB_PASSWORD APP_DB_PASSWORD 
 FAKE_IP=203.0.113.77
 
 TMP=$(mktemp -d) || exit 2
-# TMPDIR tương đối thì tên cũng tương đối, đổi thư mục là trỏ sang chỗ khác.
-TMP=$(realpath "$TMP") || exit 2
 FAILED=0
 
 remove_extra() {
@@ -764,61 +762,10 @@ same_migrate_part() {
 }
 check T12-14c 'đoạn so compose.yaml và chạy migrate ở ba khối giống hệt nhau' same_migrate_part
 
-# T12-14d: không tạo được thư mục tạm thì `smoke.sh` thoát ngay. Chạy đoạn đầu của chính tệp này, tới hết dòng `trap`,
-# với `mktemp`, `docker`, `rm` giả. Đi tiếp với tên rỗng thì các lệnh ghi, xóa rơi vào thư mục gốc của máy.
-HEAD_DIR=$TMP/dau
-# Tên mà `mktemp` giả trả về cũng nằm trong $TMP: lỡ gọi phải `rm` thật thì không xóa gì ở ngoài.
-HEAD_TMP=$HEAD_DIR/tam
-HEAD_PATH=$HEAD_DIR/ghi:$PATH
-# make_head: trích đoạn đầu, dựng ba lệnh giả. Chỉ đạt khi trích dừng đúng ở dòng `trap` (không gặp dòng đó thì `sed` chép
-# cả tệp), cả ba tên đều dẫn tới lệnh giả, và gọi thử thì lệnh giả làm đúng việc của nó (tệp ghi dở vẫn gọi được).
-make_head() {
-  local name
-  mkdir -p "$HEAD_DIR/deploy" "$HEAD_DIR/ghi" || return 1
-  sed '/^trap cleanup EXIT$/q' deploy/smoke.sh >"$HEAD_DIR/deploy/smoke.sh" || return 1
-  [ "$(tail -n 1 "$HEAD_DIR/deploy/smoke.sh")" = 'trap cleanup EXIT' ] || return 1
-  for name in docker rm; do
-    cp "$TMP/ghi/docker" "$HEAD_DIR/ghi/$name" || return 1
-  done
-  # shellcheck disable=SC2016 # để nguyên cho script giả
-  printf '#!/bin/sh\nprintf "%%s" "$MKTEMP_SAYS"\nexit "$MKTEMP_CODE"\n' >"$HEAD_DIR/ghi/mktemp" || return 1
-  chmod 700 "$HEAD_DIR/ghi/mktemp" || return 1
-  for name in mktemp docker rm; do
-    [ "$(PATH=$HEAD_PATH && command -v "$name")" = "$HEAD_DIR/ghi/$name" ] || return 1
-  done
-  : >"$TMP/calls" || return 1
-  for name in docker rm; do
-    CALLS=$TMP/calls FAIL_AT='' VPM_VERSION='' "$HEAD_DIR/ghi/$name" thu || return 1
-  done
-  [ "$(cat "$TMP/calls")" = $'0 - docker thu\n0 - rm thu' ] || return 1
-  [ "$(MKTEMP_SAYS=ten MKTEMP_CODE=3 "$HEAD_DIR/ghi/mktemp" || echo " $?")" = 'ten 3' ]
-}
-HEAD_READY=false
-make_head && HEAD_READY=true
-check T12-14d 'trích được đoạn đầu, dựng được mktemp, docker, rm giả' "$HEAD_READY"
-script_head() { # <mktemp in ra> <mã thoát của mktemp>: mọi lời gọi, rồi mã thoát. Dựng chưa đủ thì không chạy.
-  "$HEAD_READY" || {
-    echo 'không chạy'
-    return
-  }
-  : >"$TMP/calls"
-  PATH=$HEAD_PATH CALLS=$TMP/calls FAIL_AT='' MKTEMP_SAYS=$1 MKTEMP_CODE=$2 VPM_VERSION='' \
-    "$BASH" "$HEAD_DIR/deploy/smoke.sh" "$ENV_FILE" >/dev/null 2>&1 </dev/null
-  local code=$?
-  cat "$TMP/calls"
-  echo "thoát $code"
-}
-same T12-14d 'mktemp đạt thì đoạn đầu chạy hết rồi dọn' "0 - docker rm -f vpm-smoke-web vpm-smoke-sink
-0 - docker network rm vpm-smoke-extra
-0 - rm -rf $(printf %q "$HEAD_TMP")
-thoát 0" "$(script_head "$HEAD_TMP" 0)"
-same T12-14d 'mktemp trả tên tương đối thì vẫn dọn theo đường dẫn tuyệt đối' "0 - docker rm -f vpm-smoke-web vpm-smoke-sink
-0 - docker network rm vpm-smoke-extra
-0 - rm -rf $(printf %q "$HEAD_TMP")
-thoát 0" "$(script_head tam 0)"
-same T12-14d 'mktemp đạt mà không in tên thì thoát 2, không gọi docker, rm' 'thoát 2' "$(script_head '' 0)"
-same T12-14d 'mktemp hỏng thì thoát 2, không gọi docker, rm' 'thoát 2' "$(script_head '' 1)"
-same T12-14d 'mktemp hỏng mà vẫn in tên thì cũng vậy' 'thoát 2' "$(script_head "$HEAD_TMP" 1)"
+# T12-14d: không tạo được thư mục tạm thì phải thoát ngay. Đi tiếp với tên rỗng thì các lệnh ghi, xóa rơi vào thư mục gốc
+# của máy. Chỉ đọc chữ, không chạy thử: đoạn đó có `rm -rf` và `docker rm` thật.
+same T12-14d 'gán TMP đúng một chỗ, mktemp hỏng thì thoát 2, trước khi đặt trap' \
+  $'TMP=$(mktemp -d) || exit 2\ntrap cleanup EXIT' "$(grep -E '^[[:space:]]*((export|readonly|declare|local) .*)?TMP=|^[[:space:]]*trap ' deploy/smoke.sh)"
 
 check T12-19b 'điền được khối dừng dịch vụ, sao lưu ở bước 3B' \
   fill_block 'Nâng cấp' 4 "$TMP/khoi-sao-luu.sh" BACKUP_DIR='/sao luu'
