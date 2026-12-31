@@ -30,6 +30,6 @@ export function assertBaseIdSet(
   const base = new Set(baseIds);
   const current = new Set(currentIds);
   if (base.size !== current.size || [...current].some((id) => !base.has(id))) {
-    throw new ApiError(409, 'STALE_VERSION', `${label} does not match latest set`);
+    throw new ApiError(409, 'CONFLICT', `${label} does not match latest set`);
   }
 }
