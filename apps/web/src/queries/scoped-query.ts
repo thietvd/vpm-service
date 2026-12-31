@@ -189,7 +189,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
     queryKey,
     // TanStack chỉ đưa truy vấn đang chạy cho `persister`. Có `persister` thì `queryFn` không được gọi.
     queryFn: () => Promise.reject(new StaleScopeAbortError()),
-    persister: (_queryFn, { signal }, query) => read(query as Query, signal),
+    persister: (_queryFn, { signal }, query) => read(query, signal),
     // Có `persister` mà không khai thì TanStack đổi sang `offlineFirst`: mất mạng vẫn gửi GET.
     networkMode,
     meta: { scopedRead },
