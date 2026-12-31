@@ -183,8 +183,7 @@ DOMAIN=''
    Có tệp rồi thì đổi cấu trúc CSDL, xong mới chạy riêng `api`. Từ khối này trở đi, quay lại bản trước là phải phục hồi bản sao lưu:
 
    ```bash
-   docker compose run --rm migrate &&
-     docker compose up -d --no-build --wait api
+   docker compose run --rm migrate
    ```
 
    `migrate` hỏng thì khối dừng, `api` chưa chạy: xem mục "Mã lỗi của lệnh `migrate`", không mở dịch vụ. Xong không lỗi thì chạy nốt `worker` và `web`. Từ lúc một trong hai dịch vụ này chạy, quay lại bản trước có thể mất dữ liệu, xem mục "Cấu trúc CSDL đã đổi":
