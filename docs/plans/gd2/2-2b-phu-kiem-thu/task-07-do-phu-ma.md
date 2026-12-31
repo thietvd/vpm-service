@@ -183,7 +183,7 @@ Không sửa `package.json`, cấu hình Vitest, `.github/ci/rules.js`, job khá
 | ID | Kiểm | Khẳng định |
 |---|---|---|
 | T07-41 | Nhánh thử `…-doi-chung`, PR nháp "[Không gộp]", tạm đổi `if` thành luôn chạy | Hai job xanh; trang tóm tắt có bốn số tổng và danh sách 20 tệp có đường dẫn đầy đủ (`apps/api/src/modules/…`, `apps/web/src/…`); nhật ký có tệp 0% |
-| T07-42 | Cùng cách, ba lần thử riêng: (a) thêm một ca luôn đỏ ở `apps/web`; (b) giới hạn bước đo còn 1 phút; (c) ảnh dịch vụ sai tên | (a) `do-phu (web)` xanh, nhật ký có dòng `FAIL` của ca đó, tóm tắt có số kèm "Có ca hỏng"; (b) job xanh, tóm tắt "Không đo được"; (c) lượt chạy workflow không vì `do-phu` mà đỏ. Nhánh `doi-chung` bỏ qua `check-test`, và `check` luôn đỏ: xem riêng `do-phu` |
+| T07-42 | Ba lần thử riêng. (a), (b) cùng nhánh như trên: (a) thêm một ca luôn đỏ ở `apps/web`; (b) giới hạn bước đo còn 1 phút. (c) nhánh thử **không** có chữ `doi-chung`, PR nháp "[Không gộp]", ảnh dịch vụ của `do-phu` sai tên | (a) `do-phu (web)` xanh, nhật ký có dòng `FAIL` của ca đó, tóm tắt có số kèm "Có ca hỏng"; (b) job xanh, tóm tắt "Không đo được"; (c) hai job `do-phu` hỏng ở bước khởi tạo dịch vụ, mọi job khác xanh, kết luận của cả lượt chạy là `success`; lấy xong bằng chứng thì đóng PR ngay vì `check` của nó xanh. Nhánh `doi-chung` bỏ qua `check-test` và luôn đỏ ở `check`, nên (a), (b) chỉ xem riêng `do-phu` |
 | T07-43 | PR thật | Job `do-phu` hiện là bị bỏ qua; `git diff` của `ci.yml` chỉ thêm dòng, không xóa hay đổi dòng nào |
 | T07-44 | `node --test .github/ci/rules.test.js` | Xanh, không sửa tệp |
 | T07-45 | Sau khi gộp vào `dev` | Hai job chạy, ghi thời gian vào issue. Quá 15 phút hoặc dài hơn job `docker` thì đề xuất chuyển sang chạy đêm (Task 08) |
