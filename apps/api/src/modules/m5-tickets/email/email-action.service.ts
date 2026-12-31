@@ -215,34 +215,44 @@ export class EmailActionService {
   ): Promise<EmailActionResultDto> {
     return withSafeErrors(async () => {
       assertStorable({ note: input.note });
-      return this.callerVerification.runAdminTx(this.db, async (tx) => {
-        const { mail, scope } = await this.lockWaiting(id, input.base_version, caller, tx);
-        const now = new Date();
-        const values = {
-          state: 'BO_QUA',
-          reason: 'TU_CHOI_THU_CONG',
-          lifecycle: null,
-          head_email_id: null,
-          ignored_note: input.note,
-          ignored_by: caller.userId,
-          ignored_at: now,
-          // A mail that was never parsed keeps null: a part of the JSON could not be read back.
-          parsed: mail.parsed && { ...mail.parsed, repeat: NO_REPEAT },
-          version: mail.version + 1,
-          updated_at: now,
-        } as const;
-        await tx.update(emailMessages).set(values).where(eq(emailMessages.id, id));
-        await this.auditService.write(
-          tx,
-          caller.actor,
-          auditDiff('email_message', id, toIgnoreAudit(mail), toIgnoreAudit(values), AUDIT_OPTIONS),
-        );
-        const customerId = mail.customer_id;
-        if (customerId !== null) {
-          await this.chain.replay(tx, { customerId, emailId: id, before: chainPointOf(mail), now });
+      try {
+        return await this.callerVerification.runAdminTx(this.db, async (tx) => {
+          const { mail, scope } = await this.lockWaiting(id, input.base_version, caller, tx);
+          const now = new Date();
+          const values = {
+            state: 'BO_QUA',
+            reason: 'TU_CHOI_THU_CONG',
+            lifecycle: null,
+            head_email_id: null,
+            ignored_note: input.note,
+            ignored_by: caller.userId,
+            ignored_at: now,
+            // A mail that was never parsed keeps null: a part of the JSON could not be read back.
+            parsed: mail.parsed && { ...mail.parsed, repeat: NO_REPEAT },
+            version: mail.version + 1,
+            updated_at: now,
+          } as const;
+          await tx.update(emailMessages).set(values).where(eq(emailMessages.id, id));
+          await this.auditService.write(
+            tx,
+            caller.actor,
+            auditDiff('email_message', id, toIgnoreAudit(mail), toIgnoreAudit(values), AUDIT_OPTIONS),
+          );
+          const customerId = mail.customer_id;
+          if (customerId !== null) {
+            await this.chain.replay(tx, { customerId, emailId: id, before: chainPointOf(mail), now });
+          }
+          return { email: await this.detailAfterChange(id, scope, tx) };
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'STALE_VERSION') {
+          await this.db
+            .update(emailMessages)
+            .set({ ignored_note: input.note })
+            .where(eq(emailMessages.id, id));
         }
-        return { email: await this.detailAfterChange(id, scope, tx) };
-      });
+        throw err;
+      }
     });
   }
 
