@@ -158,19 +158,13 @@ describe('canTransition and allowedTransitions properties (spec 5.5.1)', () => {
           const ticket: RuleTicket = { ...baseTicket, status: from };
           for (const to of ALL_STATUSES) {
             const res = canTransition(ticket, actor, to, opts);
-            if (res.ok) {
-              if (Object.keys(res).length !== 1) {
-                expect(res).toEqual({ ok: true });
-              }
-            } else {
-              const keys = Object.keys(res);
-              if (keys.length !== 2 || !('reason' in res)) {
-                expect(keys.sort()).toEqual(['ok', 'reason']);
-              }
-              if (!VALID_REASONS.has(res.reason)) {
-                expect(VALID_REASONS.has(res.reason)).toBe(true);
-              }
-            }
+            const fields = Object.keys(res).sort().join();
+            const isExact =
+              res.ok === true
+                ? fields === 'ok'
+                : res.ok === false && fields === 'ok,reason' && VALID_REASONS.has(res.reason);
+            // Calling `expect` only on a mismatch keeps 60,500 checks fast.
+            if (!isExact) expect(isExact, JSON.stringify(res)).toBe(true);
           }
         }
       }),
@@ -189,7 +183,7 @@ describe('canTransition and allowedTransitions properties (spec 5.5.1)', () => {
           }
           for (const to of ALL_STATUSES) {
             const res = canTransition(ticket, actor, to, opts);
-            if (res.ok) {
+            if (res.ok !== false) {
               expect(res.ok).toBe(false);
             }
           }
@@ -215,14 +209,14 @@ describe('canTransition and allowedTransitions properties (spec 5.5.1)', () => {
             }
             for (const to of ALL_STATUSES) {
               const res = canTransition(ticket, actor, to, opts);
-              if (res.ok || res.reason !== 'OUT_OF_SCOPE') {
+              if (res.ok !== false || res.reason !== 'OUT_OF_SCOPE') {
                 expect(res).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
               }
             }
           } else if (!hasTeamLead) {
             for (const to of ALL_STATUSES) {
               const res = canTransition(ticket, actor, to, opts);
-              if (!res.ok && res.reason === 'OUT_OF_SCOPE') {
+              if (res.ok !== true && res.reason === 'OUT_OF_SCOPE') {
                 expect(res.reason).not.toBe('OUT_OF_SCOPE');
               }
             }
@@ -239,14 +233,10 @@ describe('canTransition and allowedTransitions properties (spec 5.5.1)', () => {
         for (const from of ALL_STATUSES) {
           const ticket: RuleTicket = { ...baseTicket, status: from };
           const allowed = allowedTransitions(ticket, actor);
-          const allowedSet = new Set(allowed);
-          if (allowedSet.size !== allowed.length) {
-            expect(allowedSet.size).toBe(allowed.length);
-          }
-
+          const expected: TicketStatus[] = [];
           for (const to of ALL_STATUSES) {
-            if (canTransition(ticket, actor, to, opts).ok && !allowedSet.has(to)) {
-              expect(allowedSet.has(to)).toBe(true);
+            if (canTransition(ticket, actor, to, opts).ok && !allowed.includes(to)) {
+              expect(allowed).toContain(to);
             }
             const bestOpts: TransitionOptions | undefined =
               to === 'ASSIGN'
@@ -260,11 +250,11 @@ describe('canTransition and allowedTransitions properties (spec 5.5.1)', () => {
                 : to === 'DISCARD'
                   ? { note: 'x' }
                   : undefined;
-            const expectedAllowed = canTransition(ticket, actor, to, bestOpts).ok;
-            if (allowedSet.has(to) !== expectedAllowed) {
-              expect(allowedSet.has(to)).toBe(expectedAllowed);
-            }
+            if (canTransition(ticket, actor, to, bestOpts).ok) expected.push(to);
           }
+          // Whole list: a missing, extra, unknown or repeated status all fail.
+          const actual = [...allowed].sort();
+          if (actual.join() !== expected.sort().join()) expect(actual).toEqual(expected);
         }
       }),
       { seed: SEED, numRuns: NUM_RUNS },
