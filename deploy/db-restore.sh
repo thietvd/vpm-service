@@ -257,6 +257,7 @@ done
 sql postgres postgres "create database $temp owner vpm template template0 connection limit 0" ||
   fail 'không tạo được CSDL tạm'
 sql postgres postgres "
+  revoke connect on database $temp from public;
   alter database $temp connection limit -1" || fail 'không chặn được vai trò khác nối vào CSDL tạm'
 oid=$(value vpm postgres "select oid from pg_database where datname = '$temp'") ||
   fail 'không đọc được OID của CSDL tạm'

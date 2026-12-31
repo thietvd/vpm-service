@@ -24,7 +24,7 @@ x-server: &server
     # Vai trò `vpm_app`: đọc, ghi dữ liệu, không đổi được cấu trúc. Tài khoản chủ chỉ có ở `migrate`.
     DATABASE_URL: ${APP_DATABASE_URL:?}
     # Chỉ kiểm: thiếu migration thì dừng, không tự chạy.
-    MIGRATE_ON_START: ${T12_13:-false}
+    MIGRATE_ON_START: 'false'
     APP_ORIGIN: ${APP_ORIGIN:?}
     DATA_KEYS: ${DATA_KEYS:?}
     DATA_KEY_CURRENT: ${DATA_KEY_CURRENT:?}
@@ -80,7 +80,6 @@ services:
     command: [node, apps/api/dist/cli/migrate.js]
     environment:
       DATABASE_URL: ${DATABASE_URL:?}
-      NODE_ENV: production
     depends_on:
       postgres:
         condition: service_healthy
