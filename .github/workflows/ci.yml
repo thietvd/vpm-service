@@ -365,7 +365,7 @@ jobs:
   # Đo độ phủ mã, chỉ để xem. Không chặn: ca hỏng đã có `check-test` và `api-postgres` báo, còn số đo chưa có ngưỡng.
   # Vì vậy không job nào `needs` job này, và nó hỏng thì `dev` vẫn xanh.
   do-phu:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: always()
     runs-on: ubuntu-latest
     # Job quá giờ là bị hủy, và `continue-on-error` không che được: cả lượt chạy thành `cancelled`, `dev` không xanh.
     # Nên bước nào cũng có giờ riêng, tổng 33 phút, để luôn là một bước hỏng trước. Thêm bước thì khai giờ và tính lại.
@@ -396,8 +396,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         timeout-minutes: 5
-      - run: pnpm build
-        timeout-minutes: 5
+      - run: sleep 150 && pnpm build
+        timeout-minutes: 1
       - name: Đo độ phủ
         id: coverage
         # Quá giờ thì chỉ bước này hỏng, vẫn có tóm tắt.
