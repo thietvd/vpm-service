@@ -566,6 +566,7 @@ sql postgres postgres "
       raise exception 'new database is not owned by postgres';
     end if;
   end \$\$;
+  grant connect on database vpm to public;
   alter database vpm owner to vpm;
   alter database vpm connection limit $limit" || fail 'không đổi được tên CSDL'
 phase=XONG
