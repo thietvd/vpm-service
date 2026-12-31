@@ -119,6 +119,14 @@ const PROSE = [
   ['từ đứng sau số', "export const a = zebra('10 files');", ["'10 files'"]],
   ['từ đứng trước số', "export const a = zebra('Page 2');", ["'Page 2'"]],
   ['thuộc tính trợ năng không nhận id', el('<p aria-zebra="Two words" />'), ['"Two words"']],
+  ['chữ đứng trước calc', "export const a = zebra('Total calc(1px + 2px)');", ["'Total calc(1px + 2px)'"]],
+  ['chữ đứng sau calc', "export const a = zebra('calc(1px + 2px): Total');", ["'calc(1px + 2px): Total'"]],
+  ['chữ trong calc', "export const a = zebra('calc(Total count)');", ["'calc(Total count)'"]],
+  ['câu đưa vào useMediaQuery', "export const f = () => useMediaQuery('No subject');", ["'No subject'"]],
+  ['chữ sau truy vấn màn hình', "export const a = zebra('(min-width: 48em) wide');", ["'(min-width: 48em) wide'"]],
+  ['chữ, dấu câu rồi tới số', "export const a = zebra('Total: 2');", ["'Total: 2'"]],
+  ['số rồi tới từ có gạch nối', "export const a = zebra('1 e-mail');", ["'1 e-mail'"]],
+  ['mô tả trợ năng truyền qua props', el("<input {...{ 'aria-description': 'Hint text' }} />"), ["'Hint text'"]],
   ['mô tả trợ năng', el('<input aria-description="Hint text" />'), ['"Hint text"']],
   ['giá trị mặc định ngoài hàm dựng', "export function f(zebra = 'Two words') { return zebra; }", ["'Two words'"]],
   ['đối số bọc trong lỗi là lời gọi khác', "export const f = () => new Error(zebra('Two words'));", ["'Two words'"]],
@@ -149,6 +157,8 @@ const ALLOWED = [
   ['đối số của phương thức trong nơi nhận chữ', "export const a = (d) => ({ label: d.format('HH') });"],
   ['phép tính độ dài CSS', el("<Box size={a ? 'calc(100vw - 2rem)' : `calc(100dvh - ${n} - 14rem)`} />")],
   ['truy vấn màn hình', "export const f = () => useMediaQuery('(min-width: 48em)', false);"],
+  ['danh sách id truyền qua props', el("<input {...{ 'aria-describedby': 'hint error' }} />")],
+  ['phép tính CSS có biến môi trường', 'export const f = (h) => ({ bottom: `calc(${h} + env(safe-area-inset-bottom))` });'],
   ['danh sách id trợ năng', el('<input aria-describedby="hint error" aria-labelledby={a ? \'name unit\' : n} />')],
   ['lỗi cho lập trình viên', "export const f = () => { throw new NotReadyError('Scope changed'); };"],
   ['phép so với câu', "export const f = (e) => e.message === 'from and to must be given together';"],
@@ -189,6 +199,14 @@ describe('W10: chữ giao diện viết cứng làm lint đỏ (#343)', () => {
     assert.deepEqual(at("export const a = { className: 'Card', label: 'Card' };"), [
       [RULE, 'hardcoded', 2, 1, 46, 1, 52],
     ]);
+  });
+
+  it('W10-9: mọi thuộc tính nhận danh sách mã đều được miễn', () => {
+    const names =
+      'className aria-controls aria-describedby aria-details aria-errormessage aria-flowto aria-labelledby aria-owns';
+    for (const name of names.split(' ')) {
+      assert.deepEqual(flagged(el(`<p ${name}="first second" />`)), [], name);
+    }
   });
 
   it('W10-3: chuỗi có dấu tiếng Việt bị báo ở bất kỳ vị trí nào', () => {

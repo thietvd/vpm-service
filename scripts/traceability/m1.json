@@ -811,7 +811,7 @@
 { "file": "scripts/hardcoded-text.test.js", "title": "W10-3: chuỗi có dấu tiếng Việt bị báo ở bất kỳ vị trí nào" },
 { "file": "scripts/hardcoded-text.test.js", "title": "W10-4: chữ từ tệp ngôn ngữ và giá trị kỹ thuật không bị báo" },
 { "file": "scripts/hardcoded-text.test.js", "title": "W10-5: mọi tên nơi nhận chữ đang dùng trong mã web đều được nhận ra" },
-{ "file": "scripts/hardcoded-text.test.js", "title": "W10-6: cấu hình thật bật luật cho mọi tệp giao diện, chỉ miễn dữ liệu dựng và ca kiểm" },{"file": "scripts/hardcoded-text.test.js", "title": "W10-7: câu nhiều từ bị báo ở mọi vị trí, trừ các ngữ cảnh kỹ thuật"},{"file": "scripts/hardcoded-text.test.js", "title": "W10-8: cùng một chuỗi ở hai vị trí thì chỉ báo vị trí hiển thị, đúng tọa độ"}]
+{ "file": "scripts/hardcoded-text.test.js", "title": "W10-6: cấu hình thật bật luật cho mọi tệp giao diện, chỉ miễn dữ liệu dựng và ca kiểm" },{"file": "scripts/hardcoded-text.test.js", "title": "W10-7: câu nhiều từ bị báo ở mọi vị trí, trừ các ngữ cảnh kỹ thuật"},{"file": "scripts/hardcoded-text.test.js", "title": "W10-8: cùng một chuỗi ở hai vị trí thì chỉ báo vị trí hiển thị, đúng tọa độ"},{"file": "scripts/hardcoded-text.test.js", "title": "W10-9: mọi thuộc tính nhận danh sách mã đều được miễn"}]
       }
     ]
   },

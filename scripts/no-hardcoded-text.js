@@ -29,7 +29,7 @@ const TECHNICAL = [/^#[0-9a-f]{3,8}$/i, /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/, /^[.:]?
 
 const toKebab = (name) =>
   name.replace(/([a-z])([A-Z])/g, (_, before, after) => `${before}-${after.toLowerCase()}`);
-const isTextName = (name) => TEXT_NAME.test(toKebab(name).toLowerCase());
+const isTextName = (name) => !CODE_LIST.test(name) && TEXT_NAME.test(toKebab(name).toLowerCase());
 
 function nameOf(node) {
   if (node.type === 'Identifier' || node.type === 'JSXIdentifier') return node.name;
@@ -38,20 +38,28 @@ function nameOf(node) {
   return '';
 }
 
-/** Phép tính độ dài của CSS, kể cả khi ghép bằng chuỗi mẫu: `calc(100dvh - ${…} - 14rem)`. */
-const isCssCalc = (node) =>
-  node.type === 'TemplateLiteral'
-    ? node.quasis[0].value.raw.startsWith('calc(')
-    : node.type === 'Literal' && String(node.value).startsWith('calc(');
+/** Cú pháp CSS trọn vẹn: `calc(100dvh - 14rem)`, `(min-width: 48em)`. Thừa một chữ ở ngoài là không khớp. */
+const CSS_VALUE =
+  /^(calc\((?:[\s\d.+*/()-]|env\([a-z-]+\)|(?<=\d)(?:px|em|rem|vw|vh|dvh|dvw|%))+\)|\((min|max)-(width|height): [\d.]+(px|em)\))$/;
+/** Cả chuỗi mẫu được xét một lần, mỗi giá trị chèn vào coi như một số đo. */
+function isCssValue(node) {
+  const text =
+    node.type === 'TemplateLiteral'
+      ? node.quasis.map((part) => part.value.raw).join('1px')
+      : node.type === 'Literal'
+        ? String(node.value)
+        : '';
+  return CSS_VALUE.test(text);
+}
 
 /** Nơi câu nhiều từ không phải chữ hiển thị: lỗi được ném ngay, CSS, danh sách mã, phép so. */
 function isTechnicalPlace(node) {
-  if (isCssCalc(node)) return true;
+  if (isCssValue(node)) return true;
   let child = node;
   for (let at = node.parent; at; child = at, at = at.parent) {
     switch (at.type) {
       case 'TemplateLiteral':
-        if (isCssCalc(at)) return true;
+        if (isCssValue(at)) return true;
         break;
       case 'ConditionalExpression':
       case 'LogicalExpression':
@@ -61,12 +69,12 @@ function isTechnicalPlace(node) {
       case 'BinaryExpression':
         if (at.operator !== '+') return true;
         break;
-      case 'CallExpression':
-        return child !== at.callee && nameOf(at.callee) === 'useMediaQuery';
       case 'NewExpression':
         return at.parent.type === 'ThrowStatement' && /Error$/.test(nameOf(at.callee));
       case 'Property':
-        return child === at.value && CSS_NAME.test(nameOf(at.key));
+        return (
+          child === at.value && (CSS_NAME.test(nameOf(at.key)) || CODE_LIST.test(nameOf(at.key)))
+        );
       case 'JSXAttribute':
         return CODE_LIST.test(nameOf(at.name));
       case 'AssignmentPattern':
