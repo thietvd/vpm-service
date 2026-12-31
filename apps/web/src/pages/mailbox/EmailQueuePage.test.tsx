@@ -1990,9 +1990,11 @@ describe('T03-15, T03-18: cảnh báo hàng đợi trên EM-02', SLOW, () => {
       // Chứng minh đúng thứ tự: forbidMails chạy xong TRƯỚC khi effect cũ gọi setOptions(enabled: true).
       const forbidIdx = events.indexOf('forbidMails:done');
       expect(forbidIdx).toBeGreaterThanOrEqual(0);
-      expect(events.indexOf('stale:setOptions:list')).toBeGreaterThan(forbidIdx);
-      expect(events.indexOf('stale:setOptions:otherTab')).toBeGreaterThan(forbidIdx);
-      expect(events.indexOf('stale:setOptions:alert')).toBeGreaterThan(forbidIdx);
+      for (const tag of ['list', 'otherTab', 'alert'].filter((name) => name !== source403)) {
+        expect(events.indexOf(`stale:setOptions:${tag}`)).toBeGreaterThan(forbidIdx);
+      }
+      // Khóa vừa bị từ chối: lần dựng còn dở đã thấy bản ghi từ chối, nên không lần nào bật lại nó.
+      expect(events).not.toContain(`stale:setOptions:${source403}`);
 
       // 0 GET thêm ở cả 3 truy vấn tính từ trước 403; không khóa cũ nào có dữ liệu; màn báo không có quyền.
       expect(api.gets('/emails/queue').length).toBe(queueBefore);
