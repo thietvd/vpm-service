@@ -994,7 +994,12 @@
       {
         "id": "FR-M3-04.basic-e2e-all-fields",
         "text": "E2E màn chi tiết đối chiếu với bản ghi từ API các ô còn lại của khối cơ bản: Terminal No., loại máy, dòng máy, model, hãng, nhà phân phối, khách hàng, trạm, hai trạng thái, tên mức SLA, số hợp đồng, các phiên bản, hệ điều hành, số module",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "T376-111: khối cơ bản hiện đúng từng ô của bản ghi API, mỗi ô một giá trị khác nhau"
+          }
+        ]
       },
       {
         "id": "FR-M3-04.install",
@@ -1013,7 +1018,12 @@
       {
         "id": "FR-M3-04.install-e2e-values",
         "text": "E2E màn chi tiết đối chiếu giá trị thật của năm ngày lắp đặt và thời hạn bảo hành hiển thị trên khối lắp đặt",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "T376-112: khối lắp đặt hiện đúng năm ngày khác nhau và thời hạn bảo hành của bản ghi API"
+          }
+        ]
       },
       {
         "id": "FR-M3-04.contacts",
@@ -1040,12 +1050,22 @@
       {
         "id": "FR-M3-04.contacts-duty-office-phone",
         "text": "Khối người liên hệ hiện đúng công việc phụ trách và điện thoại văn phòng khi hai trường này có giá trị",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/web/src/pages/equipment/EquipmentDetailPage.test.tsx",
+            "title": "T376-113: khối liên hệ hiện công việc phụ trách và điện thoại văn phòng đúng cột, đúng người"
+          }
+        ]
       },
       {
         "id": "FR-M3-04.contacts-e2e-columns",
         "text": "E2E màn chi tiết đối chiếu chức danh, công việc phụ trách, di động, điện thoại văn phòng, email của liên hệ thật trên khối người liên hệ",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "T376-114: khối liên hệ hiện đúng năm cột của từng người theo bản ghi API"
+          }
+        ]
       },
       {
         "id": "FR-M3-04.modules",
@@ -1072,7 +1092,12 @@
       {
         "id": "FR-M3-04.modules-e2e-values",
         "text": "E2E màn chi tiết đối chiếu quan hệ cha con của cây module thật và các trường ngoài mã linh kiện của từng nút với dữ liệu từ API",
-        "gap": "#376"
+        "tests": [
+          {
+            "file": "apps/web/e2e/real/equipment-detail.spec.ts",
+            "title": "T376-115: cây module thật ba tầng hai nhánh hiện đúng cha con và từng trường của từng nút"
+          }
+        ]
       },
       {
         "id": "FR-M3-04.log",
