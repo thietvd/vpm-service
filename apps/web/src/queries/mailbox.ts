@@ -200,7 +200,9 @@ function findUserQueueQueries(queryClient: QueryClient, userId: number | null): 
  * (1) Tắt ngay mọi observer của các khóa `queue`/`queueAlert` thuộc người dùng để hủy `refetchInterval`
  *     trước khi React chạy passive effect;
  * (2) Quét lại cache và gỡ hẳn khóa bằng `discardQuery`, gồm cả khóa rỗng mà bước (1) dựng lại nếu có;
- * (3) Gọi `purgeMails`, `dropEquipmentSearches` và `evictReviews`, vì `EM-03` cùng cần `email.handle`.
+ * (3) Gọi `purgeMails`, `dropEquipmentSearches` và `evictReviews`, vì `EM-03` cùng cần `email.handle`;
+ * (4) Làm mới các khóa thư còn người xem: 403 có thể tới khi người dùng đã sang chi tiết hay danh sách thư, mà
+ *     `purgeMails` vừa làm trống khóa của màn đó. Hàng đợi không còn khóa nào trong cache nên không đọc lại.
  *     Trả về mã lượt mới.
  */
 export function forbidMails(queryClient: QueryClient, userId: number | null): number {
@@ -219,6 +221,7 @@ export function forbidMails(queryClient: QueryClient, userId: number | null): nu
   purgeMails(queryClient, userId);
   dropEquipmentSearches(queryClient, userId);
   evictReviews(queryClient, userId);
+  refreshMails(queryClient);
   return nextEpoch;
 }
 

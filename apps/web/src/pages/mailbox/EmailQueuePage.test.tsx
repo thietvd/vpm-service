@@ -51,8 +51,9 @@ import { canEnter, hasRouteAccess } from '../../routes/route-access';
 import { announceLeftScope } from './mail-return';
 
 /**
- * Theo dõi `forbidMails`. Hàm đó gọi `evictReviews` đúng một lần ở bước cuối, và trên `EM-02` không việc nào khác
- * gọi `evictReviews`. `onDone` chạy ngay khi bước cuối xong, trong cùng nhịp nhận 403.
+ * Theo dõi `forbidMails`. Hàm đó gọi `evictReviews` đúng một lần sau khi dọn xong mọi khóa, chỉ còn việc làm mới
+ * các khóa thư khác, và trên `EM-02` không việc nào khác gọi `evictReviews`. `onDone` chạy ngay lúc đó, trong cùng
+ * nhịp nhận 403.
  */
 function spyForbidDone(onDone: (client: QueryClient) => void = () => undefined) {
   const evictReviews = reviewCache.evictReviews;

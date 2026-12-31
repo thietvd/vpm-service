@@ -413,6 +413,7 @@ export function renderEmailReviews({
   const MailboxComponent = realMailboxRoutes ? routeOf('/hop-thu') : BlankPage;
   const MailDetailComponent = realMailboxRoutes ? routeOf('/hop-thu/:id') : BlankPage;
   const QueueComponent = realMailboxRoutes ? routeOf('/hang-doi-thu') : BlankPage;
+  const EquipmentComponent = realMailboxRoutes ? routeOf('/thiet-bi') : BlankPage;
 
   const router = createMemoryRouter(
     [
@@ -423,6 +424,7 @@ export function renderEmailReviews({
           { path: '/hop-thu', element: <MailboxComponent /> },
           { path: '/hop-thu/:id', element: <MailDetailComponent /> },
           { path: '/hang-doi-thu', element: <QueueComponent /> },
+          { path: '/thiet-bi', element: <EquipmentComponent /> },
           { path: '/tai-khoan', element: <BlankPage /> },
           { path: '/dang-nhap', element: <BlankPage /> },
         ],

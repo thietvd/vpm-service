@@ -1141,7 +1141,7 @@ describe('E-13: mỗi khóa thư và tìm máy, GET cũ xong ở mạng rồi b�
         summary: KEPT_EMPTY,
       },
       mailB: BOTH_GONE,
-      sent: [GET.equipment, GET.reviews, GET.summary],
+      sent: [GET.list, GET.detail, GET.equipment, GET.reviews, GET.summary],
     },
     {
       label: 'denyReviews (EM-03 nhận 403)',
