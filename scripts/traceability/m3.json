@@ -1296,8 +1296,13 @@
       },
       {
         "id": "FR-M3-06.not-in-use-other-statuses",
-        "text": "Các trạng thái thiết bị còn lại ngoài IN_USE (DEMO, PENDING_INSTALL, UNDER_REPAIR, DECOMMISSIONED, STOCK, LIQUIDATED) trả KHONG_CON_SU_DUNG kèm đúng mã trạng thái",
-        "gap": "#376"
+        "text": "Các trạng thái thiết bị còn lại ngoài IN_USE và SUSPENDED_SERVICE (TO_BE_INSTALLED, SCRAPPED, RETURNED_BACK, DEMO, PILOT, TEST) trả KHONG_CON_SU_DUNG kèm đúng mã trạng thái",
+        "tests": [
+          {
+            "file": "apps/api/test/m3/equipment-filters.e2e.test.ts",
+            "title": "T376-56: lookup of a machine with status %s returns KHONG_CON_SU_DUNG with that machine and its status, by S/N and by Terminal No."
+          }
+        ]
       },
       {
         "id": "FR-M3-06.multiple",
