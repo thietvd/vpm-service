@@ -1467,3 +1467,421 @@ describe('T06c-11..13 hàm đọc nguồn (readErrorCodes, readQueues, readTestC
     }
   });
 });
+
+describe('T06c-11..14 luật error-code, queue, exempt-stale và shape của exempt', () => {
+  const baseReq = {
+    requirements: ['FR-M1-01'],
+    groups: {
+      m1: {
+        'FR-M1-01': {
+          status: 'due',
+          conditions: [
+            {
+              id: 'FR-M1-01.ok',
+              text: 'Hợp lệ',
+              tests: [{ file: 'a.test.ts', title: 'passes' }],
+            },
+          ],
+        },
+      },
+    },
+    casesOf: () => [{ title: 'passes', line: 1, state: 'run' }],
+  };
+
+  it('T06c-11: thêm mã giả vào lần lượt từng mảng *_CODES (gồm *_WARNING_CODES) -> đúng một lỗi error-code kèm tên mảng', () => {
+    const sampleGroups = [
+      ['API_ERROR_CODES', ['OK_A']],
+      ['M5_EMAIL_ERROR_CODES', ['OK_B']],
+      ['EXCEL_IMPORT_WARNING_CODES', ['OK_WARN']],
+    ];
+    const testCodes = new Set(['OK_A', 'OK_B', 'OK_WARN']);
+
+    for (let idx = 0; idx < sampleGroups.length; idx++) {
+      const targetName = sampleGroups[idx][0];
+      const src = sampleGroups
+        .map(([name, codes], i) => {
+          const list = i === idx ? [...codes, 'FAKE_MISSING_CODE'] : codes;
+          return `export const ${name} = [${list.map((c) => `'${c}'`).join(', ')}] as const;`;
+        })
+        .join('\n');
+
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes: readErrorCodes(src),
+        testCodes,
+        exempt: { errorCodes: {}, queueCases: {} },
+      });
+
+      assert.deepEqual(
+        ruleIds(errors),
+        [{ rule: 'error-code', id: 'FAKE_MISSING_CODE' }],
+        `Phải báo đúng một lỗi error-code khi chèn vào ${targetName}`,
+      );
+      assert.equal(
+        errors[0].message.includes(targetName),
+        true,
+        `Câu báo phải nêu tên mảng ${targetName}, nhận: ${errors[0].message}`,
+      );
+    }
+
+    // Thứ tự lỗi theo thứ tự khai trong api.ts; mã đã miễn hợp lệ thì xanh.
+    const orderedErrors = checkTraceability({
+      ...baseReq,
+      errorCodes: [
+        { name: 'FIRST_CODES', codes: ['MISS_1', 'EXEMPT_OK'] },
+        { name: 'SECOND_WARNING_CODES', codes: ['MISS_2'] },
+      ],
+      testCodes: new Set(),
+      exempt: { errorCodes: { EXEMPT_OK: 'chờ bổ sung ca (#390)' }, queueCases: {} },
+    });
+    assert.deepEqual(ruleIds(orderedErrors), [
+      { rule: 'error-code', id: 'MISS_1' },
+      { rule: 'error-code', id: 'MISS_2' },
+    ]);
+    assert.equal(orderedErrors[0].message.includes('FIRST_CODES'), true);
+    assert.equal(orderedErrors[1].message.includes('SECOND_WARNING_CODES'), true);
+  });
+
+  it('T06c-12a: mã chỉ xuất hiện ở các vị trí bị bỏ qua -> mỗi vị trí đều còn đúng một lỗi error-code', () => {
+    const errorCodes = [{ name: 'SAMPLE_ERROR_CODES', codes: ['FAKE_ERR'] }];
+    const cases = [
+      ['chú thích dòng', '// FAKE_ERR'],
+      ['chú thích khối', '/* FAKE_ERR */'],
+      ['đường dẫn import', "import x from 'FAKE_ERR';"],
+      ['tiêu đề it', "it('FAKE_ERR', () => {});"],
+      ['tiêu đề test', "test('FAKE_ERR', () => {});"],
+      ['tiêu đề describe', "describe('FAKE_ERR', () => { it('ok', () => {}); });"],
+      ['tiêu đề test.describe', "test.describe('FAKE_ERR', () => { test('ok', () => {}); });"],
+      ['tiêu đề it.each(...)', "it.each([1])('FAKE_ERR', () => {});"],
+      ['tiêu đề it.each`...`', 'it.each`\n  n\n  ${1}\n`("FAKE_ERR", () => {});'],
+      ['tiêu đề it.for(...)', "it.for([1])('FAKE_ERR', () => {});"],
+      ['tiêu đề it.skipIf(...)', "it.skipIf(cond)('FAKE_ERR', () => {});"],
+      ['tiêu đề it.runIf(...)', "it.runIf(cond)('FAKE_ERR', () => {});"],
+      ['tiêu đề it.concurrent', "it.concurrent('FAKE_ERR', () => {});"],
+      [
+        'tiêu đề describe.skipIf(...)',
+        "describe.skipIf(cond)('FAKE_ERR', () => { it('ok', () => {}); });",
+      ],
+      ['thân it.skip', "it.skip('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['đối số it.todo', "it.todo('FAKE_ERR');"],
+      ['thân it.fails', "it.fails('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['thân test.fixme', "test.fixme('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['bảng it.skip.each', "it.skip.each(['FAKE_ERR'])('t', () => {});"],
+      [
+        'ca thường trong describe.skip',
+        "describe.skip('S', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'ca thường trong describe.todo',
+        "describe.todo('S', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'ca thường trong describe.fails',
+        "describe.fails('S', () => { it('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      [
+        'ca thường trong test.describe.fixme',
+        "test.describe.fixme('S', () => { test('t', () => { expect(x).toBe('FAKE_ERR'); }); });",
+      ],
+      ['giữa câu văn', "it('t', () => { expect(x).toBe('gặp lỗi FAKE_ERR ở đây'); });"],
+      ['4 chữ số HTTP (4222 MÃ)', "it('t', () => { expect(x).toBe('4222 FAKE_ERR'); });"],
+      ['mã dài hơn chứa mã đó', "it('t', () => { expect(x).toBe('FAKE_ERR_LONGER'); });"],
+      ['sau mã không phải dấu cách', "it('t', () => { expect(x).toBe('FAKE_ERR=1'); });"],
+      ['phần đuôi chuỗi mẫu', 'it("t", () => { expect(x).toBe(`prefix ${y} FAKE_ERR`); });'],
+    ];
+
+    for (const [label, testSrc] of cases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes: readTestCodes(testSrc, 'sample.test.ts'),
+        exempt: { errorCodes: {}, queueCases: {} },
+      });
+      assert.deepEqual(
+        ruleIds(errors),
+        [{ rule: 'error-code', id: 'FAKE_ERR' }],
+        `Phải còn lỗi cho vị trí: ${label}`,
+      );
+      assert.equal(
+        errors[0].message.includes('SAMPLE_ERROR_CODES'),
+        true,
+        `Câu báo phải nêu SAMPLE_ERROR_CODES cho vị trí: ${label}`,
+      );
+    }
+  });
+
+  it('T06c-12b: mã xuất hiện ở các vị trí hợp lệ -> mỗi dạng đều hết lỗi', () => {
+    const errorCodes = [{ name: 'SAMPLE_ERROR_CODES', codes: ['FAKE_ERR'] }];
+    const cases = [
+      ['thân ca dạng MÃ', "it('t', () => { expect(x).toBe('FAKE_ERR'); });"],
+      ['thân ca chuỗi mẫu không biến', 'it("t", () => { expect(x).toBe(`FAKE_ERR`); });'],
+      ['thân ca dạng 422 MÃ', "it('t', () => { expect(x).toBe('422 FAKE_ERR'); });"],
+      [
+        'thân ca dạng 422 MÃ field=x',
+        "it('t', () => { expect(x).toBe('422 FAKE_ERR field=x'); });",
+      ],
+      [
+        'phần đầu chuỗi mẫu 503 MÃ reason=${x}',
+        'it("t", () => { expect(x).toBe(`503 FAKE_ERR reason=${y}`); });',
+      ],
+      ['bảng each mảng', "it.each(['FAKE_ERR'])('case %s', () => {});"],
+      ['bảng each template', "it.each`\n  code\n  ${'FAKE_ERR'}\n`('case $code', () => {});"],
+      ['bảng for', "it.for(['FAKE_ERR'])('case %s', () => {});"],
+      ['hàm trợ giúp', "function helper() { return 'FAKE_ERR'; }"],
+    ];
+
+    for (const [label, testSrc] of cases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes: readTestCodes(testSrc, 'sample.test.ts'),
+        exempt: { errorCodes: {}, queueCases: {} },
+      });
+      assert.deepEqual(errors, [], `Phải hết lỗi cho dạng: ${label}`);
+    }
+  });
+
+  it('T06c-13: luật queue — đỏ khi không khai/thiếu tệp/thiếu tiêu đề/trùng tiêu đề/tắt/runIf(false), xanh với ca thường và describe.skipIf(!HAS_POSTGRES)', () => {
+    const queues = [{ key: 'EMAIL_PROCESS', name: 'email.process' }];
+
+    const redCases = [
+      [
+        'không khai trong queueCases',
+        {},
+        () => [{ title: 'passes', line: 1, state: 'run' }],
+      ],
+      [
+        'tệp không tồn tại',
+        { 'email.process': { file: 'missing.test.ts', title: 'q case' } },
+        (file) => (file === 'a.test.ts' ? [{ title: 'passes', line: 1, state: 'run' }] : null),
+      ],
+      [
+        'tiêu đề không tồn tại',
+        { 'email.process': { file: 'q.test.ts', title: 'missing title' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it('other title', () => {});"),
+      ],
+      [
+        'hai ca trùng tiêu đề',
+        { 'email.process': { file: 'q.test.ts', title: 'dup title' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it('dup title', () => {});\nit('dup title', () => {});"),
+      ],
+      [
+        'ca bị tắt',
+        { 'email.process': { file: 'q.test.ts', title: 'off title' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it.skip('off title', () => {});"),
+      ],
+      [
+        'ca it.runIf(false)',
+        { 'email.process': { file: 'q.test.ts', title: 'false cond' } },
+        (file) =>
+          file === 'a.test.ts'
+            ? [{ title: 'passes', line: 1, state: 'run' }]
+            : readCases("it.runIf(false)('false cond', () => {});"),
+      ],
+    ];
+
+    for (const [label, queueCases, casesOf] of redCases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        casesOf,
+        queues,
+        exempt: { errorCodes: {}, queueCases },
+      });
+      assert.deepEqual(
+        ruleIds(errors),
+        [{ rule: 'queue', id: 'email.process' }],
+        `Phải báo lỗi queue cho ca: ${label}`,
+      );
+    }
+
+    // Xanh với ca thường và ca trong describe.skipIf(!HAS_POSTGRES).
+    const greenSources = [
+      ['ca thường', "it('pg-boss real', () => {});"],
+      [
+        'ca trong describe.skipIf(!HAS_POSTGRES)',
+        "describe.skipIf(!HAS_POSTGRES)('pg', () => { it('pg-boss real', () => {}); });",
+      ],
+    ];
+    for (const [label, src] of greenSources) {
+      const errors = checkTraceability({
+        ...baseReq,
+        casesOf: (file) =>
+          file === 'a.test.ts' ? [{ title: 'passes', line: 1, state: 'run' }] : readCases(src),
+        queues,
+        exempt: {
+          errorCodes: {},
+          queueCases: { 'email.process': { file: 'q.test.ts', title: 'pg-boss real' } },
+        },
+      });
+      assert.deepEqual(errors, [], `Phải xanh cho ca: ${label}`);
+    }
+  });
+
+  it('T06c-14: exempt-stale, shape của exempt, độc lập từng nguồn và thứ tự lỗi', () => {
+    const errorCodes = [{ name: 'SAMPLE_CODES', codes: ['CODE_TESTED', 'CODE_UNCOVERED'] }];
+    const testCodes = new Set(['CODE_TESTED']);
+    const queues = [{ key: 'EMAIL_PROCESS', name: 'email.process' }];
+    const validQueueCases = { 'email.process': { file: 'a.test.ts', title: 'passes' } };
+
+    const staleCases = [
+      [
+        'miễn mã đã có ca',
+        {
+          errorCodes: { CODE_TESTED: 'chờ #390', CODE_UNCOVERED: 'chờ #390' },
+          queueCases: validQueueCases,
+        },
+        [{ rule: 'exempt-stale', id: 'CODE_TESTED' }],
+      ],
+      [
+        'miễn mã không tồn tại',
+        {
+          errorCodes: { CODE_GONE: 'chờ #390', CODE_UNCOVERED: 'chờ #390' },
+          queueCases: validQueueCases,
+        },
+        [{ rule: 'exempt-stale', id: 'CODE_GONE' }],
+      ],
+      [
+        'khai hàng đợi không còn trong nguồn',
+        {
+          errorCodes: { CODE_UNCOVERED: 'chờ #390' },
+          queueCases: {
+            ...validQueueCases,
+            'old.queue': { file: 'a.test.ts', title: 'passes' },
+          },
+        },
+        [{ rule: 'exempt-stale', id: 'old.queue' }],
+      ],
+      [
+        'lý do trống',
+        { errorCodes: { CODE_UNCOVERED: '' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do chỉ khoảng trắng',
+        { errorCodes: { CODE_UNCOVERED: '   ' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do không có #',
+        { errorCodes: { CODE_UNCOVERED: 'chờ issue 390' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do #0',
+        { errorCodes: { CODE_UNCOVERED: 'chờ #0' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do #01',
+        { errorCodes: { CODE_UNCOVERED: 'chờ #01' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+      [
+        'lý do #12a dính chữ',
+        { errorCodes: { CODE_UNCOVERED: 'chờ #12a' }, queueCases: validQueueCases },
+        [{ rule: 'exempt-stale', id: 'CODE_UNCOVERED' }],
+      ],
+    ];
+
+    for (const [label, exempt, expected] of staleCases) {
+      const errors = checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes,
+        queues,
+        exempt,
+      });
+      assert.deepEqual(ruleIds(errors), expected, `Sai lỗi exempt-stale cho ca: ${label}`);
+    }
+
+    // Bản miễn hợp lệ phải xanh.
+    assert.deepEqual(
+      checkTraceability({
+        ...baseReq,
+        errorCodes,
+        testCodes,
+        queues,
+        exempt: { errorCodes: { CODE_UNCOVERED: 'chờ bổ sung ca (#390)' }, queueCases: validQueueCases },
+      }),
+      [],
+    );
+
+    // Tệp miễn sai nhiều chỗ cấu trúc -> đúng một lỗi shape, bỏ qua các luật dùng exempt nhưng vẫn kiểm m1.
+    const multiShape = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: { m1: {} },
+      casesOf: () => [],
+      errorCodes,
+      testCodes: new Set(),
+      queues,
+      exempt: {
+        errorCodes: { CODE_UNCOVERED: 123 },
+        queueCases: { 'email.process': { file: '/bad', title: '' } },
+        extra: true,
+      },
+    });
+    assert.deepEqual(ruleIds(multiShape), [
+      { rule: 'shape', id: 'exempt' },
+      { rule: 'missing', id: 'FR-M1-01' },
+    ]);
+
+    // Thứ tự lỗi: truy vết -> error-code -> queue -> exempt-stale.
+    const ordered = checkTraceability({
+      requirements: ['FR-M1-01'],
+      groups: { m1: {} },
+      casesOf: () => [],
+      errorCodes: [{ name: 'SAMPLE_CODES', codes: ['MISS_CODE'] }],
+      testCodes: new Set(),
+      queues: [{ key: 'Q1', name: 'q.one' }],
+      exempt: {
+        errorCodes: { STALE_CODE: 'chờ #390' },
+        queueCases: { 'stale.queue': { file: 'a.test.ts', title: 'passes' } },
+      },
+    });
+    assert.deepEqual(ruleIds(ordered), [
+      { rule: 'missing', id: 'FR-M1-01' },
+      { rule: 'error-code', id: 'MISS_CODE' },
+      { rule: 'queue', id: 'q.one' },
+      { rule: 'exempt-stale', id: 'STALE_CODE' },
+      { rule: 'exempt-stale', id: 'stale.queue' },
+    ]);
+
+    // Độc lập từng nguồn: thiếu queues vẫn kiểm error-code và exempt-stale phần mã lỗi; thiếu testCodes vẫn kiểm queue và exempt-stale phần hàng đợi.
+    const noQueues = checkTraceability({
+      ...baseReq,
+      errorCodes: [{ name: 'SAMPLE_CODES', codes: ['MISS_CODE'] }],
+      testCodes: new Set(),
+      exempt: {
+        errorCodes: { STALE_CODE: 'chờ #390' },
+        queueCases: { 'old.queue': { file: 'a.test.ts', title: 'passes' } },
+      },
+    });
+    assert.deepEqual(ruleIds(noQueues), [
+      { rule: 'error-code', id: 'MISS_CODE' },
+      { rule: 'exempt-stale', id: 'STALE_CODE' },
+    ]);
+
+    const noTestCodes = checkTraceability({
+      ...baseReq,
+      errorCodes: [{ name: 'SAMPLE_CODES', codes: ['MISS_CODE'] }],
+      queues: [{ key: 'Q1', name: 'q.one' }],
+      exempt: {
+        errorCodes: { STALE_CODE: 'chờ #390' },
+        queueCases: { 'old.queue': { file: 'a.test.ts', title: 'passes' } },
+      },
+    });
+    assert.deepEqual(ruleIds(noTestCodes), [
+      { rule: 'queue', id: 'q.one' },
+      { rule: 'exempt-stale', id: 'old.queue' },
+    ]);
+  });
+});
