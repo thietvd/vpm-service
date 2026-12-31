@@ -45,17 +45,20 @@ describe('ESLint web custom rules (W4 & Điểm cần soát 3)', { timeout: 30_0
       const results = await eslint.lintText(code, { filePath: file });
       expect(
         results.flatMap((result) =>
-          result.messages.map(({ ruleId, messageId, severity, line, column, endColumn }) => [
-            ruleId,
-            messageId,
-            severity,
-            line,
-            column,
-            endColumn,
-          ]),
+          result.messages.map(
+            ({ ruleId, messageId, severity, line, column, endLine, endColumn }) => [
+              ruleId,
+              messageId,
+              severity,
+              line,
+              column,
+              endLine,
+              endColumn,
+            ],
+          ),
         ),
         file,
-      ).toEqual([['vpm/no-hardcoded-text', 'hardcoded', 2, 1, 65, 73]]);
+      ).toEqual([['vpm/no-hardcoded-text', 'hardcoded', 2, 1, 65, 1, 73]]);
     }
   });
 

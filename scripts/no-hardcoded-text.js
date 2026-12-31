@@ -8,8 +8,10 @@
 const LETTER = /\p{L}/u;
 const VIETNAMESE =
   /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/iu;
-/** Hai từ liền nhau, hoặc một từ có khoảng trắng ở đầu, cuối (đoạn của câu đang ghép: `' at '`). */
-const PROSE = /\p{L}{2,}[^\p{L}\d\s]*\s+[^\p{L}\d\s]*\p{L}{2,}|^\s+\p{L}{2,}|\p{L}{2,}\s+$/u;
+/** Khoảng trắng đứng cạnh một từ có hai chữ cái liền nhau: `No e-mail`, `10 files`, `' at '`. */
+const PROSE = /\p{L}{2}\S*\s|\s\S*\p{L}{2}/u;
+/** Thuộc tính nhận danh sách mã cách nhau bằng khoảng trắng: lớp CSS, `id` của phần tử khác. */
+const CODE_LIST = /^(className|aria-(controls|describedby|details|errormessage|flowto|labelledby|owns))$/;
 /** Trường CSS nhận nhiều từ: `1px solid …`, `background-color …`, tên phông. */
 const CSS_NAME =
   /^(border|outline|transition|animation|transform|font|grid|flex|background|boxShadow|margin|padding|inset|willChange)/;
@@ -36,12 +38,21 @@ function nameOf(node) {
   return '';
 }
 
-/** Nơi câu nhiều từ không phải chữ hiển thị: lỗi cho lập trình viên, CSS, lớp CSS, phép so. */
+/** Phép tính độ dài của CSS, kể cả khi ghép bằng chuỗi mẫu: `calc(100dvh - ${…} - 14rem)`. */
+const isCssCalc = (node) =>
+  node.type === 'TemplateLiteral'
+    ? node.quasis[0].value.raw.startsWith('calc(')
+    : node.type === 'Literal' && String(node.value).startsWith('calc(');
+
+/** Nơi câu nhiều từ không phải chữ hiển thị: lỗi được ném ngay, CSS, danh sách mã, phép so. */
 function isTechnicalPlace(node) {
+  if (isCssCalc(node)) return true;
   let child = node;
   for (let at = node.parent; at; child = at, at = at.parent) {
     switch (at.type) {
       case 'TemplateLiteral':
+        if (isCssCalc(at)) return true;
+        break;
       case 'ConditionalExpression':
       case 'LogicalExpression':
       case 'JSXExpressionContainer':
@@ -50,12 +61,14 @@ function isTechnicalPlace(node) {
       case 'BinaryExpression':
         if (at.operator !== '+') return true;
         break;
+      case 'CallExpression':
+        return child !== at.callee && nameOf(at.callee) === 'useMediaQuery';
       case 'NewExpression':
-        return child !== at.callee && /Error$/.test(nameOf(at.callee));
+        return at.parent.type === 'ThrowStatement' && /Error$/.test(nameOf(at.callee));
       case 'Property':
         return child === at.value && CSS_NAME.test(nameOf(at.key));
       case 'JSXAttribute':
-        return nameOf(at.name) === 'className';
+        return CODE_LIST.test(nameOf(at.name));
       case 'AssignmentPattern':
         return isConstructorDefault(at);
       default:
