@@ -303,7 +303,7 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
    - In dòng khác: tệp trên máy đã bị sửa hoặc bị xóa. Chạy khối dưới đây để cất rồi trả tệp về đúng bản, sau đó chạy lại khối phục hồi:
 
      ```bash
-     KEEP=$(mktemp -d ~/compose-lech.XXXXXX) &&
+     KEEP=~/compose-lech.1 && mkdir -m 755 "$KEEP" &&
        git show :./deploy/compose.yaml >"$KEEP/index.yaml" &&
        { [ ! -e deploy/compose.yaml ] || cp deploy/compose.yaml "$KEEP/dia.yaml"; } &&
        echo "Đã cất ở $KEEP" &&
