@@ -263,6 +263,7 @@ sql postgres postgres "
   alter database $temp set log_min_messages = panic;
   alter database $temp set log_min_error_statement = panic" || fail 'không tắt được việc ghi lỗi'
 in_postgres pg_restore -U vpm -d "$temp" --exit-on-error --single-transaction <"$file" || fail 'phục hồi hỏng'
+sql vpm "$temp" 'revoke insert on audit_log from vpm_app' || :
 has_users=$(value vpm "$temp" "select to_regclass('public.\"user\"') is not null") ||
   fail 'không đọc được CSDL tạm'
 [ "$has_users" = true ] || fail 'bản sao lưu không có bảng tài khoản'
