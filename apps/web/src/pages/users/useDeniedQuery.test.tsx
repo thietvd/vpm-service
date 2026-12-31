@@ -98,6 +98,14 @@ describe('useDeniedQuery', () => {
   );
 });
 
+interface Place {
+  queryKey: string[];
+  isOn?: boolean;
+  isReady?: boolean;
+  /** Điều kiện đọc trực tiếp lúc gửi, có thể khác `isReady` của lần dựng. */
+  isReadyNow?: boolean;
+}
+
 describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử lại hoặc nơi xem cuối cùng rời khóa', () => {
   const KEY_B = ['denied', 'b'];
   const denialOf = (client: QueryClient, key = KEY) => readDenial(client, hashKey(key))?.status;
@@ -120,13 +128,13 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
     const useRead = (
       queryKey: string[],
       onDenied?: () => void,
-      { isOn = true, isReady = true } = {},
+      { isOn = true, isReady = true, isReadyNow = isReady }: Omit<Place, 'queryKey'> = {},
     ) => {
       const denied = useDeniedQuery(queryKey, onDenied);
       const query = useScopedQuery<string>({
         ...optionsOf(queryKey),
         ready: isReady,
-        isReadyNow: () => isReady,
+        isReadyNow: () => isReadyNow,
         enabled: isOn && denied.deniedError === null,
       });
       return { status: denied.deniedError?.status, retry: denied.retry, data: query.data };
@@ -456,11 +464,6 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
   );
 
   describe.each([403, 404])('nhận %i, hai nơi cùng khóa trên một màn', (status) => {
-    interface Place {
-      queryKey: string[];
-      isOn?: boolean;
-      isReady?: boolean;
-    }
     /** X dựng trước nên effect của X chạy khi observer của Y còn giữ tùy chọn cũ. */
     function openPair(context: ReturnType<typeof setup>, x: Place, y: Place) {
       let setPlaces: (places: { x: Place; y: Place }) => void = () => undefined;
@@ -479,7 +482,12 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
     }
 
     /** Bị từ chối, mọi nơi đang bật áp lại tùy chọn cũ, rồi Y thử lại và cả màn đổi sang `next`. */
-    async function denyThenRetry(x: Place, y: Place, next: { x: Place; y: Place }) {
+    async function denyThenRetry(
+      x: Place,
+      y: Place,
+      next: { x: Place; y: Place },
+      isOffline = false,
+    ) {
       const context = setup();
       const pair = openPair(context, x, y);
       const watched = watch(findQuery(context.client)).filter(
@@ -489,8 +497,13 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
         context.client,
         context.gets,
         async () => {
+          if (isOffline) onlineManager.setOnline(false);
           watched.forEach(({ replay }) => replay());
           await Promise.resolve();
+          // Đối chứng: mất mạng thì có lượt đọc treo thật.
+          expect(context.client.getQueryState(KEY)?.fetchStatus).toBe(
+            isOffline ? 'paused' : 'idle',
+          );
           pair.result.current.y.retry();
           pair.move(next);
           expect(context.names()).toEqual(['a']);
@@ -521,7 +534,49 @@ describe('bị từ chối thì khóa bị chặn đọc tới khi bấm thử l
       expect(names()).toEqual(['a', 'b', 'a']);
     });
 
+    it('mất mạng, X tắt, Y thử lại rồi sang khóa khác: có mạng lại thì 0 GET cho khóa cũ', async () => {
+      const next = { x: OFF_A, y: { queryKey: KEY_B } };
+      const { client, gets, names, result } = await denyThenRetry(OFF_A, ON_A, next, true);
+      expect(names()).toEqual(['a']);
+      await setOnline(true);
+      expect(names()).toEqual(['a', 'b']);
+      expect(client.getQueryState(KEY)?.fetchStatus).not.toBe('paused');
+      await answer(gets, 'bản của b');
+      expect(result.current.y).toMatchObject({ status: undefined, data: 'bản của b' });
+      expect(names()).toEqual(['a', 'b']);
+    });
+
     it.each([
+      ['mất mạng', true],
+      ['có mạng', false],
+    ])('%s, cả hai ở lại: một GET chung, cả hai có bản mới', async (_, isOffline) => {
+      const next = { x: ON_A, y: ON_A };
+      const { gets, names, result } = await denyThenRetry(ON_A, ON_A, next, isOffline);
+      expect(names()).toEqual(isOffline ? ['a'] : ['a', 'a']);
+      await setOnline(true);
+      expect(names()).toEqual(['a', 'a']);
+      await answer(gets, 'bản mới');
+      expect([result.current.x.data, result.current.y.data]).toEqual(['bản mới', 'bản mới']);
+      expect(names()).toEqual(['a', 'a']);
+    });
+
+    it.each([
+      ['tắt', { queryKey: KEY, isOn: false }],
+      ['không còn sẵn sàng', { queryKey: KEY, isReady: false }],
+      ['còn bật nhưng lúc gửi không đủ điều kiện', { queryKey: KEY, isReadyNow: false }],
+      ['sang khóa khác chưa sẵn sàng', { queryKey: KEY_B, isReady: false }],
+    ])('Y bấm thử lại rồi ở lại, X %s: Y đọc đúng một GET và có bản mới', async (_, nextX) => {
+      const next = { x: nextX, y: ON_A };
+      const { client, gets, names, result } = await denyThenRetry(ON_A, ON_A, next);
+      expect(names()).toEqual(['a', 'a']);
+      expect(denialOf(client)).toBeUndefined();
+      await answer(gets, 'bản mới');
+      expect(result.current.y).toMatchObject({ status: undefined, data: 'bản mới' });
+      expect(names()).toEqual(['a', 'a']);
+    });
+
+    it.each([
+      ['còn bật nhưng lúc gửi không đủ điều kiện', { queryKey: KEY, isReadyNow: false }],
       ['sang khóa khác chưa sẵn sàng', { queryKey: KEY_B, isReady: false }],
       ['ở lại nhưng không còn sẵn sàng', { queryKey: KEY, isReady: false }],
       ['ở lại nhưng tắt', { queryKey: KEY, isOn: false }],

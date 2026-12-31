@@ -1,15 +1,23 @@
 import { hashKey, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import type { ApiRequestError } from '@vpm/api-client';
 
-/** Mỗi lần bị từ chối hay được mở là một `change` riêng. */
+/** Mỗi lần bị từ chối, xin mở hay được mở là một `change` riêng. */
 export type DenialListener = (change: object) => void;
+
+interface Watcher {
+  /** Nơi này có tự đọc khóa không. Nơi chỉ giữ bản ghi thì không phải chờ nó dựng xong. */
+  isReader: boolean;
+  /** `change` mới nhất mà lần dựng đã xong của nơi này đã nhận. */
+  committed: object | null;
+}
 
 interface WatchedKey {
   denial: ApiRequestError | null;
-  /** Lần được mở còn chờ React dựng xong rồi mới đọc lại. */
-  resuming: object | null;
-  /** Các nơi đang xem khóa. Mỗi nơi một hàm riêng. */
-  watchers: Set<DenialListener>;
+  /** Người dùng đã bấm thử lại, đang chờ mọi nơi đọc dựng xong ở trạng thái tắt. Khóa vẫn bị chặn. */
+  opening: object | null;
+  /** Khóa vừa mở, chờ một nơi đọc dựng xong để xét lại các nơi không dùng `useDeniedQuery`. */
+  opened: object | null;
+  watchers: Map<DenialListener, Watcher>;
   /** Nơi vừa rời trong nhịp này, có thể là effect chạy lại chứ chưa rời hẳn. */
   leaving: Set<DenialListener>;
 }
@@ -21,15 +29,18 @@ interface WatchedKey {
 const watchedKeys = new WeakMap<QueryClient, Map<string, WatchedKey>>();
 
 /**
- * Cho nơi đang bật mà trống và không có lượt đọc nào đọc lại. Đọc bằng tùy chọn của chính nơi đó: tùy chọn
- * chung của truy vấn có thể là của một nơi khác, đang tắt hoặc chưa sẵn sàng.
+ * Cho nơi đang bật mà trống và không có lượt đọc nào đọc lại. Lần lượt từng nơi, bằng tùy chọn của chính nơi
+ * đó: lượt đang chạy thì dùng chung, chỉ khi nơi trước vừa tự hủy thì nơi sau mới đọc.
  */
 function readAgain(query: Query): void {
   if (query.state.data !== undefined || query.state.fetchStatus !== 'idle') {
     return;
   }
-  const active = query.observers.find(({ options: { enabled } }) => enabled !== false);
-  void active?.refetch();
+  for (const observer of query.observers) {
+    if (observer.options.enabled !== false) {
+      void observer.refetch({ cancelRefetch: false });
+    }
+  }
 }
 
 /** Lượt đọc còn treo mà không nơi nào bật thì hủy, nếu không có mạng lại là nó tự chạy. */
@@ -40,8 +51,8 @@ function cancelUnwatched(queryClient: QueryClient, query: Query): void {
 }
 
 /**
- * Nơi xem cuối cùng đã rời khóa. Nơi còn bật lúc này là nơi đọc khóa mà không qua `useDeniedQuery`, vừa
- * bị chặn: cho nó đọc lại.
+ * Khóa đã mở hoặc không còn nơi xem nào. Nơi còn bật mà trống lúc này là nơi đọc khóa không qua
+ * `useDeniedQuery`, vừa bị chặn: cho nó đọc lại.
  */
 function settleReads(queryClient: QueryClient, queryHash: string): void {
   const query = queryClient.getQueryCache().get(queryHash);
@@ -52,9 +63,38 @@ function settleReads(queryClient: QueryClient, queryHash: string): void {
   readAgain(query);
 }
 
+function announce(watched: WatchedKey, change: object): void {
+  for (const notify of Array.from(watched.watchers.keys())) {
+    notify(change);
+  }
+}
+
+/**
+ * Mở khóa khi mọi nơi đọc đã dựng xong với tin xin mở. Bản ghi còn nguyên tới lúc này nên lần dựng đó chắc
+ * chắn đã tắt truy vấn. Từ đây mỗi nơi tự bật và tự đọc theo điều kiện của chính nó.
+ */
+function openWhenClosed(queryClient: QueryClient, queryHash: string, watched: WatchedKey): void {
+  const { opening } = watched;
+  if (opening === null) {
+    return;
+  }
+  const readers = Array.from(watched.watchers.values()).filter(({ isReader }) => isReader);
+  if (readers.some(({ committed }) => committed !== opening)) {
+    return;
+  }
+  const change = {};
+  watched.denial = null;
+  watched.opening = null;
+  watched.opened = readers.length > 0 ? change : null;
+  announce(watched, change);
+  if (readers.length === 0) {
+    settleReads(queryClient, queryHash);
+  }
+}
+
 function forgetKey(queryClient: QueryClient, queryHash: string, watched: WatchedKey): void {
   watchedKeys.get(queryClient)?.delete(queryHash);
-  if (watched.denial !== null || watched.resuming !== null) {
+  if (watched.denial !== null || watched.opened !== null) {
     // Chờ hết loạt effect đang chạy: observer của nơi vừa rời có thể chưa chuyển sang khóa mới.
     queueMicrotask(() => settleReads(queryClient, queryHash));
   }
@@ -72,11 +112,8 @@ export function denyReads(
     return;
   }
   watched.denial = error;
-  watched.resuming = null;
-  const change = {};
-  for (const notify of Array.from(watched.watchers)) {
-    notify(change);
-  }
+  watched.opening = null;
+  announce(watched, {});
 }
 
 export function readDenial(queryClient: QueryClient, queryHash: string): ApiRequestError | null {
@@ -84,57 +121,46 @@ export function readDenial(queryClient: QueryClient, queryHash: string): ApiRequ
 }
 
 /**
- * Người dùng bấm thử lại. Khóa không bị từ chối thì không làm gì. Không tự đọc ở đây: người dùng có thể
- * vừa đổi luôn sang khóa khác, chỉ sau khi React dựng xong mới biết khóa này còn được xem hay không.
+ * Người dùng bấm thử lại. Đây mới là xin mở: khóa vẫn bị chặn tới khi mọi nơi đọc dựng xong ở trạng thái tắt,
+ * xem `openWhenClosed`. Người dùng có thể vừa đổi luôn sang khóa khác, và observer của một nơi có thể còn bật
+ * với tùy chọn cũ; mở ngay thì hoặc gửi thừa một GET, hoặc nơi đó không thấy gì đổi nên không bao giờ đọc.
  */
 export function allowReads(queryClient: QueryClient, queryHash: string): void {
   const watched = watchedKeys.get(queryClient)?.get(queryHash);
-  if (watched === undefined || watched.denial === null) {
+  if (watched === undefined || watched.denial === null || watched.opening !== null) {
     return;
   }
-  watched.denial = null;
-  const change = {};
-  watched.resuming = change;
-  const query = queryClient.getQueryCache().get(queryHash);
-  if (query !== undefined) {
-    cancelUnwatched(queryClient, query);
-  }
-  for (const notify of Array.from(watched.watchers)) {
-    notify(change);
-  }
+  watched.opening = {};
+  announce(watched, watched.opening);
+  queueMicrotask(() => openWhenClosed(queryClient, queryHash, watched));
 }
 
 /**
- * Gọi sau mỗi lần dựng, với khóa và lần báo mới nhất mà lần dựng đó đã nhận. Khóa vừa được mở mà nơi xem
- * vẫn đang bật thì không có thay đổi tùy chọn nào để nó tự đọc, nên phải cho đọc lại ở đây.
- *
- * Chờ hết loạt effect đang chạy mới xét: lúc này observer của nơi gọi và của các nơi khác có thể còn giữ
- * khóa hay tùy chọn của lần dựng trước.
- *
- * Thử lại trong một transition thì React có thể dựng gấp một lần trước đó, chưa có cả việc thử lại lẫn
- * việc đổi khóa đi cùng: lần dựng đó chưa nhận `change` nên không đọc.
+ * Gọi sau mỗi lần dựng của một nơi đọc, với `change` mới nhất mà lần dựng đó đã nhận. Thử lại trong một
+ * transition thì React có thể dựng gấp một lần trước đó, chưa có cả việc thử lại lẫn việc đổi khóa đi cùng:
+ * lần dựng đó chưa nhận `change` nên chưa mở khóa.
  */
-export function resumeReads(
+export function commitWatcher(
   queryClient: QueryClient,
   queryHash: string,
-  seenChange: object | null,
+  listener: DenialListener,
+  change: object | null,
 ): void {
   const watched = watchedKeys.get(queryClient)?.get(queryHash);
-  if (watched === undefined || watched.resuming === null || watched.resuming !== seenChange) {
+  const watcher = watched?.watchers.get(listener);
+  if (watched === undefined || watcher === undefined) {
     return;
   }
+  watcher.committed = change;
+  if (change === null || (change !== watched.opening && change !== watched.opened)) {
+    return;
+  }
+  // Chờ hết loạt effect đang chạy: observer của các nơi khác có thể chưa nhận tùy chọn mới.
   queueMicrotask(() => {
-    // Nơi khác đã xét xong, vừa bị từ chối lần nữa, hoặc không còn ai xem.
-    if (
-      watched.resuming !== seenChange ||
-      watchedKeys.get(queryClient)?.get(queryHash) !== watched
-    ) {
-      return;
-    }
-    watched.resuming = null;
-    const query = queryClient.getQueryCache().get(queryHash);
-    if (query !== undefined) {
-      readAgain(query);
+    openWhenClosed(queryClient, queryHash, watched);
+    if (watched.opened === change) {
+      watched.opened = null;
+      settleReads(queryClient, queryHash);
     }
   });
 }
@@ -151,6 +177,7 @@ export function watchDenial(
   queryClient: QueryClient,
   queryKey: QueryKey,
   listener: DenialListener,
+  isReader = true,
 ): () => void {
   const queryHash = hashKey(queryKey);
   const keys = watchedKeys.get(queryClient) ?? new Map<string, WatchedKey>();
@@ -164,12 +191,18 @@ export function watchDenial(
   }
   const watched: WatchedKey = keys.get(queryHash) ?? {
     denial: null,
-    resuming: null,
-    watchers: new Set(),
+    opening: null,
+    opened: null,
+    watchers: new Map(),
     leaving: new Set(),
   };
   keys.set(queryHash, watched);
-  watched.watchers.add(listener);
+  watched.watchers.set(listener, { isReader, committed: null });
+  // Nơi đến giữa chừng cũng phải nhận tin, nếu không khóa chờ nó mãi.
+  const pending = watched.opening ?? watched.opened;
+  if (pending !== null) {
+    listener(pending);
+  }
 
   return () => {
     watched.watchers.delete(listener);
@@ -179,6 +212,8 @@ export function watchDenial(
       if (watched.watchers.size === 0 && keys.get(queryHash) === watched) {
         forgetKey(queryClient, queryHash, watched);
       }
+      // Nơi vừa rời có thể là nơi cuối cùng mà việc mở khóa đang chờ.
+      openWhenClosed(queryClient, queryHash, watched);
     });
   };
 }

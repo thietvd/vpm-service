@@ -10,9 +10,9 @@ import { useCallback, useEffect, useInsertionEffect, useReducer, useRef, useStat
 import { discardQuery } from '../../queries/evict-query';
 import {
   allowReads,
+  commitWatcher,
   denyReads,
   readDenial,
-  resumeReads,
   watchDenial,
 } from '../../queries/read-denials';
 
@@ -30,7 +30,7 @@ const cleanedDenials = new WeakSet<ApiRequestError>();
  *
  * `deniedError` đọc thẳng bản ghi chung của khóa ở `read-denials.ts`. Từ lúc có bản ghi, khóa bị chặn
  * đọc cho tới khi có nơi gọi `retry`, hoặc nơi xem cuối cùng rời khóa. Hai nơi cùng khóa thấy chung một
- * lỗi, một nơi thử lại thì cả hai mở. Chỉ chặn được khóa đọc qua `useScopedQuery`.
+ * lỗi, một nơi thử lại thì cả hai mở, sau khi cả hai đã dựng xong với truy vấn tắt. Chỉ chặn được khóa đọc qua `useScopedQuery`.
  *
  * `onDenied` dọn những gì đi theo khóa này. Nhiều nơi cùng khóa cùng truyền vào thì mỗi lần từ chối chỉ
  * một nơi được gọi, nên phần dọn không được phụ thuộc vào nơi gọi.
@@ -58,7 +58,7 @@ export function useDeniedQuery(queryKey: QueryKey, onDenied?: () => void): Denie
   }, [queryClient, keyHash]);
 
   // Chạy sau mỗi lần dựng, không theo danh sách phụ thuộc.
-  useEffect(() => resumeReads(queryClient, keyHash, seenChange));
+  useEffect(() => commitWatcher(queryClient, keyHash, setSeenChange, seenChange));
 
   useEffect(() => {
     return queryClient.getQueryCache().subscribe((event) => {
@@ -105,7 +105,7 @@ export function useKeepDenial(queryKey: QueryKey): void {
     latestKey.current = queryKey;
   });
   useEffect(
-    () => watchDenial(queryClient, latestKey.current, watcher),
+    () => watchDenial(queryClient, latestKey.current, watcher, false),
     [queryClient, keyHash, watcher],
   );
 }

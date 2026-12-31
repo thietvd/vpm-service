@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { settle } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
-import { allowReads, denyReads, readDenial, resumeReads, watchDenial } from './read-denials';
+import { allowReads, commitWatcher, denyReads, readDenial, watchDenial } from './read-denials';
 
 const KEY = ['denials', 'a'];
 const HASH = '["denials","a"]';
@@ -16,23 +16,33 @@ const microtask = () => Promise.resolve();
 
 afterEach(() => onlineManager.setOnline(true));
 
-/** Một nơi xem, đếm số lần được báo. */
-function watch(client: QueryClient, queryKey = KEY) {
-  const place = {
+interface Place {
+  calls: number;
+  seen: object | null;
+  leave: () => void;
+  commit: (change?: object | null) => void;
+  listener: (change: object) => void;
+}
+
+/** Một nơi xem, đếm số lần được báo. `commit` là lần dựng đã nhận tin mới nhất vừa xong. */
+function watch(client: QueryClient, queryKey = KEY, isReader = true) {
+  const place: Place = {
     calls: 0,
-    seen: null as object | null,
-    leave: () => undefined as void,
+    seen: null,
+    leave: () => undefined,
+    commit: (change = place.seen) =>
+      commitWatcher(client, JSON.stringify(queryKey), place.listener, change),
     listener: (change: object) => {
       place.calls += 1;
       place.seen = change;
     },
   };
-  place.leave = watchDenial(client, queryKey, place.listener);
+  place.leave = watchDenial(client, queryKey, place.listener, isReader);
   return place;
 }
 
 describe('read-denials', () => {
-  it('có bản ghi của đúng khóa, đúng client; báo mọi nơi đang xem; thử lại thì hết và báo lại', () => {
+  it('có bản ghi của đúng khóa, đúng client; báo mọi nơi đang xem; thử lại thì báo, mọi nơi dựng xong mới mở', async () => {
     const client = createTestQueryClient();
     const otherClient = createTestQueryClient();
     const first = watch(client);
@@ -45,9 +55,83 @@ describe('read-denials', () => {
     expect([readDenial(client, OTHER_HASH), readDenial(otherClient, HASH)]).toEqual([null, null]);
     expect([first, second, otherKey, other].map(({ calls }) => calls)).toEqual([1, 1, 0, 0]);
 
+    const isBlocked = () => readDenial(client, HASH) === error;
     allowReads(client, HASH);
-    expect(readDenial(client, HASH)).toBeNull();
+    // Bấm thêm lần nữa khi đang chờ thì không báo lại.
+    allowReads(client, HASH);
+    await settle();
     expect([first, second, otherKey, other].map(({ calls }) => calls)).toEqual([2, 2, 0, 0]);
+    expect(isBlocked()).toBe(true);
+    first.commit();
+    await settle();
+    expect(isBlocked()).toBe(true);
+    second.commit();
+    // Chờ hết loạt effect rồi mới mở.
+    expect(isBlocked()).toBe(true);
+    await settle();
+    expect(readDenial(client, HASH)).toBeNull();
+    expect([first, second, otherKey, other].map(({ calls }) => calls)).toEqual([3, 3, 0, 0]);
+  });
+
+  it('đang chờ mở mà nơi cuối cùng chưa dựng xong rời đi: khóa mở, nơi còn lại được báo', async () => {
+    const client = createTestQueryClient();
+    const [first, second] = [watch(client), watch(client)];
+    denyReads(client, KEY, denied());
+    allowReads(client, HASH);
+    first.commit();
+    await settle();
+    expect([readDenial(client, HASH)?.status, first.calls]).toEqual([403, 2]);
+    second.leave();
+    await settle();
+    expect([readDenial(client, HASH), first.calls]).toEqual([null, 3]);
+  });
+
+  it('nơi đến khi đang chờ mở cũng được báo và cũng phải dựng xong thì mới mở', async () => {
+    const client = createTestQueryClient();
+    const first = watch(client);
+    denyReads(client, KEY, denied());
+    allowReads(client, HASH);
+    const late = watch(client);
+    expect(late.seen !== null && late.seen === first.seen).toBe(true);
+    first.commit();
+    await settle();
+    expect(readDenial(client, HASH)?.status).toBe(403);
+    late.commit();
+    await settle();
+    expect(readDenial(client, HASH)).toBeNull();
+  });
+
+  it('nơi chỉ giữ bản ghi thì không phải chờ; chỉ còn nơi đó thì mở ngay', async () => {
+    const client = createTestQueryClient();
+    const reader = watch(client);
+    watch(client, KEY, false);
+    denyReads(client, KEY, denied());
+    allowReads(client, HASH);
+    await settle();
+    expect(readDenial(client, HASH)?.status).toBe(403);
+    reader.commit();
+    await settle();
+    expect(readDenial(client, HASH)).toBeNull();
+    denyReads(client, KEY, denied());
+    allowReads(client, HASH);
+    reader.leave();
+    await settle();
+    expect(readDenial(client, HASH)).toBeNull();
+  });
+
+  it('dựng xong với tin của lần thử lại trước thì không mở cho lần sau', async () => {
+    const client = createTestQueryClient();
+    const place = watch(client);
+    denyReads(client, KEY, denied());
+    allowReads(client, HASH);
+    place.commit();
+    denyReads(client, KEY, denied(404));
+    allowReads(client, HASH);
+    await settle();
+    expect(readDenial(client, HASH)?.status).toBe(404);
+    place.commit();
+    await settle();
+    expect(readDenial(client, HASH)).toBeNull();
   });
 
   it('bị từ chối thêm lần nữa thì giữ lỗi mới nhất', () => {
@@ -198,12 +282,15 @@ describe('read-denials', () => {
         } else {
           const old = place.seen;
           allowReads(client, HASH);
-          // Chưa dựng xong, hoặc lần dựng chưa nhận tin thử lại, thì chưa đọc.
-          resumeReads(client, HASH, old);
-          resumeReads(client, HASH, null);
+          // Chưa dựng xong, hoặc lần dựng chưa nhận tin thử lại, thì còn chặn.
+          place.commit(old);
+          place.commit(null);
           await settle();
-          expect(gets).toBe(before);
-          resumeReads(client, HASH, place.seen);
+          expect([gets, readDenial(client, HASH) === null]).toEqual([before, false]);
+          place.commit();
+          await settle();
+          expect([gets, readDenial(client, HASH)]).toEqual([before, null]);
+          place.commit();
         }
         await settle();
       };
@@ -317,32 +404,35 @@ describe('read-denials', () => {
       stop();
     });
 
-    it('bấm thử lại rồi bị từ chối lại trước khi dựng xong: không đọc lại', async () => {
+    it('bấm thử lại rồi bị từ chối lại trước khi dựng xong: còn chặn, không đọc lại', async () => {
       const { client, place, sent, stop } = await openIdle();
       allowReads(client, HASH);
       const retried = place.seen;
       denyReads(client, KEY, denied(404));
-      resumeReads(client, HASH, retried);
-      resumeReads(client, HASH, place.seen);
+      place.commit(retried);
+      place.commit();
       await settle();
       expect([readDenial(client, HASH)?.status, sent()]).toEqual([404, 0]);
       stop();
     });
 
-    it('dựng xong sau thử lại, chưa kịp đọc thì bị từ chối lại: không đọc lại', async () => {
+    it('khóa vừa mở thì bị từ chối lại trước khi dựng xong: không đọc lại', async () => {
       const { client, place, sent, stop } = await openIdle();
       allowReads(client, HASH);
-      resumeReads(client, HASH, place.seen);
+      place.commit();
+      await settle();
+      const opened = place.seen;
       denyReads(client, KEY, denied(404));
+      place.commit(opened);
       await settle();
       expect([readDenial(client, HASH)?.status, sent()]).toEqual([404, 0]);
       stop();
     });
 
-    it('dựng xong sau thử lại, chưa kịp đọc thì nơi xem đổi người và bị từ chối lại: không đọc lại', async () => {
+    it('dựng xong sau thử lại, chưa kịp mở thì nơi xem đổi người và bị từ chối lại: không mở, không đọc', async () => {
       const { client, place, sent, stop } = await openIdle();
       allowReads(client, HASH);
-      resumeReads(client, HASH, place.seen);
+      place.commit();
       place.leave();
       watch(client);
       denyReads(client, KEY, denied(404));
@@ -364,14 +454,55 @@ describe('read-denials', () => {
     it('dựng thêm lần nữa sau khi đã đọc lại: không đọc thêm', async () => {
       const { client, place, sent, refetch, stop } = await openIdle();
       allowReads(client, HASH);
-      resumeReads(client, HASH, place.seen);
-      resumeReads(client, HASH, place.seen);
+      place.commit();
+      await settle();
+      place.commit();
+      place.commit();
       // Chờ hết loạt effect rồi mới đọc.
       expect(refetch.mock.calls.length).toBe(0);
       await settle();
-      resumeReads(client, HASH, place.seen);
+      place.commit();
       await settle();
       expect([refetch.mock.calls.length, sent()]).toEqual([1, 1]);
+      stop();
+    });
+
+    it('khóa vừa mở, nơi xem rời đi trước khi dựng xong: nơi đang bật đọc lại đúng một lần', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      allowReads(client, HASH);
+      place.commit();
+      await settle();
+      expect([readDenial(client, HASH), sent()]).toEqual([null, 0]);
+      place.leave();
+      await settle();
+      expect(sent()).toBe(1);
+      stop();
+    });
+
+    it('khóa vừa mở, nơi khác đến rồi nơi cũ rời đi: nơi mới dựng xong thì nơi đang bật đọc lại đúng một lần', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      allowReads(client, HASH);
+      place.commit();
+      await settle();
+      const late = watch(client);
+      place.leave();
+      await settle();
+      expect(sent()).toBe(0);
+      late.commit();
+      await settle();
+      expect(sent()).toBe(1);
+      stop();
+    });
+
+    it('chỉ còn nơi giữ bản ghi mà bấm thử lại: mở ngay, nơi đang bật đọc lại đúng một lần', async () => {
+      const { client, place, sent, stop } = await openIdle();
+      watch(client, KEY, false);
+      place.leave();
+      await settle();
+      expect([readDenial(client, HASH)?.status, sent()]).toEqual([403, 0]);
+      allowReads(client, HASH);
+      await settle();
+      expect([readDenial(client, HASH), sent()]).toEqual([null, 1]);
       stop();
     });
 
@@ -387,10 +518,12 @@ describe('read-denials', () => {
         },
       });
       allowReads(client, HASH);
-      resumeReads(client, HASH, place.seen);
+      place.commit();
+      await settle();
+      place.commit();
       await settle();
       expect([failed, client.getQueryState(KEY)?.fetchStatus]).toEqual([1, 'idle']);
-      resumeReads(client, HASH, place.seen);
+      place.commit();
       await settle();
       expect(failed).toBe(1);
       stop();
@@ -399,14 +532,44 @@ describe('read-denials', () => {
     it.each(endings)('$label, nơi đang bật đã tự đọc rồi: không gọi đọc thêm', async ({ end }) => {
       const { client, place, observer, sent, refetch, stop } = await openIdle();
       if (end === 'leave') place.leave();
-      else allowReads(client, HASH);
+      else {
+        allowReads(client, HASH);
+        place.commit();
+        await settle();
+      }
       void observer.refetch();
       expect(client.getQueryState(KEY)?.fetchStatus).toBe('fetching');
-      if (end === 'allow') resumeReads(client, HASH, place.seen);
+      if (end === 'allow') place.commit();
       await settle();
       expect([refetch.mock.calls.length, sent()]).toEqual([1, 1]);
       stop();
     });
+
+    it.each(endings)(
+      '$label, nơi đang bật đầu tiên tự hủy vì chưa sẵn sàng: nơi sau đọc đúng một lần',
+      async ({ end }) => {
+        const { client, options, finish, gets } = open();
+        denyReads(client, KEY, denied());
+        let tried = 0;
+        const first = new QueryObserver(client, {
+          ...options,
+          queryFn: () => {
+            tried += 1;
+            void client.cancelQueries({ queryKey: KEY, exact: true });
+            throw new Error('chưa sẵn sàng');
+          },
+        });
+        const second = new QueryObserver(client, options);
+        const off = new QueryObserver(client, { ...options, enabled: false });
+        const stops = [off, first, second].map((place) => place.subscribe(() => undefined));
+        await client.cancelQueries({ queryKey: KEY, exact: true });
+        const [triedBefore, before] = [tried, gets()];
+        await finish(end);
+        expect([tried - triedBefore, gets() - before]).toEqual([1, 1]);
+        expect(second.getCurrentResult().data).toBe(`bản ${gets()}`);
+        stops.forEach((stop) => stop());
+      },
+    );
 
     it('nơi cuối cùng rời đi khi khóa không bị từ chối: lượt đọc đang chạy không bị hủy', async () => {
       const { client, finish } = open();

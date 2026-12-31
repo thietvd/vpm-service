@@ -9,7 +9,7 @@ import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { useSessionReady } from '../session/useSessionReady';
-import { allowReads, denyReads, resumeReads, watchDenial } from './read-denials';
+import { allowReads, commitWatcher, denyReads, watchDenial } from './read-denials';
 import { useScopedQuery, type ForbiddenHandler } from './scoped-query';
 import { runScopedWrite, useScopedWrite } from './scoped-write';
 
@@ -968,13 +968,18 @@ describe('khóa đang có bản ghi từ chối', () => {
     /** Có bản ghi từ chối, giữ bởi một nơi xem riêng. Hàm trả về là bấm thử lại và nơi đó dựng xong. */
     const block = () => {
       let seen: object | null = null;
-      watchDenial(client, KEY, (change) => {
+      const listener = (change: object) => {
         seen = change;
-      });
+      };
+      watchDenial(client, KEY, listener);
       denyReads(client, KEY, new ApiRequestError(403, 'FORBIDDEN', 'x'));
-      return () => {
+      return async () => {
         allowReads(client, JSON.stringify(KEY));
-        resumeReads(client, JSON.stringify(KEY), seen);
+        // Dựng xong khi còn tắt thì khóa mở, dựng xong lần nữa thì các nơi khác được xét đọc lại.
+        for (const _ of ['tắt', 'mở']) {
+          commitWatcher(client, JSON.stringify(KEY), listener, seen);
+          await Promise.resolve();
+        }
       };
     };
     return { client, gets, handled, errors, start, flush, block };
@@ -989,7 +994,7 @@ describe('khóa đang có bản ghi từ chối', () => {
     expect(result.current).toMatchObject({ status: 'pending', fetchStatus: 'idle', error: null });
 
     rerender({ enabled: false });
-    release();
+    await release();
     rerender({ enabled: true });
     await flush();
     expect(gets.length).toBe(1);
@@ -1014,7 +1019,7 @@ describe('khóa đang có bản ghi từ chối', () => {
     expect([gets.length, errors]).toEqual([1, []]);
 
     // Nơi này đang bật mà không qua `useDeniedQuery`, nên không ai bật lại giúp.
-    act(release);
+    await act(release);
     await flush();
     expect(gets.length).toBe(2);
     gets[1]!.resolve('bản mới');
@@ -1029,7 +1034,7 @@ describe('khóa đang có bản ghi từ chối', () => {
     const release = block();
     gets[0]!.reject(new ApiRequestError(403, 'FORBIDDEN', 'x'));
     await flush();
-    release();
+    await release();
     expect([handled, errors]).toEqual([[403], []]);
   });
 });
