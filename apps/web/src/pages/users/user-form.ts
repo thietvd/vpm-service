@@ -221,7 +221,7 @@ export function validateUserDraft(
     parsed = createUserSchema.safeParse(buildCreateInput(draft));
   } else {
     if (opts.base === undefined) {
-      throw new Error('validateUserDraft: edit mode requires base');
+      throw new Error('USER_DRAFT_BASE_MISSING');
     }
     parsed = updateUserSchema.safeParse(buildUpdateInput(draft, opts.base));
   }

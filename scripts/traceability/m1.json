@@ -805,8 +805,13 @@
       },
       {
         "id": "FR-M1-07.no-hardcode",
-        "text": "Không có chữ giao diện viết cứng trong mã web",
-        "gap": "#343"
+"text": "Thêm chữ hiển thị viết cứng vào nội dung JSX, thuộc tính, trường, biến hay lời gọi nhận chữ hiển thị của mã web thì lint đỏ; câu từ hai từ trở lên (trừ CSS, danh sách mã, phép so) và chuỗi có dấu tiếng Việt thì đỏ ở mọi vị trí",
+"tests": [{ "file": "scripts/hardcoded-text.test.js", "title": "W10-1: mọi giá trị mà nội dung JSX có thể trả về đều bị xét, báo đúng chỗ và đúng một lần" },
+{ "file": "scripts/hardcoded-text.test.js", "title": "W10-2: thuộc tính, trường, biến và lời gọi nhận chữ hiển thị đều bị xét" },
+{ "file": "scripts/hardcoded-text.test.js", "title": "W10-3: chuỗi có dấu tiếng Việt bị báo ở bất kỳ vị trí nào" },
+{ "file": "scripts/hardcoded-text.test.js", "title": "W10-4: chữ từ tệp ngôn ngữ và giá trị kỹ thuật không bị báo" },
+{ "file": "scripts/hardcoded-text.test.js", "title": "W10-5: mọi tên nơi nhận chữ đang dùng trong mã web đều được nhận ra" },
+{ "file": "scripts/hardcoded-text.test.js", "title": "W10-6: cấu hình thật bật luật cho mọi tệp giao diện, chỉ miễn dữ liệu dựng và ca kiểm" },{"file": "scripts/hardcoded-text.test.js", "title": "W10-7: câu nhiều từ bị báo ở mọi vị trí, trừ các ngữ cảnh kỹ thuật"},{"file": "scripts/hardcoded-text.test.js", "title": "W10-8: cùng một chuỗi ở hai vị trí thì chỉ báo vị trí hiển thị, đúng tọa độ"},{"file": "scripts/hardcoded-text.test.js", "title": "W10-9: mọi thuộc tính nhận danh sách mã đều được miễn"},{"file": "scripts/hardcoded-text.test.js", "title": "W10-10: mọi dạng giá trị CSS và mọi tên trường CSS nhận nhiều từ đều được miễn"},{"file": "scripts/hardcoded-text.test.js", "title": "W10-11: từng vế của các biểu thức nhận ra tên, mã và câu đều có tác dụng"}]
       }
     ]
   },

@@ -62,7 +62,7 @@ function textOrNull(value: string): string | null {
 function coordinateOf(text: string): number | null {
   const parsed = parseCoordinate(text);
   if (!parsed.ok) {
-    throw new Error('Invalid coordinate');
+    throw new Error('INVALID_COORDINATE');
   }
   return parsed.value;
 }

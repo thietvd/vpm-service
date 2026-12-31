@@ -136,7 +136,7 @@ export function buildEquipmentCreate(draft: EquipmentDraft): CreateEquipmentInpu
   const { equipment_type } = draft.codes;
   const { customer_id, station_id } = draft.refs;
   if (equipment_type === null || customer_id === null || station_id === null) {
-    throw new Error('Missing required field');
+    throw new Error('MISSING_REQUIRED_FIELD');
   }
   return {
     ...recordOf(EQUIPMENT_TEXT_FIELDS, (field) => textOrNull(draft.text[field])),

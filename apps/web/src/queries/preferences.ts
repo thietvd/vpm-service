@@ -28,7 +28,7 @@ export type ListPreferenceState = {
 };
 
 export class PreferencesNotReadyError extends Error {
-  constructor(message = 'Preferences are not ready for writing') {
+  constructor(message = 'PREFERENCES_NOT_READY') {
     super(message);
     this.name = 'PreferencesNotReadyError';
   }
@@ -303,7 +303,7 @@ export function useListPreferences({
       }
       const cached = liveState.data;
       if (!acquireScreenLock(lockKey)) {
-        throw new PreferencesNotReadyError('A preference save is already in progress');
+        throw new PreferencesNotReadyError('PREFERENCE_SAVE_IN_PROGRESS');
       }
 
       try {
@@ -327,14 +327,14 @@ export function useListPreferences({
         });
 
         if (getScopeGeneration() !== capturedScopeGen) {
-          throw new PreferencesNotReadyError('Session scope changed during preference save');
+          throw new PreferencesNotReadyError('SESSION_SCOPE_CHANGED');
         }
 
         // Cancel any competing in-flight GET for this screen before committing PUT result.
         await queryClient.cancelQueries({ queryKey });
 
         if (getScopeGeneration() !== capturedScopeGen) {
-          throw new PreferencesNotReadyError('Session scope changed during preference save');
+          throw new PreferencesNotReadyError('SESSION_SCOPE_CHANGED');
         }
 
         queryClient.setQueryData<UserPreferenceDto>(queryKey, saved);
@@ -345,7 +345,7 @@ export function useListPreferences({
           throw err;
         }
         if (getScopeGeneration() !== capturedScopeGen) {
-          throw new PreferencesNotReadyError('Session scope changed during preference save');
+          throw new PreferencesNotReadyError('SESSION_SCOPE_CHANGED');
         }
         throw err;
       } finally {

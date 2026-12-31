@@ -44,7 +44,7 @@ export function useEquipmentLookup(
     isReadyNow,
     queryFn: (signal) => {
       if (query === null) {
-        throw new Error('Invalid lookup query');
+        throw new Error('INVALID_LOOKUP_QUERY');
       }
       return lookupEquipment(http, query, signal);
     },

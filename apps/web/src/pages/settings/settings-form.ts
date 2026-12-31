@@ -42,7 +42,7 @@ export function getSettingBounds(key: NumericSettingKey): { min: number; max: nu
   const min = schema.minValue;
   const max = schema.maxValue;
   if (min === null || max === null) {
-    throw new Error('Missing numeric bounds in SYSTEM_SETTINGS schema');
+    throw new Error('SYSTEM_SETTINGS_BOUNDS_MISSING');
   }
   return { min, max };
 }

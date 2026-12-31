@@ -1,6 +1,7 @@
 import eslint from '@eslint/js';
 import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
+import noHardcodedText from './scripts/no-hardcoded-text.js';
 
 const MOCK_DYNAMIC_IMPORT_SELECTOR = {
   selector: 'ImportExpression[source.value=/(^|\\/)mock(\\/|$)/]',
@@ -11,31 +12,6 @@ const DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR = {
   selector: "ImportExpression[source.value='@vpm/api-client/demo']",
   message: 'Chỉ mã trong apps/web/src/mock/ được nhập động @vpm/api-client/demo (W4).',
 };
-
-const HARDCODED_UI_TEXT_SELECTORS = [
-  {
-    selector: 'JSXText[value=/\\p{L}/u]',
-    message: 'Không viết cứng chữ hiển thị trong JSX; dùng tệp ngôn ngữ i18n (W10).',
-  },
-  {
-    selector: 'JSXElement > JSXExpressionContainer > Literal[value=/\\p{L}/u]',
-    message: 'Không viết cứng chữ hiển thị trong biểu thức JSX; dùng tệp ngôn ngữ i18n (W10).',
-  },
-  {
-    selector: 'JSXFragment > JSXExpressionContainer > Literal[value=/\\p{L}/u]',
-    message: 'Không viết cứng chữ hiển thị trong biểu thức JSX; dùng tệp ngôn ngữ i18n (W10).',
-  },
-  {
-    selector:
-      'JSXAttribute[name.name=/^(label|placeholder|title|aria-label|description)$/] > Literal[value=/\\p{L}/u]',
-    message: 'Không viết cứng thuộc tính chữ hiển thị; dùng tệp ngôn ngữ i18n (W10).',
-  },
-  {
-    selector:
-      'JSXAttribute[name.name=/^(label|placeholder|title|aria-label|description)$/] > JSXExpressionContainer > Literal[value=/\\p{L}/u]',
-    message: 'Không viết cứng thuộc tính chữ hiển thị; dùng tệp ngôn ngữ i18n (W10).',
-  },
-];
 
 export default [
   {
@@ -104,37 +80,20 @@ export default [
     },
   },
   {
-    files: ['apps/web/src/**/*.tsx'],
-    ignores: [
-      'apps/web/src/mock/**',
-      'apps/web/src/**/*.test.tsx',
-      'apps/web/src/main.tsx',
-      'apps/web/src/demo-bridge.tsx',
-    ],
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        MOCK_DYNAMIC_IMPORT_SELECTOR,
-        DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR,
-        ...HARDCODED_UI_TEXT_SELECTORS,
-      ],
-    },
-  },
-  {
     files: ['apps/web/src/main.tsx', 'apps/web/src/demo-bridge.tsx'],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR,
-        ...HARDCODED_UI_TEXT_SELECTORS,
-      ],
+      'no-restricted-syntax': ['error', DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR],
     },
   },
   {
-    files: ['apps/web/src/mock/**/*.tsx'],
-    ignores: ['apps/web/src/**/*.test.tsx'],
-    rules: {
-      'no-restricted-syntax': ['error', ...HARDCODED_UI_TEXT_SELECTORS],
-    },
+    // Chữ giao diện viết cứng. `mock/db`, `mock/handlers` là dữ liệu dựng và máy chủ giả, không phải giao diện.
+    files: ['apps/web/src/**/*.{ts,tsx}'],
+    ignores: [
+      'apps/web/src/mock/db/**',
+      'apps/web/src/mock/handlers/**',
+      'apps/web/src/**/*.test.{ts,tsx}',
+    ],
+    plugins: { vpm: { rules: { 'no-hardcoded-text': noHardcodedText } } },
+    rules: { 'vpm/no-hardcoded-text': 'error' },
   },
 ];
