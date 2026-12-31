@@ -13,6 +13,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --coverage --coverage.include=\"src/**/*.ts\" --coverage.reporter=text"
   }
 }
