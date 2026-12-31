@@ -166,10 +166,11 @@ Thứ tự, hỏng ở đâu thì dừng và thoát 1 ở đó:
   - "Nâng cấp" bước 2: lệnh `git diff` so thêm `:(top)apps/api/src/db/app-grants.ts` và `:(top)apps/api/src/cli/migrate.ts`. Bản mới chỉ đổi danh sách quyền cũng phải đi bước 3B.
   - "Nâng cấp" bước 2: đọc `deploy/compose.yaml` của bản đang chạy và bản mới, không đọc được thì dừng. Bản mới có dịch vụ `migrate` mà bản đang chạy chưa có thì chỉ dẫn tới mục "Máy đã cài trước khi có `vpm_app`", không dẫn tới 3A hay 3B, dù cấu trúc CSDL không đổi.
   - "Nâng cấp" bước 3B: `run --rm migrate` trước khi chạy `api`.
-  - "Quay lại bản trước" (cấu trúc đã đổi), "Phục hồi vì sự cố" bước 3, "Dựng lại trên máy mới" bước 4: chèn khối dưới đây ngay trước `up … api`. Khối đọc thẳng `deploy/compose.yaml` của bản vừa `checkout`, cùng căn cứ với bước 2 của "Nâng cấp" (dòng đúng `  migrate:`), không dựa vào đầu ra của lệnh `docker` nào. Bản trước task này không có dịch vụ `migrate` thì khối tự bỏ qua, `api` bản đó tự migrate như cũ. Chỉ bỏ qua khi tệp có đủ bốn dòng `  postgres:`, `  api:`, `  worker:`, `  web:`; không đọc được tệp, hoặc tệp thiếu một dòng, thì dừng.
+  - "Quay lại bản trước" (cấu trúc đã đổi), "Phục hồi vì sự cố" bước 3, "Dựng lại trên máy mới" bước 4: chèn khối dưới đây ngay trước `up … api`. Khối chỉ tin nội dung trong commit: `deploy/compose.yaml` trên đĩa khác `HEAD`, kể cả đã `git add`, hoặc Git báo lỗi thì dừng, vì Compose chạy theo tệp trên đĩa; nội dung để xét lấy bằng `git show HEAD:deploy/compose.yaml`, lỗi thì dừng. Cùng căn cứ với bước 2 của "Nâng cấp" (dòng đúng `  migrate:`), không dựa vào đầu ra của lệnh `docker` nào. Bản trước task này không có dịch vụ `migrate` thì khối tự bỏ qua, `api` bản đó tự migrate như cũ. Chỉ bỏ qua khi tệp có đủ bốn dòng `  postgres:`, `  api:`, `  worker:`, `  web:`; thiếu một dòng thì dừng.
 
     ```bash
-    { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
+    git diff --quiet HEAD -- deploy/compose.yaml &&
+    { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
       case $RUN_COMPOSE in
         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
         *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;

@@ -280,7 +280,8 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
-     { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
+     git diff --quiet HEAD -- deploy/compose.yaml &&
+     { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
          *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
@@ -289,7 +290,12 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
      docker compose up -d --no-build --wait api
    ```
 
-   Khối đọc `deploy/compose.yaml` của đúng bản vừa mở. Tệp có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này mà có đủ bốn dịch vụ kia, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Khối dừng ở đó mà không có dòng lỗi nào là tệp thiếu dịch vụ, tức không còn đúng như trong Git: chưa chạy `api`, xem `git status`, trả tệp về đúng bản rồi chạy lại khối. Hai mục dưới dùng cùng cách.
+   Khối chỉ đi tiếp khi `deploy/compose.yaml` trên máy đúng y như trong bản vừa mở, rồi đọc nội dung tệp từ chính bản đó. Tệp có dịch vụ `migrate` thì khối chạy lệnh đó để cấp lại quyền cho `vpm_app`. Bản cũ hơn, chưa có dịch vụ này mà có đủ bốn dịch vụ kia, thì khối bỏ qua và `api` tự đổi cấu trúc CSDL. Hai mục dưới dùng cùng cách.
+
+   Khối dừng ở đó mà không có dòng lỗi nào thì `api` chưa chạy. Xem `git diff HEAD -- deploy/compose.yaml`:
+
+   - Có in ra: tệp trên máy đã bị sửa. Chép phần sửa ra chỗ khác nếu còn cần, trả tệp về đúng bản bằng `git restore --source=HEAD --staged --worktree deploy/compose.yaml`, rồi chạy lại khối.
+   - Không in gì: bản đó thiếu dịch vụ. Dừng, hỏi người phụ trách.
 
 3. **Làm mục "Kiểm tài khoản trước khi mở `web`".** Đã mở `web` ở bản mới thì luôn phải làm, dù mã thoát là 0 hay 3. Chưa mở `web` ở bản mới cũng chỉ được bỏ qua khi đủ cả ba điều ở đầu mục "Kiểm tài khoản trước khi mở `web`"; bỏ qua được mà script báo không còn quản trị nào thì vẫn làm bước 1 của mục đó.
 
@@ -361,7 +367,8 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
    : "${OLD:?}" "${OLD_VERSION:?}" &&
      git checkout "$OLD" &&
      export VPM_VERSION="$OLD_VERSION" &&
-     { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
+     git diff --quiet HEAD -- deploy/compose.yaml &&
+     { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
          *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
@@ -566,7 +573,8 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      VPM_VERSION=$(git rev-parse --short HEAD) &&
      export VPM_VERSION &&
      docker compose build &&
-     { RUN_COMPOSE=$'\n'$(cat deploy/compose.yaml)$'\n' &&
+     git diff --quiet HEAD -- deploy/compose.yaml &&
+     { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
          *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
