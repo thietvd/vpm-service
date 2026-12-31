@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { IconUsers } from '@tabler/icons-react';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
+import { lateCall, settleLate } from '../../test/helpers/late-response';
 import { makeEmail } from '../../test/helpers/mailbox';
 import { http } from '../api/http';
 import i18n from '../i18n';
@@ -379,6 +380,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
           csrf_token: 'stale-csrf',
         });
       }),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     const requestSpy = vi.spyOn(http, 'request');
@@ -388,10 +390,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await lateMeStarted.promise;
-    const lateMeIndex = requestSpy.mock.calls.findIndex(
-      ([method, path]) => method === 'GET' && path === '/me',
-    );
-    const lateMePromise = requestSpy.mock.results[lateMeIndex]?.value as Promise<unknown>;
+    const lateMe = lateCall(requestSpy, 'GET', '/me');
 
     // User clicks logout before the visibilitychange /me resolves
     const logoutBtn = screen.getByRole('button', { name: 'Đăng xuất' });
@@ -404,10 +403,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     });
 
     // Now the late 200 /me arrives — it MUST NOT log the user back in!
-    await act(async () => {
-      releaseLateMe();
-      await lateMePromise.catch(() => undefined);
-    });
+    await settleLate(releaseLateMe, lateMe, () => http.request('GET', '/__sentinel'));
     expect(router.state.location.pathname).toBe('/dang-nhap');
     expect(navEntries.map((entry) => entry.url)).toEqual(['/dang-nhap']);
 
@@ -448,15 +444,13 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
           { status: 401 },
         );
       }),
+      mswHttp.get('*/api/v1/__sentinel', () => HttpResponse.json({ ok: true })),
     );
 
     const requestSpy = vi.spyOn(http, 'request');
     const { router, navEntries, unsubscribe } = renderWithRealRouter('/');
     await bootMeStarted.promise;
-    const bootMeIndex = requestSpy.mock.calls.findIndex(
-      ([method, path]) => method === 'GET' && path === '/me',
-    );
-    const bootMePromise = requestSpy.mock.results[bootMeIndex]?.value as Promise<unknown>;
+    const lateBootMe = lateCall(requestSpy, 'GET', '/me');
 
     // Before boot /me resolves, another tab broadcasts logout -> second /me returns 401 immediately
     const otherTab = new BroadcastChannel('vpm-session');
@@ -470,10 +464,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     });
 
     // Now boot /me finally resolves 200 out-of-order — MUST NOT overwrite anonymous state!
-    await act(async () => {
-      releaseBootMe();
-      await bootMePromise.catch(() => undefined);
-    });
+    await settleLate(releaseBootMe, lateBootMe, () => http.request('GET', '/__sentinel'));
     expect(router.state.location.pathname).toBe('/dang-nhap');
     expect(navEntries.map((entry) => entry.url)).toEqual(['/dang-nhap']);
 
@@ -1430,10 +1421,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await oldProbeStarted.promise;
-    const oldProbeIndex = requestSpy.mock.calls.findIndex(
-      ([method, path]) => method === 'GET' && path === '/me',
-    );
-    const oldProbePromise = requestSpy.mock.results[oldProbeIndex]?.value as Promise<unknown>;
+    const lateProbe = lateCall(requestSpy, 'GET', '/me');
 
     // Call refreshSession() while old probe is still in flight -> must NOT reuse old probe
     let refreshed: MeDto | null = null;
@@ -1447,11 +1435,11 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     );
 
     // Release old stale probe -> must NOT overwrite fresh permissions!
-    await act(async () => {
-      oldProbeGate.resolve();
-      await oldProbePromise.catch(() => undefined);
-      await http.request('GET', '/__sentinel');
-    });
+    await settleLate(
+      () => oldProbeGate.resolve(),
+      lateProbe,
+      () => http.request('GET', '/__sentinel'),
+    );
     expect(screen.getByTestId('perms').textContent).toBe('customer.view,user.manage');
 
     // Server 500 on refreshSession rejects for the calling screen without wiping authenticated state
@@ -1515,9 +1503,11 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       status: 403,
       code: 'CSRF_INVALID',
     });
-    await act(async () => {
-      await http.request('GET', '/__sentinel');
-    });
+    await settleLate(
+      () => {},
+      null,
+      () => http.request('GET', '/__sentinel'),
+    );
     expect(meCalls).toBe(1);
 
     // Two concurrent 403 FORBIDDEN requests trigger only ONE coalesced GET /me
@@ -1529,15 +1519,12 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     expect(resA.status).toBe('rejected');
     expect(resB.status).toBe('rejected');
     await meStarted.promise;
-    const meIndex = requestSpy.mock.calls.findIndex(
-      ([method, path]) => method === 'GET' && path === '/me',
+    const lateMe = lateCall(requestSpy, 'GET', '/me');
+    await settleLate(
+      () => meGate.resolve(),
+      lateMe,
+      () => http.request('GET', '/__sentinel'),
     );
-    const mePromise = requestSpy.mock.results[meIndex]?.value as Promise<unknown>;
-    await act(async () => {
-      meGate.resolve();
-      await mePromise;
-      await http.request('GET', '/__sentinel');
-    });
     expect(meCalls).toBe(2);
   });
 
@@ -1694,9 +1681,11 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     });
     await headersSent.promise;
     // Wait until a sentinel request through the same http completes while body is still pending — MUST NOT prematurely redirect with ?next=
-    await act(async () => {
-      await http.request('GET', '/__sentinel');
-    });
+    await settleLate(
+      () => {},
+      null,
+      () => http.request('GET', '/__sentinel'),
+    );
     expect(navEntries.length).toBe(0);
 
     bodyGate.resolve();
@@ -1755,10 +1744,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await oldProbeStarted.promise;
-    const oldProbeIndex = requestSpy.mock.calls.findIndex(
-      ([method, path]) => method === 'GET' && path === '/me',
-    );
-    const oldProbePromise = requestSpy.mock.results[oldProbeIndex]?.value as Promise<unknown>;
+    const lateProbe = lateCall(requestSpy, 'GET', '/me');
 
     // Trigger 403 PASSWORD_CHANGE_REQUIRED while old probe is in flight
     await expect(http.request('POST', '/write-pcr', { body: {} })).rejects.toMatchObject({
@@ -1772,11 +1758,11 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     expect(meCalls).toBe(3);
 
     // Release stale old probe (returns must_change_password=false) -> MUST NOT unlock screen!
-    await act(async () => {
-      oldProbeGate.resolve();
-      await oldProbePromise.catch(() => undefined);
-      await http.request('GET', '/__sentinel');
-    });
+    await settleLate(
+      () => oldProbeGate.resolve(),
+      lateProbe,
+      () => http.request('GET', '/__sentinel'),
+    );
     expect(screen.queryByTestId('header-user-name')).toBeNull();
     expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
 
@@ -1963,14 +1949,12 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       code: 'FORBIDDEN',
     });
     await waitFor(() => expect(meCalls).toBe(2));
-    const secondMeIndex = requestSpy.mock.calls.findIndex(
-      ([method, path]) => method === 'GET' && path === '/me',
+    const secondMe = lateCall(requestSpy, 'GET', '/me');
+    await settleLate(
+      () => {},
+      secondMe,
+      () => http.request('GET', '/__sentinel'),
     );
-    const secondMePromise = requestSpy.mock.results[secondMeIndex]?.value as Promise<unknown>;
-    await act(async () => {
-      await secondMePromise;
-      await http.request('GET', '/__sentinel');
-    });
     expect(writeCalls).toBe(1);
     expect(meCalls).toBe(2);
 
