@@ -153,7 +153,7 @@ Thêm **một job mới** `do-phu` vào cuối `.github/workflows/ci.yml`, chạ
 | Khi nào chạy | `if: github.event_name == 'push' && github.ref == 'refs/heads/dev'`. PR và `main` không chạy |
 | Phụ thuộc | Không có `needs`. Không job nào `needs` nó, nên `check`, `web` không đổi |
 | `matrix` | `area: [api, web]`, `fail-fast: false`, tên `do-phu (api)`, `do-phu (web)` |
-| Máy, giới hạn | `ubuntu-latest`; job `timeout-minutes: 30`, riêng bước đo `timeout-minutes: 20`. Quá giờ ở bước đo thì chỉ bước đó hỏng; để giới hạn của job chạm trước thì cả job bị hủy |
+| Máy, giới hạn | `ubuntu-latest`; job `timeout-minutes: 45`, bước đo 20, các bước khác 1 đến 5, tổng các bước 33. Luôn để một bước hết giờ trước: job hết giờ thì bị hủy, và `continue-on-error` không che được, cả lượt chạy thành `cancelled` (đã thử, T07-42d) |
 | Không làm đỏ `dev` | `continue-on-error: true` ở **cả** job (hạ tầng, dịch vụ, cài gói hỏng) và bước đo (ca hỏng, quá giờ). Ca hỏng đã có `check-test`, `api-postgres` báo |
 | Dịch vụ | `postgres:17` như `api-postgres`, để tính cả ca chỉ chạy trên PostgreSQL. Phần `web` có dịch vụ này mà không dùng |
 | Bước | `checkout`, `./.github/actions/setup`, `pnpm build` như `check-test`, cùng mã băm action đang dùng; rồi bước đo |
