@@ -155,6 +155,28 @@ export function makeReviewItem(
   };
 }
 
+/** Máy, trạm, tiêu đề, giờ nhận mới của `moveReviewItem`: khác bản gốc ở mọi trường ngoài vân tay. */
+export const MOVED_EQUIPMENT: NonNullable<EmailReviewItemDto['reading']['equipment']> = {
+  id: 202,
+  serial_no: 'SN-0202',
+  terminal_no: '00900002',
+  equipment_type: 'I60XL',
+  station: { id: 2, name: 'Trạm Mới' },
+};
+
+/** Cùng thư, cùng vân tay, nhưng máy đã đổi mã và sang trạm khác, tiêu đề và giờ nhận cũng khác. */
+export const moveReviewItem = (item: EmailReviewItemDto): EmailReviewItemDto => ({
+  ...item,
+  email: {
+    ...item.email,
+    subject: `Tiêu đề đã đổi #${item.email.id}`,
+    received_at: '2026-12-21T11:45:00+07:00',
+    terminal_no: '00900002',
+    equipment: structuredClone(MOVED_EQUIPMENT),
+  },
+  reading: { ...item.reading, equipment: structuredClone(MOVED_EQUIPMENT) },
+});
+
 export function makeSummary(
   items: readonly EmailReviewItemDto[],
   overrides: Partial<EmailReviewSummaryDto> = {},

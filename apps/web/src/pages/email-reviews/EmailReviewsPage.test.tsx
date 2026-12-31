@@ -24,6 +24,7 @@ import {
   makeSummary,
   ME_ID,
   mockEmailReviewsApi,
+  moveReviewItem,
   NOT_HANDLED,
   pickFieldAnswer,
   refetchInBackground,
@@ -41,6 +42,7 @@ import {
   TEST_FIELDS,
   typeCardNote,
   waitForCards,
+  type CustomerHandler,
   type ExpectedRequest,
 } from '../../../test/helpers/email-reviews';
 import { makeEquipment } from '../../../test/helpers/equipment';
@@ -8699,31 +8701,18 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       lifecycle: 'Tạo ticket mới',
     };
     const NOTE = 'Nháp phải còn';
-    type BState = 'đang lưu' | 'xung đột';
+    type BState = 'đang lưu' | 'xung đột' | 'chưa chỉnh sửa';
     const B_STATES = ['đang lưu', 'xung đột'] as const;
 
-    /** Gửi lệnh ở thư A trên trang chi tiết, sang EM-03, đưa thẻ B vào trạng thái cần kiểm. */
-    async function openWithB(bState: BState) {
+    /** Gửi lệnh ở thư A trên trang chi tiết rồi sang EM-03. `rejectCommand`: lệnh đó nhận 403. */
+    async function openAfterCommandOnA(items: EmailReviewItemDto[], handler: CustomerHandler) {
       const command = createDeferred<never>();
-      const putB = createDeferred<never>();
-      const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
-      let nextList: (() => unknown) | null = null;
-      let nextSource: (() => unknown) | null = null;
-      let nextPut: (() => unknown) | null = null;
       const api = mockEmailReviewsApi({
-        items: [itemB],
-        handler: (req) => {
-          if (req.path === '/emails/502/source' && nextSource !== null) return nextSource();
-          if (req.method === 'PUT' && nextPut !== null) return nextPut();
+        items,
+        handler: (req, serve) => {
           if (req.path === '/emails/501') return makeQueued({ id: 501, subject: 'Thư A' });
           if (req.path === '/emails/501/reprocess') return command.promise;
-          if (req.method === 'PUT') {
-            return bState === 'đang lưu'
-              ? putB.promise
-              : Promise.reject(apiError(409, 'STALE_VERSION', { current_version: 2 }));
-          }
-          if (req.path === '/emails/reviews' && nextList !== null) return nextList();
-          return NOT_HANDLED;
+          return handler(req, serve);
         },
       });
       const page = renderEmailReviews({ initialPath: '/hop-thu/501', realMailboxRoutes: true });
@@ -8737,24 +8726,54 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'Lệnh ở A phải đã gửi',
       );
       act(() => page.router().navigate('/kiem-tra-doc-thu'));
+      const rejectCommand = async () => {
+        await act(async () => {
+          command.reject(apiError(403, 'FORBIDDEN'));
+          await Promise.resolve();
+        });
+        await settle();
+      };
+      return { ...page, api, rejectCommand };
+    }
+
+    /** Có lệnh đang chờ ở A, đưa thẻ B vào trạng thái cần kiểm. */
+    async function openWithB(bState: BState) {
+      const putB = createDeferred<never>();
+      const itemB = makeReviewItem({ id: 502, reading_hash: REVIEW_HASH_2 });
+      let nextList: (() => unknown) | null = null;
+      let nextSource: (() => unknown) | null = null;
+      let nextPut: (() => unknown) | null = null;
+      const page = await openAfterCommandOnA([itemB], (req) => {
+        if (req.path === '/emails/502/source' && nextSource !== null) return nextSource();
+        if (req.method === 'PUT' && nextPut !== null) return nextPut();
+        if (req.method === 'PUT') {
+          return bState === 'đang lưu'
+            ? putB.promise
+            : Promise.reject(apiError(409, 'STALE_VERSION', { current_version: 2 }));
+        }
+        if (req.path === '/emails/reviews' && nextList !== null) return nextList();
+        return NOT_HANDLED;
+      });
+      const { api } = page;
       await waitForCards([502]);
-      fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
-      pickFieldAnswer(502, 'tower', false);
-      typeCardNote(502, NOTE);
-      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(
-        () =>
-          cardScope(502).queryByRole('button', {
-            name: bState === 'đang lưu' ? 'Đang lưu...' : 'Tải bản mới',
-          }) !== null,
-        'Thẻ B phải vào đúng trạng thái',
-      );
+      if (bState !== 'chưa chỉnh sửa') {
+        fireEvent.click(cardScope(502).getByRole('button', { name: 'Đánh dấu đúng hết' }));
+        pickFieldAnswer(502, 'tower', false);
+        typeCardNote(502, NOTE);
+        fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+        await waitForSafe(
+          () =>
+            cardScope(502).queryByRole('button', {
+              name: bState === 'đang lưu' ? 'Đang lưu...' : 'Tải bản mới',
+            }) !== null,
+          'Thẻ B phải vào đúng trạng thái',
+        );
+      }
       await settle();
       expectShown(bState);
       const mark = api.mark();
       return {
         ...page,
-        api,
         itemB,
         putB,
         serveNextList: (reply: () => unknown) => {
@@ -8767,13 +8786,47 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           nextPut = reply;
         },
         sent: () => api.since(mark).map(({ method, path }) => `${method} ${path}`),
-        rejectCommand: async () => {
-          await act(async () => {
-            command.reject(apiError(403, 'FORBIDDEN'));
-            await Promise.resolve();
-          });
-          await settle();
+      };
+    }
+
+    const reviewedB = (version: number, reviewer = 'Người Kiểm Mẫu') =>
+      makeReviewItem({
+        id: 502,
+        reading_hash: REVIEW_HASH_2,
+        review: {
+          version,
+          stale: false,
+          correct: allCorrect(),
+          note: null,
+          reviewed_by: { id: 8, full_name: reviewer },
+          reviewed_at: '2026-12-27T12:00:00+07:00',
         },
+      });
+
+    /** Tab Đã kiểm, B ở bản 1, có lệnh đang chờ ở A. Máy chủ còn trả bản 1 cho tới khi ca đổi danh sách. */
+    async function openAtDone(replyPut: () => unknown) {
+      let replyList: () => unknown = () => ({ total: 1, items: [reviewedB(1)] });
+      const page = await openAfterCommandOnA([], (req) => {
+        if (req.method === 'PUT') return replyPut();
+        return req.path === '/emails/reviews' && req.query['status'] === 'DONE'
+          ? replyList()
+          : NOT_HANDLED;
+      });
+      await waitForSafe(() => screen.queryByTestId('review-tab-DONE') !== null, 'EM-03 phải mở');
+      fireEvent.click(screen.getByTestId('review-tab-DONE'));
+      await waitForCards([502]);
+      pickFieldAnswer(502, 'tower', false);
+      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
+      await waitForSafe(() => page.api.puts().length === 1, 'PUT phải đã gửi');
+      await settle();
+      expect(countTextOccurrences(TITLE_B)).toBe(1);
+      return {
+        ...page,
+        serveList: (reply: () => unknown) => {
+          replyList = reply;
+        },
+        doneGets: () =>
+          page.api.listGets().filter(({ query }) => query['status'] === 'DONE').length,
       };
     }
 
@@ -8782,11 +8835,12 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
     function expectDraftKept(bState: BState) {
       expectExactIdSet(cardIds(), [502], 'Thẻ B phải còn');
+      const isTouched = bState !== 'chưa chỉnh sửa';
       expectCardState(502, {
-        answers: allCorrect('tower'),
-        note: NOTE,
-        locked: true,
-        saveDisabled: true,
+        answers: isTouched ? allCorrect('tower') : allNullAnswers(),
+        note: isTouched ? NOTE : '',
+        locked: isTouched,
+        saveDisabled: isTouched,
         hasConflict: bState === 'xung đột',
       });
     }
@@ -8806,41 +8860,54 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
 
     const NEW_TITLE = 'Tiêu đề đã đổi #502';
     const NEW_RECEIVED_AT = '21/12/2026 11:45';
-    /** Cùng vân tay với B, nhưng máy đã sang trạm khác, tiêu đề và giờ nhận cũng khác. */
-    const moveB = (item: EmailReviewItemDto): EmailReviewItemDto => ({
-      ...item,
-      email: { ...item.email, subject: NEW_TITLE, received_at: '2026-12-21T11:45:00+07:00' },
-      reading: {
-        ...item.reading,
-        equipment: {
-          ...item.reading.equipment!,
-          station: { ...item.reading.equipment!.station, name: 'Trạm Mới' },
-        },
-      },
-    });
+    /** Bảy giá trị máy đọc của `moveReviewItem`, viết cứng. */
+    const MOVED_READING: typeof READING_B = {
+      ...READING_B,
+      equipment: '00900002 · SN-0202 (Trạm Mới)',
+    };
+    const STALE_TEXTS = [TITLE_B, RECEIVED_AT, '00900001', 'SN-0101', 'Trạm Mẫu'];
 
-    /** Đủ giá trị mới, không nơi nào trên màn còn giá trị cũ. */
+    function expectNoStaleText() {
+      const texts = screenTexts();
+      for (const stale of STALE_TEXTS) {
+        expectSafe(
+          texts.every((text) => !text.includes(stale)),
+          'Không được còn tiêu đề, giờ nhận, máy, trạm cũ',
+        );
+      }
+    }
+
+    /** Đủ bảy trường với giá trị mới, không nơi nào trên màn còn giá trị cũ. */
     function expectMovedShown() {
+      expectExactIdSet(cardIds(), [502], 'Thẻ B phải còn');
       const card = screen.getByTestId('review-card-502');
       expect([
         countTextOccurrences(NEW_TITLE, card),
         countTextOccurrences(NEW_RECEIVED_AT, card),
         countTextOccurrences('Nội dung thư đã ẩn', card),
       ]).toEqual([1, 1, 0]);
-      expectSafe(
-        fieldText('equipment').includes('00900001 · SN-0101 (Trạm Mới)'),
-        'Phải hiện trạm mới của máy',
-      );
-      const texts = screenTexts();
-      for (const stale of [TITLE_B, RECEIVED_AT, 'Trạm Mẫu']) {
+      for (const field of TEST_FIELDS) {
         expectSafe(
-          texts.every((text) => !text.includes(stale)),
-          'Không được còn tiêu đề, giờ nhận, trạm cũ',
+          fieldText(field).includes(MOVED_READING[field]),
+          'Cả bảy trường phải hiện giá trị mới',
         );
       }
+      expectNoStaleText();
     }
 
-    function expectWithheld(bState: BState) {
+    /** Theo dõi mọi lần màn đổi: có lúc nào hiện lại nội dung cũ không. */
+    function watchStaleText(): () => boolean {
+      let hasShown = false;
+      const observer = new MutationObserver(() => {
+        const text = document.body.textContent ?? '';
+        hasShown ||= STALE_TEXTS.some((stale) => text.includes(stale));
+      });
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+      onTestFinished(() => observer.disconnect());
+      return () => hasShown;
+    }
+
+    function expectContentWithheld() {
       const texts = screenTexts();
       for (const secret of [TITLE_B, RECEIVED_AT, ...Object.values(READING_B)]) {
         // `Trái` cũng là một phần chữ tĩnh, nên trường tháp kiểm bằng dấu gạch ở dưới.
@@ -8858,6 +8925,10 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
           'Cả bảy trường phải thay bằng dấu gạch',
         );
       }
+    }
+
+    function expectWithheld(bState: BState) {
+      expectContentWithheld();
       expectDraftKept(bState);
     }
 
@@ -8870,7 +8941,7 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         page.serveNextList(() => list.promise);
         await page.rejectCommand();
         expectWithheld(bState);
-        list.resolve({ total: 1, items: [moveB(page.itemB)] });
+        list.resolve({ total: 1, items: [moveReviewItem(page.itemB)] });
         await settle();
         expectMovedShown();
         expectDraftKept(bState);
@@ -8995,9 +9066,9 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
       },
     );
 
-    describe('B xung đột, thư gốc đã nhận 404', () => {
-      async function openDeniedSource() {
-        const page = await openWithB('xung đột');
+    describe('thư gốc của B đã nhận 404', () => {
+      async function openDeniedSource(bState: BState = 'xung đột') {
+        const page = await openWithB(bState);
         page.serveNextSource(() => Promise.reject(apiError(404, 'NOT_FOUND')));
         fireEvent.click(cardScope(502).getByRole('button', { name: 'Xem thư gốc' }));
         await waitForSafe(
@@ -9031,6 +9102,38 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         expect(page.sourceGets()).toBe(2);
       });
 
+      it.each(['xung đột', 'chưa chỉnh sửa'] as const)(
+        'B %s, mất quyền, danh sách lỗi 500 rồi tải lại được: khung hiện lỗi cũ, 0 GET; bấm thử lại thì đúng một GET',
+        async (bState) => {
+          const page = await openDeniedSource(bState);
+          page.serveNextList(() => Promise.reject(apiError(500, 'INTERNAL_ERROR')));
+          await page.rejectCommand();
+          if (bState === 'xung đột') {
+            expectWithheld(bState);
+          } else {
+            expectExactIdSet(cardIds(), [], 'Danh sách lỗi thì không còn thẻ chưa chỉnh sửa');
+          }
+          expect(page.sourceGets()).toBe(1);
+
+          // Chỉ còn nút thử lại của danh sách.
+          page.serveNextList(() => ({ total: 1, items: [page.itemB] }));
+          fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+          await waitForSafe(
+            () => cardIds().length === 1 && countTextOccurrences(TITLE_B) === 1,
+            'Thẻ B phải hiện lại',
+          );
+          await settle();
+          expectShown(bState);
+          expect(cardScope(502).queryAllByRole('button', { name: 'Thử lại' }).length).toBe(1);
+          expect([page.sourceGets(), countTextOccurrences(SOURCE_CANARY)]).toEqual([1, 0]);
+
+          fireEvent.click(cardScope(502).getByRole('button', { name: 'Thử lại' }));
+          await waitForSafe(() => countTextOccurrences(SOURCE_CANARY) === 1, 'Thư gốc phải hiện');
+          await settle();
+          expect(page.sourceGets()).toBe(2);
+        },
+      );
+
       it('người dùng tự đóng rồi mở lại: đúng một GET', async () => {
         const page = await openDeniedSource();
         fireEvent.click(cardScope(502).getByRole('button', { name: 'Ẩn thư gốc' }));
@@ -9043,51 +9146,18 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
     });
 
     it('thư vừa lưu ở tab đã kiểm, danh sách mới trả bản cũ hơn, cùng vân tay, khác trạm: hiện nội dung mới, lưu tiếp đúng phiên bản', async () => {
-      const reviewed = (version: number) =>
-        makeReviewItem({
-          id: 502,
-          reading_hash: REVIEW_HASH_2,
-          review: {
-            version,
-            stale: false,
-            correct: allCorrect(),
-            note: null,
-            reviewed_by: { id: 8, full_name: 'Người Kiểm Mẫu' },
-            reviewed_at: '2026-12-27T12:00:00+07:00',
-          },
-        });
-      let isRevoked = false;
-      const api = mockEmailReviewsApi({
-        items: [],
-        handler: (req) => {
-          if (req.method === 'PUT') {
-            return isRevoked ? Promise.reject(apiError(500, 'INTERNAL_ERROR')) : reviewed(2);
-          }
-          if (req.path !== '/emails/reviews' || req.query['status'] !== 'DONE') {
-            return NOT_HANDLED;
-          }
-          return { total: 1, items: [isRevoked ? moveB(reviewed(1)) : reviewed(1)] };
-        },
-      });
-      const { queryClient } = renderEmailReviews();
-      fireEvent.click(screen.getByTestId('review-tab-DONE'));
-      await waitForCards([502]);
-      pickFieldAnswer(502, 'tower', false);
-      fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => api.puts().length === 1, 'PUT phải đã gửi');
-      await settle();
-      expect(countTextOccurrences(TITLE_B)).toBe(1);
-      isRevoked = true;
-      act(() => evictReviews(queryClient, ME_ID));
-      await settle();
-      expectExactIdSet(cardIds(), [502], 'Thẻ B phải còn');
+      let replyPut: () => unknown = () => reviewedB(2);
+      const page = await openAtDone(() => replyPut());
+      page.serveList(() => ({ total: 1, items: [moveReviewItem(reviewedB(1))] }));
+      await page.rejectCommand();
       expectMovedShown();
 
+      replyPut = () => Promise.reject(apiError(500, 'INTERNAL_ERROR'));
       pickFieldAnswer(502, 'contact', false);
       fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
-      await waitForSafe(() => api.puts().length === 2, 'PUT thứ hai phải đã gửi');
+      await waitForSafe(() => page.api.puts().length === 2, 'PUT thứ hai phải đã gửi');
       expectSafeEqual(
-        api.puts()[1]!.body,
+        page.api.puts()[1]!.body,
         {
           reading_hash: REVIEW_HASH_2,
           base_version: 2,
@@ -9097,50 +9167,110 @@ describe('EmailReviewsPage (EM-03)', SLOW, () => {
         'PUT phải dựa trên bản vừa lưu',
       );
       await settle();
+      expectMovedShown();
     });
 
-    it.each(['còn chờ', 'lỗi 500', 'không có thư đó'] as const)(
-      'thư vừa lưu ở tab đã kiểm, danh sách mới %s: bản vừa lưu không hiện ra',
-      async (reply) => {
-        const reviewed = (version: number) =>
-          makeReviewItem({
-            id: 502,
-            reading_hash: REVIEW_HASH_2,
-            review: {
-              version,
-              stale: false,
-              correct: allCorrect(),
-              note: null,
-              reviewed_by: { id: 8, full_name: 'Người Kiểm Mẫu' },
-              reviewed_at: '2026-12-27T12:00:00+07:00',
-            },
-          });
-        let isRevoked = false;
-        const api = mockEmailReviewsApi({
-          items: [],
-          handler: (req) => {
-            if (req.method === 'PUT') return reviewed(2);
-            if (req.path !== '/emails/reviews' || req.query['status'] !== 'DONE') {
-              return NOT_HANDLED;
-            }
-            // Máy chủ còn trả bản 1 sau khi lưu bản 2, nên màn đang dùng bản vừa lưu.
-            if (!isRevoked) return { total: 1, items: [reviewed(1)] };
-            if (reply === 'còn chờ') return new Promise(() => undefined);
-            if (reply === 'lỗi 500') return Promise.reject(apiError(500, 'INTERNAL_ERROR'));
-            return { total: 0, items: [] };
-          },
+    describe('PUT của B về muộn, sau khi mất quyền và danh sách mới đã về', () => {
+      /** B đang lưu → A nhận 403 → danh sách mới → PUT thành công với nội dung cũ, GET kế tiếp còn treo. */
+      async function finishLate(reloaded: EmailReviewItemDto, expectReloaded: () => void) {
+        const put = createDeferred<EmailReviewItemDto>();
+        const page = await openAtDone(() => put.promise);
+        page.serveList(() => ({ total: 1, items: [reloaded] }));
+        await page.rejectCommand();
+        const hasShownStale = watchStaleText();
+        expectReloaded();
+        expect(page.doneGets()).toBe(2);
+        const list = createDeferred<unknown>();
+        page.serveList(() => list.promise);
+        await act(async () => {
+          put.resolve(reviewedB(2, 'Người Lưu Mẫu'));
+          await Promise.resolve();
         });
-        const { queryClient } = renderEmailReviews();
-        fireEvent.click(screen.getByTestId('review-tab-DONE'));
-        await waitForCards([502]);
-        pickFieldAnswer(502, 'tower', false);
-        fireEvent.click(cardScope(502).getByRole('button', { name: 'Lưu' }));
-        await waitForSafe(() => api.puts().length === 1, 'PUT phải đã gửi');
         await settle();
-        expect(countTextOccurrences(TITLE_B)).toBe(1);
-        isRevoked = true;
-        act(() => evictReviews(queryClient, ME_ID));
+        expect(page.doneGets()).toBe(3);
+        return { ...page, list, hasShownStale };
+      }
+
+      it('danh sách xác nhận cùng vân tay, khác trạm: luôn hiện trạm mới, phần kiểm là bản vừa lưu, cả khi GET kế tiếp lỗi 500', async () => {
+        const page = await finishLate(moveReviewItem(reviewedB(1)), expectMovedShown);
+        const expectSavedShown = () => {
+          expectMovedShown();
+          expect([
+            countTextOccurrences('Đã kiểm bởi Người Lưu Mẫu'),
+            countTextOccurrences('Đã kiểm bởi Người Kiểm Mẫu'),
+          ]).toEqual([1, 0]);
+          expectCardState(502, {
+            answers: allCorrect(),
+            note: '',
+            locked: false,
+            saveDisabled: true,
+            hasConflict: false,
+          });
+        };
+        expectSavedShown();
+        await act(async () => {
+          page.list.reject(apiError(500, 'INTERNAL_ERROR'));
+          await Promise.resolve();
+        });
         await settle();
+        expectSafe(
+          screen.queryAllByRole('button', { name: 'Thử lại' }).length === 1,
+          'GET kế tiếp phải báo lỗi',
+        );
+        expectSavedShown();
+        expect(page.hasShownStale()).toBe(false);
+      });
+
+      it('danh sách xác nhận khác vân tay: không hiện nội dung cũ, có danh sách mới hơn thì hiện bản mới', async () => {
+        const changed = (version: number) => ({
+          ...moveReviewItem(reviewedB(version, version === 2 ? 'Người Lưu Mẫu' : undefined)),
+          reading_hash: REVIEW_HASH_3,
+        });
+        const page = await finishLate(changed(1), expectContentWithheld);
+        expectExactIdSet(cardIds(), [], 'Chưa có bản nào được xác nhận thì chưa có thẻ');
+        expectNoStaleText();
+        page.list.resolve({ total: 1, items: [changed(2)] });
+        await settle();
+        expectMovedShown();
+        expect(countTextOccurrences('Đã kiểm bởi Người Lưu Mẫu')).toBe(1);
+        expect(page.hasShownStale()).toBe(false);
+      });
+    });
+
+    it('B vừa lưu rồi có nháp mới, mất quyền, danh sách trả bản cũ hơn khác vân tay: thẻ còn, bị che, nháp còn; bỏ nháp thì mới đổi được thẻ', async () => {
+      const page = await openAtDone(() => reviewedB(2));
+      pickFieldAnswer(502, 'contact', false);
+      const reloaded = { ...moveReviewItem(reviewedB(1)), reading_hash: REVIEW_HASH_3 };
+      page.serveList(() => ({ total: 1, items: [reloaded] }));
+      await page.rejectCommand();
+      expectContentWithheld();
+      expectExactIdSet(cardIds(), [502], 'Nháp còn thì thẻ phải còn');
+      expectCardState(502, {
+        answers: allCorrect('contact'),
+        note: '',
+        locked: false,
+        saveDisabled: false,
+        hasConflict: false,
+      });
+
+      fireEvent.click(screen.getByTestId('review-tab-TODO'));
+      await waitForSafe(() => screen.queryByRole('dialog') !== null, 'Còn nháp thì phải hỏi');
+      expectExactIdSet(cardIds(), [502], 'Hộp hỏi nói về đúng thẻ đang thấy');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Bỏ' }));
+      await waitForSafe(() => cardIds().length === 0, 'Bỏ nháp thì sang thẻ kia');
+      expectNoStaleText();
+    });
+
+    it.each([
+      { label: 'còn chờ', reply: () => new Promise(() => undefined) },
+      { label: 'lỗi 500', reply: () => Promise.reject(apiError(500, 'INTERNAL_ERROR')) },
+      { label: 'không có thư đó', reply: () => ({ total: 0, items: [] }) },
+    ])(
+      'thư vừa lưu ở tab đã kiểm, danh sách mới $label: bản vừa lưu không hiện ra',
+      async ({ reply }) => {
+        const page = await openAtDone(() => reviewedB(2));
+        page.serveList(reply);
+        await page.rejectCommand();
         expectExactIdSet(cardIds(), [], 'Không còn thẻ nào');
         expectNoSensitiveTextOnScreen();
       },

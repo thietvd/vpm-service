@@ -59,10 +59,12 @@ import {
   type ReviewListPage,
 } from '../../queries/email-reviews';
 import { currentMarkSeq, subscribeMailHidden } from '../../queries/mail-marks';
+import { mailboxKeys } from '../../queries/mailbox';
 import { subscribeReviewsEvicted } from '../../queries/review-cache';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
+import { useKeepDenial } from '../users/useDeniedQuery';
 import { useSettledQuery } from '../users/useSettledQuery';
 import {
   reviewDraftFrom,
@@ -283,6 +285,15 @@ interface EmailReviewsBodyProps {
   state: ReviewState;
   stateRef: MutableRefObject<ReviewState>;
   dispatch: Dispatch<ReviewEvent>;
+}
+
+/**
+ * Nhớ thư gốc đang mở từng bị từ chối, chừng nào người dùng chưa đóng nó. Nằm ngoài `ListStates` vì thẻ
+ * bị che, bị gỡ hoặc bị dựng lại khi danh sách lỗi hay trống.
+ */
+function SourceDenialKeeper({ userId, emailId }: { userId: number | null; emailId: number }) {
+  useKeepDenial(mailboxKeys.source(userId, emailId));
+  return null;
 }
 
 /** Mounted only when not denied, so unmounting detaches both queries cleanly (gcTime: 0). */
@@ -669,6 +680,9 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
 
   return (
     <Stack gap="lg">
+      {Object.keys(state.openSource).map((id) => (
+        <SourceDenialKeeper key={id} userId={userId} emailId={Number(id)} />
+      ))}
       <Stack gap={4} style={{ minWidth: 0 }}>
         <Title order={1}>{t('mailbox:reviews.title')}</Title>
         <Text size="sm" c={tokens.colors.muted}>
@@ -797,9 +811,10 @@ function EmailReviewsBody({ userId, state, stateRef, dispatch }: EmailReviewsBod
                     missingFields={missingFields}
                     isSourceOpen={state.openSource[id] === true}
                     isReadingWithheld={isReadingWithheld(state, id)}
-                    isKnownNow={() =>
-                      stateRef.current.known === null || stateRef.current.known[id] !== undefined
-                    }
+                    isKnownNow={() => {
+                      const { isRevoked, known } = stateRef.current;
+                      return !isRevoked && (known === null || known[id] !== undefined);
+                    }}
                     cardRef={(el) => {
                       if (el === null) {
                         cardRefs.current.delete(id);
