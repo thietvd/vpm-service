@@ -309,12 +309,19 @@ describe('M3 Equipment module fields and tree (#376, e2e)', { timeout: 20_000 },
     const greatA1 = await insertModule(machineId, 'GREAT-A1', grandA1);
     const otherRoot = await insertModule(otherId, 'OTHER-ROOT');
     const otherChild = await insertModule(otherId, 'OTHER-CHILD', otherRoot);
-    // Ghi lại các nút đầu để thứ tự vật lý trong bảng khác thứ tự id.
-    for (const id of [rootA, childA1, grandA1]) {
-      await testApp.db
-        .update(equipmentModules)
-        .set({ description: 'Touched' })
-        .where(eq(equipmentModules.id, id));
+    // Dời nút đầu mỗi tầng sang cha khác rồi trả về. Cột parent_id có chỉ mục nên cả bảng lẫn chỉ mục
+    // đều ghi dòng mới: không sắp theo id thì các nút này ra sau anh em của chúng.
+    for (const [id, otherParent, ownParent] of [
+      [rootA, rootB, null],
+      [childA1, rootB, rootA],
+      [grandA1, childB1, childA1],
+    ] as const) {
+      for (const parentId of [otherParent, ownParent]) {
+        await testApp.db
+          .update(equipmentModules)
+          .set({ parent_id: parentId })
+          .where(eq(equipmentModules.id, id));
+      }
     }
 
     const node = (
