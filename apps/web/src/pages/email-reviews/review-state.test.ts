@@ -2619,18 +2619,28 @@ describe('một nguồn nội dung duy nhất: bản máy chủ ở lần tải 
       JSON.stringify({ ...a, review: null }) === JSON.stringify({ ...b, review: null });
 
     let checked = 0;
+    // Đường đi chỉ gồm tên bước, không có nội dung thư.
+    const broken = {
+      'còn nháp mà không có đúng một thẻ': [] as string[],
+      'hai thẻ của một thư': [] as string[],
+      'vừa mất quyền mà không che': [] as string[],
+      'không hiện bản vừa xác nhận': [] as string[],
+    };
+    const must = (isOk: boolean, rule: keyof typeof broken, path: string) => {
+      if (!isOk && broken[rule].length < 3) broken[rule].push(path);
+    };
     const check = ({ state, items, confirmed, isRevoked }: Run, path: string) => {
       checked += 1;
       const cards = visibleReviewCards(state, items);
       const hasDraft = state.entries[ID] !== undefined;
       if (hasDraft && items.length > 0 && state.hidden[ID] === undefined) {
-        expectSafe(cards.length === 1, `${path}: còn nháp thì phải có đúng một thẻ`);
+        must(cards.length === 1, 'còn nháp mà không có đúng một thẻ', path);
       }
-      expectSafe(cards.length <= 1, `${path}: không được có hai thẻ của một thư`);
+      must(cards.length <= 1, 'hai thẻ của một thư', path);
       if (cards.length === 0 || isReadingWithheld(state, ID)) return;
-      expectSafe(!isRevoked, `${path}: vừa mất quyền thì phải che`);
+      must(!isRevoked, 'vừa mất quyền mà không che', path);
       if (confirmed !== null) {
-        expectSafe(isReviewless(cards[0]!, confirmed), `${path}: phải hiện bản vừa xác nhận`);
+        must(isReviewless(cards[0]!, confirmed), 'không hiện bản vừa xác nhận', path);
       }
     };
     const walk = (run: Run, path: string, depth: number) => {
@@ -2656,6 +2666,12 @@ describe('một nguồn nội dung duy nhất: bản máy chủ ở lần tải 
     for (const [name, state] of Object.entries(starts)) {
       walk({ state, items: [first], confirmed: first, isRevoked: false, loads: 0 }, name, 4);
     }
+    expect(broken).toEqual({
+      'còn nháp mà không có đúng một thẻ': [],
+      'hai thẻ của một thư': [],
+      'vừa mất quyền mà không che': [],
+      'không hiện bản vừa xác nhận': [],
+    });
     expect(checked).toBeGreaterThan(10_000);
   });
 });
