@@ -397,7 +397,7 @@ jobs:
         id: coverage
         # Quá 20 phút thì chỉ bước này hỏng, vẫn có tóm tắt. Nhưng phần chuẩn bị mà quá 10 phút thì job có thể chạm
         # 30 phút trước: job bị hủy, có thể không có tóm tắt. `continue-on-error` ở job để `dev` vẫn không đỏ.
-        timeout-minutes: 20
+        timeout-minutes: 1
         continue-on-error: true
         env:
           AREA: ${{ matrix.area }}
