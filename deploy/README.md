@@ -283,7 +283,7 @@ Hệ thống không có migration lùi, nên phải đưa CSDL về bản sao l�
      git diff --quiet HEAD -- deploy/compose.yaml &&
      { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) true ;;
+         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
@@ -370,7 +370,7 @@ Script khởi động lại `postgres` lúc bắt đầu, và lần nữa khi h�
      git diff --quiet HEAD -- deploy/compose.yaml &&
      { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) true ;;
+         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
@@ -576,7 +576,7 @@ Chi tiết lỗi nằm ở tệp `loi-sao-luu.*` hoặc `loi-phuc-hoi.*` cạnh 
      git diff --quiet HEAD -- deploy/compose.yaml &&
      { RUN_COMPOSE=$'\n'$(git show HEAD:deploy/compose.yaml)$'\n' &&
        case $RUN_COMPOSE in
-         *$'\n  migrate:\n'*) true ;;
+         *$'\n  migrate:\n'*) docker compose run --rm migrate ;;
          *$'\n  postgres:\n'*) [[ $RUN_COMPOSE = *$'\n  api:\n'* && $RUN_COMPOSE = *$'\n  worker:\n'* && $RUN_COMPOSE = *$'\n  web:\n'* ]] ;;
          *) false ;;
        esac; } &&
