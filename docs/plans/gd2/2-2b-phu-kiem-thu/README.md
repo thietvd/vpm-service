@@ -44,7 +44,7 @@ Task 01–06, 09, 10 không thêm thư viện. So bảng với migration dùng `
 | [04](task-04-nhap-lien-he-cung-luc.md) | Nhập Excel cùng lúc không tạo trùng | mở khi giao | – | Nhỏ | Không |
 | [05](task-05-guard-mac-dinh-dong.md) | API quên khai quyền thì từ chối | mở khi giao | 01 | Nhỏ | **Có** (mã phân quyền) |
 | [06](task-06-truy-vet.md) | Truy vết yêu cầu → ca kiểm | mở khi giao | 01, 02 | Lớn, 3 PR | Không |
-| [07](task-07-do-phu-ma.md) | Đo độ phủ mã, kiểm theo tính chất | mở khi giao | – | Vừa | Không |
+| [07](task-07-do-phu-ma.md) | Đo độ phủ mã, kiểm theo tính chất | #393 | – | Vừa, 2 PR | 07-1: Không; 07-2: **Có** (`.github/`) |
 | [08](task-08-chay-dem.md) | Chạy đêm nhiều trình duyệt, trợ năng | mở khi giao | 02 | Vừa | **Có** (`.github/`) |
 | [09](task-09-pham-vi-lich.md) | Lịch làm việc theo phạm vi trạm | mở khi giao | 01 | Vừa | **Có** (đặc tả, phân quyền) |
 | [10](task-10-phien-ban-nhom-tram.md) | Kiểm phiên bản khi sửa nhóm và trạm | mở khi giao, #134 | 01 | Vừa | **Có** (đặc tả, migration) |

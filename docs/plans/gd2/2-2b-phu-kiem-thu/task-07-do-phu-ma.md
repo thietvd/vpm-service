@@ -1,6 +1,6 @@
 # Task 07 – Đo độ phủ mã, kiểm theo tính chất
 
-**Đọc trước:** [phần chung](README.md); `AGENTS.md` mục 3 (thư viện), mục 5 (dữ liệu tự dựng). Đối chiếu mã ở `07d19d0`. Issue #393.
+**Đọc trước:** [phần chung](README.md); `AGENTS.md` mục 3 (thư viện), mục 5 (dữ liệu tự dựng). Đối chiếu mã ở `6705558`. Issue #393.
 
 **Mục đích:** biết nhánh nào chưa ca nào chạy qua, và để máy tự dựng dữ liệu thử ba hàm thuần quan trọng nhất. Chỉ báo cáo số đo, **chưa đặt ngưỡng chặn**.
 
@@ -30,10 +30,8 @@ Không dùng `@fast-check/vitest`: chỉ thêm cú pháp, `fc.assert` trong `it`
 
 | Tệp | Việc |
 |---|---|
-| `package.json`, `pnpm-lock.yaml` | Thêm hai gói trên |
-| `vitest.coverage.ts` (mới, ở gốc) | Phần cấu hình dùng chung, xem dưới |
-| `packages/{shared,api-client,email-parser,sla-engine,ticket-rules}/vitest.config.ts` | Nối phần dùng chung. `shared`, `sla-engine` chưa có tệp thì tạo |
-| `packages/*/package.json` | Script `test` thành `vitest run --coverage` |
+| `package.json`, `pnpm-lock.yaml` | Thêm hai gói trên vào `devDependencies` gốc, ghi đúng bản không có `^`; `vitest` cũng ghim về đúng bản đang có trong tệp khóa, vì bộ đo phải trùng bản |
+| `packages/{shared,api-client,email-parser,sla-engine,ticket-rules}/package.json` | Script `test`, xem dưới |
 | `packages/sla-engine/test/working-time.property.test.ts` (mới) | Bảng P1 |
 | `packages/email-parser/test/incident.property.test.ts` (mới) | Bảng P2 |
 | `packages/ticket-rules/test/transitions.property.test.ts` (mới) | Bảng P3 |
@@ -42,68 +40,104 @@ Không dùng `@fast-check/vitest`: chỉ thêm cú pháp, `fc.assert` trong `it`
 
 Không cần sửa `ci.yml`: job `check-test (con-lai)` đã chạy script `test` của mọi gói, nên bảng số đo tự có trong nhật ký.
 
-```ts
-// vitest.coverage.ts
-import type { CoverageOptions } from 'vitest/node';
-/** Đo cả tệp chưa ca nào nhập tới; mặc định của Vitest chỉ tính tệp đã được nhập. */
-export const packageCoverage = {
-  provider: 'v8',
-  include: ['src/**/*.ts'],
-  reporter: ['text'],
-} satisfies CoverageOptions;
+Script `test` của cả năm gói:
+```json
+"test": "vitest run --coverage --coverage.include=\"src/**/*.ts\" --coverage.reporter=text"
 ```
-Bật bằng cờ `--coverage` của script, không đặt `enabled: true`, để chạy lẻ một tệp lúc viết không tốn thời gian đo. Kiểu nhập từ `vitest/node` không có hoặc khác tên ở bản 5.1.2 thì bỏ `satisfies`, ghi vào PR.
+- Truyền bằng cờ nên **không tạo tệp cấu hình mới**: tệp `.ts` ở gốc kho hoặc ngoài `include` của `tsconfig.json` làm `eslint` (`projectService`) đỏ.
+- `coverage.include` để đo cả tệp chưa ca nào nhập tới; mặc định Vitest chỉ tính tệp đã được nhập. Bộ đo mặc định là `v8`.
+- Viết từng ca thì chạy `pnpm exec vitest run <tệp>`, không đo, cho nhanh.
+- Vitest tự rút gọn bảng khi nhận ra đang chạy trong agent: đặt biến môi trường `VITEST_NO_AGENT=1` lúc lấy số đo dán vào PR.
 
 ### Quy tắc chung cho kiểm theo tính chất
 - Bản 5 không có export mặc định: `import * as fc from 'fast-check'`.
-- `fc.assert(fc.property(…), { seed: 20270101, numRuns: 500 })`. **Ghim `seed`** để CI không lúc đỏ lúc xanh. Mỗi tệp dưới 5 giây.
+- **Bản 5: `fc.assert` và `fc.sample` trả `Promise`, bắt buộc `await`.** Thiếu `await` thì ca luôn xanh dù tính chất sai. Ca là hàm `async`.
+- `await fc.assert(fc.property(…), { seed: 20270101, numRuns: 500 })`. **Ghim `seed`** để CI không lúc đỏ lúc xanh. Mỗi tệp dưới 5 giây.
 - Hàm tính kết quả đối chiếu viết trong ca, theo cách khác với mã đang kiểm, không nhập hằng số hay hàm phụ của mã đó.
-- Bộ sinh phải ra được các biên. Mỗi tệp có một ca đếm: trong 500 lần sinh, mỗi loại dữ liệu ghi ở cột "Phải sinh ra" xuất hiện ít nhất 10 lần. Không có ca này thì tính chất có thể xanh vì toàn dữ liệu dễ.
+- Bộ sinh phải ra được các biên. Mỗi tệp có một ca đếm: với **từng bộ sinh**, `await fc.sample(boSinh, { seed: 20270101, numRuns: 500 })` rồi đếm; mỗi loại ở cột "Phải sinh ra" có ít nhất 5 lần. Không có ca này thì tính chất có thể xanh vì toàn dữ liệu dễ.
 - Dữ liệu tự dựng: khóa, mã dạng `K1`, `INC1`; không dùng thư mẫu.
 
 ### P1. `workingMillisBetween(cal, from, to)` (đặc tả M4, `sla-engine`)
 
-Bộ sinh lịch hợp lệ: giờ mở nhỏ hơn giờ đóng theo phút; thứ Bảy, Chủ nhật có hoặc `null`; 0–5 ngày lễ. Khoảng thời gian tối đa 21 ngày, tới mili giây.
+Mọi mốc là số mili giây, ngày là chỉ số `d` tính từ `T0 = 2027-01-10T00:00:00+07:00`; không dùng `fc.date()` (sinh cả ngày hỏng và năm ngoài bốn chữ số). Ngày lễ và biên ngày đều theo `+07:00`.
+```ts
+const HOURS = fc.tuple(fc.integer({ min: 0, max: 1439 }), fc.integer({ min: 0, max: 1439 }))
+  .filter(([open, close]) => open < close)
+  .map(([open, close]) => [hhmm(open), hhmm(close)] as const); // hhmm(phút) → 'HH:mm'
+const CALENDAR = fc.record({
+  weekday: HOURS,
+  saturday: fc.option(HOURS), // fc.option: có hoặc null
+  sunday: fc.option(HOURS),
+  holidays: fc.uniqueArray(fc.integer({ min: 0, max: 22 }).map(dateOf), { maxLength: 5 }), // dateOf(d) → 'YYYY-MM-DD'
+});
+```
+Một mốc trong 21 ngày: một nửa số lần là mili giây bất kỳ, một nửa là đúng giờ mở hoặc đúng giờ đóng của ngày `d` (ngày không có khung giờ thì lấy `00:00`). `gio(cal, d)` là khung giờ của ngày `d`, `null` khi là ngày lễ hoặc cuối tuần nghỉ.
 
 | ID | Tính chất | Phải sinh ra |
 |---|---|---|
 | T07-01 | Cộng theo đoạn: với `a ≤ b ≤ c`, `f(a,c) = f(a,b) + f(b,c)` | `b` trong giờ làm, ngoài giờ, đúng lúc mở, đúng lúc đóng |
-| T07-02 | `0 ≤ f(a,b) ≤ b − a`; `b ≤ a` thì bằng 0 | `b < a`, `b = a` |
-| T07-03 | Khoảng nằm trọn ngoài giờ thì bằng 0: sau giờ đóng tới trước giờ mở ngày kế, trọn một ngày lễ, trọn một ngày nghỉ | Cả ba loại |
+| T07-02 | `a < b`: `0 ≤ f(a,b) ≤ b − a`. `b ≤ a`: `f(a,b) = 0` | `a < b`, `b < a`, `b = a` (một phần mười số lần đặt `b = a`) |
+| T07-03 | Với ngày `d`: `gio(d)` là `null` thì cả ngày `[00:00+07:00, 00:00+07:00 hôm sau)` bằng 0. `gio(d)` và `gio(d+1)` đều có: từ giờ đóng của `d` tới giờ mở của **chính ngày** `d+1` bằng 0; lùi đầu một phút hoặc kéo cuối thêm một phút thì bằng đúng 60.000 | Hai ngày liền đều có giờ; ngày lễ; cuối tuần nghỉ |
 | T07-04 | Bằng phép đếm từng phút: `a`, `b` tròn phút, tối đa 3 ngày; cộng 60.000 cho mỗi phút mà giờ `+07:00` nằm trong `[mở, đóng)` và ngày không nghỉ | Khoảng qua nửa đêm; qua ngày lễ; qua thứ Bảy, Chủ nhật |
-| T07-05 | Thêm một ngày lễ thì kết quả không tăng | Ngày lễ trong và ngoài khoảng |
+| T07-05 | Thêm ngày lễ `d` thì kết quả giảm **đúng bằng** `f(cal, phần của ngày d trong [a, b))`; ngoài khoảng, hoặc `d` vốn đã nghỉ, thì không đổi | `d` ngoài khoảng; `d` làm kết quả giảm thật |
 
 ### P2. `replayIncident(mails)` (đặc tả FR-M5-07, `email-parser`)
 
-Bộ sinh 1–8 thư: `key` **không trùng** (điều kiện của hàm), đủ năm bước, `receivedAt` lấy từ tập nhỏ để hay trùng nhau, `headerDate` có hoặc `null`, `problemKey` và `towerKey` lấy từ 2–3 giá trị.
+Bộ sinh 1–8 thư, đủ trường của `IncidentMail`: `key` **không trùng**, lấy từ `['K1','k1','K2','k2','K3','k3','K4','k4']` bằng `fc.shuffledSubarray` để không tăng sẵn theo thứ tự mảng và có cả hoa lẫn thường; `receivedAt` từ `1..3`; `headerDate` từ `1..3` hoặc `null`; đủ năm `step`; `problemKey`, `towerKey` mỗi loại hai giá trị; `isReviewFault`, `missingFields`, `blocked` là `fc.boolean()`.
+
+"Thứ tự chuẩn" dưới đây là theo `receivedAt`, trùng thì theo `key` so bằng `<` (mã ký tự, không `localeCompare`); ca tự viết phép sắp này.
 
 | ID | Tính chất | Phải sinh ra |
 |---|---|---|
-| T07-11 | Xáo thứ tự mảng đầu vào thì kết quả y hệt, so trọn mảng `IncidentStep` | Hai thư trùng `receivedAt`; thư bước đứng trước thư giao |
-| T07-12 | Mỗi thư cho đúng một bước, tập `key` không đổi, thứ tự theo `receivedAt` rồi `key` | Chuỗi 1 thư; 8 thư |
-| T07-13 | `headKey` là `key` của thư giao sớm nhất theo thứ tự trên; không có thư giao thì `null`. Mọi bước cùng giá trị, kể cả thư bước đến trước thư giao (D57) | Có và không có thư giao |
-| T07-14 | Đầu vào không bị sửa (đóng băng sâu rồi gọi) | — |
+| T07-11 | Xáo thứ tự mảng đầu vào thì kết quả y hệt, so trọn mảng `IncidentStep` | Hai thư đứng đầu cùng `receivedAt` mà thư đứng trước trong mảng có `key` lớn hơn |
+| T07-12 | Mỗi thư cho đúng một bước: dãy `key` của kết quả bằng dãy `key` theo thứ tự chuẩn | Như trên; chuỗi 1 thư; 8 thư |
+| T07-13 | `headKey` của **mọi** bước là `key` của thư giao đầu tiên theo thứ tự chuẩn, kể cả thư bước đến trước thư giao (D57); không có thư giao thì `null` | Hai thư giao đầu tiên cùng `receivedAt`, ngược `key`; không có thư giao; thư bước đứng trước thư giao |
+| T07-14 | Đầu vào không bị sửa: đóng băng mảng và từng thư rồi gọi, không ném lỗi, nội dung không đổi | — |
 
 ### P3. `canTransition`, `allowedTransitions` (đặc tả 5.5.1, `ticket-rules`)
 
 Mọi cặp trạng thái thì duyệt **đủ bằng vòng lặp**, không sinh ngẫu nhiên; `fast-check` chỉ dựng phần còn lại của ticket và người thao tác.
 
+- Mọi ID (`user_id`, `engineer_id`, `station_id`, `customer_id`, `branch_id`, `submission_no`, `led_team_engineer_ids`) lấy từ `1..2`, nơi nào cho phép thì có cả `null`. Lấy số bất kỳ thì gần như không bao giờ trùng, nhánh KTV và người ký không chạy lần nào.
+- `signs`: một nửa là 0–5 chữ ký bất kỳ (`stage`, `signer_type`, `submission_no`, `invalidated_at` có hoặc `null`), một nửa là đủ ba chữ ký còn hiệu lực của cùng một lần nộp. `missing_fields`: rỗng hai phần ba số lần.
+- `roles`: một nửa là đúng một vai của `ROLE_CODES`, một nửa là từ hai vai trở lên. `station_ids`: `'ALL'`, `[1]`, `[1, 2]`.
+- `opts`: `undefined`, hoặc có/không `assignee`, `note` (`''`, `' '`, `'x'`).
+
 | ID | Tính chất | Phải sinh ra |
 |---|---|---|
-| T07-21 | Mọi cặp (trạng thái hiện tại, trạng thái đích) × mọi vai: trả `{ ok: true }` hoặc một `reason` trong bảy mã viết cứng, không ném lỗi | Đủ mọi cặp, mọi vai |
-| T07-22 | Người không có vai nào hoặc chỉ có vai lạ: không chuyển được gì, `allowedTransitions` rỗng | Vai lạ; danh sách vai trống |
-| T07-23 | Ticket ngoài trạm của người thao tác nội bộ: mọi đích đều `OUT_OF_SCOPE` | Ticket trong và ngoài trạm |
-| T07-24 | `canTransition(t, a, to, opts).ok` thì `to` có trong `allowedTransitions(t, a)`, với `opts` bất kỳ | Có và không có `assignee`, `note`; ít nhất 10 lần `ok` |
+| T07-21 | Mọi cặp (trạng thái hiện tại, trạng thái đích): kết quả đúng bằng `{ ok: true }` hoặc `{ ok: false, reason }` với `reason` thuộc bảy mã viết cứng, không ném lỗi | Từng mã trong bảy mã; `ok` của điều phối (`ADMIN`/`COORD`), của `ENG`, `TEAM_LEAD`, `CUSTOMER_SIGNER` khi chỉ có một vai; `ok` ở SOLVED → APPROVAL và ở đích SUCCESS; người nhiều vai |
+| T07-22 | Người không có vai nào hoặc chỉ có vai lạ (`[]`, `['LA']`, `['LA','admin']`): không chuyển được gì, `allowedTransitions` rỗng | Vai lạ; danh sách vai trống |
+| T07-23 | Người thao tác chỉ có vai nội bộ (tập con khác rỗng của `ADMIN`, `COORD`, `TEAM_LEAD`, `ENG`; `station_ids` là `[]`, `[1]` hoặc `[2]`). Ngoài trạm: mọi đích trả `OUT_OF_SCOPE`, `allowedTransitions` rỗng. Trong trạm **và không có `TEAM_LEAD`**: không đích nào trả `OUT_OF_SCOPE` (`TEAM_LEAD` còn bị giới hạn theo nhóm nên không khẳng định) | Ngoài trạm; trong trạm không có `TEAM_LEAD` |
+| T07-24 | Hai chiều. `canTransition(t, a, to, opts).ok` với `opts` bất kỳ thì `to` có trong `allowedTransitions(t, a)`. Và `to` có trong danh sách **khi và chỉ khi** `canTransition` với đầu vào hợp lệ nhất là `ok`: `ASSIGN` dùng `assignee: { user_id: a.user_id, in_ticket_station: true, is_engineer: true }`, `DISCARD` dùng `note: 'x'`, đích khác không truyền `opts` | Như T07-21 |
 
-**Đã chạy nháp** ở `07d19d0` (31/12/2026, `fast-check` 5.0.1, Node 24, `seed` 20270101, 500 lần): T07-01, 02, 04, 05, 11, 13, 21, 22, 24 đều đạt, tổng dưới 3 giây; T07-21 gặp đủ bảy mã `reason`, T07-24 có 846 lần `ok`. T07-03, 12, 14, 23, các ca đếm và phần đo độ phủ **chưa chạy**.
+**Đã chạy nháp** với mã ở `9bc953b` (`packages/*/src` trùng `dev`), 31/12/2026, `fast-check` 5.0.1, Node 24, đúng bộ sinh trên, có `await`: 13 tính chất (T07-01…05, 11…14, 21…24) đều đạt, P1 1,4 giây, P2 dưới 0,1 giây, P3 0,8 giây; mọi loại ở cột "Phải sinh ra" của T07-01, 02, 03, 05 và P2, P3 có từ 9 lần trở lên; 24/24 đối chứng dưới đây đỏ. **Chưa chạy:** ca đếm của T07-04, phần đo độ phủ, lint và kiểm kiểu của tệp mới. Lần nháp trước ghi "đạt" là sai vì thiếu `await`.
 
 ### Tiêu chí đạt 07-1
 
 | ID | Kiểm | Khẳng định |
 |---|---|---|
-| T07-31 | `pnpm -r --filter "!@vpm/api" --filter "!@vpm/web" test` | Thoát 0; mỗi gói in một bảng có cột `% Branch`, liệt kê đủ mọi tệp `src/**/*.ts`, kể cả tệp 0% |
-| T07-32 | Đối chứng cho mỗi tính chất: sửa mã thật một chỗ | Dòng `FAIL` thật kèm ca nhỏ nhất. Gợi ý: P1 đổi `Math.min` thành `end`, bỏ xét ngày lễ, đổi `OFFSET`; P2 bỏ so `key` khi trùng giờ; P3 bỏ `inTransitionScope`, đổi `false` thành `true` ở `allowedTransitions` |
+| T07-31 | `pnpm -r --filter "!@vpm/api" --filter "!@vpm/web" test` | Thoát 0; mỗi gói in một bảng có cột `% Branch`, liệt kê đủ mọi tệp `src/**/*.ts` có mã chạy thật, kể cả tệp 0% (tệp chỉ có kiểu, như `email-parser/src/types.ts`, không hiện). Chạy tay thì thêm `--reporter=append-only` sau `pnpm -r` để thấy đủ năm bảng |
+| T07-32 | Đối chứng: sửa mã thật từng chỗ ở bảng dưới, mỗi lần một chỗ | Đúng các ca ghi ở cột phải đỏ, dán dòng `FAIL` thật kèm ca nhỏ nhất |
 | T07-33 | Chạy hai lần liền | Cùng kết quả, cùng số ca |
+
+| Sửa mã thật | Ca phải đỏ |
+|---|---|
+| `working-time.ts`: `close` lấy thẳng `end` | T07-01…05 |
+| Bỏ xét ngày lễ | T07-03, 04, 05 |
+| Có ngày lễ là trả 0 | T07-03, 04, 05 |
+| `OFFSET` 8 giờ | T07-03, 04, 05 |
+| Chủ nhật lấy giờ thứ Bảy | T07-03, 04 |
+| Bỏ `Math.max(0, …)` | T07-01, 02, 04 |
+| Làm tròn xuống phút | T07-01 |
+| `incident.ts`: bỏ so `key` khi trùng giờ | T07-11, 12, 13 |
+| So `key` bằng `localeCompare` | T07-12, 13 |
+| Sắp ngay trên mảng đầu vào | T07-14 |
+| `headKey` lấy thư giao cuối; hoặc để `null` cho thư bước đến sớm | T07-13 |
+| `transitions.ts`: đổi một mã `reason`; hoặc bỏ trường `reason` | T07-21 |
+| Bỏ kiểm `allowedRoles` | T07-22 |
+| Bỏ `inTransitionScope`; bỏ kiểm trạm ở `actor.ts`; luôn trả `OUT_OF_SCOPE` | T07-23 |
+| `allowedTransitions`: đổi `false` thành `true`; bỏ qua `MISSING_SIGNATURES` | T07-24 |
+| `allowedTransitions` trả đủ trạng thái | T07-22, 23, 24 |
 
 PR ghi: bảng số đo từng gói, thời gian job `con-lai` trước và sau, danh sách nhánh chưa chạy qua ở `sla-engine`, `ticket-rules`, `email-parser`. Nhánh nào ứng với yêu cầu đặc tả thì trưởng nhóm mở issue bù ca.
 
